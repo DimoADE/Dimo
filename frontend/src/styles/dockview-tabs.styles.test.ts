@@ -185,7 +185,7 @@ describe('workspace tab strip chrome', () => {
 
   it('keeps the workspace sidebar dockview transparent and frameless', () => {
     const sidebar = declarationsFor(
-      '.workspace-sidebar, .workspace-sidebar-dockview, .workspace-sidebar-dockview .dv-dockview, .workspace-sidebar-dockview .dv-grid-view, .workspace-sidebar-dockview .dv-groupview'
+      '.workspace-sidebar, .workspace-sidebar-dockview, .workspace-sidebar-dockview .dv-dockview, .workspace-sidebar-dockview .dv-grid-view, .workspace-sidebar-dockview .dv-groupview, .workspace-sidebar-dockview .dv-content-container'
     );
 
     expect(sidebar.background?.value).toBe('transparent');

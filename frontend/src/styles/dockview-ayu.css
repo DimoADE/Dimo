@@ -660,7 +660,8 @@
 .workspace-sidebar-dockview,
 .workspace-sidebar-dockview .dv-dockview,
 .workspace-sidebar-dockview .dv-grid-view,
-.workspace-sidebar-dockview .dv-groupview {
+.workspace-sidebar-dockview .dv-groupview,
+.workspace-sidebar-dockview .dv-content-container {
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
