@@ -183,6 +183,17 @@ describe('workspace tab strip chrome', () => {
     expect(overflowTab['border-bottom']?.value).toMatch(/^none/);
   });
 
+  it('keeps the workspace sidebar dockview transparent and frameless', () => {
+    const sidebar = declarationsFor(
+      '.workspace-sidebar, .workspace-sidebar-dockview, .workspace-sidebar-dockview .dv-dockview, .workspace-sidebar-dockview .dv-grid-view, .workspace-sidebar-dockview .dv-groupview'
+    );
+
+    expect(sidebar.background?.value).toBe('transparent');
+    expect(sidebar.border?.value).toBe('0');
+    expect(sidebar['border-radius']?.value).toBe('0');
+    expect(sidebar['box-shadow']?.value).toBe('none');
+  });
+
   it('keeps Zone B outer corner pockets pure --surface-topbar (#F1F1F1) with no outer shadow or canvas underlay bleed', () => {
     const stageHost = declarationsFor('.workspace-stage-host');
     const stageGroup = declarationsFor(

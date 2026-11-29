@@ -656,6 +656,17 @@
   pointer-events: none;
 }
 
+.workspace-sidebar,
+.workspace-sidebar-dockview,
+.workspace-sidebar-dockview .dv-dockview,
+.workspace-sidebar-dockview .dv-grid-view,
+.workspace-sidebar-dockview .dv-groupview {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
 .workspace-stage-host > .kanban-overlay {
   border-radius: var(--radius-container);
   border: 1px solid var(--border-subtle);
