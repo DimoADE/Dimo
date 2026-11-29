@@ -668,6 +668,17 @@
   background: transparent !important;
 }
 
+/* Sidebar panels reuse content fills (bg-background is #fff). Those fills
+   belong on the workspace card, not on this dock, or the shell gray never
+   shows through and the sidebar sits flush with the stage. */
+.workspace-sidebar-dockview
+  .bg-background:not([data-control-frame]):not(.astryx-text-input):not(
+    .astryx-textarea
+  ):not(.astryx-selector):not(.astryx-multi-selector) {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 .workspace-stage-host > .kanban-overlay {
   border-radius: var(--radius-container);
   border: 1px solid var(--border-subtle);
@@ -775,6 +786,19 @@
   --dv-drag-over-border-color: hsl(var(--primary) / 0.72);
   --dv-sash-color: var(--workspace-divider-color);
   --dv-active-sash-color: var(--workspace-divider-hover);
+}
+
+/* Zone B tokens above paint this dock white. The sidebar must stay on the
+   shell, in light and dark, so later groupview fills resolve transparent. */
+.workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu,
+.workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light,
+.workspace-sidebar-dockview .dockview-theme-ayu,
+.dark .workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu,
+.dark .workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light,
+.dark .workspace-sidebar-dockview .dockview-theme-ayu {
+  --dv-theme-bg: transparent;
+  --dv-connected-chrome: transparent;
+  --dv-group-view-background-color: transparent;
 }
 
 .dark .workspace-shell {

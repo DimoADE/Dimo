@@ -192,6 +192,21 @@ describe('workspace tab strip chrome', () => {
     expect(sidebar.border?.value).toBe('0');
     expect(sidebar['border-radius']?.value).toBe('0');
     expect(sidebar['box-shadow']?.value).toBe('none');
+
+    const sidebarPanels = declarationsFor(
+      ".workspace-sidebar-dockview .bg-background:not([data-control-frame]):not(.astryx-text-input):not( .astryx-textarea ):not(.astryx-selector):not(.astryx-multi-selector)"
+    );
+    expect(sidebarPanels.background?.value).toBe('transparent');
+    expect(sidebarPanels['background-color']?.value).toBe('transparent');
+
+    const sidebarTheme = declarationsFor(
+      '.workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu, .workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light, .workspace-sidebar-dockview .dockview-theme-ayu, .dark .workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu, .dark .workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light, .dark .workspace-sidebar-dockview .dockview-theme-ayu'
+    );
+    expect(sidebarTheme['--dv-theme-bg']?.value).toBe('transparent');
+    expect(sidebarTheme['--dv-connected-chrome']?.value).toBe('transparent');
+    expect(sidebarTheme['--dv-group-view-background-color']?.value).toBe(
+      'transparent'
+    );
   });
 
   it('keeps Zone B outer corner pockets pure --surface-topbar (#F1F1F1) with no outer shadow or canvas underlay bleed', () => {
