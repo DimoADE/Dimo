@@ -9,6 +9,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BotResult;
 
+pub mod fs;
+pub mod mentions;
+pub mod rounds;
+pub mod service;
+#[cfg(test)]
+mod tests;
+
+pub use fs::{
+    GROUP_ARTIFACTS_DIR, GROUP_COLLECTION_DIR, GROUP_CONNECTORS_FILE,
+    GROUP_MANIFEST_SCHEMA_VERSION, GROUP_MEMORY_ARCHIVE_FILE, GROUP_MEMORY_FILE,
+    GROUP_MEMORY_TOPICS_DIR, GroupManifest, default_groups_root,
+};
+pub use mentions::{
+    MentionCandidate, MentionMatch, ParsedMentions, parse_markdown_mentions,
+    resolve_mentioned_bot_ids, strip_ignored_markdown_regions,
+};
+pub use rounds::{
+    ActiveRound, DEFAULT_CHAIN_LIMIT, DEFAULT_MAX_ROUNDS, GroupRoundPolicy, GroupRoundScheduler,
+    GroupSeatMember, RemoteBotSeat, RoundAdvance, RoundPlan, RoundState, ScheduledTurn,
+    TurnSlotStatus, is_skip_turn_declaration, role_priority,
+};
+pub use service::DefaultGroupSpaceV2Service;
+
 pub const GROUP_MANIFEST_FILE: &str = "group.json";
 pub const GROUP_CHARTER_FILE: &str = "GROUP.md";
 
