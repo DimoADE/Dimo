@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   Archive,
   ArrowRight,
@@ -19,51 +20,56 @@ export function MemoryTidyDiffCard({
   summary,
   className,
 }: MemoryTidyDiffCardProps) {
+  const { t } = useTranslation('bots');
   const lineDelta = summary.lineCountAfter - summary.lineCountBefore;
   const lineDeltaLabel =
     lineDelta === 0
-      ? '0 lines'
+      ? t('memory.diff.linesDeltaZero')
       : lineDelta > 0
-        ? `+${lineDelta} lines`
-        : `${lineDelta} lines`;
+        ? t('memory.diff.linesDeltaPos', { count: lineDelta })
+        : t('memory.diff.linesDeltaNeg', { count: lineDelta });
 
   return (
     <div
       data-testid="memory-tidy-diff-card"
       className={cn(
-        'flex flex-col gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] p-2.5',
+        'flex flex-col gap-2 rounded-md bg-[var(--surface-panel-subtle)] p-2.5',
         className
       )}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--success)/0.14)] px-2 py-0.5 font-medium text-[var(--status-success-text)]">
-          <Plus className="size-3" />
-          Added {summary.addedCount}
+      <div className="flex flex-wrap items-center gap-2 text-2xs">
+        <span className="inline-flex items-center gap-1 font-medium text-[var(--status-success-text)]">
+          <Plus className="size-3" aria-hidden="true" />
+          {t('memory.diff.added', { count: summary.addedCount })}
         </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--info)/0.14)] px-2 py-0.5 font-medium text-[var(--status-info-text)]">
-          <GitMerge className="size-3" />
-          Merged {summary.updatedCount}
+        <span className="inline-flex items-center gap-1 font-medium text-[var(--status-info-text)]">
+          <GitMerge className="size-3" aria-hidden="true" />
+          {t('memory.diff.merged', { count: summary.updatedCount })}
         </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--warning)/0.16)] px-2 py-0.5 font-medium text-[var(--status-warning-text)]">
-          <Archive className="size-3" />
-          Archived {summary.archivedCount}
+        <span className="inline-flex items-center gap-1 font-medium text-[var(--status-warning-text)]">
+          <Archive className="size-3" aria-hidden="true" />
+          {t('memory.diff.archived', { count: summary.archivedCount })}
         </span>
         {summary.salvagedDecisionsCount > 0 ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-medium text-foreground">
-            <Sparkles className="size-3" />
-            Salvaged {summary.salvagedDecisionsCount}
+          <span className="inline-flex items-center gap-1 font-medium text-foreground">
+            <Sparkles className="size-3" aria-hidden="true" />
+            {t('memory.diff.salvaged', {
+              count: summary.salvagedDecisionsCount,
+            })}
           </span>
         ) : null}
         {summary.blockedByReaddGuardCount > 0 ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.12)] px-2 py-0.5 font-medium text-[var(--status-danger-text)]">
-            <ShieldAlert className="size-3" />
-            Re-add blocked {summary.blockedByReaddGuardCount}
+          <span className="inline-flex items-center gap-1 font-medium text-[var(--status-danger-text)]">
+            <ShieldAlert className="size-3" aria-hidden="true" />
+            {t('memory.diff.blocked', {
+              count: summary.blockedByReaddGuardCount,
+            })}
           </span>
         ) : null}
 
-        <span className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+        <span className="ml-auto inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground">
           <span>{summary.lineCountBefore}</span>
-          <ArrowRight className="size-3" />
+          <ArrowRight className="size-3" aria-hidden="true" />
           <span className="font-semibold text-foreground">
             {summary.lineCountAfter}
           </span>

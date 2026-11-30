@@ -136,7 +136,10 @@ export function useImportBotBundle(botId?: string) {
       })) as BotRecord;
     },
     onSuccess: (importedBot) => {
-      void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'list'] });
+      void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'bots'] });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'list', 'for-groups'],
+      });
       if (botId) {
         void queryClient.invalidateQueries({
           queryKey: botHomeFilesKeys.all(botId),

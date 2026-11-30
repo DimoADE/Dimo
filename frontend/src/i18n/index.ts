@@ -29,6 +29,7 @@ export const NAMESPACES = [
   'panels',
   'workflow',
   'basicGuide',
+  'bots',
 ] as const;
 
 export type LocaleNamespace = (typeof NAMESPACES)[number];

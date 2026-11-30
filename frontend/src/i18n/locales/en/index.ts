@@ -8,6 +8,7 @@ import conversation from './conversation.json';
 import panels from './panels.json';
 import workflow from './workflow.json';
 import basicGuide from './basicGuide.json';
+import bots from './bots.json';
 
 const enBundle = {
   common,
@@ -20,6 +21,7 @@ const enBundle = {
   panels,
   workflow,
   basicGuide,
+  bots,
 } as const;
 
 export default enBundle;

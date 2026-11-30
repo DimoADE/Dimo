@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { KeyRound, Lock, Plus, ShieldCheck } from 'lucide-react';
 import type {
   ConnectorAccountRecord,
@@ -17,6 +18,7 @@ import {
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 
+import { translateAccountStatus, translateAuthKind } from '../api';
 import {
   useConnectorAccounts,
   useSaveConnectorAccount,
@@ -26,12 +28,12 @@ import { VaultAccountForm } from './VaultAccountForm';
 function statusToneClass(status: ConnectorAccountStatus): string {
   switch (status) {
     case 'active':
-      return 'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]';
+      return 'text-[var(--status-success-text)]';
     case 'expired':
-      return 'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]';
+      return 'text-[var(--status-warning-text)]';
     case 'revoked':
     case 'error':
-      return 'bg-[var(--color-error-muted)] text-[var(--status-danger-text)]';
+      return 'text-[var(--status-danger-text)]';
   }
 }
 
@@ -46,6 +48,7 @@ export function ConnectorAccountPoolModal({
   onOpenChange,
   onAccountSaved,
 }: ConnectorAccountPoolModalProps) {
+  const { t } = useTranslation('bots');
   const { data: accounts = [], isLoading } = useConnectorAccounts();
   const saveAccount = useSaveConnectorAccount();
 
@@ -87,7 +90,7 @@ export function ConnectorAccountPoolModal({
     const trimmedProvider = provider.trim();
     const trimmedLabel = label.trim();
     if (!trimmedProvider || !trimmedLabel) {
-      setFormError('Provider and account label are required.');
+      setFormError(t('connectors.vault.requiredError'));
       return;
     }
     setFormError(null);
@@ -111,7 +114,7 @@ export function ConnectorAccountPoolModal({
       onAccountSaved?.(saved);
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Failed to save Vault account.'
+        err instanceof Error ? err.message : t('connectors.vault.error')
       );
     }
   };
@@ -120,39 +123,39 @@ export function ConnectorAccountPoolModal({
     <Dialog open={open} onOpenChange={onOpenChange} className="max-w-2xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-muted-foreground" />
-          Host Vault Account Pool
+          <KeyRound
+            className="h-4 w-4 text-muted-foreground"
+            aria-hidden="true"
+          />
+          {t('connectors.vault.title')}
         </DialogTitle>
-        <DialogDescription>
-          Credentials stay encrypted inside Host Vault and are never written to
-          Bot Home or displayed back in plaintext.
-        </DialogDescription>
+        <DialogDescription>{t('connectors.vault.subtitle')}</DialogDescription>
       </DialogHeader>
 
       <DialogContent className="gap-4">
         <section className="settings-surface rounded-lg p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Stored Vault Accounts ({accounts.length})
+              {t('connectors.vault.storedCount', { count: accounts.length })}
             </span>
             {editingId && (
               <Button variant="ghost" size="xs" onClick={resetForm}>
-                <Plus className="h-3.5 w-3.5" />
-                New Account
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('connectors.vault.newAccount')}
               </Button>
             )}
           </div>
 
           {isLoading ? (
             <p className="py-4 text-center text-xs text-muted-foreground">
-              Loading Vault accounts…
+              {t('connectors.vault.loading')}
             </p>
           ) : accounts.length === 0 ? (
             <EmptyState
               size="compact"
               icon={<Lock />}
-              title="No Vault accounts yet"
-              description="Add a credential below to reference it from per-Bot connectors."
+              title={t('connectors.vault.empty')}
+              description={t('connectors.vault.emptyHint')}
             />
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -170,23 +173,23 @@ export function ConnectorAccountPoolModal({
                       <span className="truncate text-sm font-medium text-foreground">
                         {account.label}
                       </span>
-                      <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+                      <span className="font-mono text-2xs text-muted-foreground">
                         {account.provider}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-2xs font-medium ${statusToneClass(account.status)}`}
+                        className={`text-2xs font-medium ${statusToneClass(account.status)}`}
                       >
-                        {account.status}
+                        {translateAccountStatus(t, account.status)}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-                      <span>{account.authKind}</span>
+                      <span>{translateAuthKind(t, account.authKind)}</span>
                       <span className="font-mono text-xs">
-                        vault:{account.vaultKey}
+                        {account.vaultKey}
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <ShieldCheck className="h-3 w-3" />
-                        Secret write-only
+                        <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                        {t('connectors.vault.secretWriteOnly')}
                       </span>
                     </div>
                   </div>
@@ -195,7 +198,7 @@ export function ConnectorAccountPoolModal({
                     size="xs"
                     onClick={() => startEdit(account)}
                   >
-                    Rotate / Edit
+                    {t('connectors.vault.rotateEdit')}
                   </Button>
                 </div>
               ))}
@@ -221,7 +224,7 @@ export function ConnectorAccountPoolModal({
 
       <DialogFooter>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>
-          Close
+          {t('common.close')}
         </Button>
         <Button
           variant="primary"
@@ -229,10 +232,10 @@ export function ConnectorAccountPoolModal({
           onClick={() => void handleSave()}
         >
           {saveAccount.isPending
-            ? 'Saving…'
+            ? t('connectors.vault.saving')
             : editingId
-              ? 'Save Account'
-              : 'Add to Vault'}
+              ? t('connectors.vault.saveAccount')
+              : t('connectors.vault.addToVault')}
         </Button>
       </DialogFooter>
     </Dialog>

@@ -21,8 +21,11 @@ import {
 import {
   normalizeBotItemsResponse,
   type AcceptConnectorOfferInput,
+  type BotChatEnsureResult,
+  type BotChatSendResult,
   type BotItemListQuery,
   type BotItemWithWorkers,
+  type BotMigrationStatusResult,
   type RawBotItemsListResponse,
   type WorkerHandOverResult,
   type WorkerInspectionSnapshot,
@@ -92,6 +95,22 @@ export interface BotV2CommandMap {
   'bot_v2.connector_offer_accept': {
     args: { input: AcceptConnectorOfferInput };
     result: BotConnectorBindingRecord;
+  };
+  'bot_v2.chat_ensure': {
+    args: { botId: string };
+    result: BotChatEnsureResult;
+  };
+  'bot_v2.chat_send': {
+    args: { botId: string; content: string };
+    result: BotChatSendResult;
+  };
+  'bot_v2.migration_status': {
+    args: Record<string, never>;
+    result: BotMigrationStatusResult;
+  };
+  'bot_v2.migration_resolve': {
+    args: Record<string, never>;
+    result: boolean;
   };
 }
 
@@ -239,6 +258,33 @@ export function acceptConnectorOffer(
   });
 }
 
+export function ensureBotChat(
+  transport: BackendTransport,
+  botId: string
+): Promise<BotChatEnsureResult> {
+  return callBotV2Command(transport, 'bot_v2.chat_ensure', { botId });
+}
+
+export function sendBotChat(
+  transport: BackendTransport,
+  botId: string,
+  content: string
+): Promise<BotChatSendResult> {
+  return callBotV2Command(transport, 'bot_v2.chat_send', { botId, content });
+}
+
+export function getBotMigrationStatus(
+  transport: BackendTransport
+): Promise<BotMigrationStatusResult> {
+  return callBotV2Command(transport, 'bot_v2.migration_status', {});
+}
+
+export function resolveBotMigration(
+  transport: BackendTransport
+): Promise<boolean> {
+  return callBotV2Command(transport, 'bot_v2.migration_resolve', {});
+}
+
 export function createBotV2Api(transport: BackendTransport) {
   return {
     listBots: (args?: { status?: BotStatus | null }) =>
@@ -269,6 +315,11 @@ export function createBotV2Api(transport: BackendTransport) {
     getWorkspaceTopology: () => getWorkspaceTopology(transport),
     acceptConnectorOffer: (input: AcceptConnectorOfferInput) =>
       acceptConnectorOffer(transport, input),
+    ensureBotChat: (botId: string) => ensureBotChat(transport, botId),
+    sendBotChat: (botId: string, content: string) =>
+      sendBotChat(transport, botId, content),
+    getBotMigrationStatus: () => getBotMigrationStatus(transport),
+    resolveBotMigration: () => resolveBotMigration(transport),
   };
 }
 

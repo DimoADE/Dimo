@@ -1,5 +1,6 @@
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -19,10 +20,12 @@ import type {
 } from 'shared/types';
 
 import { useBotV2Api } from './botV2Api';
-import type {
-  AcceptConnectorOfferInput,
-  BotItemWithWorkers,
-  WorkerInspectionSnapshot,
+import {
+  computeBotBadgeCounts,
+  type AcceptConnectorOfferInput,
+  type BotBadgeCounts,
+  type BotItemWithWorkers,
+  type WorkerInspectionSnapshot,
 } from './botV2Types';
 
 export const botV2Keys = {
@@ -40,6 +43,8 @@ export const botV2Keys = {
   topology: () => ['bot_v2', 'topology'] as const,
   connectorBindings: (ownerKind: string, ownerId: string) =>
     ['bot_v2', 'connector_bindings', ownerKind, ownerId] as const,
+  chatEnsure: (botId: string) => ['bot_v2', 'chat_ensure', botId] as const,
+  migrationStatus: () => ['bot_v2', 'migration_status'] as const,
 };
 
 export function patchItemInBotCaches(
@@ -297,6 +302,84 @@ export function useAcceptConnectorOfferMutation() {
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.connectorBindings(binding.ownerKind, binding.ownerId),
       });
+    },
+  });
+}
+
+export function useBotMigrationStatusQuery(enabled = true) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.migrationStatus(),
+    queryFn: () => api.getBotMigrationStatus(),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useResolveBotMigrationMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.resolveBotMigration(),
+    onSuccess: () => {
+      queryClient.setQueryData(botV2Keys.migrationStatus(), {
+        needsConnectorInheritanceSelection: false,
+        migratedBotCount: 0,
+        migratedAccountCount: 0,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.migrationStatus(),
+      });
+    },
+  });
+}
+
+export function useBotChatEnsureQuery(botId: string | null | undefined) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.chatEnsure(botId ?? ''),
+    queryFn: () => api.ensureBotChat(botId!),
+    enabled: Boolean(botId),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useSendBotChatMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ botId, content }: { botId: string; content: string }) =>
+      api.sendBotChat(botId, content),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.itemsRoot(result.botId),
+      });
+    },
+  });
+}
+
+export function useBotsBadgeCounts(
+  botIds: readonly string[]
+): Record<string, BotBadgeCounts> {
+  const api = useBotV2Api();
+  return useQueries({
+    queries: botIds.map((botId) => ({
+      queryKey: botV2Keys.items(botId, null),
+      queryFn: () => api.listBotItems({ botId, status: null }),
+      staleTime: 30_000,
+      enabled: Boolean(botId),
+    })),
+    combine: (results) => {
+      const counts: Record<string, BotBadgeCounts> = {};
+      botIds.forEach((botId, index) => {
+        const entries = results[index]?.data;
+        if (entries && entries.length > 0) {
+          counts[botId] = computeBotBadgeCounts(entries);
+        }
+      });
+      return counts;
     },
   });
 }

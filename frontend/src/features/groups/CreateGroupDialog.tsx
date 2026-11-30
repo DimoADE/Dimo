@@ -1,31 +1,13 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
-import type {
-  BotRecord,
-  GroupGovernanceMode,
-  GroupMemberRole,
-} from 'shared/types';
-
+import type { BotRecord, GroupGovernanceMode, GroupMemberRole } from 'shared/types';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-
-import {
-  GOVERNANCE_MODE_OPTIONS,
-  MEMBER_ROLE_OPTIONS,
-  useCreateGlobalGroup,
-  type GroupMemberAssignment,
-  type GroupSpaceV2Detail,
-} from './useGlobalGroups';
+import { GOVERNANCE_MODE_OPTIONS, MEMBER_ROLE_OPTIONS, useCreateGlobalGroup, type GroupMemberAssignment, type GroupSpaceV2Detail } from './useGlobalGroups';
 
 export interface CreateGroupDialogProps {
   open: boolean;
@@ -40,6 +22,7 @@ export function CreateGroupDialog({
   availableBots,
   onCreated,
 }: CreateGroupDialogProps) {
+  const { t } = useTranslation('bots');
   const createGroup = useCreateGlobalGroup();
 
   const [name, setName] = useState('');
@@ -95,7 +78,7 @@ export function CreateGroupDialog({
   const handleSubmit = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('Group name is required.');
+      setError(t('groups.createDialog.errorRequired'));
       return;
     }
     setError(null);
@@ -112,7 +95,9 @@ export function CreateGroupDialog({
       onOpenChange(false);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to create Group Space.'
+        err instanceof Error
+          ? err.message
+          : t('groups.createDialog.errorFallback')
       );
     }
   };
@@ -124,38 +109,43 @@ export function CreateGroupDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange} className="max-w-lg">
       <DialogHeader>
-        <DialogTitle>Create Global Group Space</DialogTitle>
+        <DialogTitle>{t('groups.createDialog.title')}</DialogTitle>
         <DialogDescription>
-          Scaffold a workspace-independent multi-Bot group under{' '}
-          <span className="font-mono">~/.dimo/groups/</span>.
+          {t('groups.createDialog.description')}
         </DialogDescription>
       </DialogHeader>
 
       <DialogContent className="gap-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="create-group-name">Group Name</Label>
+            <Label htmlFor="create-group-name">
+              {t('groups.createDialog.nameLabel')}
+            </Label>
             <Input
               id="create-group-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Release Engineering"
+              placeholder={t('groups.createDialog.namePlaceholder')}
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="create-group-slug">Slug (optional)</Label>
+            <Label htmlFor="create-group-slug">
+              {t('groups.createDialog.slugLabel')}
+            </Label>
             <Input
               id="create-group-slug"
               className="font-mono"
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
-              placeholder="release-eng"
+              placeholder={t('groups.createDialog.slugPlaceholder')}
             />
           </div>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="create-group-governance">Governance Mode</Label>
+          <Label htmlFor="create-group-governance">
+            {t('groups.createDialog.governanceLabel')}
+          </Label>
           <select
             id="create-group-governance"
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
@@ -166,26 +156,26 @@ export function CreateGroupDialog({
           >
             {GOVERNANCE_MODE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey as never)}
               </option>
             ))}
           </select>
           {selectedModeMeta && (
             <p className="text-xs text-muted-foreground">
-              {selectedModeMeta.description}
+              {t(selectedModeMeta.descriptionKey as never)}
             </p>
           )}
         </div>
 
-        <div className="settings-surface flex flex-col gap-2.5 rounded-lg p-3">
+        <div className="flex flex-col gap-2.5 rounded-lg bg-[var(--surface-panel-subtle)] p-3">
           <Label className="text-xs font-semibold text-foreground">
-            Initial Member Bots ({members.length})
+            {t('groups.createDialog.initialMembers', { count: members.length })}
           </Label>
 
           {unassignedBots.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <select
-                aria-label="Select Bot to add"
+                aria-label={t('groups.createDialog.selectBotAria')}
                 className="raised-control h-8 min-w-[140px] flex-1 rounded-md px-2.5 text-sm text-foreground"
                 value={selectedBotId || unassignedBots[0]?.id || ''}
                 onChange={(e) => setSelectedBotId(e.target.value)}
@@ -197,7 +187,7 @@ export function CreateGroupDialog({
                 ))}
               </select>
               <select
-                aria-label="Select initial Bot role"
+                aria-label={t('groups.createDialog.selectRoleAria')}
                 className="raised-control h-8 w-28 rounded-md px-2.5 text-sm text-foreground"
                 value={selectedRole}
                 onChange={(e) =>
@@ -206,13 +196,13 @@ export function CreateGroupDialog({
               >
                 {MEMBER_ROLE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {t(opt.labelKey as never)}
                   </option>
                 ))}
               </select>
               <Button variant="secondary" size="sm" onClick={handleAddMember}>
                 <Plus className="h-3.5 w-3.5" />
-                Add
+                {t('groups.createDialog.add')}
               </Button>
             </div>
           )}
@@ -221,17 +211,20 @@ export function CreateGroupDialog({
             <div className="flex flex-col gap-1.5">
               {members.map((member) => {
                 const bot = availableBots.find((b) => b.id === member.botId);
+                const displayName = bot?.name ?? member.botId;
                 return (
                   <div
                     key={member.botId}
                     className="flex items-center justify-between gap-2 rounded-md bg-[var(--surface-control)] px-2.5 py-1.5"
                   >
                     <span className="truncate text-xs font-medium text-foreground">
-                      {bot?.name ?? member.botId}
+                      {displayName}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <select
-                        aria-label={`Role for ${bot?.name ?? member.botId}`}
+                        aria-label={t('groups.createDialog.roleForAria', {
+                          name: displayName,
+                        })}
                         className="raised-control h-7 rounded-md px-2 text-xs text-foreground"
                         value={member.role}
                         onChange={(e) =>
@@ -243,14 +236,16 @@ export function CreateGroupDialog({
                       >
                         {MEMBER_ROLE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                            {t(opt.labelKey as never)}
                           </option>
                         ))}
                       </select>
                       <Button
                         variant="ghost"
                         size="icon"
-                        aria-label={`Remove ${bot?.name ?? member.botId}`}
+                        aria-label={t('groups.createDialog.removeAria', {
+                          name: displayName,
+                        })}
                         onClick={() => handleRemoveMember(member.botId)}
                       >
                         <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger-text)]" />
@@ -264,13 +259,15 @@ export function CreateGroupDialog({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="create-group-charter">Group Charter (GROUP.md)</Label>
+          <Label htmlFor="create-group-charter">
+            {t('groups.createDialog.charterLabel')}
+          </Label>
           <Textarea
             id="create-group-charter"
             className="min-h-[68px] text-xs"
             value={charterMarkdown}
             onChange={(e) => setCharterMarkdown(e.target.value)}
-            placeholder="Optional shared scope, handoff rules, and escalation norms…"
+            placeholder={t('groups.createDialog.charterPlaceholder')}
           />
         </div>
 
@@ -283,14 +280,16 @@ export function CreateGroupDialog({
 
       <DialogFooter>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>
-          Cancel
+          {t('common.cancel')}
         </Button>
         <Button
           variant="primary"
           disabled={createGroup.isPending}
           onClick={() => void handleSubmit()}
         >
-          {createGroup.isPending ? 'Creating…' : 'Create Group'}
+          {createGroup.isPending
+            ? t('groups.createDialog.submitting')
+            : t('groups.createDialog.submit')}
         </Button>
       </DialogFooter>
     </Dialog>

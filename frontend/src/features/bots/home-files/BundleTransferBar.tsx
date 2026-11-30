@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Check, Download, Upload, X } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 
@@ -24,6 +25,7 @@ export function BundleTransferBar({
   botSlug,
   onImportedBot,
 }: BundleTransferBarProps) {
+  const { t } = useTranslation('bots');
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
   const [destZipPath, setDestZipPath] = useState(
     botSlug ? `${botSlug}.dimo-bot.zip` : ''
@@ -38,6 +40,16 @@ export function BundleTransferBar({
   const exportMutation = useExportBotBundle(botId);
   const importMutation = useImportBotBundle(botId);
 
+  useEffect(() => {
+    setDestZipPath(botSlug ? `${botSlug}.dimo-bot.zip` : '');
+    setArchivePath('');
+    setOverrideSlug('');
+    setOverrideName('');
+    setExportSuccess(null);
+    setImportSuccess(null);
+    setActivePanel(null);
+  }, [botId, botSlug]);
+
   const togglePanel = (panel: ActivePanel) => {
     setExportSuccess(null);
     setImportSuccess(null);
@@ -48,25 +60,33 @@ export function BundleTransferBar({
 
   const handleExportSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const result = await exportMutation.mutateAsync({
-      destZipPath: destZipPath.trim() || null,
-    });
-    setExportSuccess(result);
+    try {
+      const result = await exportMutation.mutateAsync({
+        destZipPath: destZipPath.trim() || null,
+      });
+      setExportSuccess(result);
+    } catch {
+      // Mutation error state renders inline alert.
+    }
   };
 
   const handleImportSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!archivePath.trim()) return;
-    const imported = await importMutation.mutateAsync({
-      archivePath: archivePath.trim(),
-      overrideSlug: overrideSlug.trim() || null,
-      overrideName: overrideName.trim() || null,
-    });
-    setImportSuccess(imported);
-    setArchivePath('');
-    setOverrideSlug('');
-    setOverrideName('');
-    onImportedBot?.(imported);
+    try {
+      const imported = await importMutation.mutateAsync({
+        archivePath: archivePath.trim(),
+        overrideSlug: overrideSlug.trim() || null,
+        overrideName: overrideName.trim() || null,
+      });
+      setImportSuccess(imported);
+      setArchivePath('');
+      setOverrideSlug('');
+      setOverrideName('');
+      onImportedBot?.(imported);
+    } catch {
+      // Mutation error state renders inline alert.
+    }
   };
 
   return (
@@ -78,8 +98,8 @@ export function BundleTransferBar({
           size="sm"
           onClick={() => togglePanel('export')}
         >
-          <Download className="size-3.5" />
-          Export Bundle
+          <Download className="size-3.5" aria-hidden="true" />
+          {t('homeFiles.bundle.exportTrigger')}
         </Button>
         <Button
           type="button"
@@ -87,35 +107,35 @@ export function BundleTransferBar({
           size="sm"
           onClick={() => togglePanel('import')}
         >
-          <Upload className="size-3.5" />
-          Import Bundle
+          <Upload className="size-3.5" aria-hidden="true" />
+          {t('homeFiles.bundle.importTrigger')}
         </Button>
       </div>
 
       {activePanel === 'export' ? (
         <form
           onSubmit={(event) => void handleExportSubmit(event)}
-          className="flex w-full max-w-xl flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-strong)] p-3"
+          className="flex w-full max-w-xl flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
-              Export Secret-Scanned .dimo-bot.zip
+              {t('homeFiles.bundle.exportTitle')}
             </span>
             <button
               type="button"
-              aria-label="Close export panel"
+              aria-label={t('homeFiles.bundle.closeExport')}
               onClick={() => togglePanel(null)}
               className="rounded-sm p-0.5 text-muted-foreground hover:bg-[var(--surface-control-hover)] hover:text-foreground"
             >
-              <X className="size-3.5" />
+              <X className="size-3.5" aria-hidden="true" />
             </button>
           </div>
           <div className="flex items-center gap-2">
             <Input
               value={destZipPath}
               onChange={(event) => setDestZipPath(event.target.value)}
-              placeholder="Destination path (optional, e.g. ~/exports/bot.dimo-bot.zip)"
-              aria-label="Export archive path"
+              placeholder={t('homeFiles.bundle.exportPlaceholder')}
+              aria-label={t('homeFiles.bundle.exportLabel')}
               className="h-8 text-xs font-mono"
             />
             <Button
@@ -124,7 +144,9 @@ export function BundleTransferBar({
               size="sm"
               isLoading={exportMutation.isPending}
             >
-              Export
+              {exportMutation.isPending
+                ? t('homeFiles.bundle.exporting')
+                : t('homeFiles.bundle.exportButton')}
             </Button>
           </div>
           {exportMutation.error ? (
@@ -137,9 +159,13 @@ export function BundleTransferBar({
           ) : null}
           {exportSuccess ? (
             <p className="inline-flex items-center gap-1.5 text-xs text-[var(--status-success-text)]">
-              <Check className="size-3.5 shrink-0" />
-              Exported {exportSuccess.fileCount} files to{' '}
-              <span className="font-mono">{exportSuccess.archivePath}</span>
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {t('homeFiles.bundle.exportSuccessFiles', {
+                  count: exportSuccess.fileCount,
+                  path: exportSuccess.archivePath,
+                })}
+              </span>
             </p>
           ) : null}
         </form>
@@ -148,41 +174,41 @@ export function BundleTransferBar({
       {activePanel === 'import' ? (
         <form
           onSubmit={(event) => void handleImportSubmit(event)}
-          className="flex w-full max-w-xl flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-strong)] p-3"
+          className="flex w-full max-w-xl flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
-              Import .dimo-bot.zip Bundle
+              {t('homeFiles.bundle.importTitle')}
             </span>
             <button
               type="button"
-              aria-label="Close import panel"
+              aria-label={t('homeFiles.bundle.closeImport')}
               onClick={() => togglePanel(null)}
               className="rounded-sm p-0.5 text-muted-foreground hover:bg-[var(--surface-control-hover)] hover:text-foreground"
             >
-              <X className="size-3.5" />
+              <X className="size-3.5" aria-hidden="true" />
             </button>
           </div>
           <Input
             value={archivePath}
             onChange={(event) => setArchivePath(event.target.value)}
-            placeholder="Archive path (e.g. /path/to/assistant.dimo-bot.zip)"
-            aria-label="Import archive path"
+            placeholder={t('homeFiles.bundle.importPlaceholder')}
+            aria-label={t('homeFiles.bundle.importLabel')}
             className="h-8 text-xs font-mono"
           />
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Input
               value={overrideSlug}
               onChange={(event) => setOverrideSlug(event.target.value)}
-              placeholder="Override slug (optional)"
-              aria-label="Override slug"
+              placeholder={t('homeFiles.bundle.overrideSlugPlaceholder')}
+              aria-label={t('homeFiles.bundle.overrideSlugAria')}
               className="h-8 text-xs font-mono"
             />
             <Input
               value={overrideName}
               onChange={(event) => setOverrideName(event.target.value)}
-              placeholder="Override display name (optional)"
-              aria-label="Override display name"
+              placeholder={t('homeFiles.bundle.overrideNamePlaceholder')}
+              aria-label={t('homeFiles.bundle.overrideNameAria')}
               className="h-8 text-xs"
             />
           </div>
@@ -194,7 +220,9 @@ export function BundleTransferBar({
               disabled={!archivePath.trim()}
               isLoading={importMutation.isPending}
             >
-              Import
+              {importMutation.isPending
+                ? t('homeFiles.bundle.importing')
+                : t('homeFiles.bundle.importButton')}
             </Button>
           </div>
           {importMutation.error ? (
@@ -207,11 +235,13 @@ export function BundleTransferBar({
           ) : null}
           {importSuccess ? (
             <p className="inline-flex items-center gap-1.5 text-xs text-[var(--status-success-text)]">
-              <Check className="size-3.5 shrink-0" />
-              Imported <span className="font-medium">
-                {importSuccess.name}
-              </span>{' '}
-              (<span className="font-mono">{importSuccess.slug}</span>)
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {t('homeFiles.bundle.importSuccessDetail', {
+                  name: importSuccess.name,
+                  slug: importSuccess.slug,
+                })}
+              </span>
             </p>
           ) : null}
         </form>

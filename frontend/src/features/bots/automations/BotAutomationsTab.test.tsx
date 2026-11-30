@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { BotAutomationRecord } from 'shared/types';
 import { describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -125,12 +126,13 @@ describe('BotAutomationsTab', () => {
   ];
 
   it('toggles builtin memory-tidy-up & look-around automations and saves cron/model settings', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, call } = createAutomationsTransport(seedAutomations);
 
     renderTab(transport);
 
-    expect(await screen.findByText('Memory Tidy-up')).toBeInTheDocument();
+    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
     expect(screen.getByText('Look Around')).toBeInTheDocument();
     expect(screen.getByText('Read-only')).toBeInTheDocument();
     expect(
@@ -139,10 +141,10 @@ describe('BotAutomationsTab', () => {
     expect(screen.getByText('PR Failure Triage')).toBeInTheDocument();
 
     const tidySwitch = screen.getByRole('switch', {
-      name: 'Toggle Memory Tidy-up',
+      name: /toggle memory tidy/i,
     });
     const lookAroundSwitch = screen.getByRole('switch', {
-      name: 'Toggle Look Around',
+      name: /toggle look around/i,
     });
 
     expect(tidySwitch).toHaveAttribute('data-state', 'checked');
@@ -172,15 +174,15 @@ describe('BotAutomationsTab', () => {
       );
     });
 
-    const cronInputs = screen.getAllByLabelText('Cron Schedule');
-    const modelSelects = screen.getAllByLabelText('Lightweight Model');
+    const cronInputs = screen.getAllByLabelText(/cron schedule/i);
+    const modelSelects = screen.getAllByLabelText(/lightweight model/i);
 
     await user.clear(cronInputs[0]);
     await user.type(cronInputs[0], '0 2 * * *');
     await user.selectOptions(modelSelects[0], 'gemini-2.5-flash');
 
     const saveButtons = screen.getAllByRole('button', {
-      name: 'Save Schedule & Model',
+      name: /save schedule & model/i,
     });
     await user.click(saveButtons[0]);
 
@@ -198,6 +200,7 @@ describe('BotAutomationsTab', () => {
   });
 
   it('displays auto-paused warning when look-around hits 3 consecutive failures', async () => {
+    await i18n.changeLanguage('en');
     const { transport } = createAutomationsTransport([
       {
         ...seedAutomations[1],

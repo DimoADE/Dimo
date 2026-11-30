@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   Brain,
@@ -38,12 +39,19 @@ export function BotMemoryTab({
   onOpenHomeFile,
   className,
 }: BotMemoryTabProps) {
+  const { t } = useTranslation('bots');
   const [dryRunPreview, setDryRunPreview] =
     useState<MemoryTidyRunRecord | null>(null);
   const [activeRunMode, setActiveRunMode] = useState<'dry' | 'live' | null>(
     null
   );
   const [undoingRunId, setUndoingRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDryRunPreview(null);
+    setActiveRunMode(null);
+    setUndoingRunId(null);
+  }, [botId]);
 
   const snapshotQuery = useBotMemorySnapshot(botId);
   const historyQuery = useMemoryTidyHistory(botId, historyLimit);
@@ -71,6 +79,8 @@ export function BotMemoryTab({
       } else {
         setDryRunPreview(null);
       }
+    } catch {
+      // Mutation error state renders inline alert.
     } finally {
       setActiveRunMode(null);
     }
@@ -80,6 +90,8 @@ export function BotMemoryTab({
     setUndoingRunId(runId);
     try {
       await undoMutation.mutateAsync({ runId });
+    } catch {
+      // Mutation error state renders inline alert.
     } finally {
       setUndoingRunId(null);
     }
@@ -87,21 +99,20 @@ export function BotMemoryTab({
 
   return (
     <div
-      aria-label="Bot memory and tidy-up panel"
+      aria-label={t('memory.title')}
       className={cn('flex flex-col gap-3', className)}
     >
       <header className="settings-surface flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-foreground">
         <div className="flex items-center gap-2">
           <span className="grid size-7 shrink-0 place-items-center rounded-md bg-[var(--surface-control)] text-muted-foreground">
-            <Brain className="size-4" />
+            <Brain className="size-4" aria-hidden="true" />
           </span>
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              Memory &amp; Guarded Tidy-Up
+              {t('memory.title')}
             </h2>
-            <p className="text-[11px] text-muted-foreground">
-              Four-tier file memory with tool-free consolidation, loss cap, and
-              one-click undo
+            <p className="text-2xs text-muted-foreground">
+              {t('memory.subtitle')}
             </p>
           </div>
         </div>
@@ -116,8 +127,9 @@ export function BotMemoryTab({
           >
             <RefreshCw
               className={cn('size-3.5', isRefreshing && 'animate-spin')}
+              aria-hidden="true"
             />
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button
             type="button"
@@ -127,8 +139,10 @@ export function BotMemoryTab({
             isLoading={tidyMutation.isPending && activeRunMode === 'dry'}
             onClick={() => void handleRunTidy(true)}
           >
-            <FlaskConical className="size-3.5" />
-            Dry-Run Preview
+            <FlaskConical className="size-3.5" aria-hidden="true" />
+            {tidyMutation.isPending && activeRunMode === 'dry'
+              ? t('memory.previewing')
+              : t('memory.previewTidy')}
           </Button>
           <Button
             type="button"
@@ -138,8 +152,10 @@ export function BotMemoryTab({
             isLoading={tidyMutation.isPending && activeRunMode === 'live'}
             onClick={() => void handleRunTidy(false)}
           >
-            <Play className="size-3.5" />
-            Run Tidy-Up Now
+            <Play className="size-3.5" aria-hidden="true" />
+            {tidyMutation.isPending && activeRunMode === 'live'
+              ? t('memory.tidying')
+              : t('memory.tidyNow')}
           </Button>
         </div>
       </header>
@@ -149,25 +165,29 @@ export function BotMemoryTab({
           role="alert"
           className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
         >
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span>Memory tidy-up failed: {tidyMutation.error.message}</span>
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {t('memory.tidyError')}: {tidyMutation.error.message}
+          </span>
         </div>
       ) : null}
 
       {dryRunPreview ? (
         <section
-          aria-label="Dry-run preview"
+          aria-label={t('memory.diff.title')}
           data-testid="dry-run-preview-card"
           className="settings-surface flex flex-col gap-2 rounded-lg border border-[var(--border-strong)] p-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-[hsl(var(--info)/0.14)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-info-text)]">
-                Dry-Run Preview
+              <span className="text-xs font-semibold text-[var(--status-info-text)]">
+                {t('memory.diff.title')}
               </span>
               {dryRunPreview.lossRatio != null ? (
-                <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-                  Estimated Loss {formatLossRatio(dryRunPreview.lossRatio)}
+                <span className="font-mono text-2xs text-muted-foreground">
+                  {t('memory.estimatedLoss', {
+                    ratio: formatLossRatio(dryRunPreview.lossRatio),
+                  })}
                 </span>
               ) : null}
             </div>
@@ -179,15 +199,15 @@ export function BotMemoryTab({
                 disabled={tidyMutation.isPending}
                 onClick={() => void handleRunTidy(false)}
               >
-                Apply Tidy-Up
+                {t('memory.diff.apply')}
               </Button>
               <button
                 type="button"
-                aria-label="Dismiss dry-run preview"
+                aria-label={t('memory.dismissPreview')}
                 onClick={() => setDryRunPreview(null)}
                 className="rounded-sm p-1 text-muted-foreground hover:bg-[var(--surface-control-hover)] hover:text-foreground"
               >
-                <X className="size-3.5" />
+                <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -208,7 +228,7 @@ export function BotMemoryTab({
           role="alert"
           className="rounded-lg border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
         >
-          Failed to load memory snapshot: {snapshotQuery.error.message}
+          {t('memory.loadError')}: {snapshotQuery.error.message}
         </div>
       ) : null}
 

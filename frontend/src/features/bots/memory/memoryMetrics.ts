@@ -1,3 +1,6 @@
+import type { TFunction } from 'i18next';
+import { formatLocaleDateTime } from '../api';
+
 export const MEMORY_SOFT_LINE_CAP = 80;
 export const MEMORY_HARD_LINE_CAP = 120;
 export const MEMORY_TIDY_MAX_LOSS_RATIO = 0.25;
@@ -76,27 +79,34 @@ export function isLossRatioExceeded(lossRatio: number | null): boolean {
   return lossRatio != null && lossRatio > MEMORY_TIDY_MAX_LOSS_RATIO;
 }
 
-export function formatIsoTimestamp(iso: string | null): string {
-  if (!iso) return '—';
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) {
-    return iso;
-  }
-  return parsed.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+export function formatIsoTimestamp(
+  iso: string | null,
+  locale?: string
+): string {
+  return formatLocaleDateTime(iso, locale ?? '');
 }
 
 export function formatExpiryRemaining(
   expiresAt: string,
+  t?: TFunction<'bots'>,
   nowMs: number = Date.now()
 ): string {
   const target = new Date(expiresAt).getTime();
-  if (Number.isNaN(target)) return 'Unknown';
+  if (Number.isNaN(target)) {
+    return t ? t('memory.readdGuard.unknown') : '—';
+  }
   const diffMs = target - nowMs;
-  if (diffMs <= 0) return 'Expired';
+  if (diffMs <= 0) {
+    return t ? t('memory.readdGuard.expired') : 'Expired';
+  }
   const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
   if (totalHours < 24) {
-    return `${totalHours}h left`;
+    return t
+      ? t('memory.readdGuard.expiresInHours', { hours: totalHours })
+      : `${totalHours}h left`;
   }
   const days = Math.ceil(totalHours / 24);
-  return `${days}d left`;
+  return t
+    ? t('memory.readdGuard.expiresInDaysOnly', { days })
+    : `${days}d left`;
 }

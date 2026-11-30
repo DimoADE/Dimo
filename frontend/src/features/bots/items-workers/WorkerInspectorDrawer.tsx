@@ -1,24 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import {
-  ArrowUpRight,
-  ExternalLink,
-  GitBranch,
-  Send,
-  Square,
-  X,
-} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { ArrowUpRight, ExternalLink, GitBranch, Send, Square, X } from 'lucide-react';
 import type { BotWorkerRunRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import {
-  useCancelWorkerMutation,
-  useHandOverWorkerMutation,
-  useSteerWorkerMutation,
-  useWorkerInspectQuery,
-  type WorkerHandOverResult,
-} from '../api';
-
+import { useCancelWorkerMutation, useHandOverWorkerMutation, useSteerWorkerMutation, useWorkerInspectQuery, type WorkerHandOverResult } from '../api';
 import { WORKER_STATUS_META, isTerminalWorkerStatus } from './statusMeta';
 
 export interface WorkerInspectorDrawerProps {
@@ -46,6 +33,7 @@ export function WorkerInspectorDrawer({
   renderConversationTimeline,
   onHandedOver,
 }: WorkerInspectorDrawerProps) {
+  const { t } = useTranslation('bots');
   const [instruction, setInstruction] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -93,34 +81,40 @@ export function WorkerInspectorDrawer({
         instruction: trimmed,
       });
       setInstruction('');
-      return 'Steering instruction sent to worker.';
-    }, 'Failed to steer worker.');
+      return t('workers.inspector.steerSent');
+    }, t('workers.inspector.steerError'));
   };
 
   const handleCancel = () =>
     void runAction(async () => {
       await cancelMutation.mutateAsync({ workerRunId: liveWorker.id });
-      return 'Worker cancelled.';
-    }, 'Failed to cancel worker.');
+      return t('workers.inspector.cancelled');
+    }, t('workers.inspector.cancelError'));
 
   const handleHandOver = () =>
     void runAction(async () => {
       const result = await handOverMutation.mutateAsync(liveWorker.id);
       onHandedOver?.(result);
-      return `Promoted to workspace thread (${result.promotedConversationId}).`;
-    }, 'Failed to hand over worker.');
+      return t('workers.inspector.handOverPromoted', {
+        id: result.promotedConversationId,
+      });
+    }, t('workers.inspector.handOverError'));
+
+  const workerName =
+    liveWorker.roleLabel ??
+    t('workers.defaultName', { id: liveWorker.id.slice(0, 8) });
 
   return (
     <aside
       data-testid="worker-inspector-drawer"
-      aria-label={`Inspect worker ${liveWorker.roleLabel ?? liveWorker.id}`}
+      aria-label={t('workers.inspector.ariaLabel', { name: workerName })}
       className="flex h-full w-full flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-content)]"
     >
-      <header className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-topbar)] px-3.5 py-2.5">
+      <header className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-3.5 py-2.5">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground">
-              {liveWorker.roleLabel ?? `Worker ${liveWorker.id.slice(0, 8)}`}
+              {workerName}
             </h3>
             <span
               className={cn(
@@ -132,7 +126,7 @@ export function WorkerInspectorDrawer({
                 className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClass)}
                 aria-hidden="true"
               />
-              {statusMeta.label}
+              {t(statusMeta.labelKey as never)}
             </span>
           </div>
 
@@ -157,7 +151,7 @@ export function WorkerInspectorDrawer({
           variant="ghost"
           size="icon"
           isIconOnly
-          label="Close worker inspector"
+          label={t('workers.inspector.closeAria')}
           onClick={onClose}
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -178,7 +172,7 @@ export function WorkerInspectorDrawer({
             }
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            Open Full Timeline
+            {t('workers.inspector.openFullTimeline')}
           </Button>
         )}
         <Button
@@ -189,7 +183,7 @@ export function WorkerInspectorDrawer({
           onClick={handleHandOver}
         >
           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-          Hand Over to Workspace
+          {t('workers.inspector.handOverToWorkspace')}
         </Button>
         {!terminal && (
           <Button
@@ -200,7 +194,7 @@ export function WorkerInspectorDrawer({
             onClick={handleCancel}
           >
             <Square className="h-3.5 w-3.5" aria-hidden="true" />
-            Cancel
+            {t('workers.cancel')}
           </Button>
         )}
       </div>
@@ -216,11 +210,11 @@ export function WorkerInspectorDrawer({
         ) : (
           <div className="settings-surface rounded-lg border border-[var(--border-subtle)] p-3 space-y-2">
             <div className="text-xs font-medium text-muted-foreground">
-              Recent Worker Turns
+              {t('workers.inspector.recentTurns')}
             </div>
             {inspectQuery.isLoading ? (
               <p className="text-xs text-muted-foreground">
-                Loading worker timeline...
+                {t('workers.inspector.loadingTurns')}
               </p>
             ) : inspectQuery.data?.recentTurnSummaries?.length ? (
               <ul className="space-y-1.5 text-xs text-foreground">
@@ -237,7 +231,7 @@ export function WorkerInspectorDrawer({
               <p className="text-xs text-muted-foreground">
                 {liveWorker.progressPhase ??
                   liveWorker.resultSummary ??
-                  'Waiting for worker activity.'}
+                  t('workers.inspector.waitingActivity')}
               </p>
             )}
           </div>
@@ -245,7 +239,9 @@ export function WorkerInspectorDrawer({
 
         {liveWorker.worktreePath && (
           <div className="text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">Worktree: </span>
+            <span className="font-medium text-foreground">
+              {t('workers.inspector.worktreeLabel')}{' '}
+            </span>
             <span className="font-mono break-all">{liveWorker.worktreePath}</span>
           </div>
         )}
@@ -264,7 +260,7 @@ export function WorkerInspectorDrawer({
 
       <form
         onSubmit={handleSteerSubmit}
-        className="border-t border-[var(--border-subtle)] bg-[var(--surface-topbar)] p-3"
+        className="border-t border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] p-3"
       >
         <div className="flex items-center gap-2">
           <Input
@@ -273,11 +269,11 @@ export function WorkerInspectorDrawer({
             onChange={(event) => setInstruction(event.target.value)}
             placeholder={
               terminal
-                ? 'Worker is finished'
-                : 'Send live steering instruction...'
+                ? t('workers.inspector.steerFinished')
+                : t('workers.inspector.steerPlaceholder')
             }
             disabled={terminal || steerMutation.isPending}
-            aria-label="Steer worker instruction"
+            aria-label={t('workers.inspector.steerAria')}
           />
           <Button
             type="submit"
@@ -288,7 +284,7 @@ export function WorkerInspectorDrawer({
             }
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            Steer
+            {t('workers.steer')}
           </Button>
         </div>
       </form>

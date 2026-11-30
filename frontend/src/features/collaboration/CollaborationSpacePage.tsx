@@ -15,15 +15,17 @@ export function CollaborationDragGhost() {
   return null;
 }
 
-export function CollaborationSpaceLayout(_props: {
-  hideSpacesPane?: boolean;
-} = {}) {
+export function CollaborationSpaceLayout(
+  props: {
+    hideSpacesPane?: boolean;
+  } = {}
+) {
   return (
     <div
       className="flex h-full min-h-0 w-full flex-col bg-background"
       data-testid="collaboration-space-layout"
     >
-      <GlobalGroupWorkbench />
+      <GlobalGroupWorkbench compact={Boolean(props.hideSpacesPane)} />
     </div>
   );
 }

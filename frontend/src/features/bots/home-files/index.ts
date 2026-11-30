@@ -6,6 +6,10 @@ export {
 export { HomeFileEditor, type HomeFileEditorProps } from './HomeFileEditor';
 export { HomeFileTree, type HomeFileTreeProps } from './HomeFileTree';
 export {
+  NewHomeFileDialog,
+  type NewHomeFileDialogProps,
+} from './NewHomeFileDialog';
+export {
   buildFileTree,
   detectEditorLanguage,
   findDefaultFilePath,

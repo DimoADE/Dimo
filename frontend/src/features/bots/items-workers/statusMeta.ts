@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type {
   BotItemPriority,
   BotItemStatus,
@@ -6,26 +7,26 @@ import type {
 } from 'shared/types';
 
 export interface StatusPresentation {
-  label: string;
+  labelKey: string;
   badgeClass: string;
   dotClass: string;
 }
 
 export const BOT_STATUS_META: Record<BotStatus, StatusPresentation> = {
   active: {
-    label: 'Active',
+    labelKey: 'botStatus.active',
     badgeClass:
       'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]',
     dotClass: 'bg-[hsl(var(--success))]',
   },
   paused: {
-    label: 'Paused',
+    labelKey: 'botStatus.paused',
     badgeClass:
       'bg-[hsl(var(--warning)/0.14)] text-[var(--status-warning-text)]',
     dotClass: 'bg-[hsl(var(--warning))]',
   },
   archived: {
-    label: 'Archived',
+    labelKey: 'botStatus.archived',
     badgeClass: 'bg-[var(--surface-control)] text-muted-foreground',
     dotClass: 'bg-muted-foreground',
   },
@@ -33,34 +34,34 @@ export const BOT_STATUS_META: Record<BotStatus, StatusPresentation> = {
 
 export const ITEM_STATUS_META: Record<BotItemStatus, StatusPresentation> = {
   needs_you: {
-    label: 'Needs You',
+    labelKey: 'items.status.needs_you',
     badgeClass:
       'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]',
     dotClass: 'bg-[hsl(var(--warning))]',
   },
   working: {
-    label: 'Working',
+    labelKey: 'items.status.working',
     badgeClass: 'bg-[hsl(var(--info)/0.16)] text-[var(--status-info-text)]',
     dotClass: 'bg-[hsl(var(--info))]',
   },
   waiting: {
-    label: 'Waiting',
+    labelKey: 'items.status.waiting',
     badgeClass: 'bg-[var(--surface-control)] text-muted-foreground',
     dotClass: 'bg-muted-foreground',
   },
   open: {
-    label: 'Open',
+    labelKey: 'items.status.open',
     badgeClass: 'bg-[var(--surface-control)] text-foreground',
     dotClass: 'bg-muted-foreground',
   },
   done: {
-    label: 'Done',
+    labelKey: 'items.status.done',
     badgeClass:
       'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]',
     dotClass: 'bg-[hsl(var(--success))]',
   },
   dismissed: {
-    label: 'Dismissed',
+    labelKey: 'items.status.dismissed',
     badgeClass: 'bg-[var(--surface-control)] text-muted-foreground',
     dotClass: 'bg-muted-foreground',
   },
@@ -68,57 +69,57 @@ export const ITEM_STATUS_META: Record<BotItemStatus, StatusPresentation> = {
 
 export const WORKER_STATUS_META: Record<BotWorkerStatus, StatusPresentation> = {
   preparing: {
-    label: 'Preparing',
+    labelKey: 'workers.status.preparing',
     badgeClass: 'bg-[hsl(var(--info)/0.14)] text-[var(--status-info-text)]',
     dotClass: 'bg-[hsl(var(--info))]',
   },
   running: {
-    label: 'Running',
+    labelKey: 'workers.status.running',
     badgeClass: 'bg-[hsl(var(--info)/0.16)] text-[var(--status-info-text)]',
     dotClass: 'bg-[hsl(var(--info))]',
   },
   waiting_for_input: {
-    label: 'Waiting Input',
+    labelKey: 'workers.status.waiting_for_input',
     badgeClass:
       'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]',
     dotClass: 'bg-[hsl(var(--warning))]',
   },
   usage_limit_paused: {
-    label: 'Usage Limit Paused',
+    labelKey: 'workers.status.usage_limit_paused',
     badgeClass:
       'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]',
     dotClass: 'bg-[hsl(var(--warning))]',
   },
   completed: {
-    label: 'Completed',
+    labelKey: 'workers.status.completed',
     badgeClass:
       'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]',
     dotClass: 'bg-[hsl(var(--success))]',
   },
   failed: {
-    label: 'Failed',
+    labelKey: 'workers.status.failed',
     badgeClass:
       'bg-[hsl(var(--destructive)/0.14)] text-[var(--status-danger-text)]',
     dotClass: 'bg-[hsl(var(--destructive))]',
   },
   cancelled: {
-    label: 'Cancelled',
+    labelKey: 'workers.status.cancelled',
     badgeClass: 'bg-[var(--surface-control)] text-muted-foreground',
     dotClass: 'bg-muted-foreground',
   },
   handed_over: {
-    label: 'Handed Over',
+    labelKey: 'workers.status.handed_over',
     badgeClass:
       'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]',
     dotClass: 'bg-[hsl(var(--success))]',
   },
 };
 
-export const ITEM_PRIORITY_LABELS: Record<BotItemPriority, string> = {
-  low: 'Low',
-  normal: 'Normal',
-  high: 'High',
-  urgent: 'Urgent',
+export const ITEM_PRIORITY_LABEL_KEYS: Record<BotItemPriority, string> = {
+  low: 'items.priority.low',
+  normal: 'items.priority.normal',
+  high: 'items.priority.high',
+  urgent: 'items.priority.urgent',
 };
 
 export function isTerminalWorkerStatus(status: BotWorkerStatus): boolean {
@@ -131,11 +132,12 @@ export function isTerminalWorkerStatus(status: BotWorkerStatus): boolean {
 }
 
 /**
- * Formats an ISO reset timestamp into a deterministic countdown string
+ * Formats an ISO reset timestamp into a deterministic localized countdown string
  * without relying on `setInterval` timers.
  */
 export function formatUsageLimitCountdown(
   resetAtIso: string | null | undefined,
+  t: TFunction<'bots'>,
   nowMs: number = Date.now()
 ): string | null {
   if (!resetAtIso) return null;
@@ -144,17 +146,20 @@ export function formatUsageLimitCountdown(
 
   const remainingSec = Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
   if (remainingSec === 0) {
-    return 'Resuming soon';
+    return t('workers.usageLimitedReady');
   }
   const hours = Math.floor(remainingSec / 3600);
   const minutes = Math.floor((remainingSec % 3600) / 60);
   const seconds = remainingSec % 60;
 
+  let duration: string;
   if (hours > 0) {
-    return `Resumes in ${hours}h ${minutes}m`;
+    duration = `${hours}h ${minutes}m`;
+  } else if (minutes > 0) {
+    duration = `${minutes}m ${seconds}s`;
+  } else {
+    duration = `${seconds}s`;
   }
-  if (minutes > 0) {
-    return `Resumes in ${minutes}m ${seconds}s`;
-  }
-  return `Resumes in ${seconds}s`;
+
+  return t('workers.usageLimitedCountdown', { duration });
 }

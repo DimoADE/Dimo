@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, GitBranch, Layers } from 'lucide-react';
 import type { BotItemRecord, BotWorkerRunRecord } from 'shared/types';
 import { cn } from '@/lib/utils';
@@ -26,6 +27,7 @@ export function BotTaskPlanCard({
   onOpenWorkerTimeline,
   onSelectItem,
 }: BotTaskPlanCardProps) {
+  const { t } = useTranslation('bots');
   const itemMeta = ITEM_STATUS_META[item.status];
   const completedCount = workers.filter((w) => w.status === 'completed').length;
 
@@ -51,7 +53,10 @@ export function BotTaskPlanCard({
 
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {completedCount}/{workers.length} done
+            {t('chat.taskPlan.doneCount', {
+              completed: completedCount,
+              total: workers.length,
+            })}
           </span>
           <span
             className={cn(
@@ -63,7 +68,7 @@ export function BotTaskPlanCard({
               className={cn('h-1.5 w-1.5 rounded-full', itemMeta.dotClass)}
               aria-hidden="true"
             />
-            {itemMeta.label}
+            {t(itemMeta.labelKey as never)}
           </span>
         </div>
       </div>
@@ -77,7 +82,9 @@ export function BotTaskPlanCard({
       {workers.length > 0 && (
         <div
           className="flex flex-wrap gap-1.5"
-          aria-label={`Dispatched workers for ${item.title}`}
+          aria-label={t('chat.taskPlan.workersForItemAria', {
+            title: item.title,
+          })}
         >
           {workers.map((worker) => {
             const workerMeta = WORKER_STATUS_META[worker.status];
@@ -90,7 +97,7 @@ export function BotTaskPlanCard({
                 key={worker.id}
                 type="button"
                 disabled={!worker.conversationId || !onOpenWorkerTimeline}
-                title={uri ?? 'Worker preparing conversation'}
+                title={uri ?? t('chat.taskPlan.workerPreparing')}
                 data-worker-uri={uri ?? undefined}
                 onClick={() => {
                   if (worker.conversationId && onOpenWorkerTimeline) {
@@ -113,7 +120,7 @@ export function BotTaskPlanCard({
                   {worker.roleLabel ?? worker.agentId}
                 </span>
                 {worker.gitBranch && (
-                  <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-0.5 font-mono text-2xs text-muted-foreground">
                     <GitBranch className="h-2.5 w-2.5" aria-hidden="true" />
                     {worker.gitBranch}
                   </span>

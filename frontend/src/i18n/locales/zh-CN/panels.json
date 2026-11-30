@@ -297,6 +297,8 @@
     "kanban": "看板",
     "workspace": "工作区",
     "collaboration": "协作空间",
+    "bots": "助手",
+    "groups": "群组",
     "toggleSessionList": "显示/隐藏会话列表",
     "toggleSessionMonitor": "显示/隐藏会话监控区",
     "toggleSessionExecution": "显示/隐藏会话执行区",
@@ -1360,7 +1362,14 @@
     "navbar": {
       "selectProject": "选择项目",
       "mainNavigation": "主导航",
-      "noProjects": "暂无项目"
+      "primaryNavigation": "主导航",
+      "noProjects": "暂无项目",
+      "projects": "项目",
+      "bots": "助手",
+      "groups": "群组",
+      "docs": "文档",
+      "support": "反馈与支持",
+      "discord": "Discord"
     },
     "folderPicker": {
       "filterFoldersAndFiles": "筛选文件夹和文件..."

@@ -1,33 +1,15 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { KeyRound, ShieldAlert } from 'lucide-react';
-import type {
-  BotConnectorBindingRecord,
-  ConnectorAccountRecord,
-  ConnectorBindingKind,
-  ConnectorOwnerKind,
-  WhoCanAskPolicy,
-} from 'shared/types';
-
+import type { BotConnectorBindingRecord, ConnectorAccountRecord, ConnectorBindingKind, ConnectorOwnerKind, WhoCanAskPolicy } from 'shared/types';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-
+import { translateAccountStatus, translateConnectorKind } from '../api';
 import { ImChannelWhoCanAskFields } from './ImChannelWhoCanAskFields';
-import {
-  buildConnectorConfigJson,
-  parseConnectorTokenList,
-  readConnectorConfigField,
-  useUpsertConnectorBinding,
-} from './useBotConnectors';
+import { buildConnectorConfigJson, parseConnectorTokenList, readConnectorConfigField, useUpsertConnectorBinding } from './useBotConnectors';
 
 export interface ConnectorBindingDialogProps {
   open: boolean;
@@ -50,6 +32,7 @@ export function ConnectorBindingDialog({
   accounts,
   onOpenVaultPool,
 }: ConnectorBindingDialogProps) {
+  const { t } = useTranslation('bots');
   const upsertBinding = useUpsertConnectorBinding();
   const isEditing = binding !== null;
 
@@ -91,7 +74,7 @@ export function ConnectorBindingDialog({
   const handleSubmit = async () => {
     const trimmedId = bindingId.trim();
     if (!trimmedId) {
-      setError('Binding ID is required.');
+      setError(t('connectors.dialog.bindingIdRequired'));
       return;
     }
     setError(null);
@@ -103,28 +86,17 @@ export function ConnectorBindingDialog({
         bindingId: trimmedId,
         connectorKind,
         accountId: accountId || null,
-        configJson: buildConnectorConfigJson(
-          binding?.configJson,
-          connectorKind,
-          platform,
-          endpointOrChannel
-        ),
+        configJson: buildConnectorConfigJson(binding?.configJson, connectorKind, platform, endpointOrChannel),
         allowedTools: parseConnectorTokenList(allowedToolsText),
         inheritableByWorkers,
-        whoCanAsk:
-          connectorKind === 'im_channel'
-            ? {
-                policy: whoCanAskPolicy,
-                allowlist: parseConnectorTokenList(allowedSendersText),
-              }
-            : null,
+        whoCanAsk: connectorKind === 'im_channel'
+          ? { policy: whoCanAskPolicy, allowlist: parseConnectorTokenList(allowedSendersText) }
+          : null,
         enabled,
       });
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to save connector binding.'
-      );
+      setError(err instanceof Error ? err.message : t('connectors.dialog.error'));
     }
   };
 
@@ -133,18 +105,20 @@ export function ConnectorBindingDialog({
       <DialogHeader>
         <DialogTitle>
           {isEditing
-            ? `Edit Connector · ${binding.bindingId}`
-            : 'Bind Connector'}
+            ? t('connectors.dialog.editTitle', { id: binding.bindingId })
+            : t('connectors.dialog.addTitle')}
         </DialogTitle>
         <DialogDescription>
-          Attach a Vault account and least-privilege rules strictly to this Bot.
+          {t('connectors.dialog.description')}
         </DialogDescription>
       </DialogHeader>
 
       <DialogContent className="gap-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="binding-kind">Connector Type</Label>
+            <Label htmlFor="binding-kind">
+              {t('connectors.dialog.kindLabel')}
+            </Label>
             <select
               id="binding-kind"
               disabled={isEditing}
@@ -154,13 +128,21 @@ export function ConnectorBindingDialog({
                 setConnectorKind(e.target.value as ConnectorBindingKind)
               }
             >
-              <option value="mcp_server">MCP Server</option>
-              <option value="im_channel">IM Channel</option>
-              <option value="pulse_source">Pulse Webhook</option>
+              <option value="mcp_server">
+                {translateConnectorKind(t, 'mcp_server')}
+              </option>
+              <option value="im_channel">
+                {translateConnectorKind(t, 'im_channel')}
+              </option>
+              <option value="pulse_source">
+                {translateConnectorKind(t, 'pulse_source')}
+              </option>
             </select>
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="binding-id">Binding ID</Label>
+            <Label htmlFor="binding-id">
+              {t('connectors.dialog.bindingIdLabel')}
+            </Label>
             <Input
               id="binding-id"
               disabled={isEditing}
@@ -180,11 +162,13 @@ export function ConnectorBindingDialog({
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
-            <Label htmlFor="binding-vault-account">Host Vault Account</Label>
+            <Label htmlFor="binding-vault-account">
+              {t('connectors.dialog.accountLabel')}
+            </Label>
             {onOpenVaultPool && (
               <Button variant="ghost" size="xs" onClick={onOpenVaultPool}>
-                <KeyRound className="h-3.5 w-3.5" />
-                Manage Vault
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('connectors.manageAccounts')}
               </Button>
             )}
           </div>
@@ -194,10 +178,11 @@ export function ConnectorBindingDialog({
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
           >
-            <option value="">No Vault credential</option>
+            <option value="">{t('connectors.dialog.selectAccount')}</option>
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.label} ({acc.provider} · {acc.status})
+                {acc.label} ({acc.provider} ·{' '}
+                {translateAccountStatus(t, acc.status)})
               </option>
             ))}
           </select>
@@ -218,30 +203,36 @@ export function ConnectorBindingDialog({
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="binding-endpoint">
               {connectorKind === 'mcp_server'
-                ? 'Server Endpoint / Command'
-                : 'Webhook Route / Topic'}
+                ? t('connectors.dialog.endpointMcpLabel')
+                : t('connectors.dialog.endpointWebhookLabel')}
             </Label>
             <Input
               id="binding-endpoint"
               className="font-mono"
               value={endpointOrChannel}
               onChange={(e) => setEndpointOrChannel(e.target.value)}
-              placeholder={connectorKind === 'mcp_server' ? 'https://api.example.com/mcp' : '/webhooks/github-releases'}
+              placeholder={
+                connectorKind === 'mcp_server'
+                  ? 'https://api.example.com/mcp'
+                  : '/webhooks/github-releases'
+              }
             />
           </div>
         )}
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="binding-allowed-tools">Allowed Tools</Label>
+          <Label htmlFor="binding-allowed-tools">
+            {t('connectors.dialog.allowedToolsLabel')}
+          </Label>
           <Input
             id="binding-allowed-tools"
             className="font-mono"
             value={allowedToolsText}
             onChange={(e) => setAllowedToolsText(e.target.value)}
-            placeholder="issues_list, pull_request_read"
+            placeholder={t('connectors.dialog.allowedToolsPlaceholder')}
           />
           <p className="text-xs text-muted-foreground">
-            Comma-separated allowlist enforced by the loopback MCP relay.
+            {t('connectors.dialog.allowedToolsHint')}
           </p>
         </div>
 
@@ -251,12 +242,14 @@ export function ConnectorBindingDialog({
               htmlFor="binding-inheritable-workers"
               className="flex items-center gap-1.5 text-sm font-medium text-foreground"
             >
-              <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warning-text)]" />
-              Inheritable by Workers
+              <ShieldAlert
+                className="h-3.5 w-3.5 text-[var(--status-warning-text)]"
+                aria-hidden="true"
+              />
+              {t('connectors.dialog.inheritableLabel')}
             </Label>
             <p className="text-xs text-muted-foreground">
-              Off by default. Only enable if dispatched Workers explicitly need
-              this connector via per-run connector grants.
+              {t('connectors.dialog.inheritableHint')}
             </p>
           </div>
           <Switch
@@ -268,7 +261,7 @@ export function ConnectorBindingDialog({
 
         <div className="flex items-center justify-between px-0.5">
           <Label htmlFor="binding-enabled" className="text-sm text-foreground">
-            Binding Enabled
+            {t('connectors.dialog.enabledLabel')}
           </Label>
           <Switch
             id="binding-enabled"
@@ -286,10 +279,18 @@ export function ConnectorBindingDialog({
 
       <DialogFooter>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>
-          Cancel
+          {t('common.cancel')}
         </Button>
-        <Button variant="primary" disabled={upsertBinding.isPending} onClick={() => void handleSubmit()}>
-          {upsertBinding.isPending ? 'Saving…' : isEditing ? 'Save Binding' : 'Bind Connector'}
+        <Button
+          variant="primary"
+          disabled={upsertBinding.isPending}
+          onClick={() => void handleSubmit()}
+        >
+          {upsertBinding.isPending
+            ? t('connectors.dialog.saving')
+            : isEditing
+              ? t('connectors.dialog.save')
+              : t('connectors.dialog.saveNew')}
         </Button>
       </DialogFooter>
     </Dialog>

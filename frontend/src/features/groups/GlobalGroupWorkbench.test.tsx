@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import type {
@@ -9,14 +9,18 @@ import type {
   GroupMembershipV2Record,
   GroupSpaceV2Record,
 } from 'shared/types';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
 
-import { GlobalGroupWorkbench } from './GlobalGroupWorkbench';
+import {
+  GlobalGroupWorkbench,
+  type GlobalGroupWorkbenchProps,
+} from './GlobalGroupWorkbench';
 import type { GroupMemberAssignment, GroupSpaceV2Detail } from './useGlobalGroups';
 
 const MOCK_BOTS: BotRecord[] = [
@@ -50,6 +54,9 @@ function createGroupsTransport(
 ) {
   let details = [...initialDetails];
   const items = [...initialItems];
+  const charterByGroup: Record<string, string> = {
+    'grp-release': '# Release Squad Charter\n\nAlways verify checksums.',
+  };
 
   const call = vi.fn(
     async (command: string, args: Record<string, unknown> = {}) => {
@@ -135,6 +142,36 @@ function createGroupsTransport(
               (!args.status || item.status === args.status)
           );
         }
+        case 'group_v2.charter_read': {
+          const id = String(args.groupId ?? '');
+          return {
+            content: charterByGroup[id] ?? '',
+            path: `~/.dimo/groups/${id}/GROUP.md`,
+          };
+        }
+        case 'group_v2.charter_write': {
+          const id = String(args.groupId ?? '');
+          const content = String(args.content ?? '');
+          charterByGroup[id] = content;
+          return {
+            content,
+            path: `~/.dimo/groups/${id}/GROUP.md`,
+          };
+        }
+        case 'group_v2.chat_send': {
+          const id = String(args.groupId ?? '');
+          return {
+            groupId: id,
+            routedBotIds: ['bot-beta'],
+            dispatchedTurns: [
+              {
+                botId: 'bot-beta',
+                conversationId: 'conv-beta-1',
+                turnId: 'turn-group-9',
+              },
+            ],
+          };
+        }
         default:
           throw new Error(`Unexpected command: ${command}`);
       }
@@ -144,12 +181,16 @@ function createGroupsTransport(
   const transport: BackendTransport = {
     environment: 'desktop',
     call,
+    listen: vi.fn(async () => () => {}),
   };
 
   return { transport, call };
 }
 
-function renderWorkbench(transport: BackendTransport) {
+function renderWorkbench(
+  transport: BackendTransport,
+  props: GlobalGroupWorkbenchProps = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -160,7 +201,7 @@ function renderWorkbench(transport: BackendTransport) {
     <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
       <BackendTransportProvider transport={transport}>
         <QueryClientProvider client={queryClient}>
-          <GlobalGroupWorkbench />
+          <GlobalGroupWorkbench {...props} />
         </QueryClientProvider>
       </BackendTransportProvider>
     </HotkeysProvider>
@@ -168,6 +209,10 @@ function renderWorkbench(transport: BackendTransport) {
 }
 
 describe('GlobalGroupWorkbench', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
   const seedDetails: GroupSpaceV2Detail[] = [
     {
       group: {
@@ -242,7 +287,7 @@ describe('GlobalGroupWorkbench', () => {
     },
   ];
 
-  it('edits global GroupSpace governance mode & member roles and renders projected shared BotItems', async () => {
+  it('edits group governance mode & member roles and renders projected shared items', async () => {
     const user = userEvent.setup();
     const { transport, call } = createGroupsTransport(seedDetails, seedItems);
 
@@ -261,9 +306,9 @@ describe('GlobalGroupWorkbench', () => {
       screen.getByText(/External release trigger requires owner confirmation/i)
     ).toBeInTheDocument();
 
-    // Update governance mode from LeadBot (lead_coordinated) to DirectMention (peer_round_robin)
+    // Update governance mode from lead_coordinated to peer_round_robin
     await user.selectOptions(
-      screen.getByLabelText('Governance Mode'),
+      screen.getByLabelText('Governance mode'),
       'peer_round_robin'
     );
 
@@ -290,12 +335,12 @@ describe('GlobalGroupWorkbench', () => {
       });
     });
 
-    // Filter shared Group Items by member Bot
+    // Filter shared items by member bot
     const sharedPanel = screen.getByRole('region', {
-      name: 'Shared Group Items',
+      name: 'Shared group items',
     });
     await user.selectOptions(
-      within(sharedPanel).getByLabelText('Filter items by member Bot'),
+      within(sharedPanel).getByLabelText('Filter items by member bot'),
       'bot-beta'
     );
 
@@ -307,28 +352,28 @@ describe('GlobalGroupWorkbench', () => {
     ).toBeInTheDocument();
   });
 
-  it('creates a new global GroupSpace with initial member Bot and governance mode', async () => {
+  it('creates a new group with initial member Bot and governance mode', async () => {
     const user = userEvent.setup();
     const { transport, call } = createGroupsTransport(seedDetails, seedItems);
 
     renderWorkbench(transport);
 
     await user.click(
-      await screen.findByRole('button', { name: 'New Group Space' })
+      await screen.findByRole('button', { name: 'New Group' })
     );
 
     const dialog = await screen.findByRole('dialog');
     await user.type(
-      within(dialog).getByLabelText('Group Name'),
+      within(dialog).getByLabelText('Group name'),
       'Incident Response'
     );
     await user.selectOptions(
-      within(dialog).getByLabelText('Governance Mode'),
+      within(dialog).getByLabelText('Governance mode'),
       'peer_round_robin'
     );
     await user.click(within(dialog).getByRole('button', { name: 'Add' }));
     await user.click(
-      within(dialog).getByRole('button', { name: 'Create Group' })
+      within(dialog).getByRole('button', { name: 'Create group' })
     );
 
     await waitFor(() => {
@@ -345,5 +390,78 @@ describe('GlobalGroupWorkbench', () => {
     expect(
       await screen.findByRole('heading', { name: 'Incident Response' })
     ).toBeInTheDocument();
+  });
+
+  it('sends group chat messages with @mention chips and edits GROUP.md charter', async () => {
+    const user = userEvent.setup();
+    const onNavigateToBot = vi.fn();
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems);
+
+    renderWorkbench(transport, { onNavigateToBot });
+
+    await screen.findByRole('heading', { name: 'Release Squad' });
+
+    // 1. Switch to Group Chat tab and send message via @mention chip
+    await user.click(screen.getByRole('tab', { name: 'Group Chat' }));
+    await user.click(
+      await screen.findByRole('button', { name: 'beta-reviewer' })
+    );
+    const composer = screen.getByLabelText('Group chat message');
+    await user.type(composer, 'please check signing hashes');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+        groupId: 'grp-release',
+        content: '@beta-reviewer please check signing hashes',
+        senderName: null,
+      });
+    });
+
+    const openBotBtn = await screen.findByRole('button', {
+      name: /Open Beta Reviewer/i,
+    });
+    await user.click(openBotBtn);
+    expect(onNavigateToBot).toHaveBeenCalledWith('bot-beta');
+
+    // 2. Switch to Charter tab, read and write GROUP.md
+    await user.click(screen.getByRole('tab', { name: 'Charter' }));
+    const charterBox = await screen.findByDisplayValue(
+      /# Release Squad Charter/
+    );
+    await user.type(charterBox, '\n- Require two sign-offs.');
+    await user.click(screen.getByRole('button', { name: 'Save charter' }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.charter_write', {
+        groupId: 'grp-release',
+        content:
+          '# Release Squad Charter\n\nAlways verify checksums.\n- Require two sign-offs.',
+      });
+    });
+  });
+
+  it('renders compact dock switcher and updates labels cleanly on zh-CN switch', async () => {
+    const { transport } = createGroupsTransport(seedDetails, seedItems);
+
+    renderWorkbench(transport, { compact: true });
+
+    expect(
+      await screen.findByLabelText('Active group')
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole('tab', { name: 'Overview' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Group Chat' })).toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN');
+    });
+
+    expect(
+      await screen.findByRole('tab', { name: '概览' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '群聊' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '群组章程' })).toBeInTheDocument();
   });
 });

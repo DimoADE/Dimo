@@ -8,6 +8,7 @@ import type {
   BotRecord,
   BotWorkerRunRecord,
 } from 'shared/types';
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -85,6 +86,7 @@ const OFFER: BotConnectorOffer = {
 
 describe('BotChatTab', () => {
   it('opens worker timelines from dimo://conversation chips and accepts inline ConnectorOffer', async () => {
+    await i18n.changeLanguage('en');
     const boundRecord: BotConnectorBindingRecord = {
       id: 'binding-1',
       ownerKind: 'bot',
@@ -183,5 +185,77 @@ describe('BotChatTab', () => {
 
     expect(await screen.findByText('Bound')).toBeInTheDocument();
     expect(onOfferAccepted).toHaveBeenCalledWith(OFFER, boundRecord);
+  });
+
+  it('wires live bot_v2.chat_ensure and bot_v2.chat_send with Enter-to-send and error display', async () => {
+    await i18n.changeLanguage('en');
+    let failSend = false;
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-1',
+            sessionId: 'sess-1',
+          };
+        }
+        if (command === 'conversation_detail') {
+          return null;
+        }
+        if (command === 'bot_v2.items_list') {
+          return { items: [], workers: [] };
+        }
+        if (command === 'bot_v2.chat_send') {
+          if (failSend) throw new Error('Coordinator offline');
+          return {
+            botId: String(args.botId),
+            conversationId: 'conv-bot-1',
+            turnId: 'turn-1',
+          };
+        }
+        return [];
+      }
+    );
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const composer = screen.getByRole('textbox', {
+      name: /message release ops/i,
+    });
+    expect(composer).toBeEnabled();
+
+    fireEvent.change(composer, { target: { value: 'Check release status' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_send', {
+        botId: 'bot-1',
+        content: 'Check release status',
+      });
+    });
+    expect(await screen.findByText('Check release status')).toBeInTheDocument();
+
+    failSend = true;
+    fireEvent.change(composer, { target: { value: 'Retry deploy' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Coordinator offline'
+    );
   });
 });

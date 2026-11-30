@@ -47,42 +47,56 @@ export interface GroupSpaceV2Detail {
   memberships: GroupMembershipV2Record[];
 }
 
+export interface GroupCharterSnapshot {
+  content: string;
+  path: string;
+}
+
+export interface GroupDispatchedTurn {
+  botId: string;
+  conversationId: string;
+  turnId: string;
+}
+
+export interface GroupChatSendResult {
+  groupId: string;
+  routedBotIds: string[];
+  dispatchedTurns: GroupDispatchedTurn[];
+}
+
 export const GOVERNANCE_MODE_OPTIONS: Array<{
   value: GroupGovernanceMode;
-  label: string;
-  shortLabel: string;
-  description: string;
+  labelKey: string;
+  shortLabelKey: string;
+  descriptionKey: string;
 }> = [
   {
     value: 'lead_coordinated',
-    label: 'Lead Bot (Lead Coordinated)',
-    shortLabel: 'LeadBot',
-    description:
-      'A Lead Bot triages incoming requests, delegates to member Bots, and synthesizes outcomes.',
+    labelKey: 'groups.governance.lead_coordinated.label',
+    shortLabelKey: 'groups.governance.lead_coordinated.short',
+    descriptionKey: 'groups.governance.lead_coordinated.desc',
   },
   {
     value: 'peer_round_robin',
-    label: 'Direct Mention (Peer Round-Robin)',
-    shortLabel: 'DirectMention',
-    description:
-      'Messages route via explicit @mention and sequential peer rounds with early grace detach.',
+    labelKey: 'groups.governance.peer_round_robin.label',
+    shortLabelKey: 'groups.governance.peer_round_robin.short',
+    descriptionKey: 'groups.governance.peer_round_robin.desc',
   },
   {
     value: 'supervisor_led',
-    label: 'Supervisor Led',
-    shortLabel: 'Supervisor',
-    description:
-      'A Supervisor Bot governs plan approvals and escalation across Leads and Members.',
+    labelKey: 'groups.governance.supervisor_led.label',
+    shortLabelKey: 'groups.governance.supervisor_led.short',
+    descriptionKey: 'groups.governance.supervisor_led.desc',
   },
 ];
 
 export const MEMBER_ROLE_OPTIONS: Array<{
   value: GroupMemberRole;
-  label: string;
+  labelKey: string;
 }> = [
-  { value: 'lead', label: 'Lead' },
-  { value: 'member', label: 'Member' },
-  { value: 'supervisor', label: 'Supervisor' },
+  { value: 'lead', labelKey: 'groups.members.role.lead' },
+  { value: 'member', labelKey: 'groups.members.role.member' },
+  { value: 'supervisor', labelKey: 'groups.members.role.supervisor' },
 ];
 
 export const globalGroupsQueryKeys = {
@@ -91,6 +105,7 @@ export const globalGroupsQueryKeys = {
   detail: (groupId: string) => ['group_v2', 'detail', groupId] as const,
   items: (groupId: string, status?: BotItemStatus | null) =>
     ['group_v2', 'items', groupId, status ?? 'all'] as const,
+  charter: (groupId: string) => ['group_v2', 'charter', groupId] as const,
   availableBots: () => ['bot_v2', 'list', 'for-groups'] as const,
 };
 
@@ -216,6 +231,56 @@ export function useGroupSharedItems(
       }
       const result = await transport.call('group_v2.items_list', args);
       return (result ?? []) as BotItemRecord[];
+    },
+  });
+}
+
+export function useGroupCharter(groupId: string | null) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.charter(groupId ?? ''),
+    enabled: Boolean(groupId),
+    queryFn: async () => {
+      const result = await transport.call('group_v2.charter_read', { groupId });
+      return result as GroupCharterSnapshot;
+    },
+  });
+}
+
+export function useSaveGroupCharter() {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { groupId: string; content: string }) => {
+      const result = await transport.call('group_v2.charter_write', {
+        groupId: input.groupId,
+        content: input.content,
+      });
+      return result as GroupCharterSnapshot;
+    },
+    onSuccess: (snapshot, variables) => {
+      queryClient.setQueryData(
+        globalGroupsQueryKeys.charter(variables.groupId),
+        snapshot
+      );
+    },
+  });
+}
+
+export function useSendGroupChat() {
+  const transport = useBackendTransport();
+  return useMutation({
+    mutationFn: async (input: {
+      groupId: string;
+      content: string;
+      senderName?: string | null;
+    }) => {
+      const result = await transport.call('group_v2.chat_send', {
+        groupId: input.groupId,
+        content: input.content,
+        senderName: input.senderName ?? null,
+      });
+      return result as GroupChatSendResult;
     },
   });
 }

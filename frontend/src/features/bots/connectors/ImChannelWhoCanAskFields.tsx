@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { WhoCanAskPolicy } from 'shared/types';
 
 import { Input } from '@/components/ui/input';
@@ -30,6 +31,7 @@ export function ImChannelWhoCanAskFields({
   allowedSendersText,
   onAllowedSendersChange,
 }: ImChannelWhoCanAskFieldsProps) {
+  const { t } = useTranslation('bots');
   const showAllowlist =
     policy === 'allowlist' || policy === 'allowlist_with_approval';
   const activePolicy = WHO_CAN_ASK_POLICY_OPTIONS.find(
@@ -40,7 +42,9 @@ export function ImChannelWhoCanAskFields({
     <>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="binding-im-platform">IM Platform</Label>
+          <Label htmlFor="binding-im-platform">
+            {t('connectors.dialog.imPlatformLabel')}
+          </Label>
           <select
             id="binding-im-platform"
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
@@ -49,26 +53,30 @@ export function ImChannelWhoCanAskFields({
           >
             {IM_CHANNEL_PLATFORMS.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.label}
+                {t(p.labelKey as never)}
               </option>
             ))}
           </select>
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="binding-endpoint">Channel / App ID</Label>
+          <Label htmlFor="binding-endpoint">
+            {t('connectors.dialog.imChannelLabel')}
+          </Label>
           <Input
             id="binding-endpoint"
             className="font-mono"
             value={channelId}
             onChange={(e) => onChannelIdChange(e.target.value)}
-            placeholder="oc_xxx / @bot_handle"
+            placeholder={t('connectors.dialog.imChannelPlaceholder')}
           />
         </div>
       </div>
 
       <div className="settings-surface flex flex-col gap-2.5 rounded-lg p-3">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="binding-who-can-ask">WhoCanAsk Policy</Label>
+          <Label htmlFor="binding-who-can-ask">
+            {t('connectors.whoCanAsk.label')}
+          </Label>
           <select
             id="binding-who-can-ask"
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
@@ -77,26 +85,28 @@ export function ImChannelWhoCanAskFields({
           >
             {WHO_CAN_ASK_POLICY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey as never)}
               </option>
             ))}
           </select>
           {activePolicy && (
             <p className="text-xs text-muted-foreground">
-              {activePolicy.description}
+              {t(activePolicy.descriptionKey as never)}
             </p>
           )}
         </div>
 
         {showAllowlist && (
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="binding-allowed-senders">Allowed Senders</Label>
+            <Label htmlFor="binding-allowed-senders">
+              {t('connectors.whoCanAsk.allowlistInputLabel')}
+            </Label>
             <Textarea
               id="binding-allowed-senders"
               className="min-h-[64px] font-mono text-xs"
               value={allowedSendersText}
               onChange={(e) => onAllowedSendersChange(e.target.value)}
-              placeholder="ou_alice, ou_bob (comma or newline separated)"
+              placeholder={t('connectors.whoCanAsk.allowlistPlaceholder')}
             />
           </div>
         )}

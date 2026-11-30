@@ -14,3 +14,8 @@ export {
   ConnectorOfferCard,
   type ConnectorOfferCardProps,
 } from './ConnectorOfferCard';
+export {
+  extractMessagesFromConversationDetail,
+  useBotChat,
+  type UseBotChatResult,
+} from './useBotChat';

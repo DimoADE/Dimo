@@ -8,6 +8,7 @@ import type {
 } from 'shared/types';
 import { describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -137,6 +138,7 @@ describe('BotConnectorsTab', () => {
   ];
 
   it('upserts a per-Bot IM connector binding with inheritableByWorkers and WhoCanAsk policy', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, call } = createMockTransport(seedAccounts, seedBindings);
 
@@ -146,39 +148,42 @@ describe('BotConnectorsTab', () => {
     );
 
     expect(await screen.findByText('github-mcp')).toBeInTheDocument();
-    expect(screen.getByText('Coordinator only')).toBeInTheDocument();
+    expect(screen.getByText('Bot only')).toBeInTheDocument();
 
-    const imSection = screen.getByRole('region', { name: 'IM Channels' });
+    const imSection = screen.getByRole('region', { name: 'Messaging Channels' });
     await user.click(within(imSection).getByRole('button', { name: /Add/i }));
 
     const dialog = await screen.findByRole('dialog');
-    await user.type(within(dialog).getByLabelText('Binding ID'), 'feishu-oncall');
+    await user.type(
+      within(dialog).getByLabelText(/connector id/i),
+      'feishu-oncall'
+    );
     await user.selectOptions(
-      within(dialog).getByLabelText('Host Vault Account'),
+      within(dialog).getByLabelText(/saved account/i),
       'acc-feishu-1'
     );
     await user.selectOptions(
-      within(dialog).getByLabelText('IM Platform'),
+      within(dialog).getByLabelText(/platform/i),
       'feishu'
     );
     await user.type(
-      within(dialog).getByLabelText('Allowed Tools'),
+      within(dialog).getByLabelText(/allowed tools/i),
       'reply_thread, add_reaction'
     );
     await user.click(
-      within(dialog).getByLabelText(/Inheritable by Workers/i)
+      within(dialog).getByLabelText(/allow workers to inherit/i)
     );
     await user.selectOptions(
-      within(dialog).getByLabelText('WhoCanAsk Policy'),
+      within(dialog).getByLabelText(/who can message/i),
       'allowlist_with_approval'
     );
     await user.type(
-      within(dialog).getByLabelText('Allowed Senders'),
+      within(dialog).getByLabelText(/allowed sender ids/i),
       'ou_alice, ou_bob'
     );
 
     await user.click(
-      within(dialog).getByRole('button', { name: 'Bind Connector' })
+      within(dialog).getByRole('button', { name: /add connector/i })
     );
 
     await waitFor(() => {
@@ -202,41 +207,42 @@ describe('BotConnectorsTab', () => {
     });
 
     expect(await screen.findByText('feishu-oncall')).toBeInTheDocument();
-    expect(screen.getByText('Workers inheritable')).toBeInTheDocument();
+    expect(screen.getByText('Shared with workers')).toBeInTheDocument();
     expect(
-      screen.getByText(/WhoCanAsk: Allowlist with approval \(2\)/)
+      screen.getByText(/Who can message: Allowed senders \+ approval \(2\)/)
     ).toBeInTheDocument();
   });
 
   it('manages Host Vault accounts without ever displaying saved secrets back in plaintext', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, call } = createMockTransport(seedAccounts, seedBindings);
 
     renderWithProviders(<BotConnectorsTab botId="bot-release" />, transport);
 
     await user.click(
-      await screen.findByRole('button', { name: /Vault Pool/i })
+      await screen.findByRole('button', { name: /accounts \(1\)/i })
     );
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('On-Call Feishu App')).toBeInTheDocument();
-    expect(within(dialog).getByText('vault:feishu/oncall-app')).toBeInTheDocument();
-    expect(within(dialog).getByText('Secret write-only')).toBeInTheDocument();
+    expect(within(dialog).getByText('feishu/oncall-app')).toBeInTheDocument();
+    expect(within(dialog).getByText('Write-only')).toBeInTheDocument();
 
     const secretField = within(dialog).getByLabelText(
-      /Secret Value/i
+      /secret value/i
     ) as HTMLInputElement;
     expect(secretField.type).toBe('password');
 
     await user.clear(within(dialog).getByLabelText('Provider'));
     await user.type(within(dialog).getByLabelText('Provider'), 'github');
     await user.type(
-      within(dialog).getByLabelText('Account Label'),
+      within(dialog).getByLabelText(/account label/i),
       'Release PAT'
     );
     await user.type(secretField, 'ghp_super_secret_token_123');
     await user.click(
-      within(dialog).getByRole('button', { name: 'Add to Vault' })
+      within(dialog).getByRole('button', { name: /save account/i })
     );
 
     await waitFor(() => {
@@ -257,7 +263,8 @@ describe('BotConnectorsTab', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('deletes a bound connector strictly for the current Bot', async () => {
+  it('confirms and deletes a bound connector strictly for the current Bot', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, call } = createMockTransport(seedAccounts, seedBindings);
 
@@ -265,6 +272,11 @@ describe('BotConnectorsTab', () => {
 
     expect(await screen.findByText('github-mcp')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Remove github-mcp' }));
+
+    const confirmDialog = await screen.findByRole('dialog');
+    await user.click(
+      within(confirmDialog).getByRole('button', { name: /remove connector/i })
+    );
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.connector_binding_delete', {

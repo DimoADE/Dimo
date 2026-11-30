@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import i18n from '@/i18n';
+import { useTranslation } from 'react-i18next';
 import { useOpenSettings } from '@/lib/api';
 import { useCallback } from 'react';
 import { Button } from '@/components/ui/button';
@@ -37,28 +37,28 @@ import { useProjects } from '@/hooks/useProjects';
 import { useProjectSwitcher } from '@/hooks/useProjectSwitcher';
 
 const INTERNAL_NAV = [
-  { label: 'Projects', icon: FolderOpen, to: paths.projects() },
-  { label: 'Bots', icon: Bot, to: paths.bots() },
-  { label: 'Groups', icon: Users, to: paths.groups() },
-];
+  { labelKey: 'ui.navbar.projects', icon: FolderOpen, to: paths.projects() },
+  { labelKey: 'ui.navbar.bots', icon: Bot, to: paths.bots() },
+  { labelKey: 'ui.navbar.groups', icon: Users, to: paths.groups() },
+] as const;
 
 const EXTERNAL_LINKS = [
   {
-    label: 'Docs',
+    labelKey: 'ui.navbar.docs',
     icon: BookOpen,
     href: getSiteUrl('/docs'),
   },
   {
-    label: 'Support',
+    labelKey: 'ui.navbar.support',
     icon: MessageCircleQuestion,
     href: 'https://github.com/DimoADE/Dimo/issues',
   },
   {
-    label: 'Discord',
+    labelKey: 'ui.navbar.discord',
     icon: MessageCircle,
     href: 'https://discord.gg/AC4nwVtJM3',
   },
-];
+] as const;
 
 function NavDivider() {
   return (
@@ -72,6 +72,7 @@ function NavDivider() {
 }
 
 export function Navbar() {
+  const { t } = useTranslation('panels');
   const location = useLocation();
   const navigate = useNavigate();
   const openSettings = useOpenSettings();
@@ -149,10 +150,10 @@ export function Navbar() {
                 <Button
                   variant="outline"
                   className="ml-3 h-8 w-44 justify-between gap-2 px-3 sm:w-64"
-                  aria-label={i18n.t('panels:ui.navbar.selectProject')}
+                  aria-label={t('ui.navbar.selectProject')}
                 >
                   <span className="truncate text-sm font-medium">
-                    {project?.name ?? 'Select project'}
+                    {project?.name ?? t('ui.navbar.selectProject')}
                   </span>
                   <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                 </Button>
@@ -170,14 +171,14 @@ export function Navbar() {
                   ))
                 ) : (
                   <DropdownMenuItem disabled>
-                    {i18n.t('panels:ui.navbar.noProjects')}
+                    {t('ui.navbar.noProjects')}
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
 
             <nav
-              aria-label="Primary navigation"
+              aria-label={t('ui.navbar.primaryNavigation')}
               data-no-drag
               className="ml-3 hidden md:flex items-center gap-1"
             >
@@ -198,7 +199,7 @@ export function Navbar() {
                   >
                     <Link to={item.to} aria-current={isActive ? 'page' : undefined}>
                       <NavIcon className="h-3.5 w-3.5" />
-                      <span>{item.label}</span>
+                      <span>{t(item.labelKey)}</span>
                     </Link>
                   </Button>
                 );
@@ -230,10 +231,7 @@ export function Navbar() {
                     size="icon"
                     className="h-9 w-9"
                     onClick={handleCreateSession}
-                    aria-label={i18n.t(
-                      'panels:workspaceSessionList.newSession',
-                      { defaultValue: 'New session' }
-                    )}
+                    aria-label={t('workspaceSessionList.newSession')}
                   >
                     <Plus className="h-4 w-4" />
                   </Button>
@@ -253,9 +251,7 @@ export function Navbar() {
                 variant="ghost"
                 size="icon"
                 className="h-9 w-9"
-                aria-label={i18n.t('panels:shellA11y.settings', {
-                  defaultValue: 'Settings',
-                })}
+                aria-label={t('shellA11y.settings')}
                 onClick={openSettings}
               >
                 <Settings className="h-4 w-4" />
@@ -267,7 +263,7 @@ export function Navbar() {
                     variant="ghost"
                     size="icon"
                     className="h-9 w-9"
-                    aria-label={i18n.t('panels:ui.navbar.mainNavigation')}
+                    aria-label={t('ui.navbar.mainNavigation')}
                   >
                     <Menu className="h-4 w-4" />
                   </Button>
@@ -285,7 +281,7 @@ export function Navbar() {
                       >
                         <Link to={item.to}>
                           <Icon className="mr-2 h-4 w-4" />
-                          {item.label}
+                          {t(item.labelKey)}
                         </Link>
                       </DropdownMenuItem>
                     );
@@ -303,7 +299,7 @@ export function Navbar() {
                           rel="noopener noreferrer"
                         >
                           <Icon className="mr-2 h-4 w-4" />
-                          {item.label}
+                          {t(item.labelKey)}
                         </a>
                       </DropdownMenuItem>
                     );
