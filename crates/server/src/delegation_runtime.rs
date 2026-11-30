@@ -1227,8 +1227,8 @@ impl DimoDelegationInjector {
         self
     }
 
-    #[cfg(test)]
-    fn with_global_mcp_providers(
+    #[doc(hidden)]
+    pub fn with_global_mcp_providers_for_tests(
         mut self,
         remote: GlobalRemoteMcpProvider,
         forwarded_stdio: GlobalForwardedStdioProvider,
@@ -1236,6 +1236,15 @@ impl DimoDelegationInjector {
         self.global_remote_provider = remote;
         self.global_forwarded_stdio_provider = forwarded_stdio;
         self
+    }
+
+    #[cfg(test)]
+    fn with_global_mcp_providers(
+        self,
+        remote: GlobalRemoteMcpProvider,
+        forwarded_stdio: GlobalForwardedStdioProvider,
+    ) -> Self {
+        self.with_global_mcp_providers_for_tests(remote, forwarded_stdio)
     }
 
     pub fn space_session_lookup(pool: SqlitePool) -> SpaceSessionLookup {

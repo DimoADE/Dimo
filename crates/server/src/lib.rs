@@ -90,7 +90,11 @@ pub use data_dir_adoption::{
     DataDirAdoptionOutcome, adopt_legacy_data_dir, evacuate_user_data_before_app_update,
     log_data_dir_adoption, reconcile_migrated_data_dir_paths,
 };
-pub use delegation_runtime::{DimoDelegationInjector, SpaceSessionLookup};
+pub use delegation_runtime::{
+    BotPreambleDeps, BotRelayInjectionConfig, BotSessionIdentity, BotSessionLookup,
+    BotSessionRegistry, DimoDelegationInjector, SpaceSessionLookup,
+    build_bot_coordinator_turn_blocks, with_bot_session_mcp_scope,
+};
 pub use domains::ServerApplicationDomains;
 pub use host::{
     HostEvent, HostEventBus, account_flow,
@@ -119,8 +123,9 @@ pub use preview_proxy::{
     PreviewProxyRegistry, PreviewRegistrationError, start_loopback_preview_proxy,
 };
 pub use product_mcp::{
-    ProductMcpCommandHost, ProductMcpSessionLookup, start_product_mcp_gateway,
-    start_product_mcp_gateway_with_orchestration,
+    ProductMcpCommandHost, ProductMcpSessionLookup, bot_coordinator_scopes,
+    bot_coordinator_token_permissions, bot_worker_scopes, bot_worker_token_permissions,
+    start_product_mcp_gateway, start_product_mcp_gateway_with_orchestration,
 };
 pub use pulse_connectors::{bridge_feishu_inbound_to_pulse, trigger_pulse_poll_for_source};
 pub use pulse_runtime::PULSE_DECK_CHANGED_EVENT;

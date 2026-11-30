@@ -823,13 +823,15 @@ async fn nickname_for_conversation(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberWriteAccess {
-    /// Default: every extra session gets its own worktree workspace.
+    /// Legacy Bot v1 per-member worktree isolation, retained for historical DB row deserialization.
+    #[deprecated(note = "Replaced by Bot v2 Worktree Workers (ADR-0094)")]
     WriteIsolated,
     /// Sessions share the checkout and take turns (one writer at a time).
     WriteSerialized,
 }
 
 impl MemberWriteAccess {
+    #[allow(deprecated)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WriteIsolated => "write_isolated",
@@ -837,6 +839,7 @@ impl MemberWriteAccess {
         }
     }
 
+    #[allow(deprecated)]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "write_isolated" | "isolated" => Some(Self::WriteIsolated),
