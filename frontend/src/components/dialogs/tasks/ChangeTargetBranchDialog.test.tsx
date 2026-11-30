@@ -17,7 +17,7 @@ describe('ChangeTargetBranchDialog', () => {
       ChangeTargetBranchDialogProps & NiceModalHocProps
     >;
 
-    const { container } = render(
+    const { baseElement } = render(
       <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
         <NiceModal.Provider>
           <Dialog id="change-target-branch-test" defaultVisible branches={[]} />
@@ -41,7 +41,7 @@ describe('ChangeTargetBranchDialog', () => {
     expect(layout).toHaveClass('sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]');
     expect(actions).toContainElement(confirm);
 
-    expect(container.querySelector('.dialog-surface')).toHaveClass(
+    expect(baseElement.querySelector('.dialog-surface')).toHaveClass(
       'sm:max-w-lg'
     );
     expect(cancel).toHaveClass('h-7');

@@ -69,7 +69,7 @@ describe('shouldConfirmResendCheckpoint', () => {
 
 describe('ResendCheckpointDialog', () => {
   it('renders one bounded dialog material without a nested glass renderer', async () => {
-    const { container } = render(
+    const { baseElement } = render(
       <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
         <NiceModal.Provider>
           <Dialog
@@ -84,10 +84,10 @@ describe('ResendCheckpointDialog', () => {
 
     await screen.findByText('重发这条消息');
 
-    const surface = container.querySelector('.dialog-surface');
+    const surface = baseElement.querySelector('.dialog-surface');
     expect(surface).not.toBeNull();
     expect(surface?.querySelector('.glass')).toBeNull();
-    expect(container.querySelectorAll('.dialog-surface')).toHaveLength(1);
+    expect(baseElement.querySelectorAll('.dialog-surface')).toHaveLength(1);
   });
 
   it('renders Safe state with restore button enabled and engine memory rewind description', async () => {

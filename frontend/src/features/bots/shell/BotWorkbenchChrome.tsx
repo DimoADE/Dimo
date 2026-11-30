@@ -29,7 +29,7 @@ export function BotCompactSwitcher({
             const next = bots.find((bot) => bot.id === event.target.value);
             if (next) onSelectBot(next);
           }}
-          className="raised-control h-8 min-w-0 flex-1 rounded-md px-2 text-xs text-foreground"
+          className="flex h-8 min-w-0 flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-xs text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
         >
           {bots.length === 0 ? (
             <option value="">{t('sidebar.noBots')}</option>

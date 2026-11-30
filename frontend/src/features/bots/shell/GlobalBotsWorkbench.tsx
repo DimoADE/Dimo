@@ -23,8 +23,10 @@ export interface GlobalBotsWorkbenchProps {
     workspaceId: string,
     conversationId: string
   ) => void;
-  /** Compact mode replaces the 256px sidebar with an inline bot switcher for docked panels. */
+  /** Compact mode replaces the 256px sidebar with an inline bot switcher for narrow panels. */
   compact?: boolean;
+  /** Hides both the left sidebar and compact switcher when hosted alongside an external directory (e.g. WorkspaceBotsDockPanel). */
+  hideSidebar?: boolean;
 }
 
 export function GlobalBotsWorkbench({
@@ -33,6 +35,7 @@ export function GlobalBotsWorkbench({
   onSelectBotId,
   onOpenWorkspaceConversation,
   compact = false,
+  hideSidebar = false,
 }: GlobalBotsWorkbenchProps) {
   const { t } = useTranslation('bots');
   const { data: bots = [], isLoading, error: loadError } = useBotsQuery();
@@ -72,15 +75,17 @@ export function GlobalBotsWorkbench({
   });
 
   useEffect(() => {
-    if (initialBotId && bots.some((bot) => bot.id === initialBotId)) {
+    if (initialBotId) {
       setSelectedBotId(initialBotId);
-      return;
     }
+  }, [initialBotId]);
+
+  useEffect(() => {
     if (selectedBotId && bots.some((bot) => bot.id === selectedBotId)) {
       return;
     }
     setSelectedBotId(bots[0]?.id ?? null);
-  }, [bots, initialBotId, selectedBotId]);
+  }, [bots, selectedBotId]);
 
   const selectedBot: BotRecord | null =
     bots.find((bot) => bot.id === selectedBotId) ?? null;
@@ -156,26 +161,31 @@ export function GlobalBotsWorkbench({
       data-testid="global-bots-workbench"
       className={cn(
         'flex h-full min-h-0 w-full',
-        compact ? 'flex-col gap-2.5 p-2.5' : 'gap-4 p-4'
+        hideSidebar
+          ? 'flex-col gap-3 p-3'
+          : compact
+            ? 'flex-col gap-2.5 p-2.5'
+            : 'gap-4 p-4'
       )}
     >
-      {compact ? (
-        <BotCompactSwitcher
-          bots={bots}
-          selectedBotId={selectedBot?.id ?? null}
-          onSelectBot={handleSelectBot}
-          onOpenCreate={() => setCreateOpen(true)}
-        />
-      ) : (
-        <BotSidebarList
-          bots={bots}
-          selectedBotId={selectedBot?.id ?? null}
-          countsByBotId={countsByBotId}
-          onSelectBot={handleSelectBot}
-          onBotCreated={handleSelectBot}
-          onOpenCreate={() => setCreateOpen(true)}
-        />
-      )}
+      {!hideSidebar &&
+        (compact ? (
+          <BotCompactSwitcher
+            bots={bots}
+            selectedBotId={selectedBot?.id ?? null}
+            onSelectBot={handleSelectBot}
+            onOpenCreate={() => setCreateOpen(true)}
+          />
+        ) : (
+          <BotSidebarList
+            bots={bots}
+            selectedBotId={selectedBot?.id ?? null}
+            countsByBotId={countsByBotId}
+            onSelectBot={handleSelectBot}
+            onBotCreated={handleSelectBot}
+            onOpenCreate={() => setCreateOpen(true)}
+          />
+        ))}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {showConnectorMigrationBanner && (

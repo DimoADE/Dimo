@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 
@@ -179,7 +180,7 @@ const Dialog = React.forwardRef<
 
   if (!open) return null;
 
-  return (
+  const dialogLayer = (
     <DialogContext.Provider value={contextValue}>
       <div
         data-floating-layer="modal"
@@ -221,6 +222,11 @@ const Dialog = React.forwardRef<
       </div>
     </DialogContext.Provider>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(dialogLayer, document.body);
+  }
+  return dialogLayer;
 });
 Dialog.displayName = 'Dialog';
 

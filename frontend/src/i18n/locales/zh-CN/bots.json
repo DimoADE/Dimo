@@ -60,7 +60,8 @@
     "switchBot": "切换助手",
     "needsAttentionBadge": "{{count}} 项待处理",
     "runningBadge": "{{count}} 个执行中",
-    "noBots": "暂无助手"
+    "noBots": "暂无助手",
+    "openFullWorkbench": "打开完整工作台"
   },
   "shell": {
     "statusLabel": "状态",

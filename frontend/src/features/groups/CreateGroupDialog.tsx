@@ -148,7 +148,7 @@ export function CreateGroupDialog({
           </Label>
           <select
             id="create-group-governance"
-            className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
+            className="flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
             value={governanceMode}
             onChange={(e) =>
               setGovernanceMode(e.target.value as GroupGovernanceMode)
@@ -176,7 +176,7 @@ export function CreateGroupDialog({
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label={t('groups.createDialog.selectBotAria')}
-                className="raised-control h-8 min-w-[140px] flex-1 rounded-md px-2.5 text-sm text-foreground"
+                className="flex h-8 min-w-[140px] flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
                 value={selectedBotId || unassignedBots[0]?.id || ''}
                 onChange={(e) => setSelectedBotId(e.target.value)}
               >
@@ -188,7 +188,7 @@ export function CreateGroupDialog({
               </select>
               <select
                 aria-label={t('groups.createDialog.selectRoleAria')}
-                className="raised-control h-8 w-28 rounded-md px-2.5 text-sm text-foreground"
+                className="flex h-8 w-28 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
                 value={selectedRole}
                 onChange={(e) =>
                   setSelectedRole(e.target.value as GroupMemberRole)

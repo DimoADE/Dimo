@@ -47,6 +47,8 @@ export interface GlobalGroupWorkbenchProps {
   onSelectItem?: (item: BotItemRecord) => void;
   onNavigateToBot?: (botId: string) => void;
   compact?: boolean;
+  /** Hides both the left sidebar and compact switcher when hosted alongside an external directory. */
+  hideSidebar?: boolean;
 }
 
 export function GlobalGroupWorkbench({
@@ -56,6 +58,7 @@ export function GlobalGroupWorkbench({
   onSelectItem,
   onNavigateToBot,
   compact = false,
+  hideSidebar = false,
 }: GlobalGroupWorkbenchProps) {
   const { t } = useTranslation('bots');
   useBotHostEvents();
@@ -110,53 +113,56 @@ export function GlobalGroupWorkbench({
   return (
     <div
       className={
-        compact
+        hideSidebar
           ? 'flex h-full min-h-0 w-full flex-col gap-3 p-3'
-          : 'flex h-full min-h-0 w-full gap-4 p-4'
+          : compact
+            ? 'flex h-full min-h-0 w-full flex-col gap-3 p-3'
+            : 'flex h-full min-h-0 w-full gap-4 p-4'
       }
       data-testid="global-group-workbench"
       data-compact={compact ? 'true' : 'false'}
     >
-      {compact ? (
-        <div className="flex items-center gap-2">
-          <select
-            aria-label={t('groups.compactSwitcherLabel')}
-            className="raised-control h-8 min-w-0 flex-1 rounded-md px-2.5 text-sm text-foreground"
-            value={selectedGroupId ?? ''}
-            onChange={(e) => {
-              if (e.target.value) handleSelectGroup(e.target.value);
-            }}
-            disabled={groups.length === 0}
-          >
-            {groups.length === 0 ? (
-              <option value="">{t('groups.noGroups')}</option>
-            ) : (
-              groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))
-            )}
-          </select>
-          <Button
-            variant="secondary"
-            size="xs"
-            aria-label={t('groups.newGroup')}
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t('groups.newGroupShort')}
-          </Button>
-        </div>
-      ) : (
-        <GroupSidebarList
-          groups={groups}
-          selectedGroupId={selectedGroupId}
-          isLoading={loadingGroups}
-          onSelectGroup={handleSelectGroup}
-          onOpenCreate={() => setCreateOpen(true)}
-        />
-      )}
+      {!hideSidebar &&
+        (compact ? (
+          <div className="flex items-center gap-2">
+            <select
+              aria-label={t('groups.compactSwitcherLabel')}
+              className="flex h-8 min-w-0 flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
+              value={selectedGroupId ?? ''}
+              onChange={(e) => {
+                if (e.target.value) handleSelectGroup(e.target.value);
+              }}
+              disabled={groups.length === 0}
+            >
+              {groups.length === 0 ? (
+                <option value="">{t('groups.noGroups')}</option>
+              ) : (
+                groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))
+              )}
+            </select>
+            <Button
+              variant="secondary"
+              size="xs"
+              aria-label={t('groups.newGroup')}
+              onClick={() => setCreateOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('groups.newGroupShort')}
+            </Button>
+          </div>
+        ) : (
+          <GroupSidebarList
+            groups={groups}
+            selectedGroupId={selectedGroupId}
+            isLoading={loadingGroups}
+            onSelectGroup={handleSelectGroup}
+            onOpenCreate={() => setCreateOpen(true)}
+          />
+        ))}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto">
         {!selectedGroupId ? (

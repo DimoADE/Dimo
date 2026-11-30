@@ -70,7 +70,7 @@ describe('ProjectFormDialog', () => {
   });
 
   it('uses Astryx fields and a compact location row', async () => {
-    const { container } = renderDialog();
+    const { baseElement } = renderDialog();
 
     const nameInput = await screen.findByRole('textbox', {
       name: '项目名称',
@@ -82,7 +82,7 @@ describe('ProjectFormDialog', () => {
 
     const nameField = nameInput.closest('.astryx-text-input');
     const locationField = locationPreview.closest('.astryx-text-input');
-    const dialogSurface = container.querySelector('[role="dialog"]');
+    const dialogSurface = baseElement.querySelector('[role="dialog"]');
 
     expect(dialogSurface).toHaveClass('welcome-project-form-surface');
     expect(nameField).toHaveClass('[&_input]:text-sm');
@@ -120,7 +120,7 @@ describe('ProjectFormDialog', () => {
   });
 
   it('uses the same compact folder picker row for existing projects', async () => {
-    const { container } = renderDialog({ autoOpenFolderPicker: true });
+    const { baseElement } = renderDialog({ autoOpenFolderPicker: true });
 
     await screen.findByRole('heading', { name: '选择文件夹' });
 
@@ -129,7 +129,7 @@ describe('ProjectFormDialog', () => {
     });
     const folderButton = screen.getByRole('button', { name: '选择文件夹' });
     const folderField = folderPreview.closest('.astryx-text-input');
-    const dialogSurface = container.querySelector('[role="dialog"]');
+    const dialogSurface = baseElement.querySelector('[role="dialog"]');
 
     expect(dialogSurface).toHaveClass('welcome-project-form-surface');
     expect(folderField).toHaveAttribute('data-size', 'sm');

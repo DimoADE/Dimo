@@ -103,15 +103,18 @@ export function CreateBotDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-[460px]">
         <DialogHeader>
           <DialogTitle>{t('createDialog.title')}</DialogTitle>
           <DialogDescription>{t('createDialog.description')}</DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
-          <div className="space-y-1">
-            <Label htmlFor="bot-create-name" className="text-xs font-medium">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="bot-create-name"
+              className="block text-xs font-medium"
+            >
               {t('createDialog.nameLabel')}
             </Label>
             <Input
@@ -123,8 +126,11 @@ export function CreateBotDialog({
             />
           </div>
 
-          <div className="space-y-1">
-            <Label htmlFor="bot-create-slug" className="text-xs font-medium">
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="bot-create-slug"
+              className="block text-xs font-medium"
+            >
               {t('createDialog.slugLabel')}
             </Label>
             <Input
@@ -142,9 +148,12 @@ export function CreateBotDialog({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <Label htmlFor="bot-create-agent" className="text-xs font-medium">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="min-w-0 space-y-1.5">
+              <Label
+                htmlFor="bot-create-agent"
+                className="block truncate text-xs font-medium"
+              >
                 {t('createDialog.agentLabel')}
               </Label>
               {availableAgents.length > 0 ? (
@@ -152,7 +161,7 @@ export function CreateBotDialog({
                   id="bot-create-agent"
                   value={defaultAgentId}
                   onChange={(event) => setDefaultAgentId(event.target.value)}
-                  className="raised-control h-8 w-full rounded-md px-2.5 text-xs text-foreground"
+                  className="flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
                 >
                   <option value="">{t('createDialog.hostDefault')}</option>
                   {availableAgents.map((agent) => (
@@ -171,8 +180,11 @@ export function CreateBotDialog({
               )}
             </div>
 
-            <div className="space-y-1">
-              <Label htmlFor="bot-create-model" className="text-xs font-medium">
+            <div className="min-w-0 space-y-1.5">
+              <Label
+                htmlFor="bot-create-model"
+                className="block truncate text-xs font-medium"
+              >
                 {t('createDialog.modelLabel')}
               </Label>
               <Input
