@@ -704,6 +704,9 @@ impl ServerApplicationDomains {
                 return Err("reply_channel `space:` destination is empty".to_string());
             }
             let content = extract_outbox_message_content(&record.payload);
+            let delivery =
+                conversations::ScopedConversationControl::new(self.conversations.clone())
+                    .delivery_context();
             collaboration::post_to_space_delayed_with(
                 &self.pool,
                 collaboration::PostToSpace {
@@ -716,7 +719,7 @@ impl ServerApplicationDomains {
                     operation_id: Uuid::new_v4(),
                 },
                 None,
-                &collaboration::DeliveryContext::default(),
+                &delivery,
             )
             .await
             .map_err(|err| err.to_string())?;

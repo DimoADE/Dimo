@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use db::{
     bot_v2_migration::{
         MigrationEntityKind, get_migration_mapping, is_connector_inheritance_resolved,
-        list_migration_mappings_by_kind, mark_connector_inheritance_resolved, migrate_legacy_db,
-        upsert_migration_mapping,
+        list_migration_mappings_by_kind, mark_connector_inheritance_resolved,
+        mark_migration_run_completed, migrate_legacy_db_with_options, upsert_migration_mapping,
     },
     models::bot_v2::{BotConnectorBindingDb, BotDb, ConnectorAccountDb},
 };
@@ -236,11 +236,12 @@ impl DefaultBotV2Migrator {
             fs::create_dir_all(&self.config.groups_root)?;
         }
 
-        let db_report = migrate_legacy_db(
+        let db_report = migrate_legacy_db_with_options(
             &self.pool,
             &self.config.bots_root,
             &self.config.groups_root,
             dry_run,
+            false,
         )
         .await?;
 
@@ -292,6 +293,8 @@ impl DefaultBotV2Migrator {
         let legacy_connectors = self.collect_legacy_connectors(&mut report.warnings).await?;
         let connector_service =
             DefaultBotConnectorService::new(self.pool.clone(), self.vault.clone());
+        let has_connector_accounts_table =
+            sqlite_table_exists(&self.pool, "connector_accounts").await?;
         let mut seen_legacy_keys = HashSet::new();
 
         for cred in legacy_connectors {
@@ -328,9 +331,15 @@ impl DefaultBotV2Migrator {
                 &legacy_key,
             )
             .await?;
-            let existing_account = match &existing_mapping {
-                Some(mapping) => ConnectorAccountDb::get_by_id(&self.pool, &mapping.v2_id).await?,
-                None => ConnectorAccountDb::get_by_id(&self.pool, &account_id).await?,
+            let existing_account = if has_connector_accounts_table {
+                match &existing_mapping {
+                    Some(mapping) => {
+                        ConnectorAccountDb::get_by_id(&self.pool, &mapping.v2_id).await?
+                    }
+                    None => ConnectorAccountDb::get_by_id(&self.pool, &account_id).await?,
+                }
+            } else {
+                None
             };
 
             if let Some(existing) = existing_account {
@@ -398,6 +407,22 @@ impl DefaultBotV2Migrator {
             projected_new_account_ids,
         )
         .await?;
+
+        if !dry_run {
+            // Only mark the migration run completed after DB, filesystem, and Vault steps all succeed.
+            mark_migration_run_completed(
+                &self.pool,
+                &json!({
+                    "totalBots": db_report.bot_mappings.len(),
+                    "totalGroups": db_report.group_mappings.len(),
+                    "lastRunMigratedBots": report.migrated_bots,
+                    "lastRunMigratedGroups": report.migrated_groups,
+                    "lastRunMigratedConnectorAccounts": report.migrated_connector_accounts,
+                    "preservedConversationLinks": db_report.preserved_conversation_links,
+                }),
+            )
+            .await?;
+        }
 
         Ok(report)
     }
@@ -695,6 +720,17 @@ fn deterministic_connector_account_id(legacy_key: &str) -> String {
     .to_string()
 }
 
+async fn sqlite_table_exists(pool: &SqlitePool, table_name: &str) -> BotResult<bool> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+    )
+    .bind(table_name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| BotError::Database(db::models::bot_v2::BotV2DbError::Sqlx(err)))?;
+    Ok(exists.is_some())
+}
+
 async fn compute_needs_connector_inheritance(
     pool: &SqlitePool,
     projected_new_bots: usize,
@@ -724,16 +760,19 @@ async fn compute_needs_connector_inheritance(
     }
 
     // If any Bot has already bound one of the migrated connector accounts, selection was acted on.
-    for bot in &existing_bots {
-        let bindings =
-            BotConnectorBindingDb::list_by_owner(pool, ConnectorOwnerKind::Bot, &bot.id).await?;
-        if bindings.iter().any(|binding| {
-            binding
-                .account_id
-                .as_ref()
-                .is_some_and(|acc_id| migrated_account_ids.contains(acc_id))
-        }) {
-            return Ok(false);
+    if sqlite_table_exists(pool, "bot_connector_bindings").await? {
+        for bot in &existing_bots {
+            let bindings =
+                BotConnectorBindingDb::list_by_owner(pool, ConnectorOwnerKind::Bot, &bot.id)
+                    .await?;
+            if bindings.iter().any(|binding| {
+                binding
+                    .account_id
+                    .as_ref()
+                    .is_some_and(|acc_id| migrated_account_ids.contains(acc_id))
+            }) {
+                return Ok(false);
+            }
         }
     }
 
@@ -1381,5 +1420,91 @@ mod tests {
             .await
             .expect("rerun after skip");
         assert!(!after.needs_connector_inheritance_selection);
+    }
+
+    #[tokio::test]
+    async fn dry_run_on_fresh_legacy_db_without_bot_v2_tables_succeeds() {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect sqlite");
+
+        // Fresh legacy DB with ONLY legacy collaboration tables (no `bots`, no `connector_accounts`,
+        // no `bot_connector_bindings`, no `bot_v2_migration_state`).
+        sqlx::query(
+            "CREATE TABLE collaboration_members (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL
+            );
+            INSERT INTO collaboration_members (id, name) VALUES ('legacy-m1', 'Legacy Bot');",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy table");
+
+        let vault = Arc::new(MemoryVault::new());
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = BotV2MigrationConfig::new(
+            tmp.path().join("spaces"),
+            tmp.path().join("bots"),
+            tmp.path().join("groups"),
+        )
+        .with_legacy_connectors(vec![LegacyConnectorCredential {
+            legacy_id: Some("mcp:github".into()),
+            provider: "github".into(),
+            label: "GitHub".into(),
+            auth_kind: ConnectorAuthKind::ApiKey,
+            secret_payload: json!({ "token": "ghp_dryrun_test" }),
+        }]);
+        let migrator = DefaultBotV2Migrator::new(pool.clone(), vault, config);
+
+        let report = migrator
+            .dry_run()
+            .await
+            .expect("dry_run must not crash when connector_accounts table does not exist");
+        assert!(report.dry_run);
+        assert_eq!(report.migrated_bots, 1);
+        assert_eq!(report.migrated_connector_accounts, 1);
+        assert!(report.needs_connector_inheritance_selection);
+    }
+
+    #[tokio::test]
+    async fn failed_vault_or_fs_phase_does_not_write_completed_marker() {
+        let pool = setup_legacy_fixture_pool().await;
+        let vault = Arc::new(MemoryVault::new());
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Place a regular file where `bots` root directory must be created so FS phase fails.
+        let blocking_bots_root = tmp.path().join("bots-file-blocker");
+        fs::write(&blocking_bots_root, "not-a-dir").unwrap();
+
+        let config = BotV2MigrationConfig::new(
+            tmp.path().join("spaces"),
+            blocking_bots_root,
+            tmp.path().join("groups"),
+        );
+        let migrator = DefaultBotV2Migrator::new(pool.clone(), vault, config);
+
+        let err = migrator
+            .migrate_legacy_bots_and_groups()
+            .await
+            .expect_err("migration must fail when bots_root is a file");
+        assert!(matches!(err, BotError::Io(_)));
+
+        let marker = get_migration_mapping(
+            &pool,
+            MigrationEntityKind::Run,
+            db::bot_v2_migration::MIGRATION_RUN_MARKER_KEY,
+        )
+        .await
+        .expect("query marker");
+        assert!(
+            marker.is_none(),
+            "failed migration must not prematurely mark MIGRATION_RUN_MARKER_KEY completed"
+        );
     }
 }

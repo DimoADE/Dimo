@@ -21,9 +21,8 @@ use uuid::Uuid;
 
 use super::{
     InboundImMessage, InboundImRouteOutcome, agent_bridge, connection_states, folder_bridge,
-    is_im_binding_owner, is_sender_authorized, load_store, normalize_sender_base,
-    resolve_im_connector_binding, route_inbound_im_message, selected_conversation, session_bridge,
-    value_to_id,
+    is_sender_authorized, load_store, normalize_sender_base, route_inbound_im_message,
+    selected_conversation, session_bridge, value_to_id,
 };
 use crate::chat_notify::ImPlatform;
 
@@ -266,6 +265,127 @@ pub(super) async fn dispatch_inbound_im_reply(
     }
 }
 
+fn binding_config_id_set(config: &Value, keys: &[&str]) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    for key in keys {
+        match config.get(*key) {
+            Some(Value::String(s)) => {
+                for token in s.split([',', ';', '\n']) {
+                    let trimmed = token.trim();
+                    if !trimmed.is_empty() {
+                        ids.insert(trimmed.to_string());
+                    }
+                }
+            }
+            Some(Value::Number(n)) => {
+                ids.insert(n.to_string());
+            }
+            Some(Value::Array(arr)) => {
+                for item in arr {
+                    if let Some(id) = value_to_id(item)
+                        && !id.trim().is_empty()
+                    {
+                        ids.insert(id.trim().to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ids
+}
+
+fn binding_matches_inbound_channel(
+    binding: &api_types::bot_v2::BotConnectorBindingRecord,
+    msg: &InboundImMessage,
+) -> bool {
+    if !binding.enabled
+        || binding.connector_kind != api_types::bot_v2::ConnectorBindingKind::ImChannel
+    {
+        return false;
+    }
+    let cfg = &binding.config_json;
+    if let Some(raw_platform) = cfg
+        .get("platform")
+        .or_else(|| cfg.get("provider"))
+        .or_else(|| cfg.get("kind"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && ImPlatform::parse(raw_platform) != Some(msg.platform)
+    {
+        return false;
+    }
+
+    let bound_channels = binding_config_id_set(
+        cfg,
+        &["channelId", "channel_id", "channelIds", "channel_ids"],
+    );
+    if !bound_channels.is_empty() && !bound_channels.contains(msg.channel_id.trim()) {
+        return false;
+    }
+
+    true
+}
+
+fn is_strict_binding_owner(
+    binding: &api_types::bot_v2::BotConnectorBindingRecord,
+    msg: &InboundImMessage,
+) -> bool {
+    let sender_trimmed = msg.sender_id.trim();
+    let sender_base = normalize_sender_base(sender_trimmed);
+    if sender_base.is_empty() {
+        return false;
+    }
+
+    let owner_keys = [
+        "ownerId",
+        "owner_id",
+        "ownerIds",
+        "owner_ids",
+        "ownerSenderIds",
+        "owner_sender_ids",
+        "authorized_senders",
+    ];
+    let owners = binding_config_id_set(&binding.config_json, &owner_keys);
+    if !owners.is_empty() {
+        return owners.contains(sender_trimmed) || owners.contains(sender_base);
+    }
+
+    let owner_chats =
+        binding_config_id_set(&binding.config_json, &["ownerChatId", "owner_chat_id"]);
+    owner_chats.contains(msg.chat_id.trim()) && sender_base == msg.chat_id.trim()
+}
+
+async fn is_authorized_owner_of_bot_item(
+    pool: &SqlitePool,
+    item: &api_types::bot_v2::BotItemRecord,
+    msg: &InboundImMessage,
+) -> bool {
+    let mut bindings = db::models::bot_v2::BotConnectorBindingDb::list_by_owner(
+        pool,
+        api_types::bot_v2::ConnectorOwnerKind::Bot,
+        &item.bot_id,
+    )
+    .await
+    .unwrap_or_default();
+
+    if let Some(group_id) = item.group_id.as_deref()
+        && let Ok(group_bindings) = db::models::bot_v2::BotConnectorBindingDb::list_by_owner(
+            pool,
+            api_types::bot_v2::ConnectorOwnerKind::Group,
+            group_id,
+        )
+        .await
+    {
+        bindings.extend(group_bindings);
+    }
+
+    bindings.iter().any(|binding| {
+        binding_matches_inbound_channel(binding, msg) && is_strict_binding_owner(binding, msg)
+    })
+}
+
 pub(super) async fn handle_needs_you_callback(
     pool: &SqlitePool,
     msg: &InboundImMessage,
@@ -282,23 +402,14 @@ pub(super) async fn handle_needs_you_callback(
         return CommandReply::text(String::new());
     }
 
-    let binding_owner = resolve_im_connector_binding(pool, msg)
-        .await
-        .is_some_and(|target| is_im_binding_owner(target.binding(), msg));
-    let legacy_owner = is_sender_authorized(
-        msg.platform.as_str(),
-        &msg.channel_config,
-        &msg.sender_id,
-        &msg.chat_id,
-    );
-    if !binding_owner && !legacy_owner {
-        return CommandReply::text(String::new());
-    }
-
     let item_service = SqliteBotItemService::new(pool.clone());
     let Ok(item) = item_service.get_item(item_id).await else {
-        return CommandReply::text(format!("Approval item `{item_id}` not found."));
+        return CommandReply::text(String::new());
     };
+
+    if !is_authorized_owner_of_bot_item(pool, &item, msg).await {
+        return CommandReply::text(String::new());
+    }
     let sender_base = normalize_sender_base(&msg.sender_id);
     let resolved = match item_service
         .resolve_needs_you(ResolveNeedsYouRequest {
@@ -1725,5 +1836,90 @@ mod tests {
         .await
         .expect("mailbox count after deny");
         assert_eq!(mailbox_count_after, 1);
+
+        // Cross-bot isolation + legacy channel rejection:
+        // Create a second bot ("bot-other") with its own IM binding owned by "other-owner".
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-other".into(),
+                slug: "other".into(),
+                name: "Other Bot".into(),
+                home_path: "/tmp/bots/other".into(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create other bot");
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-tg-other".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-other".into(),
+                binding_id: "tg-other".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "telegram",
+                    "channelId": "ch-tg-other",
+                    "ownerIds": ["other-owner"]
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert other binding");
+
+        let outcome3 =
+            super::super::route_inbound_im_message_with_deps(&pool, None, None, &external_msg)
+                .await;
+        let item_id_3 = match outcome3 {
+            InboundImRouteOutcome::ApprovalRequired { item_id, .. } => item_id,
+            other => panic!("expected ApprovalRequired, got {other:?}"),
+        };
+
+        // Owner of Bot B cannot approve Bot A's needs_you item.
+        let other_bot_owner_cb = InboundImMessage {
+            platform: ImPlatform::Telegram,
+            channel_id: "ch-tg-other".into(),
+            chat_id: "other-chat".into(),
+            sender_id: "other-owner".into(),
+            sender_display_name: None,
+            text: format!("cb:ny:approve:{item_id_3}"),
+            message_id: None,
+            thread_id: None,
+            message_type: None,
+            channel_config: json!({}),
+        };
+        let other_reply =
+            handle_needs_you_callback(&pool, &other_bot_owner_cb, &other_bot_owner_cb.text).await;
+        assert!(other_reply.is_empty());
+
+        // Legacy channel authorized sender (NOT in Bot A's binding config) cannot approve Bot A's item.
+        let legacy_owner_cb = InboundImMessage {
+            platform: ImPlatform::Telegram,
+            channel_id: "ch-tg-ops".into(),
+            chat_id: "legacy-chat".into(),
+            sender_id: "legacy-admin".into(),
+            sender_display_name: None,
+            text: format!("cb:ny:approve:{item_id_3}"),
+            message_id: None,
+            thread_id: None,
+            message_type: None,
+            channel_config: json!({ "authorized_senders": ["legacy-admin"] }),
+        };
+        let legacy_reply =
+            handle_needs_you_callback(&pool, &legacy_owner_cb, &legacy_owner_cb.text).await;
+        assert!(legacy_reply.is_empty());
+
+        // Item 3 must still be NeedsYou!
+        let still_pending = item_service.get_item(&item_id_3).await.expect("get item 3");
+        assert_eq!(still_pending.status, BotItemStatus::NeedsYou);
     }
 }

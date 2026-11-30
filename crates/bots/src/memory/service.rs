@@ -23,7 +23,9 @@ use super::{
     readd_guard::ReaddGuard,
     salvage::ConversationTurnSnippet,
     store::{BotMemoryStore, atomic_write_str, validate_safe_id},
-    tidy::{MemoryTidyUpRunner, NoopMemoryTidyModel, ToolFreeMemoryTidyModel},
+    tidy::{
+        MemoryTidyUpRunner, NoopMemoryTidyModel, RuleBasedMemoryTidyModel, ToolFreeMemoryTidyModel,
+    },
 };
 use crate::{
     error::{BotError, BotResult},
@@ -35,7 +37,7 @@ pub const BUILTIN_LOOK_AROUND_ID: &str = "builtin:look-around";
 pub const MEMORY_TIDY_UP_AUTOMATION_FILE: &str = "memory-tidy-up.json";
 pub const LOOK_AROUND_AUTOMATION_FILE: &str = "look-around.json";
 pub const DEFAULT_MEMORY_TIDY_SCHEDULE: &str = "0 3 * * *";
-pub const DEFAULT_LOOK_AROUND_SCHEDULE: &str = "0 */4 * * *";
+pub const DEFAULT_LOOK_AROUND_SCHEDULE: &str = "0 */6 * * *";
 
 /// Default SQLite + Bot Home implementation of `BotMemoryService`.
 #[derive(Clone)]
@@ -48,6 +50,14 @@ impl DefaultBotMemoryService {
     pub fn new(pool: SqlitePool, model: Arc<dyn ToolFreeMemoryTidyModel>) -> Self {
         let runner = MemoryTidyUpRunner::new(pool.clone(), model);
         Self { pool, runner }
+    }
+
+    pub fn with_default_model(pool: SqlitePool) -> Self {
+        Self::with_rule_based_model(pool)
+    }
+
+    pub fn with_rule_based_model(pool: SqlitePool) -> Self {
+        Self::new(pool, Arc::new(RuleBasedMemoryTidyModel::default()))
     }
 
     pub fn with_noop_model(pool: SqlitePool) -> Self {

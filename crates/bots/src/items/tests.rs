@@ -28,6 +28,7 @@ use crate::{
 };
 
 struct TestHarness {
+    pool: SqlitePool,
     item_service: Arc<SqliteBotItemService>,
     orchestrator: DefaultBotWorkerOrchestrator,
     adapter: Arc<InMemoryWorkerExecutionAdapter>,
@@ -71,7 +72,7 @@ async fn build_harness() -> TestHarness {
     seed_bot(&pool, "bot-1", "release-bot").await;
     seed_bot(&pool, "bot-2", "qa-bot").await;
 
-    let item_service = Arc::new(SqliteBotItemService::new(pool));
+    let item_service = Arc::new(SqliteBotItemService::new(pool.clone()));
     let adapter = Arc::new(InMemoryWorkerExecutionAdapter::new());
     let orchestrator = DefaultBotWorkerOrchestrator::new(
         Arc::clone(&item_service),
@@ -80,6 +81,7 @@ async fn build_harness() -> TestHarness {
     let events = orchestrator.subscribe();
 
     TestHarness {
+        pool,
         item_service,
         orchestrator,
         adapter,
@@ -1048,4 +1050,108 @@ async fn workspace_topology_aggregates_hosts_projects_and_ready_agents() {
     assert_eq!(topology.hosts.len(), 2);
     assert_eq!(topology.projects.len(), 2);
     assert_eq!(topology.agents.len(), 2);
+}
+
+#[tokio::test]
+async fn usage_limit_pause_keeps_item_working_while_sibling_worker_is_still_running() {
+    let h = build_harness().await;
+    let item = h
+        .item_service
+        .create_item(sample_create_item("bot-1", "Parallel sibling workers"))
+        .await
+        .expect("create item");
+
+    let w1 = h
+        .orchestrator
+        .dispatch_worker(sample_dispatch_request("bot-1", &item.id, "Worker 1"))
+        .await
+        .expect("dispatch w1");
+    let w2 = h
+        .orchestrator
+        .dispatch_worker(sample_dispatch_request("bot-1", &item.id, "Worker 2"))
+        .await
+        .expect("dispatch w2");
+
+    let base = Utc.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap();
+    let reset_w1 = (base + Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let reset_w2 = (base + Duration::minutes(20)).to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    h.orchestrator
+        .handle_usage_limit_pause(&w1.id, &reset_w1, Some("rate limited"))
+        .await
+        .expect("pause w1");
+
+    // Sibling w2 is still Running, so parent item MUST remain Working (not Waiting).
+    let after_w1 = h.item_service.get_item(&item.id).await.expect("get item");
+    assert_eq!(after_w1.status, BotItemStatus::Working);
+    assert_eq!(after_w1.waiting_until.as_deref(), Some(reset_w1.as_str()));
+
+    // Once w2 also pauses, no sibling is Running/Preparing, so item transitions to Waiting.
+    h.orchestrator
+        .handle_usage_limit_pause(&w2.id, &reset_w2, Some("rate limited"))
+        .await
+        .expect("pause w2");
+    let after_w2 = h.item_service.get_item(&item.id).await.expect("get item");
+    assert_eq!(after_w2.status, BotItemStatus::Waiting);
+}
+
+#[tokio::test]
+async fn dispatch_persists_worker_connector_grants_and_cancels_zombie_on_running_update_error() {
+    let h = build_harness().await;
+    let item = h
+        .item_service
+        .create_item(sample_create_item("bot-1", "Connector grant worker"))
+        .await
+        .expect("create item");
+
+    let mut req = sample_dispatch_request("bot-1", &item.id, "Use github connector");
+    req.connector_grants = vec!["binding-gh-1".into(), "binding-linear-2".into()];
+    let worker = h
+        .orchestrator
+        .dispatch_worker(req)
+        .await
+        .expect("dispatch worker with grants");
+
+    let loaded_grants = super::load_worker_connector_grants(&h.pool, &worker.id)
+        .await
+        .expect("load grants");
+    assert_eq!(
+        loaded_grants,
+        vec!["binding-gh-1".to_string(), "binding-linear-2".to_string()]
+    );
+
+    // Install a SQLite trigger that rejects transitioning a worker row to `running`,
+    // forcing `BotWorkerRunDb::update_status(..., Running)` to fail after `launch_worker`.
+    sqlx::query(
+        r#"
+        CREATE TRIGGER fail_running_transition
+        BEFORE UPDATE OF status ON bot_worker_runs
+        WHEN NEW.status = 'running'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated running update failure');
+        END;
+        "#,
+    )
+    .execute(&h.pool)
+    .await
+    .expect("create failure trigger");
+
+    let err = h
+        .orchestrator
+        .dispatch_worker(sample_dispatch_request(
+            "bot-1",
+            &item.id,
+            "Trigger zombie cancel",
+        ))
+        .await
+        .expect_err("dispatch should fail when Running update fails");
+    assert!(matches!(err, BotError::Database(_)));
+
+    // Adapter MUST have been told to cancel the launched worker so it does not leak as a zombie.
+    let cancelled = h.adapter.cancelled_calls();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(
+        cancelled[0].reason.as_deref(),
+        Some("failed to persist worker running status")
+    );
 }

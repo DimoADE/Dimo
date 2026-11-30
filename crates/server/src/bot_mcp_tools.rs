@@ -1197,15 +1197,24 @@ async fn handle_worker_respond(
 
     // Attach effective OrchestrationModeLimit so the worker execution adapter
     // can enforce monotonic ceiling escalation to `BotItem(needs_you)`.
+    // Never allow a caller-supplied `_modeLimit` to widen past `claims.mode_limit`.
+    let effective_limit = raw_response
+        .get("_modeLimit")
+        .and_then(Value::as_str)
+        .and_then(OrchestrationModeLimit::from_header_value)
+        .map(|requested| claims.mode_limit.intersect(requested))
+        .unwrap_or(claims.mode_limit);
     let response_payload = match raw_response {
         Value::Object(mut obj) => {
-            obj.entry("_modeLimit".to_string())
-                .or_insert_with(|| json!(claims.mode_limit.to_header_value()));
+            obj.insert(
+                "_modeLimit".to_string(),
+                json!(effective_limit.to_header_value()),
+            );
             Value::Object(obj)
         }
         other => json!({
             "answer": other,
-            "_modeLimit": claims.mode_limit.to_header_value(),
+            "_modeLimit": effective_limit.to_header_value(),
         }),
     };
 
@@ -1466,6 +1475,19 @@ async fn handle_memory_read(
     }
 }
 
+fn bot_memory_write_lock(bot_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        guard
+            .entry(bot_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
 async fn handle_memory_write(
     ctx: &BotMcpToolsContext,
     claims: &BotMcpCallerClaims,
@@ -1486,6 +1508,10 @@ async fn handle_memory_write(
             });
         }
     }
+
+    // Serialize all memory read-modify-write operations per bot to prevent lost updates.
+    let write_lock = bot_memory_write_lock(&claims.bot_id);
+    let _write_guard = write_lock.lock().await;
 
     let now = Utc::now();
 
@@ -1586,37 +1612,157 @@ async fn handle_memory_write(
         }
         "topic" => {
             let slug = validate_safe_slug(required_non_empty_str(args, "topic")?)?;
-            let content = required_non_empty_str(args, "content")?;
             let relative_path = format!("{MEMORY_TOPICS_DIR}/{slug}.md");
-            let next_content = if op == "append" {
-                let existing = match ctx
-                    .homes
-                    .read_home_file(&claims.bot_id, &relative_path)
-                    .await
-                {
-                    Ok(file) => file.content,
-                    Err(BotError::NotFound(_)) => format!("# {slug}\n\n"),
-                    Err(other) => return Err(other.into()),
-                };
-                if existing.ends_with('\n') {
-                    format!("{existing}{content}\n")
-                } else {
-                    format!("{existing}\n{content}\n")
+            match op {
+                "remove" => {
+                    let reason = optional_non_empty_str(args, "reason")
+                        .unwrap_or("removed via memory_write");
+                    if let Some(match_text) = optional_non_empty_str(args, "match_text") {
+                        let existing = ctx
+                            .homes
+                            .read_home_file(&claims.bot_id, &relative_path)
+                            .await?;
+                        let mut lines: Vec<String> =
+                            existing.content.lines().map(ToString::to_string).collect();
+                        let needle = match_text.to_lowercase();
+                        let Some(idx) = lines
+                            .iter()
+                            .position(|line| line.to_lowercase().contains(&needle))
+                        else {
+                            return Err(BotMcpToolError::NotFound(format!(
+                                "no line matching `{match_text}` found in topic `{slug}`"
+                            )));
+                        };
+                        let removed_line = lines.remove(idx);
+                        record_removal_in_bot_home(ctx, &claims.bot_id, &removed_line, reason, now)
+                            .await;
+                        let next_content = if lines.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}\n", lines.join("\n"))
+                        };
+                        let written = ctx
+                            .homes
+                            .write_home_file(&claims.bot_id, &relative_path, &next_content)
+                            .await?;
+                        return Ok(json!({
+                            "written": true,
+                            "removed": true,
+                            "deletedFile": false,
+                            "target": "topic",
+                            "op": "remove",
+                            "topic": slug,
+                            "relativePath": written.relative_path,
+                            "sha256": written.sha256,
+                        }));
+                    }
+
+                    // No `match_text`: delete the entire topic file safely within Bot Home.
+                    let bot = ctx.homes.get_bot(&claims.bot_id).await?;
+                    let home_path = Path::new(&bot.home_path);
+                    let resolved = bots::home::resolve_safe_path(home_path, &relative_path)?;
+                    if !resolved.exists() {
+                        return Err(BotMcpToolError::NotFound(format!(
+                            "topic file `{relative_path}` does not exist"
+                        )));
+                    }
+                    let previous_content = std::fs::read_to_string(&resolved).unwrap_or_default();
+                    std::fs::remove_file(&resolved).map_err(|err| {
+                        BotMcpToolError::Internal(format!(
+                            "failed to remove topic file `{relative_path}`: {err}"
+                        ))
+                    })?;
+                    if !previous_content.trim().is_empty() {
+                        record_removal_in_bot_home(
+                            ctx,
+                            &claims.bot_id,
+                            &format!("topic:{slug}"),
+                            reason,
+                            now,
+                        )
+                        .await;
+                    }
+                    Ok(json!({
+                        "written": false,
+                        "removed": true,
+                        "deletedFile": true,
+                        "target": "topic",
+                        "op": "remove",
+                        "topic": slug,
+                        "relativePath": relative_path,
+                    }))
                 }
-            } else {
-                format!("{content}\n")
-            };
-            let written = ctx
-                .homes
-                .write_home_file(&claims.bot_id, &relative_path, &next_content)
-                .await?;
-            Ok(json!({
-                "written": true,
-                "target": "topic",
-                "topic": slug,
-                "relativePath": written.relative_path,
-                "sha256": written.sha256,
-            }))
+                "append" => {
+                    let content = required_non_empty_str(args, "content")?;
+                    let existing = match ctx
+                        .homes
+                        .read_home_file(&claims.bot_id, &relative_path)
+                        .await
+                    {
+                        Ok(file) => file.content,
+                        Err(BotError::NotFound(_)) => format!("# {slug}\n\n"),
+                        Err(other) => return Err(other.into()),
+                    };
+                    let next_content = if existing.ends_with('\n') {
+                        format!("{existing}{content}\n")
+                    } else {
+                        format!("{existing}\n{content}\n")
+                    };
+                    let written = ctx
+                        .homes
+                        .write_home_file(&claims.bot_id, &relative_path, &next_content)
+                        .await?;
+                    Ok(json!({
+                        "written": true,
+                        "target": "topic",
+                        "op": op,
+                        "topic": slug,
+                        "relativePath": written.relative_path,
+                        "sha256": written.sha256,
+                    }))
+                }
+                "add" | "replace" => {
+                    let content = required_non_empty_str(args, "content")?;
+                    let next_content = if op == "replace"
+                        && let Some(match_text) = optional_non_empty_str(args, "match_text")
+                    {
+                        let existing = ctx
+                            .homes
+                            .read_home_file(&claims.bot_id, &relative_path)
+                            .await?;
+                        let mut lines: Vec<String> =
+                            existing.content.lines().map(ToString::to_string).collect();
+                        let needle = match_text.to_lowercase();
+                        let Some(idx) = lines
+                            .iter()
+                            .position(|line| line.to_lowercase().contains(&needle))
+                        else {
+                            return Err(BotMcpToolError::NotFound(format!(
+                                "no line matching `{match_text}` found in topic `{slug}`"
+                            )));
+                        };
+                        lines[idx] = content.to_string();
+                        format!("{}\n", lines.join("\n"))
+                    } else {
+                        format!("{content}\n")
+                    };
+                    let written = ctx
+                        .homes
+                        .write_home_file(&claims.bot_id, &relative_path, &next_content)
+                        .await?;
+                    Ok(json!({
+                        "written": true,
+                        "target": "topic",
+                        "op": op,
+                        "topic": slug,
+                        "relativePath": written.relative_path,
+                        "sha256": written.sha256,
+                    }))
+                }
+                other => Err(BotMcpToolError::InvalidInput(format!(
+                    "invalid memory_write op `{other}` for target `topic`"
+                ))),
+            }
         }
         "journal" => {
             let content = required_non_empty_str(args, "content")?;
@@ -2592,5 +2738,136 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains(UNTRUSTED_MEMORY_OPEN_TAG)
         );
+    }
+
+    #[tokio::test]
+    async fn memory_write_topic_remove_deletes_lines_and_files_and_serializes_concurrent_writes() {
+        let fx = setup_fixture().await;
+        let claims = BotMcpCallerClaims::coordinator(&fx.bot_a.id);
+        let perms = bot_coordinator_token_permissions();
+        let scopes = bot_coordinator_scopes();
+
+        // 1. Create a topic file with two entries.
+        call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "memory_write",
+            json!({
+                "target": "topic",
+                "op": "add",
+                "topic": "deploy-notes",
+                "content": "# Deploy Notes\n- Keep canary at 10%\n- Obsolete staging flag"
+            }),
+        )
+        .await
+        .expect("create topic");
+
+        // 2. Remove a single matching line from topic.
+        let line_rm = call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "memory_write",
+            json!({
+                "target": "topic",
+                "op": "remove",
+                "topic": "deploy-notes",
+                "match_text": "Obsolete staging flag"
+            }),
+        )
+        .await
+        .expect("remove line from topic");
+        assert_eq!(line_rm["removed"], true);
+        assert_eq!(line_rm["deletedFile"], false);
+
+        let after_line_rm = call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "memory_read",
+            json!({ "target": "topic", "topic": "deploy-notes", "fenced": false }),
+        )
+        .await
+        .expect("read topic after line removal");
+        let text = after_line_rm["content"].as_str().unwrap();
+        assert!(text.contains("Keep canary at 10%"));
+        assert!(!text.contains("Obsolete staging flag"));
+
+        // 3. Remove entire topic file when match_text is omitted.
+        let file_rm = call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "memory_write",
+            json!({
+                "target": "topic",
+                "op": "remove",
+                "topic": "deploy-notes"
+            }),
+        )
+        .await
+        .expect("delete entire topic file");
+        assert_eq!(file_rm["removed"], true);
+        assert_eq!(file_rm["deletedFile"], true);
+
+        let missing = call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "memory_read",
+            json!({ "target": "topic", "topic": "deploy-notes" }),
+        )
+        .await
+        .expect_err("deleted topic should not be readable");
+        assert_eq!(missing.code(), "not_found");
+
+        // 4. Concurrent memory_write calls on the same bot must not lose updates.
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let ctx = fx.ctx.clone();
+            let claims = claims.clone();
+            let scopes = scopes.clone();
+            handles.push(tokio::spawn(async move {
+                call_bot_v2_tool(
+                    &ctx,
+                    &claims,
+                    &perms,
+                    &scopes,
+                    "memory_write",
+                    json!({
+                        "target": "memory",
+                        "op": "add",
+                        "dated": false,
+                        "content": format!("Concurrent fact #{idx}")
+                    }),
+                )
+                .await
+                .expect("concurrent write should succeed")
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("join handle");
+        }
+
+        let snapshot = fx
+            .ctx
+            .memory
+            .get_memory_snapshot(&fx.bot_a.id)
+            .await
+            .expect("read final memory snapshot");
+        for idx in 0..8 {
+            assert!(
+                snapshot
+                    .memory_markdown
+                    .contains(&format!("Concurrent fact #{idx}")),
+                "lost concurrent memory_write entry #{idx}"
+            );
+        }
     }
 }

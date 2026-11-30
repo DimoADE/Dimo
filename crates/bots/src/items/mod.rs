@@ -12,7 +12,10 @@ use api_types::bot_v2::{
 };
 use async_trait::async_trait;
 pub use item_service::{SqliteBotItemService, validate_item_status_transition};
-pub use orchestrator::{DefaultBotWorkerOrchestrator, WorkerBatchDispatchOutcome};
+pub use orchestrator::{
+    DefaultBotWorkerOrchestrator, WorkerBatchDispatchOutcome, load_worker_connector_grants,
+    persist_worker_connector_grants,
+};
 pub use runtime_adapter::{
     InMemoryWorkerExecutionAdapter, RecordedCancelCall, RecordedPromoteCall, RecordedSteerCall,
     WorkerExecutionAdapter, WorkerLaunchHandle, WorkerLaunchSpec, WorkerRespondOutcome,

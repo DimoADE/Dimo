@@ -238,16 +238,59 @@ fn sanitize_delta_text(raw: &str) -> String {
     out
 }
 
-/// Computes a compact line-level `-` / `+` diff using LCS, bounded to `max_lines`.
+const MAX_LCS_LINES: usize = 500;
+const MAX_LCS_CELLS: usize = 250_000;
+
+/// Computes a compact line-level `-` / `+` diff, using exact LCS for small files
+/// and a linear-memory line-multiset fallback when the middle delta exceeds safe DP bounds.
 pub(crate) fn compact_line_diff(
     old_lines: &[String],
     new_lines: &[String],
     max_lines: usize,
 ) -> String {
+    // Trim common prefix and suffix first so small edits in large files remain tiny.
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix < (old_lines.len() - prefix).min(new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
+    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
+    let n = mid_old.len();
+    let m = mid_new.len();
+
+    let mut diff_lines = if n == 0 && m == 0 {
+        Vec::new()
+    } else if n > MAX_LCS_LINES || m > MAX_LCS_LINES || n.saturating_mul(m) > MAX_LCS_CELLS {
+        linear_memory_line_diff(mid_old, mid_new)
+    } else {
+        lcs_line_diff(mid_old, mid_new)
+    };
+
+    if diff_lines.is_empty() {
+        return "(whitespace/line-ending change only)".to_string();
+    }
+
+    if diff_lines.len() > max_lines {
+        let omitted = diff_lines.len() - max_lines;
+        diff_lines.truncate(max_lines);
+        diff_lines.push(format!("... (+{omitted} more diff lines)"));
+    }
+    diff_lines.join("\n")
+}
+
+fn lcs_line_diff(old_lines: &[String], new_lines: &[String]) -> Vec<String> {
     let n = old_lines.len();
     let m = new_lines.len();
 
-    // DP table for LCS lengths (files are small: SOUL.md & MEMORY.md <= ~200 lines).
     let mut dp = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
@@ -282,17 +325,42 @@ pub(crate) fn compact_line_diff(
         diff_lines.push(format!("+ {}", new_lines[j]));
         j += 1;
     }
+    diff_lines
+}
 
-    if diff_lines.is_empty() {
-        return "(whitespace/line-ending change only)".to_string();
+fn linear_memory_line_diff(old_lines: &[String], new_lines: &[String]) -> Vec<String> {
+    use std::collections::HashMap;
+
+    let mut new_counts: HashMap<&str, usize> = HashMap::with_capacity(new_lines.len());
+    for line in new_lines {
+        *new_counts.entry(line.as_str()).or_insert(0) += 1;
     }
 
-    if diff_lines.len() > max_lines {
-        let omitted = diff_lines.len() - max_lines;
-        diff_lines.truncate(max_lines);
-        diff_lines.push(format!("... (+{omitted} more diff lines)"));
+    let mut old_counts: HashMap<&str, usize> = HashMap::with_capacity(old_lines.len());
+    for line in old_lines {
+        *old_counts.entry(line.as_str()).or_insert(0) += 1;
     }
-    diff_lines.join("\n")
+
+    let mut diff_lines = Vec::new();
+    for line in old_lines {
+        if let Some(count) = new_counts.get_mut(line.as_str())
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
+        }
+        diff_lines.push(format!("- {line}"));
+    }
+    for line in new_lines {
+        if let Some(count) = old_counts.get_mut(line.as_str())
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
+        }
+        diff_lines.push(format!("+ {line}"));
+    }
+    diff_lines
 }
 
 #[cfg(test)]
@@ -407,5 +475,25 @@ mod tests {
                 "expected key `{key}` in .dimo/context-state.json"
             );
         }
+    }
+
+    #[test]
+    fn large_file_diff_falls_back_to_linear_memory_without_oom() {
+        let mut old_lines: Vec<String> = (0..1200).map(|i| format!("line-{i}")).collect();
+        let mut new_lines = old_lines.clone();
+        // Force a large middle window (> MAX_LCS_LINES) by mutating near both ends.
+        old_lines[0] = "old-first".to_string();
+        new_lines[0] = "new-first".to_string();
+        old_lines[1199] = "old-last".to_string();
+        new_lines[1199] = "new-last".to_string();
+        new_lines.insert(600, "inserted-middle".to_string());
+
+        let diff = compact_line_diff(&old_lines, &new_lines, 10);
+        assert!(diff.contains("- old-first"));
+        assert!(diff.contains("- old-last"));
+        assert!(diff.contains("+ new-first"));
+        assert!(diff.contains("+ inserted-middle"));
+        assert!(diff.contains("+ new-last"));
+        assert!(!diff.contains("line-500"));
     }
 }
