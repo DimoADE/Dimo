@@ -208,6 +208,7 @@ pub(crate) async fn deliver_pending(
             .unwrap_or_else(|| conversation_id.to_string());
         if delivery.input_id.is_some()
             || delivery.status == "failed"
+            // Preserve idempotency for legacy rows written before the CHECK-constraint fix.
             || delivery.status == "skipped_chain_limit"
         {
             receipts.push(DeliveryReceipt {
@@ -224,13 +225,22 @@ pub(crate) async fn deliver_pending(
             continue;
         }
         if delivery.receipt_state == "cancelled" || delivery.round_ready == 0 {
+            let (delivered, error_code) =
+                if delivery.receipt_state == "cancelled" && chain_limit_exceeded {
+                    (
+                        "skipped_chain_limit".to_string(),
+                        Some("chain_limit_exceeded".to_string()),
+                    )
+                } else {
+                    (delivery.status, None)
+                };
             receipts.push(DeliveryReceipt {
                 conversation_id,
                 nickname,
-                delivered: delivery.status,
+                delivered,
                 state: delivery.receipt_state,
                 input_id: None,
-                error_code: None,
+                error_code,
             });
             continue;
         }
@@ -238,14 +248,9 @@ pub(crate) async fn deliver_pending(
             continue;
         };
         if chain_limit_exceeded {
-            let mut conn = pool.acquire().await.map_err(db)?;
-            let _ = sqlx::query("PRAGMA ignore_check_constraints = ON")
-                .execute(&mut *conn)
-                .await;
-            let update_res = sqlx::query(
+            sqlx::query(
                 r#"UPDATE collaboration_space_deliveries
-                   SET status = 'skipped_chain_limit',
-                       receipt_state = 'cancelled',
+                   SET receipt_state = 'cancelled',
                        wake_deferred_turn_key = NULL,
                        receipt_updated_at = ?
                    WHERE space_message_id = ? AND conversation_id = ?"#,
@@ -253,12 +258,9 @@ pub(crate) async fn deliver_pending(
             .bind(now_stamp())
             .bind(&delivery_message_id)
             .bind(conversation_id.to_string())
-            .execute(&mut *conn)
-            .await;
-            let _ = sqlx::query("PRAGMA ignore_check_constraints = OFF")
-                .execute(&mut *conn)
-                .await;
-            update_res.map_err(db)?;
+            .execute(pool)
+            .await
+            .map_err(db)?;
             receipts.push(DeliveryReceipt {
                 conversation_id,
                 nickname,
@@ -1246,6 +1248,7 @@ pub async fn redeliver_deferred(
            FROM collaboration_space_deliveries d
            JOIN collaboration_space_messages m ON m.id = d.space_message_id
            WHERE d.status = 'queued' AND d.input_id IS NULL
+             AND d.receipt_state = 'queued'
              AND (d.round_id IS NULL
                   OR d.round_ordinal <= (SELECT current_ordinal FROM collaboration_rounds r
                                          WHERE r.id = d.round_id AND r.state IN ('open','closing'))
@@ -1560,5 +1563,236 @@ mod tests {
         );
         assert_eq!(receipt2.error_code, None);
         assert_ne!(receipt2.conversation_id, healed_cid_1);
+    }
+
+    #[tokio::test]
+    async fn deliver_pending_chain_limit_and_dispatch_respect_check_and_foreign_key_constraints() {
+        use std::str::FromStr;
+
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect memory db");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations");
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .expect("enable foreign keys");
+        sqlx::query("PRAGMA ignore_check_constraints = OFF")
+            .execute(&pool)
+            .await
+            .expect("enforce check constraints");
+
+        let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .expect("query foreign_keys pragma");
+        assert_eq!(fk_on, 1, "PRAGMA foreign_keys must be ON");
+
+        // Seed project -> task -> workspace so sessions satisfy foreign keys with FK=ON.
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let ws = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO projects (id, name, created_at, updated_at) \
+             VALUES (?, 'CollabTest', datetime('now'), datetime('now'))",
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .expect("insert project");
+        sqlx::query(
+            "INSERT INTO tasks (id, project_id, title, status, created_at, updated_at) \
+             VALUES (?, ?, 'Task', 'todo', datetime('now'), datetime('now'))",
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .expect("insert task");
+        sqlx::query(
+            "INSERT INTO workspaces (id, task_id, project_id, branch, created_at, updated_at, archived, pinned) \
+             VALUES (?, ?, ?, 'main', datetime('now'), datetime('now'), 0, 0)",
+        )
+        .bind(ws)
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .expect("insert workspace");
+
+        let leader = Uuid::new_v4();
+        let worker = Uuid::new_v4();
+        create_session(&pool, leader, ws, Some("Leader")).await;
+        create_session(&pool, worker, ws, Some("Worker")).await;
+
+        let space_id = space_of(&pool, leader).await;
+        let added = crate::collaboration::add_space_member(
+            &pool,
+            leader,
+            &space_id,
+            worker,
+            "Worker",
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("add worker seat");
+        let worker_seat = Uuid::parse_str(added.conversation_id.as_deref().unwrap()).unwrap();
+
+        // 1. Normal dispatch passes all CHECK and FK constraints.
+        let normal_post = post_to_space(
+            &pool,
+            PostToSpace {
+                caller_id: Some(leader),
+                space_id: space_id.clone(),
+                content: "@Worker normal hop".to_string(),
+                summary: None,
+                to: vec!["Worker".to_string()],
+                in_reply_to: None,
+                operation_id: Uuid::new_v4(),
+            },
+        )
+        .await
+        .expect("normal post_to_space under FK=ON and CHECK=ON");
+        assert_eq!(normal_post.receipts.len(), 1);
+        assert_eq!(normal_post.receipts[0].error_code, None);
+
+        // 2. Chain-limit-exceeded dispatch (hop > MAX_ASSISTANT_HOPS_PER_ROOT)
+        //    must succeed with PRAGMA ignore_check_constraints = OFF and PRAGMA foreign_keys = ON.
+        let over_hop_msg_id = Uuid::new_v4().to_string();
+        let over_hop_seq = normal_post.seq + 1;
+        let over_hop_envelope = json!({
+            "sender": "Leader",
+            "conversation_id": leader.to_string(),
+            "content": "@Worker hop limit exceeded",
+            "to": ["Worker"],
+        });
+        sqlx::query(
+            r#"INSERT INTO collaboration_space_messages
+               (id, space_id, seq, envelope_json, created_at, origin, root_id, hop)
+               VALUES (?, ?, ?, ?, ?, 'agent', ?, ?)"#,
+        )
+        .bind(&over_hop_msg_id)
+        .bind(&space_id)
+        .bind(over_hop_seq)
+        .bind(over_hop_envelope.to_string())
+        .bind(now_stamp())
+        .bind(&normal_post.message_id)
+        .bind(MAX_ASSISTANT_HOPS_PER_ROOT + 1)
+        .execute(&pool)
+        .await
+        .expect("insert over-hop space message");
+
+        sqlx::query(
+            r#"INSERT INTO collaboration_space_deliveries
+               (space_message_id, conversation_id, operation_id, input_id, status, receipt_state, wake_deferred_turn_key)
+               VALUES (?, ?, ?, NULL, 'queued', 'queued', 'turn:stale')"#,
+        )
+        .bind(&over_hop_msg_id)
+        .bind(worker_seat.to_string())
+        .bind(Uuid::new_v4().to_string())
+        .execute(&pool)
+        .await
+        .expect("insert over-hop pending delivery");
+
+        let result = deliver_pending(
+            &pool,
+            &space_id,
+            &over_hop_msg_id,
+            &DeliveryContext::default(),
+        )
+        .await
+        .expect("deliver_pending must succeed with CHECK and FK constraints enforced");
+        assert_eq!(result.receipts.len(), 1);
+        assert_eq!(result.receipts[0].conversation_id, worker_seat);
+        assert_eq!(result.receipts[0].delivered, "skipped_chain_limit");
+        assert_eq!(result.receipts[0].state, "cancelled");
+        assert_eq!(result.receipts[0].input_id, None);
+        assert_eq!(
+            result.receipts[0].error_code.as_deref(),
+            Some("chain_limit_exceeded")
+        );
+
+        let (stored_status, stored_receipt_state, stored_wake_key, stored_updated_at): (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            r#"SELECT status, receipt_state, wake_deferred_turn_key, receipt_updated_at
+               FROM collaboration_space_deliveries
+               WHERE space_message_id = ? AND conversation_id = ?"#,
+        )
+        .bind(&over_hop_msg_id)
+        .bind(worker_seat.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("read stored delivery row");
+        assert_eq!(stored_status, "queued");
+        assert_eq!(stored_receipt_state, "cancelled");
+        assert_eq!(stored_wake_key, None);
+        assert!(stored_updated_at.is_some());
+
+        let listed = crate::collaboration::list_message_receipts(&pool, &over_hop_msg_id)
+            .await
+            .expect("list_message_receipts");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, "cancelled");
+
+        // Re-running deliver_pending is idempotent and preserves receipt semantics.
+        let replay = deliver_pending(
+            &pool,
+            &space_id,
+            &over_hop_msg_id,
+            &DeliveryContext::default(),
+        )
+        .await
+        .expect("idempotent replay of cancelled chain-limit delivery");
+        assert_eq!(replay.receipts.len(), 1);
+        assert_eq!(replay.receipts[0].delivered, "skipped_chain_limit");
+        assert_eq!(replay.receipts[0].state, "cancelled");
+        assert_eq!(
+            replay.receipts[0].error_code.as_deref(),
+            Some("chain_limit_exceeded")
+        );
+
+        // redeliver_deferred must not re-pick cancelled chain-limit deliveries.
+        let retried = redeliver_deferred(&pool, &DeliveryContext::default())
+            .await
+            .expect("redeliver_deferred");
+        assert_eq!(retried, 0);
+
+        // Prove CHECK and FK enforcement stayed active throughout (never toggled off).
+        let fk_after: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .expect("query foreign_keys after dispatch");
+        assert_eq!(fk_after, 1, "PRAGMA foreign_keys must remain ON");
+
+        let invalid_status_err = sqlx::query(
+            r#"UPDATE collaboration_space_deliveries
+               SET status = 'skipped_chain_limit'
+               WHERE space_message_id = ? AND conversation_id = ?"#,
+        )
+        .bind(&over_hop_msg_id)
+        .bind(worker_seat.to_string())
+        .execute(&pool)
+        .await
+        .expect_err("CHECK constraint must actively reject invalid delivery status");
+        assert!(
+            invalid_status_err
+                .to_string()
+                .contains("CHECK constraint failed"),
+            "expected CHECK constraint error, got: {invalid_status_err}"
+        );
     }
 }
