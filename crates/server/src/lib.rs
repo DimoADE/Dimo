@@ -165,3 +165,4 @@ pub use update::{HostUpgradeError, HostUpgradePlan, apply_host_upgrade, plan_hos
 pub use weixin_ilink::{
     WeixinQrcodeInfo, WeixinQrcodeStatus, weixin_check_qrcode, weixin_get_qrcode,
 };
+pub mod bot_mcp_relay;
