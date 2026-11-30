@@ -229,6 +229,147 @@ describe('workspace tab drag', () => {
     }
   });
 
+  it('opens a drop gap on another page block tab strip and inserts there', () => {
+    let api: DockviewApi | undefined;
+
+    const onReady = (event: DockviewReadyEvent) => {
+      api = event.api;
+      const notes = event.api.addPanel({
+        id: 'notes',
+        component: 'panel',
+        title: 'Notes',
+      });
+      (notes.group as { id: string }).id = 'group-editor-1';
+      syncDockviewGroupRegistry(event.api);
+      event.api.addPanel({
+        id: 'git',
+        component: 'panel',
+        title: 'Git',
+        position: { referenceGroup: notes.group, direction: 'within' },
+      });
+      const reviewGroup = event.api.addGroup({
+        id: 'group-editor-2',
+        direction: 'right',
+        referencePanel: notes,
+      });
+      event.api.addPanel({
+        id: 'review',
+        component: 'panel',
+        title: 'Review',
+        position: { referenceGroup: reviewGroup, direction: 'within' },
+      });
+    };
+
+    const { container } = render(
+      <DockviewReact
+        components={{ panel: Panel }}
+        defaultTabComponent={WorkspaceDockviewTab}
+        onReady={onReady}
+      />
+    );
+    const bridge = installDockviewPointerTabDnd(container);
+
+    try {
+      const notesTab = screen
+        .getByText('笔记')
+        .closest('.dv-tab') as HTMLElement;
+      const reviewTab = screen
+        .getByText('Review')
+        .closest('.dv-tab') as HTMLElement;
+      const sourceHeader = notesTab.closest(
+        '.dv-tabs-and-actions-container'
+      ) as HTMLElement;
+      const targetHeader = reviewTab.closest(
+        '.dv-tabs-and-actions-container'
+      ) as HTMLElement;
+      notesTab.style.width = '168px';
+      reviewTab.style.width = '168px';
+      mockElementDimensions(notesTab, {
+        left: 12,
+        top: 4,
+        width: 168,
+        height: 28,
+      });
+      mockElementDimensions(reviewTab, {
+        left: 420,
+        top: 4,
+        width: 168,
+        height: 28,
+      });
+      mockElementDimensions(sourceHeader, {
+        left: 0,
+        top: 0,
+        width: 300,
+        height: 36,
+      });
+      mockElementDimensions(targetHeader, {
+        left: 400,
+        top: 0,
+        width: 300,
+        height: 36,
+      });
+
+      const originalElementFromPoint = document.elementFromPoint;
+      const originalElementsFromPoint =
+        document.elementsFromPoint?.bind(document);
+      document.elementFromPoint = vi.fn((x: number) =>
+        x >= 400 ? reviewTab : notesTab
+      );
+      document.elementsFromPoint = vi.fn((x: number) => [
+        x >= 400 ? reviewTab : notesTab,
+      ]);
+
+      try {
+        fireEvent.pointerDown(notesTab, {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: 40,
+          clientY: 16,
+        });
+        fireEvent.pointerMove(window, {
+          buttons: 1,
+          pointerId: 1,
+          clientX: 80,
+          clientY: 16,
+        });
+        fireEvent.pointerMove(window, {
+          buttons: 1,
+          pointerId: 1,
+          clientX: 460,
+          clientY: 16,
+        });
+
+        const gap = targetHeader.querySelector('.workspace-tab-drop-gap');
+        expect(gap).toBeTruthy();
+        expect(gap?.parentElement).toBe(reviewTab.parentElement);
+        expect(notesTab).toHaveClass('workspace-tab-drag-source');
+        expect(
+          sourceHeader.querySelector('.workspace-tab-drop-gap')
+        ).toBeNull();
+
+        fireEvent.pointerUp(window, {
+          button: 0,
+          pointerId: 1,
+          clientX: 460,
+          clientY: 16,
+        });
+
+        expect(api?.getPanel('notes')?.group.id).toBe('group-editor-2');
+        expect(
+          api?.getPanel('review')?.group.panels.map((panel) => panel.id)
+        ).toEqual(['notes', 'review']);
+      } finally {
+        document.elementFromPoint = originalElementFromPoint;
+        if (originalElementsFromPoint) {
+          document.elementsFromPoint = originalElementsFromPoint;
+        }
+      }
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it('reorders tabs in the same page block when the drop stays on the tab bar', () => {
     let api: DockviewApi | undefined;
 
@@ -259,8 +400,12 @@ describe('workspace tab drag', () => {
     const guard = registerDockviewOverlayDropGuard(api!, { current: null });
 
     try {
-      const notesTab = screen.getByText('Alpha').closest('.dv-tab') as HTMLElement;
-      const previewTab = screen.getByText('Beta').closest('.dv-tab') as HTMLElement;
+      const notesTab = screen
+        .getByText('Alpha')
+        .closest('.dv-tab') as HTMLElement;
+      const previewTab = screen
+        .getByText('Beta')
+        .closest('.dv-tab') as HTMLElement;
       const header = notesTab.closest(
         '.dv-tabs-and-actions-container'
       ) as HTMLElement;
@@ -321,7 +466,9 @@ describe('workspace tab drag', () => {
         expect(
           api?.getPanel('alpha-tab')?.group.panels.map((panel) => panel.id)
         ).toEqual(['beta-tab', 'alpha-tab']);
-        const moved = screen.getByText('Alpha').closest('.dv-tab') as HTMLElement;
+        const moved = screen
+          .getByText('Alpha')
+          .closest('.dv-tab') as HTMLElement;
         expect(moved.style.width).toBe('168px');
       } finally {
         document.elementFromPoint = originalElementFromPoint;

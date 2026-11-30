@@ -4,9 +4,9 @@ import {
   endTabStripDrag,
   installTabStripLayout,
   pauseTabStripDragGap,
-  pointerInTabHeader,
   restoreTabStripWidths,
-  sameStripDropElement,
+  tabHeaderAtPoint,
+  tabStripDropTarget,
   updateTabStripDragFromPointer,
 } from './tabStripController';
 
@@ -296,8 +296,11 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     clientY: number,
     fallbackTarget?: EventTarget | null
   ) => {
-    if (activeSourceTab && pointerInTabHeader(activeSourceTab, clientX, clientY)) {
-      updateTabStripDragFromPointer(activeSourceTab, clientX);
+    const tabHeader = activeSourceTab
+      ? tabHeaderAtPoint(rootElement, clientX, clientY)
+      : null;
+    if (activeSourceTab && tabHeader) {
+      updateTabStripDragFromPointer(activeSourceTab, tabHeader, clientX);
       clearCurrentDropzone(clientX, clientY);
       return;
     }
@@ -346,9 +349,13 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
   ) => {
     const sourceTab = activeSourceTab;
     const sourceHeader = sourceTab?.closest('.dv-tabs-and-actions-container');
+    const dropHeader =
+      commitDrop && sourceTab
+        ? tabHeaderAtPoint(rootElement, clientX, clientY)
+        : null;
     const reorderTarget =
-      commitDrop && sourceTab && pointerInTabHeader(sourceTab, clientX, clientY)
-        ? sameStripDropElement(sourceTab, clientX)
+      sourceTab && dropHeader
+        ? tabStripDropTarget(sourceTab, dropHeader, clientX)
         : null;
     if (sourceTab) endTabStripDrag(sourceTab);
     activeSourceTab = null;
@@ -400,7 +407,12 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
         currentDropzone = null;
         lastResolved = null;
         dropTarget.dispatchEvent(
-          createSyntheticDragEvent('drop', dropX, dropY, eventBubbles(dropTarget))
+          createSyntheticDragEvent(
+            'drop',
+            dropX,
+            dropY,
+            eventBubbles(dropTarget)
+          )
         );
       }
     } else {

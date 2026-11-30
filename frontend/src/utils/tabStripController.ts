@@ -57,7 +57,9 @@ function applyWidth(tab: HTMLElement, width: number): void {
 }
 
 function tabsOf(header: HTMLElement): HTMLElement[] {
-  const container = header.querySelector(':scope > .dv-scrollable, :scope > .dv-tabs');
+  const container = header.querySelector(
+    ':scope > .dv-scrollable, :scope > .dv-tabs'
+  );
   const list =
     container?.querySelector(':scope > .dv-tabs-container') ??
     header.querySelector('.dv-tabs-container');
@@ -86,7 +88,9 @@ function measureInnerWidth(header: HTMLElement): number {
 }
 
 function selectedIndex(tabs: readonly HTMLElement[]): number {
-  const index = tabs.findIndex((tab) => tab.classList.contains('dv-active-tab'));
+  const index = tabs.findIndex((tab) =>
+    tab.classList.contains('dv-active-tab')
+  );
   return index < 0 ? 0 : index;
 }
 
@@ -99,7 +103,10 @@ function readWidths(tabs: readonly HTMLElement[]): number[] {
   });
 }
 
-function applyWidths(tabs: readonly HTMLElement[], widths: readonly number[]): void {
+function applyWidths(
+  tabs: readonly HTMLElement[],
+  widths: readonly number[]
+): void {
   tabs.forEach((tab, index) => {
     const width = widths[index];
     if (width === undefined) return;
@@ -146,6 +153,8 @@ interface DragSnapshot {
 }
 
 const dragSnapshots = new WeakMap<HTMLElement, DragSnapshot>();
+let activeGap: HTMLElement | null = null;
+let gapHeader: HTMLElement | null = null;
 
 export function pointerInTabHeader(
   sourceTab: HTMLElement,
@@ -183,7 +192,8 @@ export function sameStripDropElement(
 ): HTMLElement | null {
   const snapshot = dragSnapshots.get(sourceTab);
   if (!snapshot) return null;
-  const insertAt = dragInsertionFromPointer(sourceTab, clientX) ?? snapshot.tabs.length;
+  const insertAt =
+    dragInsertionFromPointer(sourceTab, clientX) ?? snapshot.tabs.length;
   const sourceIndex = snapshot.tabs.indexOf(sourceTab);
   if (sourceIndex < 0) return null;
   // Dockview inserts at the drop tab's index after removing the source.
@@ -199,7 +209,8 @@ export function sameStripDropElement(
 
 function localMouseX(header: HTMLElement, clientX: number): number {
   const list = tabListElement(header);
-  const left = list?.getBoundingClientRect().left ?? header.getBoundingClientRect().left;
+  const left =
+    list?.getBoundingClientRect().left ?? header.getBoundingClientRect().left;
   return clientX - left;
 }
 
@@ -207,7 +218,9 @@ function localMouseX(header: HTMLElement, clientX: number): number {
  * Owns resting widths, the close-preview freeze, and the in-strip drop gap
  * for every tab header under `root`.
  */
-export function installTabStripLayout(root: HTMLElement): { dispose: () => void } {
+export function installTabStripLayout(root: HTMLElement): {
+  dispose: () => void;
+} {
   const headers = new Set<HTMLElement>();
   const observers: Array<{ disconnect: () => void }> = [];
 
@@ -242,7 +255,10 @@ export function installTabStripLayout(root: HTMLElement): { dispose: () => void 
     const unchanged =
       state.budget === budget &&
       widths.length === state.widths.length &&
-      widths.every((width, index) => Math.round(width) === Math.round(state.widths[index] ?? -1));
+      widths.every(
+        (width, index) =>
+          Math.round(width) === Math.round(state.widths[index] ?? -1)
+      );
     if (unchanged) return;
     state.budget = budget;
     state.widths = widths;
@@ -325,11 +341,9 @@ export function installTabStripLayout(root: HTMLElement): { dispose: () => void 
         event.button === 1
           ? target.closest('.dv-tab')
           : target.closest('.dv-default-tab-action');
-      if (!(closing instanceof HTMLElement) || !header.contains(closing)) return;
-      const tab =
-        event.button === 1
-          ? closing
-          : closing.closest('.dv-tab');
+      if (!(closing instanceof HTMLElement) || !header.contains(closing))
+        return;
+      const tab = event.button === 1 ? closing : closing.closest('.dv-tab');
       if (!(tab instanceof HTMLElement)) return;
       freeze(header);
       const tabs = tabsOf(header);
@@ -409,18 +423,139 @@ export function installTabStripLayout(root: HTMLElement): { dispose: () => void 
       observers.length = 0;
       headers.forEach((header) => {
         const state = headerStates.get(header);
-        if (state?.settleTimer !== null && state) clearTimeout(state.settleTimer);
+        if (state?.settleTimer !== null && state)
+          clearTimeout(state.settleTimer);
         headerStates.delete(header);
       });
       headers.clear();
-      root.querySelectorAll(`[${GAP_ATTR}]`).forEach((node) => node.remove());
+      clearGap(null);
     },
   };
 }
 
-function gapElement(header: HTMLElement): HTMLElement | null {
-  const found = header.querySelector(`[${GAP_ATTR}]`);
-  return found instanceof HTMLElement ? found : null;
+function holdHeaderForDrag(header: HTMLElement): void {
+  const state = headerStates.get(header);
+  if (!state || state.mode === 'dragging') return;
+  if (state.settleTimer !== null) {
+    clearTimeout(state.settleTimer);
+    state.settleTimer = null;
+  }
+  const tabs = tabsOf(header);
+  if (state.mode === 'idle' || state.widths.length !== tabs.length) {
+    state.widths = readWidths(tabs);
+  }
+  state.mode = 'dragging';
+}
+
+function releaseHeldHeader(
+  header: HTMLElement,
+  sourceHeader: HTMLElement | null
+): void {
+  if (header === sourceHeader) return;
+  const state = headerStates.get(header);
+  if (state?.mode === 'dragging') state.mode = 'frozen';
+}
+
+function elementsAtPoint(clientX: number, clientY: number): Element[] {
+  if (typeof document.elementsFromPoint === 'function') {
+    return document.elementsFromPoint(clientX, clientY);
+  }
+  const hit =
+    typeof document.elementFromPoint === 'function'
+      ? document.elementFromPoint(clientX, clientY)
+      : null;
+  return hit ? [hit] : [];
+}
+
+function headerFromHit(
+  root: HTMLElement,
+  hit: Element,
+  clientX: number,
+  clientY: number
+): HTMLElement | null {
+  if (hit.closest('[data-dockview-tab-drag-ghost="true"]')) return null;
+  const header = hit.closest('.dv-tabs-and-actions-container');
+  if (
+    !(header instanceof HTMLElement) ||
+    !root.contains(header) ||
+    header.closest('.dv-header-hidden')
+  ) {
+    return null;
+  }
+  const rect = header.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  if (
+    clientX < rect.left ||
+    clientX > rect.right ||
+    clientY < rect.top ||
+    clientY > rect.bottom
+  ) {
+    return null;
+  }
+  return header;
+}
+
+/** Page-block tab strip under the pointer, including one covered by a drop overlay. */
+export function tabHeaderAtPoint(
+  root: HTMLElement,
+  clientX: number,
+  clientY: number
+): HTMLElement | null {
+  for (const hit of elementsAtPoint(clientX, clientY)) {
+    const header = headerFromHit(root, hit, clientX, clientY);
+    if (header) return header;
+  }
+  const fallback =
+    typeof document.elementFromPoint === 'function'
+      ? document.elementFromPoint(clientX, clientY)
+      : null;
+  return fallback ? headerFromHit(root, fallback, clientX, clientY) : null;
+}
+
+function ensureGap(sourceTab: HTMLElement): HTMLElement {
+  const sourceWidth = Number.parseFloat(sourceTab.dataset.tabStripWidth ?? '');
+  const width = dropGapWidth(
+    Number.isFinite(sourceWidth) && sourceWidth > 0
+      ? sourceWidth
+      : sourceTab.getBoundingClientRect().width
+  );
+  if (!activeGap) {
+    activeGap = document.createElement('div');
+    activeGap.setAttribute(GAP_ATTR, 'true');
+    activeGap.className = 'workspace-tab-drop-gap';
+  }
+  activeGap.style.width = `${Math.round(width)}px`;
+  activeGap.style.flex = '0 0 auto';
+  return activeGap;
+}
+
+function placeGap(
+  header: HTMLElement,
+  sourceTab: HTMLElement,
+  insertBefore: HTMLElement | null
+): void {
+  const list = tabListElement(header);
+  if (!list) return;
+  const snapshot = dragSnapshots.get(sourceTab);
+  if (gapHeader && gapHeader !== header) {
+    releaseHeldHeader(gapHeader, snapshot?.header ?? null);
+  }
+  holdHeaderForDrag(header);
+  gapHeader = header;
+  const gap = ensureGap(sourceTab);
+  if (insertBefore && insertBefore.parentElement === list) {
+    if (gap.parentElement === list && gap.nextSibling === insertBefore) return;
+    list.insertBefore(gap, insertBefore);
+    return;
+  }
+  if (gap.parentElement === list && gap.nextSibling === null) return;
+  list.appendChild(gap);
+}
+
+function clearGap(sourceHeader: HTMLElement | null): void {
+  if (gapHeader) releaseHeldHeader(gapHeader, sourceHeader);
+  gapHeader = null;
+  activeGap?.remove();
 }
 
 export function beginTabStripDrag(sourceTab: HTMLElement): void {
@@ -454,46 +589,67 @@ export function beginTabStripDrag(sourceTab: HTMLElement): void {
   sourceTab.classList.add(DRAG_SOURCE_CLASS);
 }
 
+function liveTabs(header: HTMLElement, sourceTab: HTMLElement): HTMLElement[] {
+  return tabsOf(header).filter((tab) => tab !== sourceTab);
+}
+
+function insertionAnchor(
+  tabs: readonly HTMLElement[],
+  clientX: number
+): HTMLElement | null {
+  for (const tab of tabs) {
+    const rect = tab.getBoundingClientRect();
+    if (rect.width <= 0) continue;
+    if (clientX < rect.left + rect.width / 2) return tab;
+  }
+  return null;
+}
+
+/**
+ * Open the same drop gap on whichever page-block tab strip is under the pointer.
+ * The source strip uses the geometry from drag start, because the source tab
+ * has already collapsed to zero width.
+ */
 export function updateTabStripDragFromPointer(
   sourceTab: HTMLElement,
+  header: HTMLElement,
   clientX: number
 ): void {
   const snapshot = dragSnapshots.get(sourceTab);
-  if (!snapshot) return;
-  const insertAt = dragInsertionFromPointer(sourceTab, clientX) ?? snapshot.tabs.length;
-  const anchor = snapshot.tabs[insertAt] ?? null;
-  const list = sourceTab.parentElement;
-  const gap = list?.querySelector(`[${GAP_ATTR}]`);
-  if (gap && gap.parentElement === list && gap.nextSibling === anchor) return;
-  updateTabStripDragGap(sourceTab, anchor);
+  if (snapshot?.header === header) {
+    const insertAt =
+      dragInsertionFromPointer(sourceTab, clientX) ?? snapshot.tabs.length;
+    placeGap(header, sourceTab, snapshot.tabs[insertAt] ?? null);
+    return;
+  }
+  placeGap(
+    header,
+    sourceTab,
+    insertionAnchor(liveTabs(header, sourceTab), clientX)
+  );
 }
 
-export function updateTabStripDragGap(
+/**
+ * Tab that should receive the drop, plus the x that lands in its left half.
+ * Header drops insert at that tab's index. The void after the last tab appends.
+ */
+export function tabStripDropTarget(
   sourceTab: HTMLElement,
-  insertBefore: HTMLElement | null
-): void {
-  const header = headerFromTab(sourceTab);
-  const list = sourceTab.parentElement;
-  if (!header || !list) return;
-  const sourceWidth = Number.parseFloat(sourceTab.dataset.tabStripWidth ?? '');
-  const width = dropGapWidth(
-    Number.isFinite(sourceWidth) && sourceWidth > 0
-      ? sourceWidth
-      : sourceTab.getBoundingClientRect().width
+  header: HTMLElement,
+  clientX: number
+): HTMLElement | null {
+  const snapshot = dragSnapshots.get(sourceTab);
+  if (snapshot?.header === header)
+    return sameStripDropElement(sourceTab, clientX);
+
+  const tabs = liveTabs(header, sourceTab);
+  const anchor = insertionAnchor(tabs, clientX);
+  if (anchor) return anchor;
+  return (
+    header.querySelector<HTMLElement>(':scope > .dv-void-container') ??
+    tabs[tabs.length - 1] ??
+    null
   );
-  let gap = gapElement(header);
-  if (!gap) {
-    gap = document.createElement('div');
-    gap.setAttribute(GAP_ATTR, 'true');
-    gap.className = 'workspace-tab-drop-gap';
-  }
-  gap.style.width = `${Math.round(width)}px`;
-  gap.style.flex = '0 0 auto';
-  if (insertBefore && insertBefore.parentElement === list) {
-    list.insertBefore(gap, insertBefore);
-  } else {
-    list.appendChild(gap);
-  }
 }
 
 export function rememberTabStripDragWidth(sourceTab: HTMLElement): void {
@@ -506,14 +662,14 @@ export function rememberTabStripDragWidth(sourceTab: HTMLElement): void {
 }
 
 export function pauseTabStripDragGap(sourceTab: HTMLElement): void {
-  headerFromTab(sourceTab)?.querySelector(`[${GAP_ATTR}]`)?.remove();
+  clearGap(headerFromTab(sourceTab));
 }
 
 export function endTabStripDrag(sourceTab: HTMLElement): void {
   dragSnapshots.delete(sourceTab);
   const header = headerFromTab(sourceTab);
   sourceTab.classList.remove(DRAG_SOURCE_CLASS);
-  header?.querySelector(`[${GAP_ATTR}]`)?.remove();
+  clearGap(header);
   if (!header) return;
   const state = headerStates.get(header);
   if (!state) return;
