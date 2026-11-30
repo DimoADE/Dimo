@@ -1,0 +1,463 @@
+//! Concrete `DefaultBotMemoryService` implementing `BotMemoryService` (ADR-0096).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use api_types::bot_v2::{
+    BotAutomationRecord, BotMemorySnapshot, MemoryReaddGuardEntry, MemoryTidyRunRecord,
+};
+use async_trait::async_trait;
+use chrono::Utc;
+use db::models::bot_v2::{BotDb, MemoryTidyRunDb};
+use serde_json::json;
+use sqlx::SqlitePool;
+
+use super::{
+    BotMemoryService, LOOK_AROUND_MAX_CONSECUTIVE_FAILURES, MEMORY_HARD_LINE_CAP,
+    MEMORY_SOFT_LINE_CAP, MEMORY_TIDY_MAX_LOSS_RATIO, MemoryTidyTriggerRequest, TurnContextDelta,
+    UpdateBotAutomationPatch,
+    context_diff::LiveTurnContextTracker,
+    readd_guard::ReaddGuard,
+    salvage::ConversationTurnSnippet,
+    store::{BotMemoryStore, atomic_write_str, validate_safe_id},
+    tidy::{MemoryTidyUpRunner, NoopMemoryTidyModel, ToolFreeMemoryTidyModel},
+};
+use crate::{
+    error::{BotError, BotResult},
+    home::AUTOMATIONS_DIR,
+};
+
+pub const BUILTIN_MEMORY_TIDY_UP_ID: &str = "builtin:memory-tidy-up";
+pub const BUILTIN_LOOK_AROUND_ID: &str = "builtin:look-around";
+pub const MEMORY_TIDY_UP_AUTOMATION_FILE: &str = "memory-tidy-up.json";
+pub const LOOK_AROUND_AUTOMATION_FILE: &str = "look-around.json";
+pub const DEFAULT_MEMORY_TIDY_SCHEDULE: &str = "0 3 * * *";
+pub const DEFAULT_LOOK_AROUND_SCHEDULE: &str = "0 */4 * * *";
+
+/// Default SQLite + Bot Home implementation of `BotMemoryService`.
+#[derive(Clone)]
+pub struct DefaultBotMemoryService {
+    pool: SqlitePool,
+    runner: MemoryTidyUpRunner,
+}
+
+impl DefaultBotMemoryService {
+    pub fn new(pool: SqlitePool, model: Arc<dyn ToolFreeMemoryTidyModel>) -> Self {
+        let runner = MemoryTidyUpRunner::new(pool.clone(), model);
+        Self { pool, runner }
+    }
+
+    pub fn with_noop_model(pool: SqlitePool) -> Self {
+        Self::new(pool, Arc::new(NoopMemoryTidyModel))
+    }
+
+    /// Runs guarded memory tidy-up while supplying recent conversation turns for
+    /// Owner Decision Salvage.
+    pub async fn trigger_tidy_up_with_turns(
+        &self,
+        request: MemoryTidyTriggerRequest,
+        recent_turns: &[ConversationTurnSnippet],
+    ) -> BotResult<MemoryTidyRunRecord> {
+        let home_dir = self.resolve_bot_home(&request.bot_id).await?;
+        self.runner
+            .run(
+                &request.bot_id,
+                &home_dir,
+                &request,
+                recent_turns,
+                Utc::now(),
+            )
+            .await
+    }
+
+    /// Records a failure against an automation (auto-pausing `builtin:look-around`
+    /// once `consecutive_failures >= LOOK_AROUND_MAX_CONSECUTIVE_FAILURES`).
+    pub async fn record_automation_failure(
+        &self,
+        bot_id: &str,
+        automation_id: &str,
+    ) -> BotResult<BotAutomationRecord> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        ensure_builtin_automations(&home_dir, bot_id)?;
+        let (path, mut record) = find_automation_file(&home_dir, automation_id)?;
+        record.consecutive_failures = record.consecutive_failures.saturating_add(1);
+        if record.kind == BUILTIN_LOOK_AROUND_ID
+            && record.consecutive_failures >= LOOK_AROUND_MAX_CONSECUTIVE_FAILURES
+        {
+            record.enabled = false;
+        }
+        write_automation_file(&path, &record)?;
+        Ok(record)
+    }
+
+    async fn resolve_bot_home(&self, bot_id: &str) -> BotResult<PathBuf> {
+        let bot = BotDb::get_by_id(&self.pool, bot_id)
+            .await?
+            .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
+        Ok(PathBuf::from(bot.home_path))
+    }
+}
+
+#[async_trait]
+impl BotMemoryService for DefaultBotMemoryService {
+    async fn get_memory_snapshot(&self, bot_id: &str) -> BotResult<BotMemorySnapshot> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        BotMemoryStore::new(home_dir).build_snapshot(bot_id)
+    }
+
+    async fn trigger_tidy_up(
+        &self,
+        request: MemoryTidyTriggerRequest,
+    ) -> BotResult<MemoryTidyRunRecord> {
+        self.trigger_tidy_up_with_turns(request, &[]).await
+    }
+
+    async fn list_tidy_history(
+        &self,
+        bot_id: &str,
+        limit: usize,
+    ) -> BotResult<Vec<MemoryTidyRunRecord>> {
+        let _ = self.resolve_bot_home(bot_id).await?;
+        let limit_i64 = i64::try_from(limit.max(1)).unwrap_or(200);
+        let rows = MemoryTidyRunDb::list_by_bot(&self.pool, bot_id, limit_i64).await?;
+        Ok(rows)
+    }
+
+    async fn undo_tidy_run(&self, bot_id: &str, run_id: &str) -> BotResult<MemoryTidyRunRecord> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        self.runner.undo_run(bot_id, &home_dir, run_id).await
+    }
+
+    async fn list_readd_guard_entries(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Vec<MemoryReaddGuardEntry>> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        let guard = ReaddGuard::load_from_home(&home_dir, Utc::now())?;
+        Ok(guard.into_entries())
+    }
+
+    async fn list_automations(&self, bot_id: &str) -> BotResult<Vec<BotAutomationRecord>> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        ensure_builtin_automations(&home_dir, bot_id)?;
+        let records = load_all_automations(&home_dir)?;
+        Ok(records.into_iter().map(|(_, rec)| rec).collect())
+    }
+
+    async fn update_automation(
+        &self,
+        bot_id: &str,
+        automation_id: &str,
+        patch: UpdateBotAutomationPatch,
+    ) -> BotResult<BotAutomationRecord> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        ensure_builtin_automations(&home_dir, bot_id)?;
+        let (path, mut record) = find_automation_file(&home_dir, automation_id)?;
+
+        if let Some(enabled) = patch.enabled {
+            record.enabled = enabled;
+            if enabled {
+                record.consecutive_failures = 0;
+            }
+        }
+        if let Some(schedule) = patch.schedule {
+            record.schedule = schedule;
+        }
+        if let Some(model_id) = patch.model_id {
+            record.model_id = model_id;
+        }
+        if let Some(config_json) = patch.config_json {
+            record.config_json = config_json;
+        }
+
+        write_automation_file(&path, &record)?;
+        Ok(record)
+    }
+
+    async fn compute_turn_context_delta(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Option<TurnContextDelta>> {
+        let home_dir = self.resolve_bot_home(bot_id).await?;
+        LiveTurnContextTracker::new(home_dir).compute_turn_context_delta(bot_id)
+    }
+}
+
+/// Default `automations/memory-tidy-up.json` record (enabled, daily 03:00).
+pub fn default_memory_tidy_automation(bot_id: &str) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: BUILTIN_MEMORY_TIDY_UP_ID.to_string(),
+        bot_id: bot_id.to_string(),
+        kind: BUILTIN_MEMORY_TIDY_UP_ID.to_string(),
+        name: "Memory Tidy-Up".to_string(),
+        enabled: true,
+        schedule: Some(DEFAULT_MEMORY_TIDY_SCHEDULE.to_string()),
+        model_id: None,
+        consecutive_failures: 0,
+        config_json: json!({
+            "softLineCap": MEMORY_SOFT_LINE_CAP,
+            "hardLineCap": MEMORY_HARD_LINE_CAP,
+            "maxLossRatio": MEMORY_TIDY_MAX_LOSS_RATIO,
+        }),
+        last_run_at: None,
+        next_run_at: None,
+    }
+}
+
+/// Default `automations/look-around.json` record (disabled, read-only, auto-pause at 3 failures).
+pub fn default_look_around_automation(bot_id: &str) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: BUILTIN_LOOK_AROUND_ID.to_string(),
+        bot_id: bot_id.to_string(),
+        kind: BUILTIN_LOOK_AROUND_ID.to_string(),
+        name: "Look Around".to_string(),
+        enabled: false,
+        schedule: Some(DEFAULT_LOOK_AROUND_SCHEDULE.to_string()),
+        model_id: None,
+        consecutive_failures: 0,
+        config_json: json!({
+            "readOnly": true,
+            "maxConsecutiveFailures": LOOK_AROUND_MAX_CONSECUTIVE_FAILURES,
+        }),
+        last_run_at: None,
+        next_run_at: None,
+    }
+}
+
+fn ensure_builtin_automations(home_dir: &Path, bot_id: &str) -> BotResult<()> {
+    let dir = home_dir.join(AUTOMATIONS_DIR);
+    fs::create_dir_all(&dir)?;
+
+    let tidy_path = dir.join(MEMORY_TIDY_UP_AUTOMATION_FILE);
+    if !tidy_path.exists() {
+        write_automation_file(&tidy_path, &default_memory_tidy_automation(bot_id))?;
+    }
+
+    let look_path = dir.join(LOOK_AROUND_AUTOMATION_FILE);
+    if !look_path.exists() {
+        write_automation_file(&look_path, &default_look_around_automation(bot_id))?;
+    }
+    Ok(())
+}
+
+fn load_all_automations(home_dir: &Path) -> BotResult<Vec<(PathBuf, BotAutomationRecord)>> {
+    let dir = home_dir.join(AUTOMATIONS_DIR);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path)?;
+        let record: BotAutomationRecord = serde_json::from_str(&raw)?;
+        out.push((path, record));
+    }
+    out.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+    Ok(out)
+}
+
+fn find_automation_file(
+    home_dir: &Path,
+    automation_id: &str,
+) -> BotResult<(PathBuf, BotAutomationRecord)> {
+    let target = validate_safe_id(automation_id)?;
+    for (path, record) in load_all_automations(home_dir)? {
+        let stem_matches = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem == target);
+        if record.id == target || stem_matches {
+            return Ok((path, record));
+        }
+    }
+    Err(BotError::NotFound(format!("automation `{target}`")))
+}
+
+fn write_automation_file(path: &Path, record: &BotAutomationRecord) -> BotResult<()> {
+    let serialized = serde_json::to_string_pretty(record)?;
+    atomic_write_str(path, &format!("{serialized}\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use api_types::bot_v2::{BotStatus, MemoryTidyRunStatus};
+    use db::models::bot_v2::{BotDb, NewBotRow, ensure_bot_v2_schema};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        home::{MEMORY_FILE, SOUL_FILE},
+        memory::tidy::{ArchivedMemoryProposal, TidyPromptInput, TidyProposal},
+    };
+
+    struct FixedTidyModel(TidyProposal);
+
+    #[async_trait]
+    impl ToolFreeMemoryTidyModel for FixedTidyModel {
+        async fn propose_tidy(&self, _input: TidyPromptInput) -> BotResult<TidyProposal> {
+            Ok(self.0.clone())
+        }
+    }
+
+    async fn setup_service(
+        model: Arc<dyn ToolFreeMemoryTidyModel>,
+    ) -> (DefaultBotMemoryService, TempDir, String) {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        ensure_bot_v2_schema(&pool).await.unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let bot_id = "bot-svc-1".to_string();
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: bot_id.clone(),
+                slug: "svc-bot".into(),
+                name: "Service Bot".into(),
+                home_path: tmp.path().to_string_lossy().into_owned(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .unwrap();
+
+        (DefaultBotMemoryService::new(pool, model), tmp, bot_id)
+    }
+
+    #[tokio::test]
+    async fn service_handles_snapshot_automations_tidy_undo_and_context_delta() {
+        let proposal = TidyProposal {
+            proposed_memory_markdown: "\
+# Memory
+- Always keep tests green
+- [2026-11-01] Fact 1
+- [2026-11-02] Fact 2
+- [2026-11-30] Fresh fact
+"
+            .into(),
+            topic_updates: Vec::new(),
+            archived_entries: vec![ArchivedMemoryProposal {
+                text: "Old fact 3".into(),
+                reason: "expired".into(),
+            }],
+            notes: vec!["ok".into()],
+        };
+        let (service, tmp, bot_id) = setup_service(Arc::new(FixedTidyModel(proposal))).await;
+
+        fs::write(tmp.path().join(SOUL_FILE), "# Soul\nHelpful ops bot.\n").unwrap();
+        fs::write(
+            tmp.path().join(MEMORY_FILE),
+            "\
+# Memory
+- Always keep tests green
+- [2026-11-01] Fact 1
+- [2026-11-02] Fact 2
+- [2026-11-03] Old fact 3
+",
+        )
+        .unwrap();
+
+        // Snapshot
+        let snap = service.get_memory_snapshot(&bot_id).await.unwrap();
+        assert_eq!(snap.bot_id, bot_id);
+        assert_eq!(snap.memory_line_count, 5);
+
+        // Built-in automations seeded & updatable
+        let automations = service.list_automations(&bot_id).await.unwrap();
+        assert_eq!(automations.len(), 2);
+        let updated_auto = service
+            .update_automation(
+                &bot_id,
+                BUILTIN_LOOK_AROUND_ID,
+                UpdateBotAutomationPatch {
+                    enabled: Some(true),
+                    schedule: Some(Some("0 */2 * * *".into())),
+                    model_id: Some(Some("claude-haiku-4-5".into())),
+                    config_json: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(updated_auto.enabled);
+        assert_eq!(updated_auto.schedule.as_deref(), Some("0 */2 * * *"));
+
+        // Auto-pause look-around after 3 consecutive failures
+        for _ in 0..LOOK_AROUND_MAX_CONSECUTIVE_FAILURES {
+            let _ = service
+                .record_automation_failure(&bot_id, BUILTIN_LOOK_AROUND_ID)
+                .await
+                .unwrap();
+        }
+        let reloaded_autos = service.list_automations(&bot_id).await.unwrap();
+        let look_around = reloaded_autos
+            .iter()
+            .find(|a| a.id == BUILTIN_LOOK_AROUND_ID)
+            .unwrap();
+        assert!(!look_around.enabled);
+        assert_eq!(
+            look_around.consecutive_failures,
+            LOOK_AROUND_MAX_CONSECUTIVE_FAILURES
+        );
+
+        // Turn-context baseline (None) before tidy-up
+        assert!(
+            service
+                .compute_turn_context_delta(&bot_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Tidy-up commit
+        let run = service
+            .trigger_tidy_up(MemoryTidyTriggerRequest {
+                bot_id: bot_id.clone(),
+                dry_run: false,
+                model_override: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(run.status, MemoryTidyRunStatus::Committed);
+
+        let readd_entries = service.list_readd_guard_entries(&bot_id).await.unwrap();
+        assert_eq!(readd_entries.len(), 1);
+
+        // Turn-context delta detects MEMORY.md change from tidy-up
+        let delta = service
+            .compute_turn_context_delta(&bot_id)
+            .await
+            .unwrap()
+            .expect("delta after tidy-up");
+        assert_eq!(delta.changed_sections, vec!["memory"]);
+
+        // History + Undo
+        let history = service.list_tidy_history(&bot_id, 10).await.unwrap();
+        assert_eq!(history.len(), 1);
+        let undone = service.undo_tidy_run(&bot_id, &run.id).await.unwrap();
+        assert_eq!(undone.status, MemoryTidyRunStatus::Undone);
+    }
+}
