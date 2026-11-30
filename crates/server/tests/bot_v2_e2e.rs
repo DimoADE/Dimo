@@ -759,9 +759,16 @@ async fn scenario_3_per_bot_connector_isolation_and_zero_credential_leakage() {
         .expect("bind connector_x to Bot A");
 
     // 5. Mount live `bot_mcp_relay_router` on an ephemeral loopback port.
-    let relay_base = start_bot_mcp_relay(harness.server.bots().relay_state.clone())
-        .await
-        .expect("start loopback bot MCP relay");
+    let relay_base = start_bot_mcp_relay(
+        harness
+            .server
+            .bots()
+            .relay_state
+            .clone()
+            .with_allow_loopback_upstreams(true),
+    )
+    .await
+    .expect("start loopback bot MCP relay");
     let token_a = harness
         .server
         .bots()

@@ -33,8 +33,8 @@ use bots::{
         WorkerLaunchHandle, WorkerLaunchSpec, WorkerRespondOutcome,
     },
     memory::{
-        DefaultBotMemoryService, MemoryTidyTriggerRequest, MemoryTidyUpRunner, NoopMemoryTidyModel,
-        ToolFreeMemoryTidyModel,
+        DefaultBotMemoryService, MemoryTidyTriggerRequest, MemoryTidyUpRunner,
+        RuleBasedMemoryTidyModel, ToolFreeMemoryTidyModel,
     },
 };
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -1361,7 +1361,7 @@ impl ServerApplicationDomains {
                     &bot_id,
                     model_override,
                     dry_run,
-                    Arc::new(NoopMemoryTidyModel),
+                    Arc::new(RuleBasedMemoryTidyModel::default()),
                     now,
                 )
                 .await?;

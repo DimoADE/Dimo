@@ -21,7 +21,7 @@ use application::{ApplicationError, DomainCommand, Principal};
 use base64::Engine as _;
 use bots::{
     items::WorkerExecutionAdapter,
-    memory::{NoopMemoryTidyModel, ToolFreeMemoryTidyModel},
+    memory::{RuleBasedMemoryTidyModel, ToolFreeMemoryTidyModel},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use db::models::{
@@ -299,7 +299,7 @@ impl ServerApplicationDomains {
             engine,
             &request,
             &busy_rule_ids,
-            Arc::new(NoopMemoryTidyModel),
+            Arc::new(RuleBasedMemoryTidyModel::default()),
             Arc::new(NoopLookAroundInspector),
             self.worker_resume_adapter(),
             Utc::now(),
@@ -2061,9 +2061,12 @@ mod power_resume_catchup_tests {
             PresetOrchestratorKind, PulseTargetSpec,
         },
     };
-    use bots::items::{
-        BotItemService, BotWorkerOrchestrator, DefaultBotWorkerOrchestrator,
-        InMemoryWorkerExecutionAdapter, SqliteBotItemService,
+    use bots::{
+        items::{
+            BotItemService, BotWorkerOrchestrator, DefaultBotWorkerOrchestrator,
+            InMemoryWorkerExecutionAdapter, SqliteBotItemService,
+        },
+        memory::NoopMemoryTidyModel,
     };
     use chrono::Duration;
     use db::models::bot_v2::{BotDb, BotItemDb, NewBotRow};

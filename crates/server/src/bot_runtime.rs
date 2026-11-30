@@ -1160,7 +1160,7 @@ impl BotRuntime {
             event_tx.clone(),
         ));
         let workers = Arc::new(DefaultBotWorkerOrchestrator::new(items.clone(), adapter));
-        let memory = Arc::new(DefaultBotMemoryService::with_noop_model(pool.clone()));
+        let memory = Arc::new(DefaultBotMemoryService::with_rule_based_model(pool.clone()));
         let connectors = Arc::new(DefaultBotConnectorService::with_event_sender(
             pool.clone(),
             vault.clone(),

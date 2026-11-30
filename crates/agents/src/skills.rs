@@ -3562,22 +3562,58 @@ mod tests {
                 !body.contains("我已经查看了项目的完整架构"),
                 "progress examples must stay out of skill text"
             );
+            assert!(body.contains("GroupSpace"), "missing GroupSpace term");
+        }
+        for body in [playbook, memory] {
             assert!(body.contains("Person"), "missing Person term");
             assert!(body.contains("BotSpace"), "missing BotSpace term");
-            assert!(body.contains("GroupSpace"), "missing GroupSpace term");
         }
         for body in [skill, playbook] {
             assert!(body.contains("[PASS]"), "missing silent-pass token");
             assert!(body.contains("@BotName"), "missing GroupSpace @ addressing");
-            assert!(
-                body.contains("post_space_message"),
-                "missing cross-space post tool"
-            );
         }
         assert!(
-            skill.contains("任务交接") && skill.contains("SPACE-RULES.md"),
-            "skill must point at the handoff playbook"
+            playbook.contains("post_space_message"),
+            "missing cross-space post tool in playbook"
         );
+        // Bot v2 Coordinator invariants in SKILL.md
+        assert!(
+            skill.contains("Bot Home")
+                && skill.contains("<dimo_bot_v2_preamble>")
+                && skill.contains("<bot_context_delta>")
+                && skill.contains("<untrusted_memory_data>"),
+            "SKILL.md must document Bot Home, preamble/delta injection, and untrusted memory fencing"
+        );
+        assert!(
+            skill.contains("SOUL.md")
+                && skill.contains("MEMORY.md")
+                && skill.contains("memory/topics/")
+                && skill.contains("memory/journal/"),
+            "SKILL.md must document the 4-tier Bot Home memory hierarchy"
+        );
+        assert!(
+            skill.contains("new_worktree") && skill.contains("inheritable_by_workers"),
+            "SKILL.md must document worktree isolation and inheritable connector grants"
+        );
+        for tool in [
+            "bot_item_create",
+            "bot_item_update",
+            "bot_item_list",
+            "worker_dispatch",
+            "worker_batch_dispatch",
+            "worker_inspect",
+            "worker_steer",
+            "worker_respond",
+            "worker_cancel",
+            "workspace_topology",
+            "connector_offer",
+            "memory_read",
+            "memory_write",
+            "memory_search",
+        ] {
+            assert!(skill.contains(tool), "missing Bot v2 tool {tool}");
+        }
+        // GroupSpace playbook & MEMORY.md invariants
         assert!(
             playbook.contains("【已完成】")
                 && playbook.contains("【上下文与约束】")
@@ -3636,34 +3672,10 @@ mod tests {
             "playbook must enforce 3-stage rhythm, forbid rule meta-talk and repeating peer conclusions, require collection for long/preliminary outputs, and tailor content to audience"
         );
         assert!(
-            skill.contains("[上次发言后的群内新消息]")
-                && skill.contains("收到消息立即简短回应")
-                && skill.contains("按汇报对象的职责与需求定制内容"),
-            "skill must note that GroupSpace envelopes already carry incremental context and state the 3-stage audience-aware principles"
-        );
-        assert!(
             playbook.contains("interrupt")
                 && playbook.contains("list_agents")
                 && playbook.contains("thinking_level"),
             "playbook must document manage_bot interrupt, list_agents, and thinking_level"
-        );
-        assert!(
-            skill.contains("list_agents")
-                && skill.contains("model")
-                && skill.contains("thinking_level"),
-            "manage_bot skill table must document list_agents, model, and thinking_level"
-        );
-        assert!(
-            skill.contains("按场景加载") && skill.contains("只加载当前回合用得到的节"),
-            "skill must load SPACE-RULES by turn branch"
-        );
-        assert!(
-            skill.contains("`action`: `create` / `rename` / `delete` / `add_bot` / `remove_bot` / `leave` / `set_lead`"),
-            "manage_group must name required actions"
-        );
-        assert!(
-            skill.contains("必填 `target.agent_id`、`task`"),
-            "delegate_task must name required args"
         );
         assert!(memory.contains("private"));
         assert!(
@@ -3682,26 +3694,6 @@ mod tests {
             memory.contains("严禁写入密钥与凭证"),
             "memory skill must state the credential guard rule"
         );
-        assert!(
-            skill.contains("[[topic:...]]") && skill.contains("[[collection:...]]"),
-            "SKILL.md router must point to MEMORY.md for topic and collection index pointers"
-        );
-        for tool in [
-            "list_spaces",
-            "read_space_messages",
-            "post_space_message",
-            "manage_bot",
-            "manage_group",
-            "ask_user_question",
-            "request_approval",
-            "memory_search",
-            "memory_write",
-            "delegate_task",
-            "task_status",
-            "send_session_input",
-        ] {
-            assert!(skill.contains(tool), "missing tool {tool}");
-        }
     }
 
     #[test]
