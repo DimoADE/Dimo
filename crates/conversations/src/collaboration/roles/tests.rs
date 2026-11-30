@@ -1325,6 +1325,7 @@ async fn set_space_identity_replays_and_rejects_non_member_or_conflict() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn member_sessions_on_one_repo_default_to_isolated() {
     let pool = setup_pool().await;
     let workspace = Uuid::new_v4();

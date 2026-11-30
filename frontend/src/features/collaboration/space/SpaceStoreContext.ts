@@ -1,11 +1,19 @@
 import { createContext, useContext } from 'react';
 
-import type { CollaborationSpaceRuntime } from './CollaborationSpaceRuntime';
+export interface CollaborationSpaceRuntimeSnapshot {
+  activeDirectThreadId: string | null;
+  selected: { space_id: string; name: string } | null;
+  closeAllOverlays: () => void;
+  openAssistantDetailsTab: () => void;
+  openSpaceCollectionTab: (spaceId: string, name: string) => void;
+  openCreateMemberDialog: () => void;
+  openCreateSpaceDialog: () => void;
+}
 
 export type CollaborationSpaceListener = () => void;
 
 export interface CollaborationSpaceStore {
-  getSnapshot: () => CollaborationSpaceRuntime;
+  getSnapshot: () => CollaborationSpaceRuntimeSnapshot;
   subscribe: (listener: CollaborationSpaceListener) => () => void;
 }
 

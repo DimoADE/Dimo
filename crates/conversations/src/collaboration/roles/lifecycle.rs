@@ -536,6 +536,7 @@ pub struct MemberWritePlan {
 
 impl MemberWritePlan {
     /// True when this session must get its own worktree before writing.
+    #[allow(deprecated)]
     pub fn needs_isolated_workspace(&self) -> bool {
         self.access == MemberWriteAccess::WriteIsolated
             && !self.primary
@@ -594,6 +595,7 @@ async fn existing_isolated_workspace_id(
 /// member sessions under WriteIsolated get (and keep) their own worktree;
 /// everything else runs in `session_workspace_id`. The session row keeps its
 /// own workspace, which collaboration checks continue to use.
+#[allow(deprecated)]
 pub async fn execution_workspace_id(
     pool: &SqlitePool,
     conversation_id: Uuid,
@@ -629,6 +631,7 @@ pub async fn execution_workspace_id(
 }
 
 /// Plan for `conversation_id`, or `None` when it is not a member session.
+#[allow(deprecated)]
 pub async fn plan_member_write(
     pool: &SqlitePool,
     conversation_id: Uuid,

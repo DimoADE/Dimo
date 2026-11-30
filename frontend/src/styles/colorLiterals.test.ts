@@ -56,7 +56,6 @@ const LITERAL_COLOR_OWNERS: Record<string, true | readonly string[]> = {
   'components/previews/imagePreviewAnnotations.ts': true,
   'features/collaboration/GroupAvatar.tsx': true,
   'features/collaboration/MemberBotAvatar.tsx': true,
-  'features/collaboration/space/CollaborationSpaceRuntime.tsx': ['#38bdf8'],
   'lib/theme/builtinThemes.ts': true,
   'lib/uiAccent.ts': true,
   'pages/plugins/OfficialPluginIcon.tsx': true,

@@ -62,7 +62,6 @@ pub struct ServerBootstrapConfig {
     pub resources_dir: Option<PathBuf>,
     pub shutdown_notify: Option<Arc<Notify>>,
     pub autostart_web_service: bool,
-    #[cfg(test)]
     pub(crate) bot_worker_adapter_override: Option<Arc<dyn bots::items::WorkerExecutionAdapter>>,
 }
 
@@ -78,7 +77,6 @@ impl ServerBootstrapConfig {
             resources_dir: None,
             shutdown_notify: None,
             autostart_web_service: true,
-            #[cfg(test)]
             bot_worker_adapter_override: None,
         }
     }
@@ -106,6 +104,15 @@ impl ServerBootstrapConfig {
     #[doc(hidden)]
     pub fn with_allow_loopback_outbox_for_tests(mut self, allow: bool) -> Self {
         self.allow_loopback_outbox_for_tests = allow;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_bot_worker_adapter_for_tests(
+        mut self,
+        adapter: Arc<dyn bots::items::WorkerExecutionAdapter>,
+    ) -> Self {
+        self.bot_worker_adapter_override = Some(adapter);
         self
     }
 }
@@ -542,7 +549,6 @@ impl HeadlessServer {
                 });
             });
         }
-        #[cfg(test)]
         let bots = if let Some(adapter) = config.bot_worker_adapter_override.take() {
             let _ = db::models::bot_v2::ensure_bot_v2_schema(&pool).await;
             crate::bot_runtime::BotRuntime::from_parts(
@@ -564,14 +570,6 @@ impl HeadlessServer {
             )
             .await
         };
-        #[cfg(not(test))]
-        let bots = crate::bot_runtime::BotRuntime::build(
-            pool.clone(),
-            conversation_context.clone(),
-            &config.data_dir,
-            events.clone(),
-        )
-        .await;
 
         let host = crate::HostRuntime::build_with_outbox_policy(
             crate::HostRuntimeParts {
