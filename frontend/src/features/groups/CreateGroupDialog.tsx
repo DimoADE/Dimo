@@ -1,10 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import type {
   BotRecord,
   GroupGovernanceMode,
-  GroupMemberRole,
 } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,11 +24,11 @@ import {
   getBotAvatar,
   saveGroupTag,
   useBotAvatarVersion,
+  useSupervisorBotId,
 } from '@/features/bots/api/botAvatarStore';
 import { cn } from '@/lib/utils';
 import {
   GOVERNANCE_MODE_OPTIONS,
-  MEMBER_ROLE_OPTIONS,
   useCreateGlobalGroup,
   type GroupMemberAssignment,
   type GroupSpaceV2Detail,
@@ -51,13 +50,15 @@ export function CreateGroupDialog({
   const { t } = useTranslation('bots');
   const createGroup = useCreateGlobalGroup();
   useBotAvatarVersion();
+  const supervisorBotId = useSupervisorBotId();
 
   const [name, setName] = useState('');
   const [tagColorId, setTagColorId] = useState('');
   const [governanceMode, setGovernanceMode] =
     useState<GroupGovernanceMode>('lead_coordinated');
   const [charterMarkdown, setCharterMarkdown] = useState('');
-  const [members, setMembers] = useState<GroupMemberAssignment[]>([]);
+  const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -66,29 +67,22 @@ export function CreateGroupDialog({
     setTagColorId('');
     setGovernanceMode('lead_coordinated');
     setCharterMarkdown('');
-    setMembers([]);
+    setSelectedBotIds([]);
+    setShowAdvanced(false);
     setError(null);
   }, [open]);
 
   const unassignedBots = availableBots.filter(
-    (bot) => !members.some((m) => m.botId === bot.id)
+    (bot) => !selectedBotIds.includes(bot.id)
   );
 
   const handleAddBot = (botId: string) => {
-    if (members.some((m) => m.botId === botId)) return;
-    const defaultRole: GroupMemberRole =
-      members.length === 0 ? 'lead' : 'member';
-    setMembers((prev) => [...prev, { botId, role: defaultRole }]);
-  };
-
-  const handleUpdateMemberRole = (botId: string, role: GroupMemberRole) => {
-    setMembers((prev) =>
-      prev.map((m) => (m.botId === botId ? { ...m, role } : m))
-    );
+    if (selectedBotIds.includes(botId)) return;
+    setSelectedBotIds((prev) => [...prev, botId]);
   };
 
   const handleRemoveMember = (botId: string) => {
-    setMembers((prev) => prev.filter((m) => m.botId !== botId));
+    setSelectedBotIds((prev) => prev.filter((id) => id !== botId));
   };
 
   const handleSubmit = async (event?: FormEvent) => {
@@ -99,6 +93,16 @@ export function CreateGroupDialog({
       return;
     }
     setError(null);
+
+    // Match V1 behavior: if Supervisor Bot is in the group, it leads; otherwise the first selected member leads.
+    const leadBotId =
+      supervisorBotId && selectedBotIds.includes(supervisorBotId)
+        ? supervisorBotId
+        : (selectedBotIds[0] ?? null);
+    const members: GroupMemberAssignment[] = selectedBotIds.map((botId) => ({
+      botId,
+      role: botId === leadBotId ? 'lead' : 'member',
+    }));
 
     try {
       const detail = await createGroup.mutateAsync({
@@ -197,83 +201,39 @@ export function CreateGroupDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="create-group-governance">
-              {t('groups.createDialog.governanceLabel')}
-            </Label>
-            <select
-              id="create-group-governance"
-              className="raised-control flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-[13px] text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
-              value={governanceMode}
-              onChange={(e) =>
-                setGovernanceMode(e.target.value as GroupGovernanceMode)
-              }
-            >
-              {GOVERNANCE_MODE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {t(opt.labelKey as never)}
-                </option>
-              ))}
-            </select>
-            {selectedModeMeta && (
-              <p className="text-2xs text-muted-foreground">
-                {t(selectedModeMeta.descriptionKey as never)}
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
             <Label>
               {t('groups.createDialog.initialMembers', {
-                count: members.length,
+                count: selectedBotIds.length,
               })}
             </Label>
 
-            {members.length > 0 ? (
+            {selectedBotIds.length > 0 ? (
               <div
                 className="collaboration-member-chips"
                 data-testid="collaboration-space-members-list"
               >
-                {members.map((member) => {
-                  const bot = availableBots.find((b) => b.id === member.botId);
-                  const displayName = bot?.name ?? member.botId;
+                {selectedBotIds.map((botId) => {
+                  const bot = availableBots.find((b) => b.id === botId);
+                  const displayName = bot?.name ?? botId;
                   return (
                     <span
-                      key={member.botId}
+                      key={botId}
                       className="collaboration-member-chip"
-                      data-testid={`create-group-member-chip-${member.botId}`}
+                      data-testid={`create-group-member-chip-${botId}`}
                     >
                       <MemberBotAvatar
-                        config={getBotAvatar(member.botId, displayName)}
+                        config={getBotAvatar(botId, displayName)}
                         animated={false}
                         className="h-3.5 w-3.5 shrink-0"
                       />
                       <span>{displayName}</span>
-                      <select
-                        aria-label={t('groups.createDialog.roleForAria', {
-                          name: displayName,
-                        })}
-                        value={member.role}
-                        onChange={(e) =>
-                          handleUpdateMemberRole(
-                            member.botId,
-                            e.target.value as GroupMemberRole
-                          )
-                        }
-                        className="raised-control h-5 rounded px-1 text-2xs text-foreground focus:outline-none"
-                      >
-                        {MEMBER_ROLE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {t(opt.labelKey as never)}
-                          </option>
-                        ))}
-                      </select>
                       <button
                         type="button"
                         className="collaboration-member-chip-remove"
                         aria-label={t('groups.createDialog.removeAria', {
                           name: displayName,
                         })}
-                        onClick={() => handleRemoveMember(member.botId)}
+                        onClick={() => handleRemoveMember(botId)}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -316,17 +276,63 @@ export function CreateGroupDialog({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="create-group-charter">
-              {t('groups.createDialog.charterLabel')}
-            </Label>
-            <Textarea
-              id="create-group-charter"
-              value={charterMarkdown}
-              onChange={(e) => setCharterMarkdown(e.target.value)}
-              placeholder={t('groups.createDialog.charterPlaceholder')}
-              className="min-h-[64px] px-2.5 py-1.5 text-[13px]"
-            />
+          <div>
+            <button
+              type="button"
+              data-testid="create-group-advanced-toggle"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((prev) => !prev)}
+            >
+              {showAdvanced ? (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{t('groups.createDialog.advancedOptions')}</span>
+            </button>
+
+            {showAdvanced ? (
+              <div className="mt-2.5 flex flex-col gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="create-group-governance">
+                    {t('groups.createDialog.governanceLabel')}
+                  </Label>
+                  <select
+                    id="create-group-governance"
+                    className="raised-control flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-[13px] text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
+                    value={governanceMode}
+                    onChange={(e) =>
+                      setGovernanceMode(e.target.value as GroupGovernanceMode)
+                    }
+                  >
+                    {GOVERNANCE_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {t(opt.labelKey as never)}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedModeMeta && (
+                    <p className="text-2xs text-muted-foreground">
+                      {t(selectedModeMeta.descriptionKey as never)}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="create-group-charter">
+                    {t('groups.createDialog.charterLabel')}
+                  </Label>
+                  <Textarea
+                    id="create-group-charter"
+                    value={charterMarkdown}
+                    onChange={(e) => setCharterMarkdown(e.target.value)}
+                    placeholder={t('groups.createDialog.charterPlaceholder')}
+                    className="min-h-[64px] px-2.5 py-1.5 text-[13px]"
+                  />
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {error && (

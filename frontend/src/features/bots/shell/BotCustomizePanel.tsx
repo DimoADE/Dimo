@@ -13,6 +13,7 @@ import {
 } from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
 import {
+  translateBotStatus,
   useBotTopologyQuery,
   useUpdateBotMutation,
 } from '../api';
@@ -285,7 +286,7 @@ export function BotCustomizePanel({
               {t('capsule.customizeLifecycleTitle')}
             </h3>
             <p className="text-2xs text-muted-foreground">
-              {bot.homePath}
+              {translateBotStatus(t, bot.status)}
             </p>
           </div>
 

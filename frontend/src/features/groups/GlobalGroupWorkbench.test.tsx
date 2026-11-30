@@ -385,6 +385,9 @@ describe('GlobalGroupWorkbench', () => {
       within(dialog).getByLabelText('Group name'),
       'Incident Response'
     );
+    await user.click(
+      within(dialog).getByTestId('create-group-advanced-toggle')
+    );
     await user.selectOptions(
       within(dialog).getByLabelText('Governance mode'),
       'peer_round_robin'

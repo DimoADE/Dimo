@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, FolderRoot, Layers } from 'lucide-react';
+import { ArrowUpRight, Layers } from 'lucide-react';
 import type { BotRecord, BotWorkerRunRecord } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { SessionDetailsView } from '@/components/panels/session-details/SessionDetailsView';
@@ -111,8 +111,8 @@ export function BotDetailsPanel({
                   {translateBotStatus(t, bot.status)}
                 </span>
               </div>
-              <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                {agentName || bot.defaultModel ? (
+              {agentName || bot.defaultModel ? (
+                <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     {bot.defaultAgentId ? (
                       <AgentIcon
@@ -126,12 +126,8 @@ export function BotDetailsPanel({
                         : agentName || bot.defaultModel}
                     </span>
                   </span>
-                ) : null}
-                <span className="inline-flex min-w-0 items-center gap-1 font-mono text-2xs">
-                  <FolderRoot className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{bot.homePath}</span>
-                </span>
-              </div>
+                </div>
+              ) : null}
             </div>
           </div>
         </section>

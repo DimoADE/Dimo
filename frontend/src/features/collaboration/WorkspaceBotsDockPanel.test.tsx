@@ -1,11 +1,18 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { MemoryRouter } from 'react-router-dom';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSupervisorBotId } from '@/features/bots/api/botAvatarStore';
 import i18n from '@/i18n';
 import {
   BackendTransportProvider,
@@ -56,6 +63,8 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
       switch (command) {
         case 'bot_v2.list':
           return bots;
+        case 'bot_v2.delete':
+          return { deleted: true, botId: args.botId };
         case 'bot_v2.items_list':
           return [];
         case 'bot_v2.chat_ensure':
@@ -79,6 +88,8 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
           return [];
         case 'group_v2.list':
           return groups;
+        case 'group_v2.delete':
+          return { deleted: true, groupId: args.groupId };
         case 'group_v2.get': {
           const found = groups.find((g) => g.id === args.groupId);
           return found ? { group: found, memberships: [] } : null;
@@ -126,6 +137,11 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
   beforeEach(async () => {
     openOrFocusPanelMock.mockReset();
     openSessionTabMock.mockReset();
+    window.localStorage.removeItem('dimo.botV2.supervisorBotId');
+    window.localStorage.removeItem(
+      'dimo.collaboration.contactChrome.global-bot-v2'
+    );
+    setSupervisorBotId(null);
     await i18n.changeLanguage('en');
   });
 
@@ -242,4 +258,105 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     );
     expect(stage.querySelector('aside')).toBeNull();
   });
+
+  it('supports promoting a Bot to the Supervisor slot and stepping down via context menu', async () => {
+    const user = userEvent.setup();
+    const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const slot = await screen.findByTestId('collaboration-supervisor-slot');
+    expect(slot).toHaveAttribute('data-supervisor-empty', 'true');
+
+    const botRow = await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    fireEvent.contextMenu(botRow);
+
+    await user.click(
+      await screen.findByRole('menuitem', { name: /Set as supervisor/i })
+    );
+
+    const supervisorButton = await screen.findByTestId(
+      'collaboration-supervisor-button'
+    );
+    expect(supervisorButton).toHaveTextContent(MOCK_BOT.name);
+    expect(screen.queryByTestId(`dock-bot-row-${MOCK_BOT.id}`)).toBeNull();
+
+    // Right-click supervisor slot to step down
+    fireEvent.contextMenu(supervisorButton);
+    await user.click(
+      await screen.findByRole('menuitem', { name: /Step down as supervisor/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('collaboration-supervisor-slot')
+      ).toHaveAttribute('data-supervisor-empty', 'true');
+    });
+    expect(
+      await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+    ).toBeTruthy();
+  });
+
+  it('filters the dock list by type (groups vs bots) via the Filter & Sort popover', async () => {
+    const user = userEvent.setup();
+    const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    await screen.findByTestId(`dock-group-row-${MOCK_GROUP.id}`);
+
+    await user.click(screen.getByTestId('collaboration-filter-button'));
+    await user.click(await screen.findByTestId('collaboration-filter-type'));
+
+    // First click on Type filters to Groups only
+    await waitFor(() => {
+      expect(screen.queryByTestId(`dock-bot-row-${MOCK_BOT.id}`)).toBeNull();
+    });
+    expect(
+      screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+    ).toBeTruthy();
+
+    // Second click on Type toggles to Bots only
+    await user.click(screen.getByTestId('collaboration-filter-type'));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+      ).toBeNull();
+    });
+    expect(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`)).toBeTruthy();
+
+    // Reset back to active time shows both
+    await user.click(screen.getByTestId('collaboration-filter-activity'));
+    expect(
+      await screen.findByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+    ).toBeTruthy();
+    expect(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`)).toBeTruthy();
+  });
+
+  it('deletes selected bots and groups in Batch Delete mode', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    await screen.findByTestId(`dock-group-row-${MOCK_GROUP.id}`);
+
+    await user.click(screen.getByTestId('collaboration-batch-delete-button'));
+
+    await user.click(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`));
+    await user.click(screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`));
+
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: MOCK_BOT.id,
+        deleteHomeDir: false,
+      });
+      expect(call).toHaveBeenCalledWith('group_v2.delete', {
+        groupId: MOCK_GROUP.id,
+        deleteHomeDir: false,
+      });
+    });
+  });
 });
+

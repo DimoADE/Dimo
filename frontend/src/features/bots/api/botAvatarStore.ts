@@ -40,7 +40,8 @@ function getVersion(): number {
 /** Resolve a Bot v2 avatar from V1's shared localStorage map with deterministic fallback. */
 export function getBotAvatar(
   botId: string,
-  botName?: string | null
+  botName?: string | null,
+  _version?: number
 ): MemberBotAvatarConfig {
   return resolveMemberBotAvatar({
     identityMemberId: botId,
@@ -68,8 +69,8 @@ export function useBotAvatar(
   botId: string,
   botName?: string | null
 ): MemberBotAvatarConfig {
-  useSyncExternalStore(subscribe, getVersion, getVersion);
-  return getBotAvatar(botId, botName);
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  return getBotAvatar(botId, botName, version);
 }
 
 /** Reactive hook returning the current V1 bot avatar map. */
@@ -83,7 +84,10 @@ export function getGroupTagConfig(groupId: string): SpaceTagConfig | undefined {
   return tags[groupId];
 }
 
-export function getGroupTagHue(groupId: string): string | undefined {
+export function getGroupTagHue(
+  groupId: string,
+  _version?: number
+): string | undefined {
   const config = getGroupTagConfig(groupId);
   if (!config) return undefined;
   return SPACE_TAG_PRESETS.find((preset) => preset.id === config.colorId)?.hue;
@@ -108,8 +112,46 @@ export function saveGroupTag(groupId: string, colorId: string | null): void {
 }
 
 export function useGroupTagHue(groupId: string): string | undefined {
-  useSyncExternalStore(subscribe, getVersion, getVersion);
-  return getGroupTagHue(groupId);
+  return useSyncExternalStore(
+    subscribe,
+    () => getGroupTagHue(groupId),
+    () => undefined
+  );
+}
+
+const SUPERVISOR_BOT_STORAGE_KEY = 'dimo.botV2.supervisorBotId';
+
+/** Read the globally pinned Supervisor Bot ID from localStorage. */
+export function getSupervisorBotId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SUPERVISOR_BOT_STORAGE_KEY);
+    const trimmed = raw?.trim() ?? '';
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist or clear the Supervisor Bot ID and notify subscribers. */
+export function setSupervisorBotId(botId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = botId?.trim() ?? '';
+    if (!trimmed) {
+      window.localStorage.removeItem(SUPERVISOR_BOT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SUPERVISOR_BOT_STORAGE_KEY, trimmed);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  emitChange();
+}
+
+/** Reactive hook returning the currently assigned Supervisor Bot ID, if any. */
+export function useSupervisorBotId(): string | null {
+  return useSyncExternalStore(subscribe, getSupervisorBotId, () => null);
 }
 
 /** Derive fallback member avatars for a Group row when memberships are not yet loaded. */
