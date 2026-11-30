@@ -11,6 +11,14 @@ export {
   type BotTaskPlanCardProps,
 } from './BotTaskPlanCard';
 export {
+  BotV2SessionSettings,
+  type BotV2SessionSettingsProps,
+} from './BotV2SessionSettings';
+export {
+  CollaborationV2Composer,
+  type CollaborationV2ComposerProps,
+} from './CollaborationV2Composer';
+export {
   ConnectorOfferCard,
   type ConnectorOfferCardProps,
 } from './ConnectorOfferCard';

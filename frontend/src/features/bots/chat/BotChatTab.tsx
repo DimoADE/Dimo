@@ -5,13 +5,10 @@ import type {
   BotConnectorOffer,
   BotRecord,
 } from 'shared/types';
-import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
-import { ComposerPrimaryActionButton } from '@/components/tasks/follow-up/ComposerPrimaryActionButton';
-import { SessionComposerFrame } from '@/components/tasks/follow-up/SessionComposerFrame';
-import { SessionComposerInput } from '@/components/tasks/follow-up/SessionComposerInput';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import { memberMessageClusters } from '@/features/collaboration/messageCluster';
 import '@/features/collaboration/collaboration.css';
+import type { PromptEnhancementContextMessage } from '@/lib/api/config';
 import { useBotItemsQuery, type BotItemWithWorkers } from '../api';
 import { useBotAvatar } from '../api/botAvatarStore';
 import {
@@ -20,6 +17,8 @@ import {
   type ParsedMessageSegment,
 } from './BotChatMessageRow';
 import { BotTaskPlanCard } from './BotTaskPlanCard';
+import { BotV2SessionSettings } from './BotV2SessionSettings';
+import { CollaborationV2Composer } from './CollaborationV2Composer';
 import { ConnectorOfferCard } from './ConnectorOfferCard';
 import { useBotChat } from './useBotChat';
 
@@ -67,17 +66,14 @@ export function BotChatTab({
 }: BotChatTabProps) {
   const { t } = useTranslation('bots');
   const avatar = useBotAvatar(bot.id, bot.name);
-  const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [dismissedOffers, setDismissedOffers] = useState<Set<string>>(
     () => new Set()
   );
-  const replaceDraftRef = useRef<((next: string) => void) | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setDraft('');
     setSendError(null);
   }, [bot.id]);
 
@@ -105,6 +101,16 @@ export function BotChatTab({
     [bot.id, resolvedMessages]
   );
 
+  const promptContextMessages = useMemo<PromptEnhancementContextMessage[]>(
+    () =>
+      resolvedMessages.slice(-10).map((msg) => ({
+        role: msg.role === 'user' ? 'user' : 'assistant',
+        content: msg.content,
+        timestamp: msg.createdAt ?? null,
+      })),
+    [resolvedMessages]
+  );
+
   useEffect(() => {
     const el = logRef.current;
     if (!el) return;
@@ -120,18 +126,17 @@ export function BotChatTab({
     (offer) => !dismissedOffers.has(offer.offerId)
   );
 
-  const submitDraft = async (rawValue?: string) => {
-    const trimmed = (rawValue ?? draft).trim();
-    if (!trimmed || !effectiveSend || sending) return;
+  const handleSend = async (content: string) => {
+    if (!effectiveSend || sending) return;
     setSending(true);
     setSendError(null);
     try {
-      await effectiveSend(trimmed);
-      setDraft('');
+      await effectiveSend(content);
     } catch (error) {
-      setSendError(
-        error instanceof Error ? error.message : t('chat.sendError')
-      );
+      const msg =
+        error instanceof Error ? error.message : t('chat.sendError');
+      setSendError(msg);
+      throw error;
     } finally {
       setSending(false);
     }
@@ -143,9 +148,6 @@ export function BotChatTab({
   };
 
   const composerDisabled = sending || !effectiveSend;
-  const agentName = bot.defaultAgentId
-    ? getAgentName(bot.defaultAgentId)
-    : null;
 
   return (
     <section
@@ -234,61 +236,26 @@ export function BotChatTab({
       </div>
 
       {!renderCoordinatorTimeline && (
-        <div
-          className="collaboration-composer-wrap"
-          data-testid="bot-chat-composer"
-        >
-          {sendError ? (
-            <p className="collaboration-error" role="alert">
-              {sendError}
-            </p>
-          ) : null}
-
-          <SessionComposerFrame>
-            <SessionComposerInput
-              value={draft}
+        <CollaborationV2Composer
+          scopeKey={bot.id}
+          sessionId={liveChat.conversationId ?? `bot-v2-chat-${bot.id}`}
+          placeholder={t('chat.composerPlaceholder', { name: bot.name })}
+          sendLabel={t('chat.send')}
+          disabled={composerDisabled}
+          sending={sending}
+          error={sendError}
+          onErrorChange={setSendError}
+          contextMessages={promptContextMessages}
+          sessionSettingsSlot={
+            <BotV2SessionSettings
+              bot={bot}
+              conversationId={liveChat.conversationId}
               disabled={composerDisabled}
-              placeholder={t('chat.composerPlaceholder', { name: bot.name })}
-              replaceValueRef={replaceDraftRef}
-              context={{
-                sessionId: `bot-v2-chat-${bot.id}`,
-              }}
-              onChange={setDraft}
-              onSubmit={(value) => {
-                if (composerDisabled || !value.trim()) return false;
-                void submitDraft(value);
-                return true;
-              }}
-              onAttachImages={() => {}}
             />
-
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {agentName || bot.defaultModel ? (
-                <span className="inline-flex items-center gap-1.5 px-1.5 text-2xs text-muted-foreground">
-                  {bot.defaultAgentId ? (
-                    <AgentIcon
-                      agent={bot.defaultAgentId}
-                      className="h-3.5 w-3.5 shrink-0 opacity-80"
-                    />
-                  ) : null}
-                  <span>
-                    {agentName && bot.defaultModel
-                      ? `${agentName} · ${bot.defaultModel}`
-                      : agentName || bot.defaultModel}
-                  </span>
-                </span>
-              ) : null}
-              <div className="flex-1" />
-              <ComposerPrimaryActionButton
-                action="send"
-                label={t('chat.send')}
-                pending={sending}
-                disabled={!draft.trim() || composerDisabled}
-                onClick={() => void submitDraft(draft)}
-              />
-            </div>
-          </SessionComposerFrame>
-        </div>
+          }
+          onSend={handleSend}
+          testId="bot-chat-composer"
+        />
       )}
     </section>
   );

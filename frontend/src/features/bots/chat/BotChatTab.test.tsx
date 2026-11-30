@@ -264,4 +264,55 @@ describe('BotChatTab', () => {
       'Coordinator offline'
     );
   });
+
+  it('renders V1 composer controls (file upload, @ reference trigger, and session config summary)', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-bot-1',
+          sessionId: 'sess-1',
+        };
+      }
+      if (command === 'conversation_detail') return null;
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    // Choose file button & hidden file input
+    expect(screen.getByRole('button', { name: '选择文件' })).toBeInTheDocument();
+
+    // @ trigger button inserts '@' into the editor
+    const atBtn = screen.getByRole('button', { name: '@助手' });
+    expect(atBtn).toBeInTheDocument();
+    await user.click(atBtn);
+    const editor = screen
+      .getByTestId('session-composer-editor')
+      .querySelector('[contenteditable="true"]') as HTMLDivElement;
+    expect(editor.textContent).toContain('@');
+
+    // Session settings summary trigger renders for the bot's configured agent
+    expect(
+      screen.getByTestId('session-settings-summary')
+    ).toBeInTheDocument();
+  });
 });

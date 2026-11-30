@@ -5,10 +5,7 @@ import { ArrowUpRight, AtSign } from 'lucide-react';
 import type { BotRecord, GroupMembershipV2Record } from 'shared/types';
 
 import { UserMessageMarkdown } from '@/components/NormalizedConversation/UserMessageMarkdown';
-import { ComposerPrimaryActionButton } from '@/components/tasks/follow-up/ComposerPrimaryActionButton';
 import type { AtReferenceMember } from '@/components/tasks/follow-up/composerAtReferences';
-import { SessionComposerFrame } from '@/components/tasks/follow-up/SessionComposerFrame';
-import { SessionComposerInput } from '@/components/tasks/follow-up/SessionComposerInput';
 import {
   deriveFallbackGroupAvatars,
   getBotAvatar,
@@ -16,9 +13,11 @@ import {
   useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
 import { formatLocaleDateTime } from '@/features/bots/api/botFormatters';
+import { CollaborationV2Composer } from '@/features/bots/chat/CollaborationV2Composer';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
+import type { PromptEnhancementContextMessage } from '@/lib/api/config';
 
 import {
   useSendGroupChat,
@@ -53,14 +52,14 @@ export function GroupChatPanel({
   const avatarVersion = useBotAvatarVersion();
   const tagHue = useGroupTagHue(groupId);
 
-  const [draft, setDraft] = useState('');
   const [entries, setEntries] = useState<GroupChatEntry[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  const draftRef = useRef('');
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setDraft('');
+    draftRef.current = '';
     setEntries([]);
     setSendError(null);
   }, [groupId]);
@@ -112,45 +111,51 @@ export function GroupChatPanel({
     }));
   }, [avatarVersion, memberBots]);
 
+  const promptContextMessages = useMemo<PromptEnhancementContextMessage[]>(
+    () =>
+      entries.slice(-10).map((entry) => ({
+        role: 'user',
+        content: entry.content,
+        timestamp: entry.createdAt ?? null,
+      })),
+    [entries]
+  );
+
   const handleInsertMention = (slug: string) => {
+    const current = draftRef.current;
     const token = `@${slug} `;
-    const nextValue = !draft
+    const nextValue = !current
       ? token
-      : draft.endsWith(' ')
-        ? `${draft}${token}`
-        : `${draft} ${token}`;
-    if (replaceDraftRef.current) {
-      replaceDraftRef.current(nextValue);
-    } else {
-      setDraft(nextValue);
-    }
+      : current.endsWith(' ')
+        ? `${current}${token}`
+        : `${current} ${token}`;
+    replaceDraftRef.current?.(nextValue);
   };
 
-  const handleSend = async (rawValue?: string) => {
-    const trimmed = (rawValue ?? draft).trim();
-    if (!trimmed || sendGroupChat.isPending) return;
+  const handleSend = async (content: string) => {
+    if (sendGroupChat.isPending) return;
     setSendError(null);
 
     try {
       const result = await sendGroupChat.mutateAsync({
         groupId,
-        content: trimmed,
+        content,
       });
       setEntries((prev) => [
         ...prev,
         {
           id: `${Date.now()}-${prev.length}`,
-          content: trimmed,
+          content,
           createdAt: new Date().toISOString(),
           routedBotIds: result.routedBotIds ?? [],
           dispatchedTurns: result.dispatchedTurns ?? [],
         },
       ]);
-      setDraft('');
     } catch (err) {
       setSendError(
         err instanceof Error ? err.message : t('groups.chat.sendError')
       );
+      throw err;
     }
   };
 
@@ -262,70 +267,49 @@ export function GroupChatPanel({
         </div>
       </div>
 
-      <div
-        className="collaboration-composer-wrap"
-        data-testid="group-chat-composer"
-      >
-        {sendError ? (
-          <p className="collaboration-error" role="alert">
-            {sendError}
-          </p>
-        ) : null}
-
-        <SessionComposerFrame>
-          <SessionComposerInput
-            value={draft}
-            disabled={sendGroupChat.isPending}
-            placeholder={t('groups.chat.composerPlaceholder', {
-              name: groupName,
-            })}
-            replaceValueRef={replaceDraftRef}
-            context={{
-              sessionId: `group-v2-chat-${groupId}`,
-              spaceMembers: spaceMemberRefs,
-            }}
-            onChange={setDraft}
-            onSubmit={(value) => {
-              if (sendGroupChat.isPending || !value.trim()) return false;
-              void handleSend(value);
-              return true;
-            }}
-            onAttachImages={() => {}}
-          />
-
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {memberBots.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                {memberBots.map(({ bot }) => (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    onClick={() => handleInsertMention(bot.slug)}
-                    aria-label={bot.slug}
-                    className="inline-flex h-6 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 text-2xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    <MemberBotAvatar
-                      config={getBotAvatar(bot.id, bot.name)}
-                      animated={false}
-                      className="h-3.5 w-3.5 shrink-0"
-                    />
-                    <AtSign className="h-2.5 w-2.5 text-muted-foreground" />
-                    <span className="font-mono">{bot.slug}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex-1" />
-            <ComposerPrimaryActionButton
-              action="send"
-              label={t('groups.chat.send')}
-              pending={sendGroupChat.isPending}
-              disabled={!draft.trim() || sendGroupChat.isPending}
-              onClick={() => void handleSend(draft)}
-            />
-          </div>
-        </SessionComposerFrame>
-      </div>
+      <CollaborationV2Composer
+        scopeKey={groupId}
+        sessionId={`group-v2-chat-${groupId}`}
+        placeholder={t('groups.chat.composerPlaceholder', {
+          name: groupName,
+        })}
+        sendLabel={t('groups.chat.send')}
+        disabled={sendGroupChat.isPending}
+        sending={sendGroupChat.isPending}
+        error={sendError}
+        onErrorChange={setSendError}
+        spaceMembers={spaceMemberRefs}
+        contextMessages={promptContextMessages}
+        externalReplaceDraftRef={replaceDraftRef}
+        onDraftChange={(next) => {
+          draftRef.current = next;
+        }}
+        leadingExtra={
+          memberBots.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {memberBots.map(({ bot }) => (
+                <button
+                  key={bot.id}
+                  type="button"
+                  onClick={() => handleInsertMention(bot.slug)}
+                  aria-label={bot.slug}
+                  className="inline-flex h-6 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 text-2xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <MemberBotAvatar
+                    config={getBotAvatar(bot.id, bot.name)}
+                    animated={false}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <AtSign className="h-2.5 w-2.5 text-muted-foreground" />
+                  <span className="font-mono">{bot.slug}</span>
+                </button>
+              ))}
+            </div>
+          ) : null
+        }
+        onSend={handleSend}
+        testId="group-chat-composer"
+      />
     </section>
   );
 }
