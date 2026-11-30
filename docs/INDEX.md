@@ -12,7 +12,7 @@ Every documentation file in the repository has one canonical home. Follow these 
 | :--- | :--- | :--- | :--- |
 | `/` (Repository Root) | Cross-cutting top-level charters (`AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, `DESIGN.md`, `PRODUCT.md`, `README*.md`, `THIRD_PARTY_NOTICES.md`) | `UPPER_SNAKE.md` (root charters only) | Do not add feature specs, plans, or subsystem guides to the repo root. |
 | `docs/` | Index (`INDEX.md`), human hub (`README.md`), and system architecture (`architecture.md`) | `INDEX.md`, `README.md`, `kebab-case.md` | Keep root of `docs/` minimal; place subsystem docs in their typed subdirectories. |
-| `docs/adr/` | Permanent Architectural Decision Records (currently 78 active ADRs, `0001`–`0092`) | `NNNN-kebab-case.md` (4-digit unique prefix + ASCII lowercase) | Every file begins with YAML frontmatter (`status: accepted`, `date`, `title`, `scope`). When a decision changes, edit in place or replace cleanly—never stack `Amendment` / `状态注记` logs. |
+| `docs/adr/` | Permanent Architectural Decision Records (currently 82 active ADRs, `0001`–`0096`) | `NNNN-kebab-case.md` (4-digit unique prefix + ASCII lowercase) | Every file begins with YAML frontmatter (`status: accepted`, `date`, `title`, `scope`). When a decision changes, edit in place or replace cleanly—never stack `Amendment` / `状态注记` logs. |
 | `docs/specs/` | Active cross-cutting normative technical specifications | `kebab-case.md` | Current-state contracts only. Delete or merge specs once retired. |
 | `docs/plugins/` | Plugin Platform v4 documentation (user guide, developer guide, package spec, SDK/CLI, architecture, official catalog, generated bindings) | `kebab-case.md` (`README.md` allowed as hub) | `contract-bindings.md` is **generated** by `node scripts/plugin-contract-report.mjs`—never hand-edit. |
 | `docs/guides/` | Operational, deployment, companion client, and troubleshooting runbooks | `kebab-case.md` | Current operational procedures only; no historical debugging diaries or issue transcripts. |
@@ -38,6 +38,7 @@ Read only the smallest set of files matching your task:
 | **Desktop shell / Electron / `<webview>` / Sidecar** | [`ADR-0090`](adr/0090-electron-thin-shell-and-desktop-sidecar.md), [`ADR-0054`](adr/0054-host-family-distribution-and-client-surfaces.md), [`ADR-0078`](adr/0078-host-command-registry-single-seam.md), [`ADR-0080`](adr/0080-windows-desktop-memory-and-performance.md) |
 | **Host Command Registry / Event Bus / Remote Protocol** | [`docs/protocol/v1/README.md`](protocol/v1/README.md), [`ADR-0033`](adr/0033-shared-application-core-and-versioned-remote-transport.md), [`ADR-0059`](adr/0059-host-identity-and-pairing-invitation.md), [`ADR-0078`](adr/0078-host-command-registry-single-seam.md) |
 | **Conversations / SQLite Projection / Turns / Handoff** | [`ADR-0091`](adr/0091-sqlite-single-authority-conversation-projection.md), [`ADR-0001`](adr/0001-crash-recovery-semantics.md), [`ADR-0003`](adr/0003-conversations-crate.md), [`ADR-0044`](adr/0044-conversation-control-plane-and-durable-inputs.md), [`ADR-0071`](adr/0071-conversation-turn-integrity.md), [`ADR-0081`](adr/0081-connect-time-session-bind-codeg-parity.md), [`ADR-0089`](adr/0089-conversation-binding-generations-and-history-segments.md), [`docs/specs/cross-agent-continuation.md`](specs/cross-agent-continuation.md) |
+| **Dimo Bot v2 / Bot Home / Multi-Worker / Per-Bot Connectors / Memory** | [`docs/specs/dimo-bot-v2.md`](specs/dimo-bot-v2.md), [`ADR-0093`](adr/0093-bot-home-file-first-directory-and-global-identity.md), [`ADR-0094`](adr/0094-bot-coordinator-and-observable-multi-worker-execution.md), [`ADR-0095`](adr/0095-per-bot-connector-binding-and-loopback-mcp-relay.md), [`ADR-0096`](adr/0096-guarded-memory-tidy-up-and-live-turn-context-diff.md), [`docs/specs/agent-orchestration-and-delegation.md`](specs/agent-orchestration-and-delegation.md) |
 | **Agent Engines / ACP / Registry / Install / Auth** | [`docs/specs/agent-driver-engine.md`](specs/agent-driver-engine.md), [`docs/specs/prepared-acp-session-controls.md`](specs/prepared-acp-session-controls.md), [`ADR-0087`](adr/0087-dedicated-agent-engine-first-acp-fallback.md), [`ADR-0010`](adr/0010-agent-runtime-topology.md), [`ADR-0034`](adr/0034-harden-acp-registry-and-adopt-auth-status.md), [`ADR-0060`](adr/0060-agent-installs-use-user-environment.md), [`ADR-0064`](adr/0064-unified-agent-authentication-modes.md) |
 | **Model Providers & Presets** | [`ADR-0063`](adr/0063-model-provider-presets-not-cc-switch.md), [`ADR-0079`](adr/0079-provider-catalog-templates-are-not-import-sources.md), [`ADR-0085`](adr/0085-modelrouter-is-a-webview-side-provider-source.md), [`ADR-0088`](adr/0088-built-in-provider-presets.md) |
 | **Pulse Event Automation & Workflows (DAG)** | [`docs/specs/pulse-automation-engine.md`](specs/pulse-automation-engine.md), [`ADR-0092`](adr/0092-pulse-event-driven-automation-and-dual-primitive-workflows.md), [`ADR-0045`](adr/0045-workflows-orchestrate-conversation-turns.md), [`ADR-0049`](adr/0049-workflow-source-artifacts-and-portable-automation-specs.md), [`ADR-0050`](adr/0050-interactive-workflow-debug-runs-and-step-conversations.md), [`ADR-0053`](adr/0053-agent-step-native-session-text-handoff-and-confirmation-projections.md) |
@@ -75,6 +76,7 @@ Read only the smallest set of files matching your task:
 | [`docs/specs/agent-orchestration-and-delegation.md`](specs/agent-orchestration-and-delegation.md) | Multi-agent orchestration, `&Agent` delegation, cross-project `thread_launch`, two-phase worktree launch, push completion wakeup, and unified HTTP `/mcp` contract. |
 | [`docs/specs/context-menu-surfaces.md`](specs/context-menu-surfaces.md) | Unified right-click context menu contract across Workbench surfaces. |
 | [`docs/specs/cross-agent-continuation.md`](specs/cross-agent-continuation.md) | Deterministic cross-agent handoff, binding generations, history segments, and replay semantics. |
+| [`docs/specs/dimo-bot-v2.md`](specs/dimo-bot-v2.md) | Normative Dimo Bot v2 contract: file-first Bot Home, Coordinator/Multi-Worker execution, Per-Bot Connector & Loopback MCP Relay, Guarded Memory Tidy-up, and Global GroupSpace. |
 | [`docs/specs/instant-session-controls-and-lazy-bind.md`](specs/instant-session-controls-and-lazy-bind.md) | Zero-latency provider capability catalog (bundled baselines, SWR, EventBus push), lazy turn-start session bind, and native engine probe de-blocking. |
 | [`docs/specs/prepared-acp-session-controls.md`](specs/prepared-acp-session-controls.md) | Connect-time prepared ACP session controls (mode, model, config options) before first turn. |
 | [`docs/specs/pulse-automation-engine.md`](specs/pulse-automation-engine.md) | Pulse event bus, event catalog, timers, rules, outbox, and dual-primitive (Session + Bot) workflow engine spec. |
@@ -116,7 +118,7 @@ Read only the smallest set of files matching your task:
 
 ---
 
-## 4. Architectural Decision Records (`docs/adr/` — 78 Active ADRs)
+## 4. Architectural Decision Records (`docs/adr/` — 82 Active ADRs)
 
 All active ADRs carry `status: accepted`. Gaps in numbering correspond to retired/deleted ADRs whose decisions are superseded by current architecture.
 
@@ -194,6 +196,10 @@ All active ADRs carry `status: accepted`. Gaps in numbering correspond to retire
 - [`0052`](adr/0052-shared-workflow-studio-and-workflow-creator-plugin.md) — Shared Workflow Studio and Workflow Creator plugin
 - [`0053`](adr/0053-agent-step-native-session-text-handoff-and-confirmation-projections.md) — Agent Step native session config reuse, text handoff, and confirmation projections
 - [`0092`](adr/0092-pulse-event-driven-automation-and-dual-primitive-workflows.md) — Pulse event-driven automation engine and dual-primitive (Session + Bot) workflows
+- [`0093`](adr/0093-bot-home-file-first-directory-and-global-identity.md) — Bot Home file-first directory (`~/.dimo/bots/<slug>/`) and global Bot/Group identity
+- [`0094`](adr/0094-bot-coordinator-and-observable-multi-worker-execution.md) — Bot Coordinator and observable multi-Worker execution (`BotItem` + `BotWorkerRun` + Hand-over)
+- [`0095`](adr/0095-per-bot-connector-binding-and-loopback-mcp-relay.md) — Per-Bot connector binding, loopback MCP credential relay, and `WhoCanAsk` IM gate
+- [`0096`](adr/0096-guarded-memory-tidy-up-and-live-turn-context-diff.md) — Guarded tool-free memory tidy-up automation, 14-day Re-add Guard, and live turn-context diff injection
 
 ### Plugin Platform & MCP Runtimes
 
