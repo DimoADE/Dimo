@@ -255,7 +255,6 @@ export const BotSpaceSessionSettings = memo(function BotSpaceSessionSettings({
 
   const rawAgentId = useMemo(() => {
     if (switchedAgentId) return switchedAgentId;
-    if (configAgentId) return configAgentId;
     if (activeBotConversationId) {
       const fromConv = conversationById.get(activeBotConversationId)?.agent_id;
       if (fromConv) return fromConv;
@@ -263,6 +262,7 @@ export const BotSpaceSessionSettings = memo(function BotSpaceSessionSettings({
         draftMemberMetaByConvId[activeBotConversationId]?.agentId;
       if (fromDraft) return fromDraft;
     }
+    if (configAgentId) return configAgentId;
     const fromSidebar = String(sidebarMember?.agent ?? '').trim();
     if (fromSidebar) return fromSidebar;
     const fromRoster = String(visibleRoster[0]?.agent ?? '').trim();

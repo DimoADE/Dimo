@@ -6,6 +6,7 @@ import type {
   PulseRuleSpec,
   PulseTemporalSpec,
 } from '@/lib/api/pulse';
+import { botRunsInFromOrigin } from './spaceSessions';
 
 export function detectLocalTimezone(): string {
   try {
@@ -35,6 +36,7 @@ export type CollaborationPulseProposalDetail =
       mode?: 'event' | 'schedule';
       workspaceId?: string | null;
       projectId?: string | null;
+      originThreadId?: string | null;
     }
   | {
       kind: 'group-seat';
@@ -134,6 +136,7 @@ export function buildBotPulseProposalSpec({
   description = '',
   workspaceId = null,
   projectId = null,
+  originThreadId = null,
 }: {
   memberId: string;
   botName: string;
@@ -142,10 +145,12 @@ export function buildBotPulseProposalSpec({
   description?: string;
   workspaceId?: string | null;
   projectId?: string | null;
+  originThreadId?: string | null;
 }): PulseRuleSpec {
   const trimmed = description.trim();
   const temporal = defaultTemporalSpecForSource(sourceKind);
   const eventType = defaultEventTypeForSource(sourceKind);
+  const runsIn = botRunsInFromOrigin(originThreadId);
   return {
     name: trimmed ? trimmed.slice(0, 64) : `${botName} Event Trigger`,
     description: trimmed || null,
@@ -167,9 +172,10 @@ export function buildBotPulseProposalSpec({
       {
         kind: 'bot',
         memberId,
-        conversationScope: 'fixed_primary',
+        conversationScope: runsIn.conversationScope,
         mailboxPolicy: 'fifo_serial',
         subscribeThread: true,
+        threadId: runsIn.threadId ?? null,
         promptTemplate: trimmed
           ? `${trimmed}\n\nEvent {{event.type}} ({{threadKey}}):\n{{summary}}`
           : `Handle {{event.type}} from {{actor.displayName}} on {{threadKey}}:\n{{summary}}`,

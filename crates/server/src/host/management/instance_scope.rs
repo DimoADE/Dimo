@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use agents::{
@@ -38,13 +39,14 @@ use db::{
 use serde_json::{Value, json};
 
 use super::{
+    account_catalog_sync,
     auth_projection::{
         project_auth_mode_view_at, read_json_object_or_empty, release_provider_projection,
         resolve_agent_home, with_account_label_env,
     },
     diagnostics_and_env::{
         execute_non_antigravity_action_for_instance, management_action_kind,
-        management_program_names,
+        management_program_names, spawn_antigravity_login_flow,
     },
     persist_agent_environment, read_agent_environment, resolve_management_action_program,
 };
@@ -554,7 +556,10 @@ pub(crate) async fn scoped_actions(
     for action in profile.management_actions {
         let program =
             resolve_management_action_program(pool, &agent_id, action, &environment).await;
-        let available = action.url.is_some() || program.is_some();
+        let available = action.url.is_some()
+            || program.is_some()
+            || (action.kind == ProfileManagementActionKind::Logout
+                && agents::AgentKind::Antigravity.matches_id(agent_id.as_str()));
         let translation_prefix = format!(
             "agents.managementAction.{}.{}",
             agent_id.as_str(),
@@ -582,6 +587,7 @@ pub(crate) async fn scoped_actions(
 
 pub(crate) async fn custom_run_action(
     pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     record: &ProviderInstanceRecord,
     agent_id: AgentId,
     action_id: String,
@@ -598,18 +604,80 @@ pub(crate) async fn custom_run_action(
             ApplicationError::bad_request(format!("Agent `{agent_id}` 不支持动作 `{action_id}`"))
         })?;
     let scope = ManagementInstanceScope::Custom(record.clone());
-    if agent_id.as_str() == "kimi_code" && action.kind == ProfileManagementActionKind::Logout {
+    if action.kind == ProfileManagementActionKind::Login
+        && agents::AgentKind::Antigravity.matches_id(agent_id.as_str())
+    {
+        if let Some(pending) =
+            account_flow::peek_account_flow_for_instance(&agent_id, Some(&record.instance_id))
+        {
+            let is_finished =
+                if let Ok(contents) = tokio::fs::read_to_string(&pending.result_path).await {
+                    account_flow::parse_account_flow_exit(&contents).is_some()
+                } else {
+                    false
+                };
+            if is_finished {
+                account_flow::take_account_flow_for_instance(&agent_id, Some(&record.instance_id));
+                let _ = tokio::fs::remove_file(&pending.result_path).await;
+            } else {
+                return Err(ApplicationError::conflict(
+                    "登录正在进行，请先在浏览器中完成",
+                ));
+            }
+        }
         let environment = scoped_environment(pool, &scope, &agent_id).await?;
-        let program =
-            resolve_management_action_program(pool, &agent_id, action, &environment).await;
-        super::kimi_logout::execute_kimi_logout(&environment, program).await;
-        let _ = sync_custom_instance_auth_summary(
+        let program = resolve_management_action_program(pool, &agent_id, action, &environment)
+            .await
+            .ok_or_else(|| {
+                ApplicationError::bad_request(format!(
+                    "未找到 {}；请重新安装或修复此 Agent。",
+                    management_program_names(action)
+                ))
+            })?;
+        return spawn_antigravity_login_flow(
+            pool.clone(),
+            agent_runtime.cloned(),
+            agent_id,
+            Some(record.clone()),
+            action,
+            environment,
+            program,
+        )
+        .await;
+    }
+    if action.kind == ProfileManagementActionKind::Logout
+        && (agent_id.as_str() == "kimi_code"
+            || agents::AgentKind::Antigravity.matches_id(agent_id.as_str()))
+    {
+        let environment = scoped_environment(pool, &scope, &agent_id).await?;
+        let mode = if agent_id.as_str() == "kimi_code" {
+            let program =
+                resolve_management_action_program(pool, &agent_id, action, &environment).await;
+            super::kimi_logout::execute_kimi_logout(&environment, program).await;
+            "official_subscription".to_string()
+        } else {
+            if let Some(pending) =
+                account_flow::take_account_flow_for_instance(&agent_id, Some(&record.instance_id))
+            {
+                let _ = tokio::fs::remove_file(&pending.result_path).await;
+            }
+            if let Err(error) =
+                agents::clear_antigravity_account_token(dirs::home_dir().as_deref(), &environment)
+                    .await
+            {
+                tracing::warn!(%error, "Failed to remove custom Antigravity token during logout");
+            }
+            agents::recorded_auth_method(&environment)
+                .unwrap_or("oauth-personal")
+                .to_string()
+        };
+        let _ = sync_custom_instance_auth_summary(pool, record, &agent_id, &mode, None, None).await;
+        account_catalog_sync::invalidate_catalog_and_stale_sessions(
             pool,
-            record,
+            agent_runtime,
             &agent_id,
-            "official_subscription",
-            None,
-            None,
+            Some(&record.instance_id),
+            "Agent 账号已退出",
         )
         .await;
         crate::host::events::current_host_events()
@@ -645,6 +713,7 @@ pub(crate) async fn custom_run_action(
 
 pub(crate) async fn custom_account_flow_status(
     pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     record: &ProviderInstanceRecord,
     agent_id: AgentId,
 ) -> Result<AgentAccountFlowView, ApplicationError> {
@@ -676,13 +745,17 @@ pub(crate) async fn custom_account_flow_status(
         .unwrap_or(AgentAuthenticationStatus::NotLoggedIn);
     if exit_code == 0 {
         let target_mode = if agent_id.as_str() == "codex" {
-            "chatgpt_subscription"
+            "chatgpt_subscription".to_string()
+        } else if agents::AgentKind::Antigravity.matches_id(agent_id.as_str()) {
+            agents::recorded_auth_method(&env)
+                .unwrap_or("oauth-personal")
+                .to_string()
         } else {
-            "official_subscription"
+            "official_subscription".to_string()
         };
         if matches!(pending.kind, ProfileManagementActionKind::Login) {
             if let Some(policy) = built_in_auth_mode_policy(&agent_id) {
-                env.insert(policy.mode_env.to_string(), target_mode.to_string());
+                env.insert(policy.mode_env.to_string(), target_mode.clone());
                 env.remove(policy.credential_env);
                 apply_built_in_auth_mode_policy(&agent_id, &mut env);
                 let _ = persist_scoped_environment(pool, &scope, &agent_id, &env).await;
@@ -692,12 +765,20 @@ pub(crate) async fn custom_account_flow_status(
                 pool,
                 record,
                 &agent_id,
-                target_mode,
+                &target_mode,
                 None,
                 account_email,
             )
             .await;
         }
+        account_catalog_sync::after_account_flow_succeeded(
+            pool,
+            agent_runtime,
+            &agent_id,
+            Some(&record.instance_id),
+            pending.kind,
+        )
+        .await;
         crate::host::events::current_host_events()
             .emit("agent-management-snapshot-invalidated", ());
     }
@@ -721,7 +802,15 @@ pub(crate) async fn scoped_logged_in(
     env: &HashMap<String, String>,
 ) -> bool {
     match scope {
-        ManagementInstanceScope::Local => agent_probe_is_account(pool, agent_id).await,
+        ManagementInstanceScope::Local => {
+            if agents::account_evidence_is_sole_store(agent_id) {
+                let Some(home) = dirs::home_dir() else {
+                    return false;
+                };
+                return official_account_present(&home, agent_id, env).await;
+            }
+            agent_probe_is_account(pool, agent_id).await
+        }
         ManagementInstanceScope::Custom(_) => {
             let Some(home) = dirs::home_dir() else {
                 return false;

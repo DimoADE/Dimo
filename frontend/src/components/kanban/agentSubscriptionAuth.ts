@@ -7,7 +7,8 @@ export const PLAN_CAPABLE_AGENT_IDS = [
   'cursor',
   'opencode',
   'kimi_code',
-  'antigravity',
+  // Temporarily disabled: Google Antigravity has no official public/ACP quota API.
+  // 'antigravity',
 ] as const;
 
 export type PlanCapableAgentId = (typeof PLAN_CAPABLE_AGENT_IDS)[number];
@@ -19,7 +20,7 @@ const SUBSCRIPTION_MODES: Record<PlanCapableAgentId, readonly string[]> = {
   cursor: ['subscription'],
   opencode: ['official_subscription'],
   kimi_code: ['official_subscription'],
-  antigravity: ['oauth-personal', 'oauth-business'],
+  // antigravity: ['oauth-personal', 'oauth-business'],
 };
 
 export function isPlanCapableAgentId(

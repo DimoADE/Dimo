@@ -166,7 +166,10 @@ describe('SessionHubListItem', () => {
     const title = screen.getByTestId('collaboration-session-title');
     expect(title).toHaveTextContent('后端工程师群→Master');
     expect(
-      within(title).getAllByTestId('collaboration-group-avatar-slot')
+      within(title).queryByTestId('collaboration-group-avatar')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getAllByTestId('collaboration-group-avatar-slot')
     ).toHaveLength(2);
     expect(screen.queryByText('<dimo-private-bootstrap>')).toBeNull();
 

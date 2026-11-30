@@ -25,19 +25,19 @@ describe('isSignedInSubscription', () => {
     ).toBe(false);
   });
 
-  it('accepts an Antigravity Google login and ignores an API key', () => {
+  it('ignores Antigravity while official quota support is unavailable', () => {
     expect(
       isSignedInSubscription(
         { ...grok, agent_id: 'antigravity' },
         { mode: 'oauth-personal' }
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isSignedInSubscription(
         { ...grok, agent_id: 'antigravity' },
         { mode: 'oauth-business' }
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isSignedInSubscription(
         { ...grok, agent_id: 'antigravity' },

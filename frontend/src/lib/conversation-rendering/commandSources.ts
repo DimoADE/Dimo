@@ -61,7 +61,7 @@ export function localSkillsToSlashCommands(
     return [
       {
         name,
-        description: skill.description ?? `Local Codex skill: ${skill.path}`,
+        description: skill.description ?? `Local skill: ${skill.path}`,
         kind: 'SKILL' as const,
         sourceKind: 'skill' as const,
         sourceId: skill.path,
@@ -158,15 +158,15 @@ export function localSkillsToDollarCommands(
     return [
       {
         name,
-        description: skill.description ?? `Local Codex skill: ${skill.path}`,
+        description: skill.description ?? `Local skill: ${skill.path}`,
       },
     ];
   });
 }
 
 /**
- * Slash typeahead can use plugin-contributed commands before the Agent
- * advertises its ACP catalog. Wait only when the menu would otherwise be empty.
+ * Slash typeahead can use plugin commands and disk skills before the Agent
+ * advertises its live catalog. Wait only when the menu would otherwise be empty.
  */
 export function slashCatalogReady(
   commandsLoading: boolean,

@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use api_types::pulse::BotConversationScope;
 use chrono::{SecondsFormat, Utc};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
@@ -45,6 +46,41 @@ pub fn thread_session_id(member_id: &str, thread_id: &str) -> Uuid {
 
 pub fn direct_thread_id(member_id: &str) -> String {
     format!("{DIRECT_PREFIX}{member_id}")
+}
+
+/// Extra BotSpace thread: `direct:<member_id>/<session_id>`.
+pub fn extra_direct_thread_id(member_id: &str, session_id: &str) -> String {
+    format!("{DIRECT_PREFIX}{member_id}/{session_id}")
+}
+
+/// Member id encoded in a direct (or extra-direct) thread id.
+pub fn parse_direct_member_id(thread_id: &str) -> Option<&str> {
+    let rest = thread_id.strip_prefix(DIRECT_PREFIX)?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    rest.split('/').next().filter(|part| !part.is_empty())
+}
+
+/// Primary BotSpace `direct:<member_id>` with no extra-session suffix.
+pub fn is_primary_direct_thread(thread_id: &str) -> bool {
+    let Some(rest) = thread_id.strip_prefix(DIRECT_PREFIX) else {
+        return false;
+    };
+    let rest = rest.trim();
+    !rest.is_empty() && !rest.contains('/')
+}
+
+/// User-created extra BotSpace `direct:<member_id>/<session_uuid>`.
+pub fn is_extra_direct_thread(thread_id: &str) -> bool {
+    let Some(rest) = thread_id.strip_prefix(DIRECT_PREFIX) else {
+        return false;
+    };
+    rest.contains('/')
+}
+
+pub fn is_pulse_thread(thread_id: &str) -> bool {
+    thread_id.starts_with("pulse:")
 }
 
 pub fn parse_unassigned_workspace(space_id: &str) -> Option<Uuid> {
@@ -720,9 +756,10 @@ pub async fn resolve_pulse_bot_session(
         Some(topic_key) => {
             let tid = format!("pulse:{member_id}:{topic_key}");
             let ts = now();
+            let parent = direct_thread_id(member_id);
             sqlx::query(
-                "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at, space_cutover_seq, space_cutover_at)
-                 VALUES (?, 'direct', ?, ?, ?, 0, ?)
+                "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at, space_cutover_seq, space_cutover_at, parent_thread_id)
+                 VALUES (?, 'direct', ?, ?, ?, 0, ?, ?)
                  ON CONFLICT(id) DO NOTHING",
             )
             .bind(&tid)
@@ -730,6 +767,7 @@ pub async fn resolve_pulse_bot_session(
             .bind(fallback_workspace_id.to_string())
             .bind(&ts)
             .bind(&ts)
+            .bind(&parent)
             .execute(&mut *conn)
             .await?;
             tid
@@ -740,21 +778,143 @@ pub async fn resolve_pulse_bot_session(
         }
     };
     let resolved = resolve_session_in(&mut conn, member_id, &thread_id).await?;
+    pulse_bot_session_from_member(
+        &mut conn,
+        &member,
+        resolved.conversation_id,
+        fallback_workspace_id,
+    )
+    .await
+}
+
+async fn pulse_bot_session_from_member(
+    conn: &mut SqliteConnection,
+    member: &MemberRow,
+    conversation_id: Uuid,
+    fallback_workspace_id: Uuid,
+) -> Result<PulseBotSession, IdentityError> {
     let session_workspace: Option<Uuid> =
         sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id = ?")
-            .bind(resolved.conversation_id)
+            .bind(conversation_id)
             .fetch_optional(&mut *conn)
             .await?;
     let agent = member
         .agent
+        .clone()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "codex".to_string());
     Ok(PulseBotSession {
-        conversation_id: resolved.conversation_id,
+        conversation_id,
         workspace_id: session_workspace.unwrap_or(fallback_workspace_id),
         agent,
-        model: member.model.filter(|value| !value.trim().is_empty()),
+        model: member.model.clone().filter(|value| !value.trim().is_empty()),
     })
+}
+
+/// Insert a user-visible extra BotSpace thread `direct:<member_id>/<uuid>`.
+pub async fn insert_extra_direct_thread(
+    pool: &SqlitePool,
+    member_id: &str,
+    workspace_id: Uuid,
+) -> Result<String, IdentityError> {
+    let mut conn = pool.acquire().await?;
+    insert_extra_direct_thread_in(&mut conn, member_id, workspace_id).await
+}
+
+async fn insert_extra_direct_thread_in(
+    conn: &mut SqliteConnection,
+    member_id: &str,
+    workspace_id: Uuid,
+) -> Result<String, IdentityError> {
+    let member = load_member_in(&mut *conn, member_id)
+        .await?
+        .ok_or(IdentityError::NotFound("member"))?;
+    let extra_id = extra_direct_thread_id(member_id, &Uuid::new_v4().to_string());
+    let parent = direct_thread_id(member_id);
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at, space_cutover_seq, space_cutover_at, parent_thread_id)
+         VALUES (?, 'direct', ?, ?, ?, 0, ?, ?)",
+    )
+    .bind(&extra_id)
+    .bind(&member.name)
+    .bind(workspace_id.to_string())
+    .bind(&ts)
+    .bind(&ts)
+    .bind(&parent)
+    .execute(&mut *conn)
+    .await?;
+    Ok(extra_id)
+}
+
+/// Pulse / workflow Bot run: Home Chat, hidden topic thread, new extra session, or a bound extra.
+pub async fn resolve_pulse_bot_run_session(
+    pool: &SqlitePool,
+    member_id: &str,
+    scope: BotConversationScope,
+    thread_key: Option<&str>,
+    fallback_workspace_id: Uuid,
+) -> Result<PulseBotSession, IdentityError> {
+    match scope {
+        BotConversationScope::FixedPrimary => {
+            resolve_pulse_bot_session(pool, member_id, None, fallback_workspace_id).await
+        }
+        BotConversationScope::PerThreadTopic => {
+            resolve_pulse_bot_session(pool, member_id, thread_key, fallback_workspace_id).await
+        }
+        BotConversationScope::NewSession => {
+            let extra_id =
+                insert_extra_direct_thread(pool, member_id, fallback_workspace_id).await?;
+            resolve_pulse_bot_session_on_thread(
+                pool,
+                member_id,
+                &extra_id,
+                fallback_workspace_id,
+            )
+            .await
+        }
+        BotConversationScope::BoundThread => {
+            let thread_id = thread_key
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or(IdentityError::NotFound("thread"))?;
+            let mut conn = pool.acquire().await?;
+            let thread = load_thread_in(&mut conn, thread_id)
+                .await?
+                .ok_or(IdentityError::NotFound("thread"))?;
+            if parse_direct_member_id(&thread.id) != Some(member_id) {
+                return Err(IdentityError::NotFound("thread"));
+            }
+            drop(conn);
+            resolve_pulse_bot_session_on_thread(
+                pool,
+                member_id,
+                thread_id,
+                fallback_workspace_id,
+            )
+            .await
+        }
+    }
+}
+
+async fn resolve_pulse_bot_session_on_thread(
+    pool: &SqlitePool,
+    member_id: &str,
+    thread_id: &str,
+    fallback_workspace_id: Uuid,
+) -> Result<PulseBotSession, IdentityError> {
+    let mut conn = pool.acquire().await?;
+    let member = load_member_in(&mut conn, member_id)
+        .await?
+        .ok_or(IdentityError::NotFound("member"))?;
+    let resolved = resolve_session_in(&mut conn, member_id, thread_id).await?;
+    pulse_bot_session_from_member(
+        &mut conn,
+        &member,
+        resolved.conversation_id,
+        fallback_workspace_id,
+    )
+    .await
 }
 
 /// Binding that owns a member session inside a workspace, for session-list titles.
@@ -938,6 +1098,28 @@ mod tests {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use super::*;
+
+    #[test]
+    fn extra_direct_thread_ids_parse_member_and_stay_direct() {
+        let member = "1529ccd9-27d7-5bae-b407-bc58c3624e54";
+        let session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let extra = extra_direct_thread_id(member, session);
+        assert_eq!(extra, format!("direct:{member}/{session}"));
+        assert!(extra.starts_with(DIRECT_PREFIX));
+        assert_eq!(parse_direct_member_id(&extra), Some(member));
+        assert_eq!(
+            parse_direct_member_id(&direct_thread_id(member)),
+            Some(member)
+        );
+        assert!(is_primary_direct_thread(&direct_thread_id(member)));
+        assert!(!is_primary_direct_thread(&extra));
+        assert!(is_extra_direct_thread(&extra));
+        assert!(!is_extra_direct_thread(&direct_thread_id(member)));
+        assert!(is_pulse_thread(&format!("pulse:{member}:topic")));
+        assert!(!is_pulse_thread(&extra));
+        assert_eq!(parse_direct_member_id("pulse:x:y"), None);
+        assert_eq!(parse_direct_member_id("direct:"), None);
+    }
 
     async fn setup_pool() -> SqlitePool {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")

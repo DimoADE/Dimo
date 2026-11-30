@@ -11,7 +11,7 @@ use conversations::{
     create_workflow_conversation,
 };
 use db::models::{
-    collaboration_identity::resolve_pulse_bot_session,
+    collaboration_identity::{resolve_pulse_bot_run_session, resolve_pulse_bot_session},
     conversation_turn::ConversationTurnRecord,
     pulse::{PulseBotMailboxItem, SqlitePulseStore, ensure_pulse_schema, pulse_outbox_wake},
 };
@@ -299,16 +299,17 @@ impl WorkflowAgentDispatcher {
 
         let run_input = parse_run_input(&claimed.run.input_json);
         let topic_key = match bot.conversation_scope {
-            BotConversationScope::FixedPrimary => None,
-            BotConversationScope::PerThreadTopic => {
+            BotConversationScope::FixedPrimary | BotConversationScope::NewSession => None,
+            BotConversationScope::PerThreadTopic | BotConversationScope::BoundThread => {
                 extract_thread_key(&resolved_input.values, &run_input)
             }
         };
 
         let pool = &self.context.deployment.db().pool;
-        let bot_session = match resolve_pulse_bot_session(
+        let bot_session = match resolve_pulse_bot_run_session(
             pool,
             &bot.member_id,
+            bot.conversation_scope,
             topic_key.as_deref(),
             claimed.run.workspace_id,
         )

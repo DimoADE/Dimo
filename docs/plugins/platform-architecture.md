@@ -20,7 +20,7 @@ Plugin Platform 让一个可安装包以统一身份、版本、配置和生命�
 - **单一内核收敛**：包校验、安装快照、Runtime 锁探测、Activation Generation 发布与贡献注册收敛在 `crates/plugins`（Plugin Kernel）一个深模块内；桌面壳（Electron `electron/` + `dimo-server --desktop`）与独立 `dimo-server` 共用同一内核，不按特定插件 ID 分支。
 - **单层扩展（ADR-0069）**：插件只面向宿主贡献点开发，不存在插件依赖插件、跨插件服务调用或插件自声明扩展点。
 - **任意贡献即合法**：插件只需至少声明一项受支持的贡献（App-only、Theme-only、Provider-only 或 Agent-only 包均一等合法）。
-- **官方插件零特权**：官方 15 个插件与第三方插件使用同一套公开 `@dimoai/plugin-sdk`、Package v4 清单与贡献点，由 CI 的 `pnpm run plugin:no-privilege` 强制校验。
+- **官方插件零特权**：官方 14 个插件与第三方插件使用同一套公开 `@dimoai/plugin-sdk`、Package v4 清单与贡献点，由 CI 的 `pnpm run plugin:no-privilege` 强制校验。
 
 ## 3. 运行拓扑
 

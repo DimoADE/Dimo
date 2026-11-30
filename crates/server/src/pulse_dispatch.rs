@@ -19,7 +19,7 @@ use conversations::{
     isolated_workspace::create_isolated_workspace,
 };
 use db::models::{
-    collaboration_identity::resolve_pulse_bot_session,
+    collaboration_identity::{resolve_pulse_bot_run_session, resolve_pulse_bot_session},
     conversation_turn::ConversationTurnRecord,
     pulse::{ensure_pulse_schema, pulse_outbox_wake},
     session::{CreateSession, Session},
@@ -663,14 +663,15 @@ impl ServerApplicationDomains {
             else {
                 break;
             };
-            let topic_key = match peeked.conversation_scope {
-                BotConversationScope::FixedPrimary => None,
-                BotConversationScope::PerThreadTopic => peeked.thread_key.as_deref(),
-            };
-            let bot_session =
-                match resolve_pulse_bot_session(&self.pool, member_id, topic_key, workspace.id)
-                    .await
-                {
+            let bot_session = match resolve_pulse_bot_run_session(
+                &self.pool,
+                member_id,
+                peeked.conversation_scope,
+                peeked.thread_key.as_deref(),
+                workspace.id,
+            )
+            .await
+            {
                     Ok(session) => session,
                     Err(err) => {
                         if let Ok(Some(claimed)) = self

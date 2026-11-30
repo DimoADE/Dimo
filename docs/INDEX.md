@@ -90,7 +90,7 @@ Read only the smallest set of files matching your task:
 | [`docs/plugins/package-v4.md`](plugins/package-v4.md) | Normative `.dimo-plugin/plugin.json` v4 manifest, `README.md` frontmatter, `contents/`, and root `config.json` spec. |
 | [`docs/plugins/sdk-and-cli.md`](plugins/sdk-and-cli.md) | `@dimoai/plugin-sdk` v2.0.0 subpath exports and `dimo-plugin` CLI command reference. |
 | [`docs/plugins/platform-architecture.md`](plugins/platform-architecture.md) | Plugin Kernel internals: Activation Generations, Runtime locks, full-trust workers/apps, remote execution seam. |
-| [`docs/plugins/official-plugins.md`](plugins/official-plugins.md) | Catalog of the 15 official full-trust v4 plugins in `plugins/*`. |
+| [`docs/plugins/official-plugins.md`](plugins/official-plugins.md) | Catalog of the 14 official full-trust v4 plugins in `plugins/*`. |
 | [`docs/plugins/contract-bindings.md`](plugins/contract-bindings.md) | **Generated** contract matrix of all 23 contribution kinds (`L0`–`L3`) and Host API bindings. |
 
 ### Operational & Troubleshooting Guides (`docs/guides/`)

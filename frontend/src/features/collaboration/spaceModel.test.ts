@@ -139,6 +139,7 @@ describe('collaboration space model', () => {
     expect(COPY.assistantTasksTab).toBe('任务');
     expect(COPY.assistantCustomizeTab).toBe('自定义');
     expect(COPY.personaPromptLabel).toBe('人设（可选）');
+    expect(COPY.personaPromptName).toBe('人设');
     expect(COPY.addSpaceMember).toBe('添加成员');
     expect(COPY.removeSpaceMember).toBe('移除');
     expect(COPY.globalSearchPlaceholder).toBe('搜索');
@@ -686,6 +687,32 @@ describe('chatListFromSidebar (thread.listSidebar adapter)', () => {
       member_id: 'm1',
       conversation_id: 'c1',
     });
+  });
+
+  it('attaches extra sessions from sidebar items', () => {
+    const list = buildChatList({
+      sidebarItems: [
+        {
+          kind: 'dm',
+          thread_id: 'direct:m1',
+          name: '小A',
+          member: { member_id: 'm1', name: '小A', conversation_id: 'c1' },
+          sessions: [
+            {
+              thread_id: 'direct:m1/s2',
+              conversation_id: 'c2',
+              name: '竞品对比',
+              kind: 'dm',
+            },
+          ],
+        },
+      ],
+      spaces: [],
+      membersBySpace: {},
+    });
+    expect(list[0]?.sessions?.map((session) => session.threadId)).toEqual([
+      'direct:m1/s2',
+    ]);
   });
 
   it('falls back to local derivation when sidebar items are null', () => {

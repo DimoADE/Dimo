@@ -8,6 +8,7 @@ import { filterDollarCommands } from '@/lib/dollarCommands';
 import type { SearchResultItem } from '@/lib/searchTagsAndFiles';
 import { rankByTextMatch } from '@/lib/textMatch';
 import {
+  agentUsesDollarSkillInvocation,
   commandInvocationName,
   getSlashCommandPresentation,
   isDollarInvokedCommand,
@@ -149,11 +150,11 @@ function slashInvocation(
     composerCommand.sourceKind ??
     (command.kind === 'SKILL' ? 'skill' : 'native');
   const name = commandInvocationName(command.name);
-  const isCodexSkill =
+  const isDollarSkill =
     isDollarInvokedCommand(command.name) ||
     ((sourceKind === 'skill' || command.kind === 'SKILL') &&
-      executor === 'codex');
-  return { type: isCodexSkill && name ? '$' : '/', name };
+      agentUsesDollarSkillInvocation(executor));
+  return { type: isDollarSkill && name ? '$' : '/', name };
 }
 
 export function filterSlashCommands(

@@ -109,7 +109,14 @@ export function ToolCallTarget({
   );
 
   return (
-    <span className="dimo-tool-call-target">
+    <span
+      className="dimo-tool-call-target"
+      data-resource-kind={
+        resolvedPath ? (isFolder ? 'folder' : 'file') : undefined
+      }
+      data-resource-path={resolvedPath ?? undefined}
+      data-resource-display-path={resolvedPath ?? undefined}
+    >
       {showIcon && resolvedPath ? (
         <FileIcon
           filePath={resolvedPath}

@@ -210,6 +210,7 @@ fn sweep_runtime_temp_bases_in(base: &Path) -> u32 {
 }
 
 fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSession> {
+    #[cfg(test)]
     sweep_agent_runtime_temp(parent);
     for _ in 0..PREPARE_ATTEMPTS {
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -219,6 +220,15 @@ fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSess
                 if let Err(error) = fs::write(dir.join(SESSION_OWNER_FILE), b"pending") {
                     let _ = fs::remove_dir_all(&dir);
                     return Err(error);
+                }
+                #[cfg(not(test))]
+                {
+                    let sweep_parent = parent.to_path_buf();
+                    let _ = std::thread::Builder::new()
+                        .name("dimo-acp-tmp-sweep".to_string())
+                        .spawn(move || {
+                            sweep_agent_runtime_temp(&sweep_parent);
+                        });
                 }
                 return Ok(AgentRuntimeTempSession { dir });
             }

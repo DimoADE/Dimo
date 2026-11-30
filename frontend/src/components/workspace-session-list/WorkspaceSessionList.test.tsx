@@ -904,6 +904,57 @@ describe('WorkspaceSessionList', () => {
     expect(screen.getAllByText('小A')).toHaveLength(1);
   });
 
+  it('shows the group avatar as the row icon for Group sessions', () => {
+    renderList(
+      <WorkspaceSessionList
+        sessions={[
+          session({
+            collaboration: {
+              memberId: 'mem-a',
+              memberName: '增长运营',
+              threadId: 'space-marketing',
+              threadKind: 'group',
+              threadName: '营销团队',
+              threadMembers: [
+                {
+                  memberId: 'mem-a',
+                  name: '增长运营',
+                  conversationId: 'conv-a',
+                },
+                {
+                  memberId: 'mem-b',
+                  name: '小B',
+                  conversationId: 'conv-b',
+                },
+              ],
+            },
+          }),
+        ]}
+        isLoading={false}
+        activeSessionId={null}
+        activeWorkspaceId="workspace-1"
+        onSessionClick={vi.fn()}
+      />
+    );
+
+    const icon = document.querySelector('.workspace-session-icon');
+    expect(icon).toBeTruthy();
+    expect(
+      within(icon as HTMLElement).getByTestId('collaboration-group-avatar')
+    ).toBeInTheDocument();
+    expect(
+      within(icon as HTMLElement).getAllByTestId(
+        'collaboration-group-avatar-slot'
+      )
+    ).toHaveLength(2);
+
+    const title = screen.getByTestId('collaboration-session-title');
+    expect(title).toHaveTextContent('营销团队→增长运营');
+    expect(
+      within(title).queryByTestId('collaboration-group-avatar')
+    ).not.toBeInTheDocument();
+  });
+
   it('hides Bot sessions from the Workspace session list when hideBotSessions is enabled', () => {
     act(() => {
       localStorage.setItem('dimo:hide-bot-sessions', 'true');

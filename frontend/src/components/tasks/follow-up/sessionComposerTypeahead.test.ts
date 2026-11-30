@@ -176,6 +176,36 @@ describe('session composer typeahead option derivation', () => {
     });
   });
 
+  it('inserts Claude disk skills as /name', () => {
+    const options = slashCommandsToTypeaheadOptions(
+      [
+        {
+          name: 'impeccable',
+          description: 'Polish UI',
+          kind: 'SKILL',
+          sourceKind: 'skill',
+          sourceId: '/Users/mac/.claude/skills/impeccable',
+        },
+      ],
+      'impec',
+      'claude_code'
+    );
+
+    expect(options).toEqual([
+      {
+        key: 'slash-skill-/Users/mac/.claude/skills/impeccable-impeccable',
+        label: '/impeccable',
+        description: 'Polish UI',
+        sourceKind: 'skill',
+        insertText: formatSessionComposerCommand({
+          type: '/',
+          key: 'skill:/Users/mac/.claude/skills/impeccable:impeccable',
+          value: '/impeccable',
+        }),
+      },
+    ]);
+  });
+
   it('inserts Codex ACP $skills as $name, never /$name', () => {
     const options = slashCommandsToTypeaheadOptions(
       [

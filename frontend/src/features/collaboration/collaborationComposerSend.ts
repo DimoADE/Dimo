@@ -29,6 +29,7 @@ export type AutomateTargetContext =
       botName: string;
       workspaceId?: string | null;
       projectId?: string | null;
+      originThreadId?: string | null;
     }
   | {
       kind: 'group';
@@ -142,6 +143,7 @@ export function parseAutomateSlashIntent(
         description,
         workspaceId: context.workspaceId ?? null,
         projectId: context.projectId ?? null,
+        originThreadId: context.originThreadId ?? null,
       }),
     };
   }

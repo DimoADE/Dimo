@@ -154,6 +154,7 @@ function areConversationSurfacePropsEqual(
     left.imagePreviewPresentation === right.imagePreviewPresentation &&
     left.conversationWidthMode === right.conversationWidthMode &&
     left.markViewed === right.markViewed &&
+    left.embedded === right.embedded &&
     areConversationSessionsEqual(left.sessionState, right.sessionState)
   );
 }
@@ -477,6 +478,7 @@ function KanbanSessionConversationContent({
   attempt,
   taskId,
   interactive,
+  embedded = false,
   requestedSessionLoading = false,
   sessionState,
   showSessionSelector,
@@ -488,6 +490,7 @@ function KanbanSessionConversationContent({
   attempt: WorkspaceWithSession;
   taskId: string | null;
   interactive: boolean;
+  embedded?: boolean;
   requestedSessionLoading?: boolean;
   sessionState: UseWorkspaceSessionsResult;
   showSessionSelector: boolean;
@@ -510,7 +513,7 @@ function KanbanSessionConversationContent({
   const searchParamsKey = searchParams.toString();
 
   useEffect(() => {
-    if (!interactive || searchParams.get('newSession') !== '1') {
+    if (!interactive || embedded || searchParams.get('newSession') !== '1') {
       handledNewSessionRequestRef.current = null;
       return;
     }
@@ -525,6 +528,7 @@ function KanbanSessionConversationContent({
     nextSearchParams.delete('newSession');
     setSearchParams(nextSearchParams, { replace: true });
   }, [
+    embedded,
     interactive,
     onCreateSessionRequested,
     searchParams,
@@ -737,6 +741,7 @@ function KanbanSessionConversationSurface({
   imagePreviewPresentation = 'dialog',
   conversationWidthMode,
   markViewed = true,
+  embedded = false,
 }: KanbanSessionConversationSurfaceProps) {
   const { t } = useTranslation(['tasks', 'common']);
   const queryClient = useQueryClient();
@@ -872,6 +877,7 @@ function KanbanSessionConversationSurface({
             attempt={createWorkspaceWithSession(workspace, resolvedSession)}
             taskId={taskId}
             interactive={shouldRenderInteractiveShell}
+            embedded={embedded}
             requestedSessionLoading={requestedSessionLoading}
             sessionState={sessionState}
             showSessionSelector={showSessionSelector}
@@ -928,11 +934,13 @@ export function KanbanSessionConversationView(
       imagePreviewPresentation,
       conversationWidthMode,
       markViewed,
+      embedded,
       sessionState,
     }),
     [
       className,
       conversationWidthMode,
+      embedded,
       interactive,
       imagePreviewPresentation,
       markViewed,

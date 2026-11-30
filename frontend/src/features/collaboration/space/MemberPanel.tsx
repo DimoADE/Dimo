@@ -5,6 +5,7 @@ import { Popover, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import i18n from '@/i18n';
 import { COPY, displayName } from '../spaceModel';
+import { identityDetailsThreadId } from '../spaceSessions';
 import { MemberBotAvatar } from '../MemberBotAvatar';
 import { buildMemberAvatarMenuItems } from '../memberAvatarMenu';
 import { requestCollaborationPulseProposal } from '../collaborationPulseEvents';
@@ -23,16 +24,16 @@ const MEMBER_PANEL_PICK_KEYS = [
   'listAvatarOutline',
   'listAvatarStyle',
   'memberAvatars',
-  'openAssistantDetailsTab',
+  'openActiveSpaceDetails',
   'openDelayedMemberPopover',
   'openPrivateChat',
-  'openSpaceCollectionTab',
   'scheduleCloseDelayedMemberPopover',
   'scheduledMessages',
   'selectMemberForPreview',
   'selected',
   'setDraft',
   'setTopMemberBarExpanded',
+  'sidebarItems',
   'topMemberBarExpanded',
   'visibleRoster',
   'workspace',
@@ -58,20 +59,25 @@ export const MemberPanel = memo(function MemberPanel({
     hoveredDelayedMemberKey,
     listAvatarOutline,
     listAvatarStyle,
-    openAssistantDetailsTab,
+    openActiveSpaceDetails,
     openDelayedMemberPopover,
     openPrivateChat,
-    openSpaceCollectionTab,
     scheduleCloseDelayedMemberPopover,
     scheduledMessages,
     selectMemberForPreview,
     selected,
     setDraft,
     setTopMemberBarExpanded,
+    sidebarItems,
     topMemberBarExpanded,
     visibleRoster,
     workspace,
   } = useCollaborationSpacePick(MEMBER_PANEL_PICK_KEYS);
+
+  const detailsPanelThreadId = identityDetailsThreadId(
+    sidebarItems,
+    activeDirectThreadId || selected?.space_id
+  );
 
   return (
     <>
@@ -92,9 +98,8 @@ export const MemberPanel = memo(function MemberPanel({
               className={cn(
                 'collaboration-top-collection-btn',
                 activePreviewTabId ===
-                  spaceCollectionPreviewPanelId(
-                    activeDirectThreadId || selected.space_id
-                  ) && 'is-active'
+                  spaceCollectionPreviewPanelId(detailsPanelThreadId) &&
+                  'is-active'
               )}
               aria-label={
                 activeDirectThreadId
@@ -107,11 +112,7 @@ export const MemberPanel = memo(function MemberPanel({
                   : COPY.groupDetailsButton
               }
               data-testid="collaboration-open-collection-btn"
-              onClick={() =>
-                activeDirectThreadId
-                  ? openAssistantDetailsTab()
-                  : openSpaceCollectionTab(selected.space_id, selected.name)
-              }
+              onClick={() => openActiveSpaceDetails()}
             >
               <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </button>
@@ -235,6 +236,7 @@ export const MemberPanel = memo(function MemberPanel({
                                       botName: nick,
                                       mode: 'event',
                                       workspaceId: workspace || null,
+                                      originThreadId: activeDirectThreadId,
                                     }
                                   : {
                                       kind: 'group-seat',
@@ -277,6 +279,7 @@ export const MemberPanel = memo(function MemberPanel({
                       items={memberScheduledMessages}
                       memberId={member.member_id ?? convId ?? nick}
                       spaceId={selected.space_id}
+                      originThreadId={activeDirectThreadId}
                     />
                   ) : null}
                 </Popover>
@@ -299,9 +302,8 @@ export const MemberPanel = memo(function MemberPanel({
             className={cn(
               'collaboration-top-collection-btn is-collapsed-bar',
               activePreviewTabId ===
-                spaceCollectionPreviewPanelId(
-                  activeDirectThreadId || selected.space_id
-                ) && 'is-active'
+                spaceCollectionPreviewPanelId(detailsPanelThreadId) &&
+                'is-active'
             )}
             aria-label={
               activeDirectThreadId
@@ -314,11 +316,7 @@ export const MemberPanel = memo(function MemberPanel({
                 : COPY.groupDetailsButton
             }
             data-testid="collaboration-open-collection-btn"
-            onClick={() =>
-              activeDirectThreadId
-                ? openAssistantDetailsTab()
-                : openSpaceCollectionTab(selected.space_id, selected.name)
-            }
+            onClick={() => openActiveSpaceDetails()}
           >
             <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>

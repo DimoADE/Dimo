@@ -6,7 +6,7 @@ Dimo Plugin 是以统一产品身份、版本、配置和生命周期扩展 Dimo
 
 - [插件使用指南](user-guide.md) — 在设置与 `dimo plugin` CLI 中发现、安装、启用、配置、更新与卸载插件。
 - [插件开发指南](developer-guide.md) — 端到端插件创作流程、渲染三轨选择、本地热更新调试（`dimo plugin run dev`）与打包分发。
-- [官方插件全景](official-plugins.md) — 仓库内置的 15 个官方插件（`plugins/*`）及宿主内置协作空间说明。
+- [官方插件全景](official-plugins.md) — 仓库内置的 14 个官方插件（`plugins/*`）及宿主内置能力说明。
 
 ## 平台规范与契约
 

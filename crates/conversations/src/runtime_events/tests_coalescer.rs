@@ -918,3 +918,154 @@ fn usage_updated_coalesces_without_breaking_text_stream_and_preserves_tokens() {
                 && usage.model.as_deref() == Some("gpt-5")
     ));
 }
+
+#[test]
+fn boundary_slicing_splits_mid_paragraph_cleanly_with_distinct_idempotency_keys() {
+    let mut coalescer = StreamingThrottleCoalescer::new();
+    let t0 = Instant::now();
+
+    // First chunk contains a complete paragraph PLUS the start of the next paragraph.
+    // First clean boundary emits immediately, leaving the incomplete second paragraph buffered.
+    let emitted = coalescer.push_at(
+        mapped_record(
+            1,
+            ConversationEvent::AssistantTextDelta {
+                text: "Paragraph one.\n\nParagraph two still typ".to_string(),
+                message_id: None,
+            },
+        ),
+        t0,
+    );
+    assert_eq!(emitted.len(), 1);
+    assert!(matches!(
+        &emitted[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "Paragraph one.\n\n"
+    ));
+
+    // Completing paragraph two within 400ms buffers until the 400ms boundary cadence elapses.
+    let emitted2 = coalescer.push_at(
+        mapped_record(
+            2,
+            ConversationEvent::AssistantTextDelta {
+                text: "ing.\n\nThird start".to_string(),
+                message_id: None,
+            },
+        ),
+        t0 + Duration::from_millis(120),
+    );
+    assert!(
+        emitted2.is_empty(),
+        "second boundary within 400ms cadence must wait for the boundary deadline"
+    );
+
+    let boundary_deadline = coalescer
+        .next_idle_deadline()
+        .expect("400ms boundary deadline should be scheduled");
+    assert_eq!(boundary_deadline, t0 + MIN_BOUNDARY_FLUSH);
+
+    let due_boundary = coalescer.flush_due(boundary_deadline);
+    assert_eq!(due_boundary.len(), 1);
+    assert_ne!(emitted[0].idempotency_key, due_boundary[0].idempotency_key);
+    assert!(matches!(
+        &due_boundary[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "Paragraph two still typing.\n\n"
+    ));
+
+    // Remainder without a boundary schedules the 800ms idle ceiling.
+    let idle_deadline = coalescer
+        .next_idle_deadline()
+        .expect("800ms idle ceiling should be scheduled for incomplete tail");
+    assert_eq!(idle_deadline, boundary_deadline + IDLE_FLUSH_CEILING);
+    let tail = coalescer.flush_due(idle_deadline);
+    assert_eq!(tail.len(), 1);
+    assert_ne!(due_boundary[0].idempotency_key, tail[0].idempotency_key);
+    assert!(matches!(
+        &tail[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "Third start"
+    ));
+}
+
+#[test]
+fn section_titles_and_bold_headings_wait_for_body_content_before_flushing() {
+    let mut coalescer = StreamingThrottleCoalescer::new();
+    let t0 = Instant::now();
+
+    // Standalone ATX heading followed by blank line should be held until body arrives.
+    assert!(
+        coalescer
+            .push_at(
+                mapped_record(
+                    1,
+                    ConversationEvent::AssistantTextDelta {
+                        text: "## Summary\n\n".to_string(),
+                        message_id: None,
+                    },
+                ),
+                t0,
+            )
+            .is_empty()
+    );
+
+    // Bold standalone section title in reasoning stream should also wait for body.
+    let mut reasoning_coalescer = StreamingThrottleCoalescer::new();
+    assert!(
+        reasoning_coalescer
+            .push_at(
+                mapped_record(
+                    1,
+                    ConversationEvent::AssistantReasoningDelta {
+                        text: "**Inspecting files**\n\n".to_string(),
+                        message_id: None,
+                    },
+                ),
+                t0,
+            )
+            .is_empty()
+    );
+
+    // Once body paragraph completes, heading + body emit together cleanly.
+    let emitted = coalescer.push_at(
+        mapped_record(
+            2,
+            ConversationEvent::AssistantTextDelta {
+                text: "All checks pass.\n\n".to_string(),
+                message_id: None,
+            },
+        ),
+        t0 + Duration::from_millis(50),
+    );
+    assert_eq!(emitted.len(), 1);
+    assert!(matches!(
+        &emitted[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "## Summary\n\nAll checks pass.\n\n"
+    ));
+}
+
+#[test]
+fn tight_list_flushes_completed_item_when_next_item_marker_begins() {
+    let mut coalescer = StreamingThrottleCoalescer::new();
+    let t0 = Instant::now();
+
+    let emitted = coalescer.push_at(
+        mapped_record(
+            1,
+            ConversationEvent::AssistantTextDelta {
+                text: "- First bullet item\n- Second in pro".to_string(),
+                message_id: None,
+            },
+        ),
+        t0,
+    );
+    assert_eq!(emitted.len(), 1);
+    assert!(matches!(
+        &emitted[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "- First bullet item\n"
+    ));
+
+    let flushed = coalescer.flush_all();
+    assert_eq!(flushed.len(), 1);
+    assert!(matches!(
+        &flushed[0].event,
+        ConversationEvent::AssistantTextDelta { text, .. } if text == "- Second in pro"
+    ));
+}

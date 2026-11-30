@@ -19,6 +19,7 @@ import {
 } from './groupDetailsUsage';
 import { MemberBotAvatar, type MemberBotAvatarConfig } from './MemberBotAvatar';
 import { COPY, agentRoster, displayName, type SpaceMember } from './spaceModel';
+import { SpaceSessionHistory } from './SpaceSessionHistory';
 
 const CARD_CLASS =
   'flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 shadow-none [--workspace-session-row-bg:var(--surface-card)]';
@@ -200,9 +201,11 @@ function GroupMemberUsageCard({
 
 export function GroupDetailsUsageTab({
   spaceId,
+  workspaceId,
   getAvatar,
 }: {
   spaceId: string;
+  workspaceId?: string | null;
   getAvatar: (
     conversationId?: string | null,
     nickname?: string,
@@ -299,6 +302,7 @@ export function GroupDetailsUsageTab({
       className="collaboration-group-details-usage"
       data-testid="collaboration-group-details-tab"
     >
+      <SpaceSessionHistory workspaceId={workspaceId} threadId={spaceId} />
       {members.length > 0 ? (
         <section
           className={CARD_CLASS}

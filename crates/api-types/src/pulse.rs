@@ -215,6 +215,10 @@ pub enum BotConversationScope {
     #[default]
     FixedPrimary,
     PerThreadTopic,
+    /// New extra Bot session in the Bot home for each run (Orca `--runs-in new`).
+    NewSession,
+    /// Continue a specific extra Bot session (Orca `--runs-in chat:<id>`).
+    BoundThread,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -321,6 +325,9 @@ pub enum PulseTargetSpec {
         #[serde(default)]
         subscribe_thread: bool,
         prompt_template: String,
+        /// Extra Bot thread for `BoundThread` (`direct:<member_id>/<session_id>`).
+        #[serde(default)]
+        thread_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Group {

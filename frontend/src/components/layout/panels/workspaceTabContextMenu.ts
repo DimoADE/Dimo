@@ -689,14 +689,7 @@ export function useWorkspaceEditorTabMenu(
         const runtime = collabStore?.getSnapshot();
         if (!runtime) return;
         runInEditorGroup(current.id, () => {
-          if (runtime.activeDirectThreadId) {
-            runtime.openAssistantDetailsTab();
-          } else if (runtime.selected) {
-            runtime.openSpaceCollectionTab(
-              runtime.selected.space_id,
-              runtime.selected.name
-            );
-          }
+          runtime.openActiveSpaceDetails();
         });
       };
 

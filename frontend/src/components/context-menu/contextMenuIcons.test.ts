@@ -10,6 +10,10 @@ describe('contextMenuIcon', () => {
     expect(contextMenuIcon('copy-request-id')).toBe(Copy);
     expect(contextMenuIcon('auto-sort')).toBeTruthy();
     expect(contextMenuIcon('fork-session')).toBeTruthy();
+    expect(contextMenuIcon('copy-relative-path')).toBe(Copy);
+    expect(contextMenuIcon('open-in-folder')).toBeTruthy();
+    expect(contextMenuIcon('open-in-new-tab')).toBeTruthy();
+    expect(contextMenuIcon('open-in-default-browser')).toBeTruthy();
   });
 
   it('prefers an explicit override', () => {

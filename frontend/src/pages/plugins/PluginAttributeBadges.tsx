@@ -52,11 +52,6 @@ const OFFICIAL_PLUGIN_TELEMETRY: Record<
     repo: 'DimoADE/Dimo-plugin-workflow-creator',
     trend: [72, 86, 101, 115, 129, 143, 157, 171, 184, 196, 208, 218],
   },
-  remoteSsh: {
-    installs: 175,
-    repo: 'DimoADE/Dimo-plugin-remote-ssh',
-    trend: [56, 68, 80, 91, 103, 115, 126, 137, 148, 158, 167, 175],
-  },
   science: {
     installs: 162,
     repo: 'DimoADE/Dimo-plugin-science',

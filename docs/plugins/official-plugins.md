@@ -1,13 +1,13 @@
 # Dimo 官方插件全景
 
-遵循 [ADR-0069（一切皆插件）](../adr/0069-everything-is-a-plugin-platform.md)，Dimo 的 **15 个官方插件**源码全部位于仓库 [`plugins/`](../../plugins/) 目录，与第三方插件共享完全相同的公开 `@dimoai/plugin-sdk`（v2.0.0）、Package v4 清单规范与 **23 类贡献点**（实时绑定清单见 [`contract-bindings.md`](contract-bindings.md)，CI 通过 `pnpm run plugin:no-privilege` 强校验宿主零官方插件 ID 特判）。
+遵循 [ADR-0069（一切皆插件）](../adr/0069-everything-is-a-plugin-platform.md)，Dimo 的 **14 个官方插件**源码全部位于仓库 [`plugins/`](../../plugins/) 目录，与第三方插件共享完全相同的公开 `@dimoai/plugin-sdk`（v2.0.0）、Package v4 清单规范与 **23 类贡献点**（实时绑定清单见 [`contract-bindings.md`](contract-bindings.md)，CI 通过 `pnpm run plugin:no-privilege` 强校验宿主零官方插件 ID 特判）。
 
 ## 分发与生效规则
 
 - **官方市场与仓库登记**：仓库根 [`dimo-plugin.json`](../../dimo-plugin.json) 登记了通过 [官方插件市场](https://dimo-ai.com/marketplace/) 与独立 GitHub Release 分发的核心官方包；Host 优先从市场拉取，离线时回退至发行包快照缓存，并支持本地 `.vxp` 导入或 `dimo plugin add --dev` 链接源码目录。
 - **能力等价官方插件（Capability-Parity）**：面向高频工作台体验的等价官方插件按当前 Host 版本的固化白名单自动安装并默认启用，用户可随时禁用或卸载。
 - **生效双轨（Dual Activation）**：UI 面板、主题、右键菜单与 Provider 接缝**启用立即生效、禁用原子撤下**；向 Agent 注入的 **Skill 与 MCP 仅对启用后新开或重新绑定的会话生效**。
-- **单层独立**：15 个官方插件彼此完全独立，不存在插件依赖插件；关闭任一插件按反序回收其当前激活代（Activation Generation）。
+- **单层独立**：14 个官方插件彼此完全独立，不存在插件依赖插件；关闭任一插件按反序回收其当前激活代（Activation Generation）。
 
 ---
 
@@ -66,17 +66,12 @@
 - **源码**：[`plugins/voice-input`](../../plugins/voice-input)
 - **定位**：面向会话输入框与全局快捷键（默认 `Alt+V`）的实时流式语音听写，支持 Hybrid / Whisper / Groq / 多模态音频识别与浏览器语音引擎、自定义技术术语热词表、实时字幕悬浮胶囊与听写后智能去口水词润色。
 
-### 8. Remote SSH（`dimo.remote-ssh`）
-
-- **源码**：[`plugins/remote-ssh`](../../plugins/remote-ssh)
-- **定位**：注册 `provider.remote.provisioner`（`provisionKind: "ssh"`，见 [ADR-0070](../adr/0070-ssh-provisioned-remote-server.md)），通过本机系统 SSH（密钥 / `ssh-agent` / 可选密码，不拷贝私钥）探测远端架构、安装并启动 `dimo-server`、建立隧道并完成一键配对。
-
-### 9. 科学研究（`dimo.science`）
+### 8. 科学研究（`dimo.science`）
 
 - **源码**：[`plugins/science`](../../plugins/science)
 - **定位**：经过许可证审计的 **146 项科研技能**，按 10 个学科领域分组开关（默认仅启用 `general` 通用科研方法 13 项，其余 `literature`、`writing`、`stats`、`infra`、`singlecell`、`genomics`、`chemistry`、`medicine`、`physics` 在配置页按需勾选投影）。
 
-### 10. 插件开发（`dimo.plugin-development`）
+### 9. 插件开发（`dimo.plugin-development`）
 
 - **源码**：[`plugins/plugin-development`](../../plugins/plugin-development)
 - **定位**：向 Codex、Claude Code 及通用 ACP Agent 投影 `dimo-plugin-development` 与 `dimo-plugin-creator` Skill，指导 Agent 直接调用本机 `dimo-plugin` CLI 与 `@dimoai/plugin-sdk` 完成插件初始化、校验、测试、构建与 `--dev` 链接。
@@ -95,9 +90,15 @@
 
 ---
 
-## 三、宿主内置能力：协作空间（非插件）
+## 三、宿主内置能力（非插件）
+
+### 协作空间（Collaboration Space）
 
 **协作空间（Collaboration Space）** 与 `&Agent` 委派属于 **Dimo Host 内置核心能力**（开关位于「设置 → 常规 → 协作空间」，默认开启，无需安装插件）：
 
 - 开启后，新建或重绑定的会话自动获得 `delegate_to_agent` / `create_conversation` 等协同工具，Composer 可通过 `&` 点名已就绪的 Agent；
 - 协作空间中的「助手（Bot）」是持久身份（`collaboration_members`），维护一对一私聊隐藏会话（`direct:<member_id>`）与每个群组座位的独立隐藏会话，群聊经共享房间日志与逐收件人投递回执（`DeliveryReceipt`）协同。详细身份与架构见 [`docs/architecture.md#collaboration-member-identity`](../architecture.md#collaboration-member-identity)。
+
+### SSH 远程 Host 供给与隧道
+
+**SSH 远程 Host 连接**（见 [ADR-0070](../adr/0070-ssh-provisioned-remote-server.md)）属于 **Dimo Host L0 内置能力**，直接在工具栏 Host 选择器与「设置 → 远程连接」提供开箱即用的 SSH 探测、远端 `dimo-server` 投递与启动、本机端口转发隧道及一键配对，无需安装插件；同时保留 `provider.remote.provisioner` 扩展接缝供第三方实现 WireGuard、Tailscale、Teleport 等供给器。

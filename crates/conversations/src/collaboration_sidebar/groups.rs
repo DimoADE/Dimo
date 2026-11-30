@@ -229,8 +229,12 @@ pub async fn list_sidebar(
     let workspace_str = workspace_id.to_string();
     let mut items = Vec::new();
     let groups = sqlx::query_as::<_, (String, String, Option<String>, String)>(
-        r#"SELECT id, name, tag_color, created_at FROM collaboration_spaces
-           WHERE workspace_id = ? ORDER BY created_at, id"#,
+        r#"SELECT s.id, s.name, s.tag_color, s.created_at
+           FROM collaboration_spaces s
+           LEFT JOIN collaboration_threads t ON t.id = s.id
+           WHERE s.workspace_id = ?
+             AND (t.parent_thread_id IS NULL OR TRIM(t.parent_thread_id) = '')
+           ORDER BY s.created_at, s.id"#,
     )
     .bind(&workspace_str)
     .fetch_all(pool)
@@ -238,12 +242,16 @@ pub async fn list_sidebar(
     .map_err(db_err)?;
     let directs = sqlx::query_as::<_, (String, String, String)>(
         r#"SELECT id, title, created_at FROM collaboration_threads
-           WHERE kind = 'direct' AND workspace_id = ? ORDER BY created_at, id"#,
+           WHERE kind = 'direct' AND workspace_id = ?
+             AND (parent_thread_id IS NULL OR TRIM(parent_thread_id) = '')
+             AND id NOT LIKE 'pulse:%'
+           ORDER BY created_at, id"#,
     )
     .bind(&workspace_str)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
+    let mut child_sessions = super::sessions::child_sessions_by_parent(pool, &workspace_str).await?;
 
     let mut members_by_thread = workspace_thread_members(pool, &workspace_str).await?;
     let mut group_last_by_space = workspace_group_last_messages(pool, &workspace_str).await?;
@@ -267,7 +275,7 @@ pub async fn list_sidebar(
         items.push(SidebarItem {
             kind: "group".into(),
             thread_id: space_id.clone(),
-            space_id: Some(space_id),
+            space_id: Some(space_id.clone()),
             name,
             tag_color,
             member_count: members.len(),
@@ -277,6 +285,7 @@ pub async fn list_sidebar(
             last_activity_at,
             unread_count: unread,
             group_id: None,
+            sessions: child_sessions.remove(&space_id).unwrap_or_default(),
         });
     }
 
@@ -314,7 +323,7 @@ pub async fn list_sidebar(
         };
         items.push(SidebarItem {
             kind: "dm".into(),
-            thread_id,
+            thread_id: thread_id.clone(),
             space_id: None,
             name,
             tag_color: None,
@@ -325,6 +334,7 @@ pub async fn list_sidebar(
             last_activity_at,
             unread_count: unread,
             group_id: None,
+            sessions: child_sessions.remove(&thread_id).unwrap_or_default(),
         });
     }
 
@@ -1030,7 +1040,7 @@ pub async fn set_workspace_supervisor(
     let workspace_str = workspace_id.to_string();
     let target_member_id = match member_ref.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
-            let stripped = raw.strip_prefix(identity::DIRECT_PREFIX).unwrap_or(raw);
+            let stripped = identity::parse_direct_member_id(raw).unwrap_or(raw);
             let direct_match: Option<String> = sqlx::query_scalar(
                 r#"SELECT m.id
                    FROM collaboration_members m
@@ -1489,6 +1499,23 @@ pub async fn execute_sidebar_op(
                 }),
                 None,
             ))
+        }
+        "thread.createSession" => {
+            let workspace_id = input_required_uuid(input, &["workspaceId", "workspace_id"])?;
+            let parent_thread_id =
+                input_required_text(input, &["parentThreadId", "parent_thread_id", "threadId", "thread_id"])?;
+            let created =
+                super::create_thread_session(pool, workspace_id, &parent_thread_id).await?;
+            Ok((serde_json::to_value(&created).unwrap_or(serde_json::json!({})), Some(created.space_id)))
+        }
+        "thread.listSessions" => {
+            let workspace_id = input_required_uuid(input, &["workspaceId", "workspace_id"])?;
+            let thread_id = input_required_text(
+                input,
+                &["threadId", "thread_id", "parentThreadId", "parent_thread_id", "spaceId", "space_id"],
+            )?;
+            let sessions = super::list_thread_sessions(pool, workspace_id, &thread_id).await?;
+            Ok((serde_json::json!({ "sessions": sessions }), None))
         }
         "thread.markRead" => {
             let thread_id =

@@ -2437,7 +2437,7 @@ export type ConversationSteeringDeliveryMode = "native" | "interrupt_restart";
 
 export type ApprovalOptionSpec = { id: string, label: string, destructive: boolean, requireNote: boolean, };
 
-export type BotConversationScope = "fixed_primary" | "per_thread_topic";
+export type BotConversationScope = "fixed_primary" | "per_thread_topic" | "new_session" | "bound_thread";
 
 export type BotMailboxPolicy = "fifo_serial" | "coalesce_batch";
 
@@ -2497,7 +2497,11 @@ export type PulseSourceView = { id: string, kind: EventSourceKind, title: string
 
 export type PulseSubscriptionView = { id: string, threadKey: string, subscriberKind: string, subscriberId: string, active: boolean, createdAt: string, };
 
-export type PulseTargetSpec = { "kind": "session", mode: SessionTargetMode, agentId: string, modelOverride: string | null, workspaceIsolation: PulseWorkspaceIsolation, projectId: string | null, existingSessionId: string | null, deliveryStrategy: SessionDeliveryStrategy, subscribeThread: boolean, promptTemplate: string, } | { "kind": "bot", memberId: string, conversationScope: BotConversationScope, mailboxPolicy: BotMailboxPolicy, subscribeThread: boolean, promptTemplate: string, } | { "kind": "group", spaceId: string, dispatchMode: GroupDispatchMode, messageTemplate: string, } | { "kind": "user", interactionKind: UserInteractionKind, severity: UserInteractionSeverity, titleTemplate: string, bodyTemplate: string, mirrorToChannels: Array<string>, approvalOptions: Array<ApprovalOptionSpec>, formSchema: JsonValue | null, slaTimeoutSeconds: number | null, } | { "kind": "workflow", workflowId: string, pinnedVersion: number, inputMapping: { [key in string]?: string }, };
+export type PulseTargetSpec = { "kind": "session", mode: SessionTargetMode, agentId: string, modelOverride: string | null, workspaceIsolation: PulseWorkspaceIsolation, projectId: string | null, existingSessionId: string | null, deliveryStrategy: SessionDeliveryStrategy, subscribeThread: boolean, promptTemplate: string, } | { "kind": "bot", memberId: string, conversationScope: BotConversationScope, mailboxPolicy: BotMailboxPolicy, subscribeThread: boolean, promptTemplate: string,
+/**
+ * Extra Bot thread for `BoundThread` (`direct:<member_id>/<session_id>`).
+ */
+threadId: string | null, } | { "kind": "group", spaceId: string, dispatchMode: GroupDispatchMode, messageTemplate: string, } | { "kind": "user", interactionKind: UserInteractionKind, severity: UserInteractionSeverity, titleTemplate: string, bodyTemplate: string, mirrorToChannels: Array<string>, approvalOptions: Array<ApprovalOptionSpec>, formSchema: JsonValue | null, slaTimeoutSeconds: number | null, } | { "kind": "workflow", workflowId: string, pinnedVersion: number, inputMapping: { [key in string]?: string }, };
 
 export type PulseTemporalSpec = { "kind": "cron", expression: string, timezone: string, weekdaysOnly: boolean, catchUpOnce: boolean, } | { "kind": "once", fireAt: string, } | { "kind": "interval", everySeconds: number, skipIfBusy: boolean, } | { "kind": "inactivity_sla", threadKeyPrefix: string, timeoutSeconds: number, expectedEventTypes: Array<string>, };
 

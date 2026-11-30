@@ -718,6 +718,22 @@
       "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.list_sidebar, sidebar.list."
     },
     {
+      "id": "collaboration.thread.createSession",
+      "capability": "collaboration",
+      "input": "required: workspaceId, workspace_id, parentThreadId, parent_thread_id, threadId, thread_id",
+      "output": "JSON object with keys: threadId, spaceId, conversationId, name, kind",
+      "deny": [],
+      "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.create_session. Creates an extra Bot or Group session under the parent thread."
+    },
+    {
+      "id": "collaboration.thread.listSessions",
+      "capability": "collaboration",
+      "input": "required: workspaceId, workspace_id, threadId, thread_id, parentThreadId, parent_thread_id, spaceId, space_id",
+      "output": "JSON object with keys: sessions",
+      "deny": [],
+      "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.list_sessions. Lists the primary session plus extra user-created sessions of a Bot or Group."
+    },
+    {
       "id": "collaboration.thread.markRead",
       "capability": "collaboration",
       "input": "required: threadId, thread_id, spaceId, space_id; optional: seq",

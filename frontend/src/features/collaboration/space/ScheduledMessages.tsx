@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { DelayedMessageCountdown } from './CollaborationSpaceChrome';
 import type { ScheduledSpaceMessage } from './types';
 import { useOptionalCollaborationSpaceStore } from './SpaceStoreContext';
+import { botRunsInFromOrigin } from '../spaceSessions';
 
 type TemporalPresetKind = PulseTemporalSpec['kind'];
 
@@ -49,12 +50,14 @@ export const ScheduledMessages = memo(function ScheduledMessages({
   items,
   memberId,
   spaceId,
+  originThreadId,
 }: {
   nick: string;
   memberHoverKey: string;
   items: ScheduledSpaceMessage[];
   memberId?: string;
   spaceId?: string;
+  originThreadId?: string | null;
 }) {
   const spaceStore = useOptionalCollaborationSpaceStore();
   const openDelayedMemberPopover = (key: string) => {
@@ -144,6 +147,9 @@ export const ScheduledMessages = memo(function ScheduledMessages({
       }
 
       const targetMemberId = memberId?.trim() || nick;
+      const origin = (originThreadId ?? spaceId ?? '').trim();
+      const isBotTarget = !spaceId || spaceId.startsWith('direct:');
+      const runsIn = botRunsInFromOrigin(origin);
       const saved = await pulseApi.saveRule({
         enabled: true,
         spec: {
@@ -157,8 +163,19 @@ export const ScheduledMessages = memo(function ScheduledMessages({
             conditions: [],
           },
           temporal,
-          targets: spaceId
+          targets: isBotTarget
             ? [
+                {
+                  kind: 'bot',
+                  memberId: targetMemberId,
+                  conversationScope: runsIn.conversationScope,
+                  mailboxPolicy: 'fifo_serial',
+                  subscribeThread: true,
+                  promptTemplate: promptText.trim(),
+                  threadId: runsIn.threadId ?? null,
+                },
+              ]
+            : [
                 {
                   kind: 'group',
                   spaceId,
@@ -167,15 +184,6 @@ export const ScheduledMessages = memo(function ScheduledMessages({
                     memberId: targetMemberId,
                   },
                   messageTemplate: promptText.trim(),
-                },
-              ]
-            : [
-                {
-                  kind: 'bot',
-                  memberId: targetMemberId,
-                  conversationScope: 'fixed_primary',
-                  mailboxPolicy: 'fifo_serial',
-                  promptTemplate: promptText.trim(),
                 },
               ],
         },

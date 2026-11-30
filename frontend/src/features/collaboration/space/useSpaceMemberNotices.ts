@@ -30,7 +30,10 @@ import {
   isConnectionSupersededByTurnError,
   parseReconnectProgressTitle,
 } from '@/features/conversation/inlineRuntimeStatus';
-import { conversationRuntimeStatus } from '@/features/conversation/runtimeStatus';
+import {
+  conversationRuntimeStatus,
+  isRequestTerminal,
+} from '@/features/conversation/runtimeStatus';
 import {
   AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID,
   AGENT_CONNECTION_RECOVERING_NOTICE_ROW_ID,
@@ -684,33 +687,39 @@ export function useSpaceMemberNotices({
               onReload: () => handleReloadMember(conversationId),
             },
           });
-        } else if (
-          !connectionSuperseded &&
-          (runtimeStatus.connection?.status === 'error' ||
-            runtimeStatus.connection?.status === 'closed')
-        ) {
-          const connRow = [...sideRows]
-            .reverse()
-            .find(
-              (entry) =>
-                entry.row.kind === 'session_notice' &&
-                Boolean(entry.row.notice.connection_status)
-            );
-          rankedNotices.push({
-            sortRevision: toBigIntRevision(connRow?.revision ?? 0n),
-            notice: {
-              id: `${conversationId}:runtime:connection-error`,
-              kind: 'session-notice',
+        } else if (!connectionSuperseded) {
+          const requestPhase = runtimeStatus.request?.activity.phase ?? null;
+          const turnInFlight =
+            requestPhase != null && !isRequestTerminal(requestPhase);
+          // Idle ACP reap leaves `closed` until the next turn. Surface it only
+          // when a turn is in flight or the connection itself failed.
+          const connectionFailed =
+            runtimeStatus.connection?.status === 'error' ||
+            (runtimeStatus.connection?.status === 'closed' && turnInFlight);
+          if (connectionFailed) {
+            const connRow = [...sideRows]
+              .reverse()
+              .find(
+                (entry) =>
+                  entry.row.kind === 'session_notice' &&
+                  Boolean(entry.row.notice.connection_status)
+              );
+            rankedNotices.push({
+              sortRevision: toBigIntRevision(connRow?.revision ?? 0n),
               notice: {
-                severity: 'error',
-                title: '',
-                message: runtimeStatus.connection.message ?? null,
-                connection_status: runtimeStatus.connection,
+                id: `${conversationId}:runtime:connection-error`,
+                kind: 'session-notice',
+                notice: {
+                  severity: 'error',
+                  title: '',
+                  message: runtimeStatus.connection.message ?? null,
+                  connection_status: runtimeStatus.connection,
+                },
+                actor,
+                onReload: () => handleReloadMember(conversationId),
               },
-              actor,
-              onReload: () => handleReloadMember(conversationId),
-            },
-          });
+            });
+          }
         }
 
         pushSessionNoticeRow(autoPermissionNoticeRow);

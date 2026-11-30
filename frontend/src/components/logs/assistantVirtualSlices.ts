@@ -3,6 +3,7 @@ import {
   planTurnBlocks,
   type TurnRenderItem,
 } from '@/components/NormalizedConversation/messageTurnBlocks';
+import { groupTurnRenderItems } from '@/components/NormalizedConversation/messageTurnAggregate';
 import {
   collapseTurnSegments,
   isCollapsibleProcessItem,
@@ -29,9 +30,9 @@ export function blockVirtualKey(item: TurnRenderItem): string {
       return `tool-name:${name}`;
     }
     case 'markdown':
-      return `md:${fnv1a(item.text.slice(0, STREAMING_TEXT_PREFIX))}`;
+      return 'md:0';
     case 'thinking':
-      return `think:${fnv1a(item.text.slice(0, STREAMING_TEXT_PREFIX))}`;
+      return 'think:0';
     case 'image':
       return `img:${item.uri ?? fnv1a(item.data.slice(0, STREAMING_TEXT_PREFIX))}`;
     case 'image_generation':
@@ -51,8 +52,15 @@ export function blockVirtualKey(item: TurnRenderItem): string {
 
 export function uniqueBlockVirtualKeys(items: TurnRenderItem[]): string[] {
   const seen = new Map<string, number>();
+  let markdownOrdinal = 0;
+  let thinkingOrdinal = 0;
   return items.map((item) => {
-    const base = blockVirtualKey(item);
+    const base =
+      item.kind === 'markdown'
+        ? `md:${markdownOrdinal++}`
+        : item.kind === 'thinking'
+          ? `think:${thinkingOrdinal++}`
+          : blockVirtualKey(item);
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     return count === 0 ? base : `${base}#${count}`;
@@ -62,6 +70,7 @@ export function uniqueBlockVirtualKeys(items: TurnRenderItem[]): string[] {
 export type AssistantBlockSlice =
   | { kind: 'process-fold'; count: number; startIndex: number }
   | { kind: 'block'; itemIndex: number; inExpandedFold?: boolean }
+  | { kind: 'activity-group'; itemIndices: number[]; inExpandedFold?: boolean }
   | { kind: 'status' };
 
 export type TimelineVirtualEntry = {
@@ -71,22 +80,62 @@ export type TimelineVirtualEntry = {
   isLast: boolean;
 };
 
+function pushGroupedSlices(
+  slices: AssistantBlockSlice[],
+  segmentItems: TurnRenderItem[],
+  itemIndexByRef: Map<TurnRenderItem, number>,
+  inExpandedFold: boolean
+): void {
+  for (const unit of groupTurnRenderItems(segmentItems)) {
+    if (unit.kind === 'single') {
+      const itemIndex = itemIndexByRef.get(unit.item) ?? -1;
+      if (itemIndex < 0) continue;
+      slices.push(
+        inExpandedFold
+          ? { kind: 'block', itemIndex, inExpandedFold: true }
+          : { kind: 'block', itemIndex }
+      );
+      continue;
+    }
+    const itemIndices = unit.items
+      .map(({ item }) => itemIndexByRef.get(item) ?? -1)
+      .filter((idx) => idx >= 0);
+    if (itemIndices.length === 0) continue;
+    if (itemIndices.length === 1) {
+      const itemIndex = itemIndices[0]!;
+      slices.push(
+        inExpandedFold
+          ? { kind: 'block', itemIndex, inExpandedFold: true }
+          : { kind: 'block', itemIndex }
+      );
+      continue;
+    }
+    slices.push(
+      inExpandedFold
+        ? { kind: 'activity-group', itemIndices, inExpandedFold: true }
+        : { kind: 'activity-group', itemIndices }
+    );
+  }
+}
+
 export function assistantBlockSlices(input: {
   items: TurnRenderItem[];
   isStreaming: boolean;
   collapseProcess: boolean;
   processExpanded: (foldStartIndex: number) => boolean;
 }): AssistantBlockSlice[] {
+  const itemIndexByRef = new Map<TurnRenderItem, number>(
+    input.items.map((item, idx) => [item, idx])
+  );
   if (!input.collapseProcess) {
     if (input.items.length === 0) {
       return input.isStreaming ? [{ kind: 'status' }] : [];
     }
-    return input.items.map((_, itemIndex) => ({ kind: 'block', itemIndex }));
+    const slices: AssistantBlockSlice[] = [];
+    pushGroupedSlices(slices, input.items, itemIndexByRef, false);
+    return slices;
   }
 
-  const itemIndexByRef = new Map<TurnRenderItem, number>(
-    input.items.map((item, idx) => [item, idx])
-  );
   const slices: AssistantBlockSlice[] = [];
   for (const segment of collapseTurnSegments(input.items, {
     isStreaming: input.isStreaming,
@@ -104,15 +153,7 @@ export function assistantBlockSlices(input: {
       if (!input.processExpanded(segment.startIndex)) continue;
     }
     const inExpandedFold = segment.kind === 'fold';
-    for (const item of segment.items) {
-      const itemIndex = itemIndexByRef.get(item) ?? -1;
-      if (itemIndex < 0) continue;
-      slices.push(
-        inExpandedFold
-          ? { kind: 'block', itemIndex, inExpandedFold: true }
-          : { kind: 'block', itemIndex }
-      );
-    }
+    pushGroupedSlices(slices, segment.items, itemIndexByRef, inExpandedFold);
   }
   if (slices.length === 0 && input.isStreaming) {
     slices.push({ kind: 'status' });
@@ -180,7 +221,10 @@ export function buildTimelineVirtualEntries(input: {
           ? `fold:${blockKeys[slice.startIndex] ?? slice.startIndex}`
           : slice.kind === 'status'
             ? 'status'
-            : (blockKeys[slice.itemIndex] ?? `b:${slice.itemIndex}`);
+            : slice.kind === 'activity-group'
+              ? (blockKeys[slice.itemIndices[0] ?? 0] ??
+                `b:${slice.itemIndices[0] ?? 0}`)
+              : (blockKeys[slice.itemIndex] ?? `b:${slice.itemIndex}`);
       entries.push({
         key: `turn:${row.key}:${suffix}`,
         timelineIndex,
@@ -202,7 +246,8 @@ export function virtualRowFoldEdge(
   const sameTurn = (other: TimelineVirtualEntry | undefined) =>
     other?.timelineIndex === entry.timelineIndex;
   const inFold = (slice: AssistantBlockSlice | null | undefined) =>
-    slice?.kind === 'block' && slice.inExpandedFold === true;
+    (slice?.kind === 'block' || slice?.kind === 'activity-group') &&
+    slice.inExpandedFold === true;
   const previous = entries[index - 1];
   const next = entries[index + 1];
   if (

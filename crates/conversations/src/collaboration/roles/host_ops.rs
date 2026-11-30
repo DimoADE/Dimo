@@ -534,9 +534,7 @@ pub async fn host_batch_delete_space_items(
             .map_err(db)?;
         let identity_member_id = match pre_binding.as_ref() {
             Some(b) => Some(b.member_id.clone()),
-            None => target
-                .space_id
-                .strip_prefix(identity::DIRECT_PREFIX)
+            None => identity::parse_direct_member_id(&target.space_id)
                 .map(str::to_string)
                 .or_else(|| Some(identity::member_id_for_conversation(target.conversation_id))),
         };
@@ -554,11 +552,26 @@ pub async fn host_batch_delete_space_items(
         .iter()
         .map(|target| target.conversation_id)
         .collect();
-    let deleting_space_set: std::collections::HashSet<String> = space_ids
+    let mut deleting_space_set: std::collections::HashSet<String> = space_ids
         .iter()
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty() && parse_unassigned_space_id(id).is_none())
         .collect();
+    let parent_ids: Vec<String> = deleting_space_set.iter().cloned().collect();
+    for parent_id in parent_ids {
+        let children: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM collaboration_threads WHERE parent_thread_id = ?",
+        )
+        .bind(&parent_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        for child in children {
+            if !identity::is_pulse_thread(&child) {
+                deleting_space_set.insert(child);
+            }
+        }
+    }
 
     let unassigned_id = unassigned_space_id(workspace_id);
     let mut deleted_space_ids = Vec::new();
@@ -766,9 +779,7 @@ pub async fn host_batch_delete_space_items(
             .map_err(db)?;
         let identity_member_id = match pre_binding.as_ref() {
             Some(b) => Some(b.member_id.clone()),
-            None => target
-                .space_id
-                .strip_prefix(identity::DIRECT_PREFIX)
+            None => identity::parse_direct_member_id(&target.space_id)
                 .map(str::to_string)
                 .or_else(|| {
                     let candidate = identity::member_id_for_conversation(target.conversation_id);
@@ -939,6 +950,42 @@ pub async fn host_batch_delete_space_items(
                 .execute(pool)
                 .await
                 .map_err(db)?;
+            let extra_threads: Vec<String> = sqlx::query_scalar(
+                r#"SELECT id FROM collaboration_threads
+                   WHERE parent_thread_id = ?
+                      OR (kind = 'direct' AND id LIKE ?)"#,
+            )
+            .bind(&direct_tid)
+            .bind(identity::extra_direct_thread_id(mid, "%"))
+            .fetch_all(pool)
+            .await
+            .map_err(db)?;
+            for extra_tid in extra_threads {
+                if extra_tid == direct_tid || identity::is_pulse_thread(&extra_tid) {
+                    continue;
+                }
+                purge_space_collection(pool, &extra_tid, &workspace_id.to_string()).await?;
+                sqlx::query("DELETE FROM collaboration_thread_reads WHERE thread_id = ?")
+                    .bind(&extra_tid)
+                    .execute(pool)
+                    .await
+                    .map_err(db)?;
+                sqlx::query("DELETE FROM collaboration_thread_contact_groups WHERE thread_id = ?")
+                    .bind(&extra_tid)
+                    .execute(pool)
+                    .await
+                    .map_err(db)?;
+                sqlx::query("DELETE FROM collaboration_thread_members WHERE thread_id = ?")
+                    .bind(&extra_tid)
+                    .execute(pool)
+                    .await
+                    .map_err(db)?;
+                sqlx::query("DELETE FROM collaboration_threads WHERE id = ?")
+                    .bind(&extra_tid)
+                    .execute(pool)
+                    .await
+                    .map_err(db)?;
+            }
             let other_active: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM collaboration_thread_members WHERE member_id = ? AND status = 'active'",
             )

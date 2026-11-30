@@ -635,6 +635,44 @@ describe('deriveInlineStreamRuntimeStatus', () => {
     expect(res.status?.canReconnect).toBe(false);
   });
 
+  it('hides connection recovering while the assistant is still producing tools or text', () => {
+    const recovering = {
+      connecting: true,
+      connection: readyConnection({ status: 'recovering', bound: false }),
+      request: requestStatus('responding'),
+      reconnectNotice: {
+        title: '正在连接 Agent…',
+        message: null,
+        severity: 'info',
+      } satisfies ConversationSessionNotice,
+      hasUserMessage: true,
+      isTurnInFlight: true,
+      hasStreamingAssistantRow: true,
+      hasStreamingAssistantContent: true,
+    };
+
+    expect(
+      deriveInlineStreamRuntimeStatus({
+        ...recovering,
+        hasRunningTool: true,
+      })
+    ).toEqual({
+      status: null,
+      placement: null,
+      suppressLiveTurnStatsStatus: false,
+      suppressAssistantStreamingStatus: false,
+      isConnectionRecovering: false,
+    });
+
+    expect(
+      deriveInlineStreamRuntimeStatus({
+        ...recovering,
+        hasRunningTool: false,
+        request: requestStatus('thinking'),
+      }).status
+    ).toBeNull();
+  });
+
   it('surfaces mid-turn waiting_model inline after assistant content has started streaming, unless a tool or interaction is active', () => {
     const stalled = deriveInlineStreamRuntimeStatus({
       connecting: false,

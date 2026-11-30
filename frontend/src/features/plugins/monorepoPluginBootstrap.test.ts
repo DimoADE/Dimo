@@ -195,7 +195,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
       'dimo.browser',
       'dimo.office',
       'dimo.workflow-creator',
-      'dimo.remote-ssh',
       'dimo.science',
       'dimo.computer-use',
       'dimo.kanban-views',
@@ -220,9 +219,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     expect(
       viewRegistry.get('dimo-plugin-computer-use:computer-use-status')
         ?.component
-    ).toBeTypeOf('function');
-    expect(
-      viewRegistry.get('dimo.remote-ssh:connect-panel')?.component
     ).toBeTypeOf('function');
     expect(
       settingsPageRegistry
@@ -251,7 +247,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
       'dimo.browser.open-tab',
       'dimo.office.preview',
       'dimo.workflow-creator.new',
-      'dimo.remote-ssh.connect',
       'dimo.science.configure-domains',
       'dimo.computer-use.emergency-stop',
       'dimo.kanban.triage',
@@ -273,7 +268,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
         'browse',
         'office-summary',
         'workflow',
-        'ssh-connect',
         'science-literature',
         'computer-use',
         'kanban-triage',

@@ -160,6 +160,12 @@ import {
   buildContactRowMenuItems,
   moveTargetsForEntry,
 } from '../contactRowMenu';
+import { SpaceSessionList } from '../SpaceSessionList';
+import {
+  findSidebarIdentityItem,
+  identityDetailsThreadId,
+  type SpaceSession,
+} from '../spaceSessions';
 import {
   buildContactSections,
   createContactGroup,
@@ -1583,10 +1589,12 @@ export function useCollaborationSpaceRuntime(
 
   const activeChatRoster = useMemo<SpaceMember[]>(() => {
     if (activeDirectThreadId) {
-      for (const item of sidebarItems ?? []) {
-        if (item.thread_id === activeDirectThreadId && item.member) {
-          return [sidebarMemberToSpaceMember(item.member)];
-        }
+      const identityItem = findSidebarIdentityItem(
+        sidebarItems,
+        activeDirectThreadId
+      );
+      if (identityItem?.member) {
+        return [sidebarMemberToSpaceMember(identityItem.member)];
       }
     }
     if (
@@ -5181,9 +5189,8 @@ export function useCollaborationSpaceRuntime(
   const openAssistantDetailsTab = useCallback(() => {
     const threadId = activeDirectThreadId;
     if (!threadId) return;
-    const sidebarMember = sidebarItems?.find(
-      (item) => item.thread_id === threadId
-    )?.member;
+    const identityItem = findSidebarIdentityItem(sidebarItems, threadId);
+    const sidebarMember = identityItem?.member;
     const fallbackMember =
       activeChatRoster[0] ??
       (initialTarget?.targetType === 'direct'
@@ -5201,18 +5208,23 @@ export function useCollaborationSpaceRuntime(
     const name = displayName(member);
     const conversationId = member.conversation_id ?? '';
     const avatar = getMemberAvatar(conversationId, name);
+    const panelThreadId =
+      identityItem?.thread_id ||
+      identityDetailsThreadId(sidebarItems, threadId) ||
+      threadId;
     openWorkspacePanel({
-      id: spaceCollectionPreviewPanelId(threadId),
+      id: spaceCollectionPreviewPanelId(panelThreadId),
       component: 'space-collection',
       title: COPY.assistantDetailsButton,
       params: {
         variant: 'assistant',
-        spaceId: threadId,
+        spaceId: panelThreadId,
         spaceName: name,
         spaceAvatars: [avatar],
         memberId: member.member_id,
         conversationId,
         memberAvatar: avatar,
+        originThreadId: threadId,
         projectId: projectContext?.projectId ?? undefined,
         workspaceId: workspace || undefined,
         workspacePath,
@@ -5228,6 +5240,28 @@ export function useCollaborationSpaceRuntime(
     sidebarItems,
     workspace,
     workspacePath,
+  ]);
+
+  const openActiveSpaceDetails = useCallback(() => {
+    if (activeDirectThreadId) {
+      openAssistantDetailsTab();
+      return;
+    }
+    if (!selected) return;
+    const identityItem = findSidebarIdentityItem(
+      sidebarItems,
+      selected.space_id
+    );
+    const spaceId =
+      identityItem?.space_id || identityItem?.thread_id || selected.space_id;
+    const spaceName = identityItem?.name || selected.name;
+    openSpaceCollectionTab(spaceId, spaceName);
+  }, [
+    activeDirectThreadId,
+    openAssistantDetailsTab,
+    openSpaceCollectionTab,
+    selected,
+    sidebarItems,
   ]);
 
   const assistantDetailsNavNonceRef = useRef(0);
@@ -5247,19 +5281,21 @@ export function useCollaborationSpaceRuntime(
       if (!memberId) return;
       const name = entry.name || displayName(entry.member);
       const avatar = getMemberAvatar(conversationId, name);
+      const panelThreadId = identityDetailsThreadId(sidebarItems, threadId);
       assistantDetailsNavNonceRef.current += 1;
       openWorkspacePanel({
-        id: spaceCollectionPreviewPanelId(threadId),
+        id: spaceCollectionPreviewPanelId(panelThreadId),
         component: 'space-collection',
         title: COPY.assistantDetailsButton,
         params: {
           variant: 'assistant',
-          spaceId: threadId,
+          spaceId: panelThreadId,
           spaceName: name,
           spaceAvatars: [avatar],
           memberId,
           conversationId,
           memberAvatar: avatar,
+          originThreadId: threadId,
           projectId: projectContext?.projectId ?? undefined,
           workspaceId: workspace || undefined,
           workspacePath,
@@ -5273,6 +5309,7 @@ export function useCollaborationSpaceRuntime(
       getMemberAvatar,
       openWorkspacePanel,
       projectContext?.projectId,
+      sidebarItems,
       workspace,
       workspacePath,
     ]
@@ -7738,6 +7775,65 @@ export function useCollaborationSpaceRuntime(
       setError(surfaceErrorCopy(cause));
     }
   };
+  const openSpaceSession = (entry: ChatListEntry, session: SpaceSession) => {
+    if (session.kind === 'group' || entry.type === 'group') {
+      selectSpace(session.spaceId || session.threadId);
+      return;
+    }
+    const member =
+      entry.type === 'direct'
+        ? {
+            ...entry.member,
+            conversation_id: session.conversationId || entry.member.conversation_id,
+          }
+        : {
+            kind: 'agent' as const,
+            member_id: session.conversationId || session.threadId,
+            nickname: session.name,
+            conversation_id: session.conversationId,
+          };
+    openPrivateChat(session.threadId, member, session.threadId);
+  };
+  const nestedSessionList = (entry: ChatListEntry) => {
+    const sessions = entry.sessions ?? [];
+    if (sessions.length === 0 || !workspace) return null;
+    return (
+      <SpaceSessionList
+        sessions={sessions}
+        workspaceId={workspace}
+        className="collaboration-space-nested-sessions"
+        selectedThreadId={activeDirectThreadId || selectedId}
+        onOpen={(session) => openSpaceSession(entry, session)}
+      />
+    );
+  };
+  const createConversationFromEntry = async (entry: ChatListEntry) => {
+    const parentThreadId = chatEntryThreadId(entry);
+    if (!parentThreadId || !workspace) return;
+    try {
+      const created = await collaborationCall<{
+        threadId?: string;
+        spaceId?: string;
+        conversationId?: string;
+        kind?: string;
+      }>('collaboration', 'thread.createSession', {
+        workspaceId: workspace,
+        parentThreadId,
+      });
+      await refreshSidebar();
+      const threadId = created.threadId || created.spaceId || '';
+      if (!threadId) return;
+      openSpaceSession(entry, {
+        threadId,
+        spaceId: created.spaceId || threadId,
+        conversationId: created.conversationId || '',
+        name: entry.name,
+        kind: created.kind === 'group' || entry.type === 'group' ? 'group' : 'dm',
+      });
+    } catch (cause) {
+      setError(surfaceErrorCopy(cause));
+    }
+  };
   const openRowContactMenu = (
     event: React.MouseEvent,
     entry: ChatListEntry,
@@ -7792,6 +7888,7 @@ export function useCollaborationSpaceRuntime(
           setRenameSpaceError('');
           setRenameSpaceOpen(true);
         },
+        onCreateConversation: () => void createConversationFromEntry(entry),
         onCopyId: () => {
           const id = conversationIdForCopy(entry);
           void writeTextToClipboard(id).then((copied) => {
@@ -7906,6 +8003,7 @@ export function useCollaborationSpaceRuntime(
       onContextMenu={(event) => openRowContactMenu(event, entry)}
     >
       {renderChatEntry(entry)}
+      {nestedSessionList(entry)}
     </div>
   );
 
@@ -8207,6 +8305,7 @@ export function useCollaborationSpaceRuntime(
             <span className="collaboration-supervisor-name">{name}</span>
           </button>
         )}
+        {nestedSessionList(supervisorEntry)}
       </div>
     );
   };
@@ -9070,6 +9169,9 @@ export function useCollaborationSpaceRuntime(
   const stableOpenAssistantDetailsTab = useStableCallback(
     openAssistantDetailsTab
   );
+  const stableOpenActiveSpaceDetails = useStableCallback(
+    openActiveSpaceDetails
+  );
   const stableOpenContactMenu = useStableCallback(openContactMenu);
   const stableOpenMemberAvatarMenu = useStableCallback(openMemberAvatarMenu);
   const stableOpenMessageBubbleMenu = useStableCallback(openMessageBubbleMenu);
@@ -9247,6 +9349,7 @@ export function useCollaborationSpaceRuntime(
     newMemberSessionId,
     newMemberSource,
     openAssistantDetailsTab: stableOpenAssistantDetailsTab,
+    openActiveSpaceDetails: stableOpenActiveSpaceDetails,
     openContactMenu: stableOpenContactMenu,
     openCreateMemberDialog,
     openCreateMemberDialogRef,

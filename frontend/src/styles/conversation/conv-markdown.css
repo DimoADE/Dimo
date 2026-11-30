@@ -57,23 +57,18 @@
   margin-top: 0.65rem;
 }
 
-/* Subtle streaming arrival transition on the active trailing block */
-@keyframes conv-md-stream-fade {
-  from {
-    opacity: 0.72;
-  }
-  to {
-    opacity: 1;
-  }
-}
+/* Paragraphs and code blocks arrive in clean chunks while a response streams.
+   Fade each newly inserted block in so chunks do not pop. @starting-style only
+   applies on first insertion, and AstryxMarkdown omits data-streaming on
+   remounted replies until new text arrives so scrolling never replays fades. */
+@media (prefers-reduced-motion: no-preference) {
+  .conv-markdown[data-streaming='true'] > *,
+  .conv-markdown[data-streaming='true'] .conv-md-codeblock {
+    transition: opacity 500ms ease-out;
 
-.conv-markdown[data-streaming='true'] > :last-child {
-  animation: conv-md-stream-fade 140ms ease-out;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .conv-markdown[data-streaming='true'] > :last-child {
-    animation: none;
+    @starting-style {
+      opacity: 0;
+    }
   }
 }
 

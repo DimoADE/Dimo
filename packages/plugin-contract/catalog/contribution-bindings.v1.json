@@ -158,9 +158,9 @@
     {
       "kind": "provider.remote.provisioner",
       "consumer": "frontend/src/pages/settings/RemoteClientSettings.tsx",
-      "example_plugin": "dimo.remote-ssh",
+      "example_plugin": "none",
       "status": "ready",
-      "notes": ""
+      "notes": "Built-in SSH provisioning lives in Host L0; this seam stays open for third-party remote provisioners."
     }
   ]
 }

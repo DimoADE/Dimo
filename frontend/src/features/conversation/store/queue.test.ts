@@ -698,3 +698,103 @@ describe('turn chronological ordering regressions (new turn never placed before 
     expect(entry.optimisticTurns.map((t) => t.id)).toEqual(['opt-img-alpha']);
   });
 });
+
+describe('liveText overlay ordering and suffix deduplication', () => {
+  it('preserves interleaved reasoning and text arrival order in timelineTurnsForEntry', () => {
+    let state = emptyConversationStoreState;
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: emptyDetail(
+        [
+          timelineRow('turn-1:assistant', 1n, {
+            kind: 'message_turn',
+            phase: 'streaming',
+            turn: messageTurn('turn-1:assistant', 'assistant', []),
+          }),
+        ],
+        1n
+      ),
+    });
+
+    const deltas = [
+      { stream: 'reasoning' as const, delta: 'First thought.', rev: 2n },
+      { stream: 'text' as const, delta: 'First answer.', rev: 3n },
+      { stream: 'reasoning' as const, delta: 'Second thought.', rev: 4n },
+      { stream: 'text' as const, delta: 'Second answer.', rev: 5n },
+    ];
+    for (const item of deltas) {
+      state = conversationStoreReducer(state, {
+        type: 'row_ops',
+        batch: {
+          conversation_id: CONVERSATION_ID,
+          last_sequence: item.rev,
+          ops: [
+            {
+              op: 'append_text',
+              row_id: 'turn-1:assistant',
+              revision: item.rev,
+              stream: item.stream,
+              delta: item.delta,
+            },
+          ],
+          session_modes: null,
+          session_config_options: null,
+        },
+      });
+    }
+
+    const turns = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.turn.blocks).toEqual([
+      { type: 'thinking', text: 'First thought.' },
+      { type: 'text', text: 'First answer.' },
+      { type: 'thinking', text: 'Second thought.' },
+      { type: 'text', text: 'Second answer.' },
+    ]);
+  });
+
+  it('does not swallow short repeated trailing deltas like newlines or closing braces', () => {
+    let state = emptyConversationStoreState;
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: emptyDetail(
+        [
+          timelineRow('turn-2:assistant', 1n, {
+            kind: 'message_turn',
+            phase: 'streaming',
+            turn: messageTurn('turn-2:assistant', 'assistant', [
+              { type: 'text', text: 'function f() {\n  if (ok) {\n  }\n' },
+            ]),
+          }),
+        ],
+        1n
+      ),
+    });
+
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: {
+        conversation_id: CONVERSATION_ID,
+        last_sequence: 2n,
+        ops: [
+          {
+            op: 'append_text',
+            row_id: 'turn-2:assistant',
+            revision: 2n,
+            stream: 'text',
+            delta: '}\n',
+          },
+        ],
+        session_modes: null,
+        session_config_options: null,
+      },
+    });
+
+    const turns = timelineTurnsForEntry(state.byConversationId[CONVERSATION_ID]!);
+    expect(turns[0]?.turn.blocks).toEqual([
+      { type: 'text', text: 'function f() {\n  if (ok) {\n  }\n}\n' },
+    ]);
+  });
+});

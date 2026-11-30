@@ -10,7 +10,7 @@ import {
 } from './commandSources';
 
 describe('composer command sources', () => {
-  it('lets plugin slash commands open before the Agent catalog arrives', () => {
+  it('lets plugin slash commands and disk skills open before the Agent catalog arrives', () => {
     expect(slashCatalogReady(true, [])).toBe(false);
     expect(
       slashCatalogReady(true, [
@@ -18,6 +18,16 @@ describe('composer command sources', () => {
           name: 'summarize',
           sourceKind: 'plugin',
           sourceId: 'dimo.science/summarize',
+        },
+      ])
+    ).toBe(true);
+    expect(
+      slashCatalogReady(true, [
+        {
+          name: 'impeccable',
+          kind: 'SKILL',
+          sourceKind: 'skill',
+          sourceId: '/skills/impeccable/SKILL.md',
         },
       ])
     ).toBe(true);
@@ -96,6 +106,24 @@ describe('composer command sources', () => {
       {
         name: 'impeccable',
         description: 'Polish UI',
+      },
+    ]);
+    expect(
+      localSkillsToSlashCommands([
+        {
+          name: 'drawio',
+          description: null,
+          path: '/skills/drawio/SKILL.md',
+          invocation: '/drawio',
+        },
+      ])
+    ).toEqual([
+      {
+        name: 'drawio',
+        description: 'Local skill: /skills/drawio/SKILL.md',
+        kind: 'SKILL',
+        sourceKind: 'skill',
+        sourceId: '/skills/drawio/SKILL.md',
       },
     ]);
   });

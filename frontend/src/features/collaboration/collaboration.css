@@ -3793,49 +3793,6 @@ body.is-dragging-collaboration-member * {
   padding: 0.5rem 1rem 1rem;
 }
 
-.collaboration-assistant-agent-readonly {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-strong);
-  font-size: 0.875rem;
-  line-height: 1.4;
-  cursor: default;
-}
-
-.collaboration-assistant-agent-readonly.is-shaking {
-  animation: collaboration-agent-shake 0.4s ease;
-}
-
-@keyframes collaboration-agent-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  20% {
-    transform: translateX(-4px);
-  }
-  40% {
-    transform: translateX(4px);
-  }
-  60% {
-    transform: translateX(-3px);
-  }
-  80% {
-    transform: translateX(3px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .collaboration-assistant-agent-readonly.is-shaking {
-    animation: none;
-  }
-}
-
 .collaboration-group-candidate-list {
   display: flex;
   flex-direction: column;
@@ -5018,7 +4975,10 @@ body.is-dragging-collaboration-member * {
 }
 
 .collaboration-contact-row {
+  display: flex;
   min-width: 0;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .collaboration-contact-row[draggable='true'] {
@@ -5208,7 +5168,26 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   );
 }
 
-/* Same outer box for both kinds so rows space evenly. */
+/* Same outer box for both kinds so rows space evenly.
+   Gap keeps Bot/Group hover pills from fusing with nested session rows. */
+.collaboration-space-nested-sessions {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-left: 1.25rem;
+}
+
+.collaboration-space-nested-sessions ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.collaboration-space-nested-sessions .workspace-session-row {
+  padding-block: 0;
+}
+
 .collaboration-chat-direct .workspace-session-row,
 .collaboration-shell .collaboration-space-row,
 .collaboration-bots-dock .collaboration-space-row {
@@ -5393,6 +5372,7 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0.25rem;
   width: 100%;
   padding: 0.625rem 0.5rem 0.5rem;
   margin-bottom: 0.25rem;

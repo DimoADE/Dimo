@@ -72,6 +72,8 @@ describe('contact row menu', () => {
       '---',
       '重命名助手',
       '---',
+      '创建新对话',
+      '---',
       '复制对话 ID',
       '---',
       '创建事件任务…',
@@ -101,6 +103,8 @@ describe('contact row menu', () => {
       '---',
       '重命名群组',
       '---',
+      '创建新对话',
+      '---',
       '复制对话 ID',
       '---',
       '在侧边栏显示',
@@ -127,9 +131,29 @@ describe('contact row menu', () => {
   it('keeps screenshot copy as the default', () => {
     expect(CONTACT_ROW_MENU_COPY.renameAssistant).toBe('重命名助手');
     expect(CONTACT_ROW_MENU_COPY.moveTo).toBe('移至');
+    expect(CONTACT_ROW_MENU_COPY.createNewConversation).toBe('创建新对话');
     expect(CONTACT_ROW_MENU_COPY.createPulseTrigger).toBe('创建事件任务…');
     expect(CONTACT_ROW_MENU_COPY.schedulePulse).toBe('创建定时任务…');
     expect(CONTACT_ROW_MENU_COPY.stepDownSupervisor).toBe('卸任主管');
+  });
+
+  it('invokes 创建新对话 for Bot and Group rows', () => {
+    const onCreateConversation = vi.fn();
+    const items = buildContactRowMenuItems({
+      entry: group,
+      pinned: false,
+      hidden: false,
+      unread: false,
+      moveTargets: [],
+      ...handlers(),
+      onCreateConversation,
+    });
+    const create = items.find(
+      (item) => item.type !== 'separator' && item.id === 'create-conversation'
+    );
+    expect(create).toBeDefined();
+    if (create && 'onSelect' in create) create.onSelect?.();
+    expect(onCreateConversation).toHaveBeenCalledTimes(1);
   });
 
   it('invokes create-pulse-trigger and schedule-pulse actions on Bot DM rows', () => {
@@ -180,6 +204,8 @@ describe('contact row menu', () => {
       '标为未读',
       '---',
       '重命名助手',
+      '---',
+      '创建新对话',
       '---',
       '复制对话 ID',
       '---',

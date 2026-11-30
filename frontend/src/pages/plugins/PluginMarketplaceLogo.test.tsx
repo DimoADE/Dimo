@@ -35,7 +35,7 @@ describe('PluginMarketplaceLogo', () => {
     expect(container.querySelector('.product-plugin-card-initials')).toBeNull();
   });
 
-  it('does not use Puzzle for browser or remoteSsh official keys', () => {
+  it('does not use Puzzle for browser or pluginDevelopment official keys', () => {
     const browser = render(
       <PluginMarketplaceLogo
         listing={listing({
@@ -54,21 +54,21 @@ describe('PluginMarketplaceLogo', () => {
     ).toBeNull();
     browser.unmount();
 
-    const remoteSsh = render(
+    const pluginDev = render(
       <PluginMarketplaceLogo
         listing={listing({
           owner: 'dimo',
-          pluginName: 'remote-ssh',
-          offlinePluginId: 'dimo.remote-ssh',
+          pluginName: 'plugin-development',
+          offlinePluginId: 'dimo.plugin-development',
         })}
-        displayName="Remote SSH"
+        displayName="Plugin Development"
       />
     );
     expect(
-      remoteSsh.container.querySelector('[data-official="remoteSsh"]')
+      pluginDev.container.querySelector('[data-official="pluginDevelopment"]')
     ).not.toBeNull();
     expect(
-      remoteSsh.container.querySelector('[data-official="hostChrome"]')
+      pluginDev.container.querySelector('[data-official="hostChrome"]')
     ).toBeNull();
   });
 

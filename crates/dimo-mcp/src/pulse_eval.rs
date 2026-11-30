@@ -601,6 +601,21 @@ pub fn validate_pulse_rule_spec(spec: &Value) -> Vec<Value> {
                                 "Prompt template is required.",
                             ));
                         }
+                        let scope = str_field(target, &["conversationScope", "conversation_scope"])
+                            .unwrap_or("")
+                            .trim();
+                        if scope == "bound_thread"
+                            && str_field(target, &["threadId", "thread_id"])
+                                .unwrap_or("")
+                                .trim()
+                                .is_empty()
+                        {
+                            violations.push(violation(
+                                &format!("{base}.threadId"),
+                                "missing_thread_id",
+                                "Bound-thread Bot targets require threadId.",
+                            ));
+                        }
                     }
                     "group" => {
                         if str_field(target, &["spaceId", "space_id"])

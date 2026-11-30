@@ -98,6 +98,7 @@ import {
   sessionPanelId,
 } from '@/utils/dockviewGroupPolicy';
 import { builtinPanelTitle } from '@/lib/builtinPanelTitles';
+import { isWorkflowRunSession } from '@/lib/workflowRunSession';
 import {
   drainDesktopOpenFiles,
   requeueDesktopOpenFiles,
@@ -2543,6 +2544,12 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
   const openSessionTab = useCallback(
     (options: OpenSessionTabOptions) => {
       if (!options.sessionId || !options.workspaceId) return;
+      const cachedSession = queryClient.getQueryData<{
+        executor?: string | null;
+      }>(['session', options.sessionId]);
+      if (isWorkflowRunSession(cachedSession)) {
+        return;
+      }
       const canvasController = getCanvasWorkspaceController();
       if (canvasController) {
         canvasController.openOrFocusSession({
@@ -2611,30 +2618,34 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
           : undefined;
 
       if (!targetGroup) {
-        const sessionGroups = listSessionGroups(dockviewApi.groups);
-        const visibleSessionGroups = sessionGroups.filter(
-          (group) => group.api.isVisible
-        );
-        const nonEmptyHiddenSessionGroups = sessionGroups.filter(
-          (group) => !group.api.isVisible && group.panels.length > 0
-        );
-        const hasVisibleEditorGroup = getEditorGroups(dockviewApi).some(
-          (group) => group.api.isVisible
-        );
-        const candidateSessionGroups =
-          visibleSessionGroups.length > 0
-            ? visibleSessionGroups
-            : nonEmptyHiddenSessionGroups.length > 0 || !hasVisibleEditorGroup
-              ? sessionGroups
-              : [];
-        const activeSessionGroupId =
-          dockviewApi.activeGroup && isSessionGroup(dockviewApi.activeGroup)
-            ? dockviewApi.activeGroup.id
-            : undefined;
-        targetGroup = leastPopulatedEditorGroup(
-          candidateSessionGroups,
-          activeSessionGroupId
-        );
+        const visibleTabBars = getVisibleTabBarGroups(dockviewApi);
+        if (visibleTabBars.length > 0) {
+          const orderedVisibleTabBars = [
+            ...visibleTabBars.filter((group) => isSessionGroup(group)),
+            ...visibleTabBars.filter((group) => !isSessionGroup(group)),
+          ];
+          const activeTabBarId =
+            dockviewApi.activeGroup &&
+            dockviewApi.activeGroup.api.isVisible &&
+            (isEditorGroup(dockviewApi.activeGroup) ||
+              isSessionGroup(dockviewApi.activeGroup))
+              ? dockviewApi.activeGroup.id
+              : undefined;
+          targetGroup = leastPopulatedEditorGroup(
+            orderedVisibleTabBars,
+            activeTabBarId
+          );
+        } else {
+          const sessionGroups = listSessionGroups(dockviewApi.groups);
+          const nonEmptyHiddenSessionGroups = sessionGroups.filter(
+            (group) => !group.api.isVisible && group.panels.length > 0
+          );
+          targetGroup = leastPopulatedEditorGroup(
+            nonEmptyHiddenSessionGroups.length > 0
+              ? nonEmptyHiddenSessionGroups
+              : sessionGroups
+          );
+        }
       }
 
       let createdBootstrapWelcomeGroup = false;
@@ -2720,7 +2731,9 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
       getActiveEditorGroup,
       getEditorGroups,
       getLeftGroup,
+      getVisibleTabBarGroups,
       normalizeEditorGroupIds,
+      queryClient,
     ]
   );
 

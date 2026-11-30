@@ -157,7 +157,9 @@ describe('MessageTurnView', () => {
     };
     const { rerender } = render(<MessageTurnView {...props} turn={turn} />);
 
-    expect(screen.getByText('Inspecting the renderer')).toBeInTheDocument();
+    expect(screen.getByTestId('thinking-live-preview')).toHaveTextContent(
+      'Inspecting the renderer'
+    );
     rerender(
       <MessageTurnView
         {...props}
@@ -170,8 +172,10 @@ describe('MessageTurnView', () => {
         }}
       />
     );
-    expect(screen.getByText(/Checking the next step/)).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: '收起思考' })).toHaveLength(1);
+    expect(screen.getByTestId('thinking-live-preview')).toHaveTextContent(
+      'Checking the next step'
+    );
+    expect(screen.getAllByRole('button', { name: '展开思考' })).toHaveLength(1);
 
     rerender(
       <MessageTurnView
@@ -194,7 +198,7 @@ describe('MessageTurnView', () => {
     expect(screen.getByText('Inspecting the renderer')).toBeInTheDocument();
   });
 
-  it('groups streaming activities into one unified live batch without an exposed tail', () => {
+  it('groups streaming activities into one unified live batch with a single-line thought caption', () => {
     hideThinkingMock.value = false;
     const turn: MessageTurn = {
       id: 'running-activities:assistant',
@@ -220,11 +224,17 @@ describe('MessageTurnView', () => {
     expect(screen.queryByText('running-0')).not.toBeInTheDocument();
     expect(screen.queryByText('running-3')).not.toBeInTheDocument();
     expect(
-      screen.queryByText('Inspecting the last result')
+      screen.queryByRole('button', { name: '展开思考' })
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId('turn-tool-chips-live-thought')).toHaveTextContent(
+      'Inspecting the last result'
+    );
     const liveBatch = screen.getByRole('button', { name: 'running-4' });
     expect(liveBatch).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(liveBatch);
+    expect(
+      screen.queryByTestId('turn-tool-chips-live-thought')
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /运行 5 个命令/ })
     ).toHaveAttribute('aria-expanded', 'true');
@@ -423,8 +433,11 @@ describe('MessageTurnView', () => {
     expect(foldToggles()).toHaveLength(0);
     expect(screen.queryByText('command-0')).not.toBeInTheDocument();
     expect(
-      screen.queryByText('Preparing the next update')
+      screen.queryByRole('button', { name: '展开思考' })
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId('turn-tool-chips-live-thought')).toHaveTextContent(
+      'Preparing the next update'
+    );
     expect(screen.getByRole('button', { name: 'command-6' })).toHaveAttribute(
       'aria-expanded',
       'false'

@@ -45,8 +45,8 @@
     --_neutral: 0 0% 94%;
     --_neutral-foreground: 213 10% 37%;
 
-    /* Console (light - Ayu) */
-    --_console-background: 0 0% 98%;
+    /* Console (light). Matches the page (#ffffff). */
+    --_console-background: 0 0% 100%;
     --_console-foreground: 213 10% 37%;
     --_console-success: 78 100% 35%;
     --_console-error: 0 96% 53%;

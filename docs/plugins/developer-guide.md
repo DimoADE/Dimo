@@ -109,7 +109,7 @@ await runStdioPluginWorker(worker);
 
 - **`provider.model.importSource`**：Worker handler 返回 `{ providers: [...] }`（或数组），每项提供 `name` 与 `apiUrl`（缺 `apiKey` 时展示但禁止勾选）；导入只写入预设，绑定 Agent 需经由带用户确认的 `provider.presets.bind`。
 - **`provider.model.catalog`**：指向无密钥的静态 JSON 预置模板，追加在内置预置（[ADR-0088](../adr/0088-built-in-provider-presets.md)）之后供新建表单点选填表。
-- **`provider.remote.provisioner`**：声明 `provisionKind` 与 `ensure` handler，在连接已保存远程 Host 前按需恢复可达性（参考 `plugins/remote-ssh` 与 [ADR-0070](../adr/0070-ssh-provisioned-remote-server.md)）。
+- **`provider.remote.provisioner`**：声明 `provisionKind` 与 `ensure` handler，在连接已保存远程 Host 前按需恢复可达性（SSH 供给已由 Host L0 内置提供，该接缝面向 WireGuard、Tailscale、Teleport 等第三方供给器，见 [ADR-0070](../adr/0070-ssh-provisioned-remote-server.md)）。
 
 ## 5. 测试、实机验证与诊断
 

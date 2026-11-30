@@ -53,7 +53,33 @@ export function collapseTurnSegments(
       )
     );
   }
-  return segments;
+  return mergeProcessFolds(segments);
+}
+
+/** Ask-question cards stay in place; all prelude process shares one fold bar. */
+function mergeProcessFolds(
+  segments: CollapsedTurnSegment[]
+): CollapsedTurnSegment[] {
+  const foldAt = segments.findIndex((segment) => segment.kind === 'fold');
+  if (foldAt < 0) return segments;
+  const laterFolds = segments.filter(
+    (segment, index) => segment.kind === 'fold' && index !== foldAt
+  );
+  if (laterFolds.length === 0) return segments;
+
+  const merged: CollapsedTurnSegment = {
+    kind: 'fold',
+    startIndex: segments[foldAt]!.startIndex,
+    items: [
+      ...segments[foldAt]!.items,
+      ...laterFolds.flatMap((segment) => segment.items),
+    ],
+  };
+  return segments.flatMap((segment, index) => {
+    if (index === foldAt) return [merged];
+    if (segment.kind === 'fold') return [];
+    return [segment];
+  });
 }
 
 function collapseSlice(

@@ -4,6 +4,7 @@ import {
   getContextMenuSelectedText,
   isEditableContextMenuTarget,
   isForbiddenContextMenuTarget,
+  placeContextSubmenu,
 } from './contextMenuHitTest';
 
 function el(html: string): HTMLElement {
@@ -53,5 +54,64 @@ describe('context menu hit test', () => {
         viewportHeight: 600,
       })
     ).toEqual({ x: 572, y: 432 });
+  });
+});
+
+describe('placeContextSubmenu', () => {
+  const viewport = { viewportWidth: 800, viewportHeight: 600 };
+
+  it('opens on the right when the submenu fits', () => {
+    expect(
+      placeContextSubmenu({
+        trigger: { left: 80, right: 240, top: 120 },
+        submenuWidth: 176,
+        submenuHeight: 96,
+        ...viewport,
+      })
+    ).toEqual({ side: 'right', offsetY: 0 });
+  });
+
+  it('opens on the left when the right side overflows', () => {
+    expect(
+      placeContextSubmenu({
+        trigger: { left: 620, right: 780, top: 80 },
+        submenuWidth: 176,
+        submenuHeight: 96,
+        ...viewport,
+      })
+    ).toEqual({ side: 'left', offsetY: 0 });
+  });
+
+  it('prefers the side with more room when both overflow', () => {
+    expect(
+      placeContextSubmenu({
+        trigger: { left: 200, right: 760, top: 80 },
+        submenuWidth: 176,
+        submenuHeight: 96,
+        ...viewport,
+      })
+    ).toEqual({ side: 'left', offsetY: 0 });
+  });
+
+  it('shifts the submenu up when it would overflow the bottom', () => {
+    expect(
+      placeContextSubmenu({
+        trigger: { left: 80, right: 240, top: 540 },
+        submenuWidth: 176,
+        submenuHeight: 96,
+        ...viewport,
+      })
+    ).toEqual({ side: 'right', offsetY: -44 });
+  });
+
+  it('pins the submenu to the top margin when it is taller than the viewport', () => {
+    expect(
+      placeContextSubmenu({
+        trigger: { left: 80, right: 240, top: 200 },
+        submenuWidth: 176,
+        submenuHeight: 640,
+        ...viewport,
+      })
+    ).toEqual({ side: 'right', offsetY: -192 });
   });
 });

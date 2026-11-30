@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { ConversationTimelineSkeleton } from '@/components/logs/ConversationTimelineSkeleton';
@@ -18,6 +19,13 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAppContextMenu } from '@/components/context-menu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
+import {
+  buildConversationResourceMenuItems,
+  findConversationResourceTarget,
+  type ConversationResourceTarget,
+} from '@/components/NormalizedConversation/conversationResourceContextMenu';
+import { desktopApi } from '@/lib/api/misc';
+import { openInSystemBrowser } from '@/hooks/useOpenLink';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
 import { copyConversationMarkdown } from '@/lib/copyConversationMarkdown';
 import { exportConversation } from '@/lib/exportConversation';
@@ -139,10 +147,7 @@ import {
   timelineToPatchEntries,
   turnCopyText,
 } from './timelineMemoHelpers';
-import {
-  InlineStreamRuntimeRow,
-  TimelineVirtualRowItem,
-} from './TimelineVirtualRowItem';
+import { TimelineVirtualRowItem } from './TimelineVirtualRowItem';
 import { useTimelineContextSync } from './useTimelineContextSync';
 import { useTimelineScrollController } from './useTimelineScrollController';
 
@@ -191,7 +196,7 @@ const AgentTimelineConversation = forwardRef<
   ref
 ) {
   const { t } = useTranslation(['panels', 'conversation', 'common', 'tasks']);
-  const { openSurfaceMenu } = useAppContextMenu();
+  const { open, openSurfaceMenu } = useAppContextMenu();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { config } = useUserSystem();
@@ -542,6 +547,66 @@ const AgentTimelineConversation = forwardRef<
       });
     },
     [attempt.id, panelActions]
+  );
+
+  const openResourceContextMenu = useCallback(
+    (event: ReactMouseEvent, resource: ConversationResourceTarget) => {
+      event.preventDefault();
+      event.stopPropagation();
+      open({
+        x: event.clientX,
+        y: event.clientY,
+        items: buildConversationResourceMenuItems(
+          resource,
+          {
+            copyRelativePath: t('common:contextMenu.copyRelativePath'),
+            copyAbsolutePath: t('common:contextMenu.copyAbsolutePath'),
+            openInNewTab: t('common:contextMenu.openInNewTab'),
+            openInFolder: t('common:contextMenu.openInFolder'),
+            openInDefaultBrowser: t('common:contextMenu.openInDefaultBrowser'),
+          },
+          {
+            onCopy: (text) => {
+              void writeClipboardViaBridge(text);
+            },
+            onOpenInNewTab: (target) => {
+              if (target.kind === 'web') {
+                if (panelActions) {
+                  panelActions.openWebPreview(target.href);
+                } else {
+                  void openInSystemBrowser(target.href);
+                }
+                return;
+              }
+              if (target.kind === 'folder') {
+                panelActions?.openDirectoryExplorer(target.absolutePath, {
+                  title: target.relativePath,
+                });
+                return;
+              }
+              panelActions?.openFilePreview(target.absolutePath, {
+                displayPath: target.relativePath,
+                title: target.relativePath,
+              });
+            },
+            onOpenInFolder: (target) => {
+              void desktopApi
+                .revealInFileManager(target.absolutePath)
+                .catch((error) => {
+                  console.error(
+                    'Failed to reveal path in file manager:',
+                    error
+                  );
+                });
+            },
+            onOpenInDefaultBrowser: (target) => {
+              void openInSystemBrowser(target.href);
+            },
+          }
+        ),
+      });
+    },
+    [open, panelActions, t]
   );
 
   const handleForkFromTurn = useCallback(
@@ -1002,6 +1067,29 @@ const AgentTimelineConversation = forwardRef<
     streamingAssistantRow,
     t,
   ]);
+  const streamRuntimeEntryIndex = useMemo(() => {
+    if (
+      inlineRuntimePresentation.placement !== 'stream' ||
+      !inlineRuntimePresentation.status ||
+      virtualEntries.length === 0
+    ) {
+      return -1;
+    }
+    for (let index = virtualEntries.length - 1; index >= 0; index -= 1) {
+      const entry = virtualEntries[index];
+      if (!entry?.isLast) continue;
+      const item = visibleTimelineItems[entry.timelineIndex];
+      if (item?.kind === 'message' && item.item.turn.role === 'assistant') {
+        return index;
+      }
+    }
+    return virtualEntries.length - 1;
+  }, [
+    inlineRuntimePresentation.placement,
+    inlineRuntimePresentation.status,
+    virtualEntries,
+    visibleTimelineItems,
+  ]);
 
   return (
     <div ref={panelRef} className="relative flex h-full min-h-0 flex-col">
@@ -1083,6 +1171,14 @@ const AgentTimelineConversation = forwardRef<
             }
           }}
           onContextMenu={(event) => {
+            const resource = findConversationResourceTarget(
+              event.target,
+              workspaceRoot
+            );
+            if (resource) {
+              openResourceContextMenu(event, resource);
+              return;
+            }
             const rowEl = (event.target as HTMLElement | null)?.closest(
               '[data-index]'
             );
@@ -1384,22 +1480,26 @@ const AgentTimelineConversation = forwardRef<
                                 }
                                 hideAssistantStats={hideAssistantStats}
                                 hideThinking={hideThinking}
+                                streamRuntime={
+                                  virtualRow.index === streamRuntimeEntryIndex &&
+                                  inlineRuntimePresentation.status
+                                    ? {
+                                        status:
+                                          inlineRuntimePresentation.status,
+                                        onReveal: scrollTailOverlayIntoView,
+                                        onReconnect:
+                                          conversationReconnectAndReload,
+                                        onCancel: handleCancelRuntimeRequest,
+                                        onRetry: handleRetryLatestTurn,
+                                      }
+                                    : null
+                                }
                               />
                             );
                           })}
                         </div>
                       </div>
                     </TimelineImagePanel>
-                    {inlineRuntimePresentation.placement === 'stream' &&
-                    inlineRuntimePresentation.status ? (
-                      <InlineStreamRuntimeRow
-                        status={inlineRuntimePresentation.status}
-                        onReveal={scrollTailOverlayIntoView}
-                        onReconnect={conversationReconnectAndReload}
-                        onCancel={handleCancelRuntimeRequest}
-                        onRetry={handleRetryLatestTurn}
-                      />
-                    ) : null}
                     <ConversationTailHandoff
                       sessionId={sessionId}
                       hasMessages={timeline.length > 0}

@@ -7,7 +7,7 @@ use std::{
 use agents::{
     AgentId, NativeConfigProvider, NativeConfigSnapshot, TokioNativeFileSystem,
     auth_mode_credential_env, auth_mode_kind, built_in_auth_mode_policy, headless_account_env,
-    native_uses_custom_endpoint, official_api_url, project_codex_auth_mode, resolve_account_label,
+    native_uses_custom_endpoint, official_api_url, project_codex_auth_mode,
     resolve_account_label_with_env, resolve_built_in_auth_mode,
 };
 use api_types::{
@@ -331,9 +331,11 @@ async fn read_opencode_auth_mode(
 
 pub(super) async fn with_account_label(
     view: AgentAuthModeView,
+    env: &HashMap<String, String>,
 ) -> Result<AgentAuthModeView, ApplicationError> {
     Ok(AgentAuthModeView {
-        account_label: resolve_account_label(&view.agent_id).await,
+        account_label: resolve_account_label_with_env(dirs::home_dir().as_deref(), &view.agent_id, env)
+            .await,
         ..view
     })
 }
@@ -347,6 +349,32 @@ pub(super) async fn with_account_label_env(
         account_label: resolve_account_label_with_env(Some(home), &view.agent_id, env).await,
         ..view
     })
+}
+
+pub(super) async fn project_auth_mode_view(
+    agent_id: AgentId,
+    env: &HashMap<String, String>,
+) -> Result<AgentAuthModeView, ApplicationError> {
+    let home =
+        dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+    project_auth_mode_view_at(&home, &provider_store_path(), agent_id, env).await
+}
+
+pub(super) async fn bound_provider_id_for_env(
+    agent_id: &AgentId,
+    env: &HashMap<String, String>,
+) -> Result<Option<String>, ApplicationError> {
+    let home =
+        dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
+    let native_home = model_providers::provider_native_home(&home, env, agent_id);
+    let view = model_providers::list_with_native(
+        &provider_store_path(),
+        agent_id.clone(),
+        Some(&native_home),
+    )
+    .await
+    .map_err(|error| ApplicationError::internal(error.to_string()))?;
+    Ok(view.bound_provider_id)
 }
 
 pub(super) fn project_auth_mode_options(

@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import i18n from '@/i18n';
 import {
   pulseApi,
+  type BotConversationScope,
   type EventSourceKind,
   type GateFilterCondition,
   type GroupDispatchMode,
@@ -25,6 +26,7 @@ import {
   detectLocalTimezone,
   isTemporalSourceKind,
 } from './collaborationPulseEvents';
+import { isExtraDirectThread } from './spaceSessions';
 
 const SOURCE_KINDS: readonly EventSourceKind[] = [
   'feishu',
@@ -81,16 +83,24 @@ export function describeGroupDispatchMode(
   }
 }
 
+const BOT_RUNS_IN_SCOPES: readonly BotConversationScope[] = [
+  'new_session',
+  'fixed_primary',
+  'bound_thread',
+];
+
 export function PulseRuleProposalCard({
   initialSpec,
   contextLabel,
   roster = [],
+  originThreadId = null,
   onSaved,
   onCancel,
 }: {
   initialSpec: PulseRuleSpec;
   contextLabel?: string;
   roster?: readonly PulseRosterOption[];
+  originThreadId?: string | null;
   onSaved?: (saved: PulseRuleView) => void;
   onCancel?: () => void;
 }) {
@@ -196,6 +206,32 @@ export function PulseRuleProposalCard({
           ? { ...target, subscribeThread }
           : target
       ),
+    }));
+  };
+
+  const boundThreadId = (() => {
+    const fromTarget =
+      primaryTarget?.kind === 'bot' ? (primaryTarget.threadId ?? '') : '';
+    const fromOrigin = (originThreadId ?? '').trim();
+    if (fromTarget && isExtraDirectThread(fromTarget)) return fromTarget;
+    if (fromOrigin && isExtraDirectThread(fromOrigin)) return fromOrigin;
+    return '';
+  })();
+
+  const updateBotRunsIn = (conversationScope: BotConversationScope) => {
+    setSpec((prev) => ({
+      ...prev,
+      targets: prev.targets.map((target, idx) => {
+        if (idx !== 0 || target.kind !== 'bot') return target;
+        if (conversationScope === 'bound_thread') {
+          return {
+            ...target,
+            conversationScope,
+            threadId: boundThreadId || target.threadId || null,
+          };
+        }
+        return { ...target, conversationScope, threadId: null };
+      }),
     }));
   };
 
@@ -618,6 +654,42 @@ export function PulseRuleProposalCard({
                 }
                 className="h-7 px-2 font-mono text-xs tabular-nums"
               />
+            </div>
+          </div>
+        ) : null}
+
+        {primaryTarget?.kind === 'bot' ? (
+          <div className="space-y-1">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              {t('pulseProposal.runsIn')}
+            </span>
+            <div
+              className="flex flex-wrap gap-1"
+              role="group"
+              aria-label={t('pulseProposal.runsIn')}
+            >
+              {BOT_RUNS_IN_SCOPES.filter(
+                (scope) => scope !== 'bound_thread' || Boolean(boundThreadId)
+              ).map((scope) => (
+                <button
+                  key={scope}
+                  type="button"
+                  data-testid={`pulse-bot-runs-in-${scope}`}
+                  onClick={() => updateBotRunsIn(scope)}
+                  className={cn(
+                    'rounded border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    (primaryTarget.conversationScope ?? 'new_session') === scope
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {scope === 'new_session'
+                    ? t('pulseProposal.runsInNewSession')
+                    : scope === 'fixed_primary'
+                      ? t('pulseProposal.runsInHome')
+                      : t('pulseProposal.runsInCurrent')}
+                </button>
+              ))}
             </div>
           </div>
         ) : null}

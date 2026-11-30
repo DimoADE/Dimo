@@ -28,9 +28,6 @@ describe('official plugin presentation', () => {
     expect(officialPluginName('dimo.plugin-development', 'fallback', t)).toBe(
       '插件开发'
     );
-    expect(officialPluginName('dimo.remote-ssh', 'fallback', t)).toBe(
-      'Remote SSH'
-    );
     expect(officialPluginName('dimo.science', 'fallback', t)).toBe('科学研究');
     expect(officialPluginName('dimo-plugin-computer-use', 'fallback', t)).toBe(
       '电脑控制'
@@ -54,9 +51,6 @@ describe('official plugin presentation', () => {
     );
     expect(officialPluginName('dimo.plugin-development', 'fallback', en)).toBe(
       'Plugin Development'
-    );
-    expect(officialPluginName('dimo.remote-ssh', 'fallback', en)).toBe(
-      'Remote SSH'
     );
     expect(officialPluginName('dimo.science', 'fallback', en)).toBe(
       'Scientific Research'

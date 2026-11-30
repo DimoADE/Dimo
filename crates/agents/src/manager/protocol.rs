@@ -73,6 +73,64 @@ pub(in crate::manager) fn deserialize_raw_session_response<T: serde::de::Deseria
     Ok((response, raw_models))
 }
 
+/// Converts raw ACP `initialize` + `session/new` JSON-RPC results into a
+/// normalized [`AgentSessionControlsSnapshot`] without opening a full runner.
+pub(crate) fn controls_snapshot_from_acp_handshake(
+    agent_id: &AgentId,
+    initialized: &serde_json::Value,
+    session_new: serde_json::Value,
+) -> Option<AgentSessionControlsSnapshot> {
+    let capabilities = serde_json::from_value::<acp::schema::v1::InitializeResponse>(
+        initialized.clone(),
+    )
+    .ok()
+    .map(|init_response| {
+        let raw_capabilities = initialized
+            .get("agentCapabilities")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let client_capabilities = crate::host_capabilities::build_client_capabilities(agent_id);
+        AcpCapabilityNormalizer::normalize(
+            init_response.protocol_version,
+            &init_response.agent_capabilities,
+            &raw_capabilities,
+            &client_capabilities,
+        )
+    });
+
+    let (response, raw_models) =
+        deserialize_raw_session_response::<NewSessionResponse>(session_new).ok()?;
+    let (modes, config_options, vendor_config) = session_controls_with_models_and_vendor_fallback(
+        response.modes,
+        response.config_options,
+        response.meta.as_ref(),
+        raw_models.as_ref(),
+        agent_id.as_str(),
+    );
+    let (unified_options, _) = unify_session_config_options(
+        modes,
+        config_options.unwrap_or_default(),
+        vendor_config.is_some(),
+    );
+    let (session_modes, current_mode) = session_modes_from_config_options(&unified_options);
+    let config_options = agent_session_config_options_from_acp(unified_options);
+    if session_modes.is_empty() && config_options.is_empty() {
+        return None;
+    }
+
+    Some(AgentSessionControlsSnapshot {
+        modes: session_modes,
+        current_mode,
+        config_options,
+        capabilities,
+        available_commands: None,
+        goal: None,
+        goal_actions: None,
+        async_tasks: Vec::new(),
+        prompt_suggestion: None,
+    })
+}
+
 pub(in crate::manager) const KIRO_METADATA_METHOD: &str = "_kiro.dev/metadata";
 pub(in crate::manager) const KIRO_COMMANDS_AVAILABLE_METHOD: &str = "_kiro.dev/commands/available";
 pub(in crate::manager) const KIRO_AGENT_SWITCHED_METHOD: &str = "_kiro.dev/agent/switched";
@@ -190,6 +248,8 @@ pub(in crate::manager) struct AcpClientBridge {
     pub(in crate::manager) grok_subagent: Arc<Mutex<GrokSubagentTracker>>,
     pub(in crate::manager) grok_mcp: Arc<Mutex<GrokMcpTracker>>,
     pub(in crate::manager) edit_diff: Arc<Mutex<EditDiffTracker>>,
+    pub(in crate::manager) antigravity_update_steps_calls:
+        Arc<Mutex<std::collections::HashSet<(String, String)>>>,
     pub(in crate::manager) pending_session_id: Arc<Mutex<Option<AgentSessionId>>>,
     pub(in crate::manager) working_dir: PathBuf,
     pub(in crate::manager) env: HashMap<String, String>,
@@ -230,6 +290,7 @@ impl AcpClientBridge {
             grok_subagent,
             grok_mcp,
             edit_diff: Arc::new(Mutex::new(EditDiffTracker::default())),
+            antigravity_update_steps_calls: Arc::new(Mutex::new(std::collections::HashSet::new())),
             pending_session_id,
             working_dir,
             env,

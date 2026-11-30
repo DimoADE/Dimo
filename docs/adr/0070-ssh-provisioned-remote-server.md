@@ -50,10 +50,11 @@ Server Profile 支持 `provisionKind = ssh`，仅保存 SSH 目标（host、port
 - **隧道地址不污染 Host 权威名单**：`127.0.0.1:<forwarded>` 仅作为客户端本地 Reachability（kind `ssh-tunnel`）保存在本机 Profile 中，永不写入 Host 对外发布的权威 Reachability 名单。
 - **断连与运维动作分离**：沿用 `disconnect`（关隧道保配对）、`forget`（先远程撤销再清本地 Profile 与凭据）与 `revoke` 三动作；「停止远端 Server」「卸载远端 Server」作为需显式确认的独立 SSH 运维动作，不与 `forget` 隐式绑定。
 
-### 4. 插件化供给器与统一能力面
+### 4. 宿主内置 SSH 供给与开放供给器接缝
 
 - **插件运行在远端 Host**：远程窗口使用远端 Host 上的插件集、Worker 与数据，不在本地桌面复制执行；能力边界由远端 Host Command Registry 派生的 `ServerCapabilities` 诚实呈现（[ADR-0078](0078-host-command-registry-single-seam.md)），仅本机可用的能力（如本机桌面壳控制台）按 capability 降级。
-- **SSH 供给器作为官方插件交付**：Host 通过公开 `provider.remote.provisioner` 贡献点与 `host.call remote.profile.* / remote.connect` 暴露供给接缝，官方能力等价插件 `dimo.remote-ssh`（[ADR-0069](0069-everything-is-a-plugin-platform.md)）实现 SSH 探测、投递、隧道与配对。Host 不按插件 ID 特判，第三方可用同一 SDK 实现 mosh、Teleport 或云厂商 API 供给器；卸载插件默认不删除已保存 Host Profile。
+- **SSH 供给作为宿主 L0 内置能力交付**：SSH 探测、投递、隧道维护与配对直接由 Host 内置模块（`crates/server/src/desktop/host_client/ssh/`）与原生界面（`SshHostConnectPanel`）承担，经单一桌面命令面（`host_client_ssh_*`）与 `HostEventBus` 驱动，无需额外安装或启用插件。
+- **保留第三方供给器接缝**：Host 持续公开 `provider.remote.provisioner` 贡献点与 `host.call remote.profile.* / remote.connect`，供第三方使用同一 SDK 实现 WireGuard、Tailscale、mosh、Teleport 或云厂商 API 供给器；卸载第三方供给器插件默认不删除已保存 Host Profile。
 
 ### 5. 安全基线
 
@@ -63,9 +64,9 @@ Server Profile 支持 `provisionKind = ssh`，仅保存 SSH 目标（host、port
 
 ## Consequences
 
-- 仅具备 SSH 权限的远端 Linux/macOS 服务器无需手工部署即可获得完整的远程 Dimo Host 编码闭环。
+- 仅具备 SSH 权限的远端 Linux/macOS 服务器开箱即用即可获得完整的远程 Dimo Host 编码闭环，无需手工部署或依赖插件启用状态。
 - 隧道断线自动重建与 durable attach 保证网络抖动不丢会话状态。
-- 供给器走公开 `provider.remote.provisioner` 接缝，既保持远程工作区核心在 L0，又兑现 [ADR-0069](0069-everything-is-a-plugin-platform.md) 的无特权插件承诺。
+- `provider.remote.provisioner` 接缝保持开放，第三方远程网络与云供给器可与内置 SSH 并列接入远程连接列表。
 
 ## Considered Options
 

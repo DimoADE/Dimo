@@ -319,20 +319,6 @@ export const OFFICIAL_PLUGIN_COMPONENTS: Partial<
       content: '会话 MCP',
     },
   ],
-  remoteSsh: [
-    {
-      path: 'app/surfaces/connect-panel.md',
-      kind: 'app_surface',
-      title: 'Remote SSH',
-      content: 'Remote SSH',
-    },
-    {
-      path: 'app/remote-provisioners/ssh.md',
-      kind: 'remote_provisioner',
-      title: 'SSH',
-      content: 'SSH',
-    },
-  ],
   pluginDevelopment: [
     {
       path: 'contents/skills/dimo-plugin-development/SKILL.md',

@@ -54,6 +54,7 @@ export type TurnToolBatchLiveHeader = {
   targetText?: string;
   monoTarget?: boolean;
   status: TurnToolStatus;
+  thoughtLine?: string;
 };
 
 type ScrollFadeState = 'none' | 'top' | 'bottom' | 'both';
@@ -712,12 +713,26 @@ export function TurnToolChipsBatch({
     ? liveHeader.status === 'running' || liveHeader.status === 'pending'
     : isStreaming && isActive;
   const headerIsError = showLiveCollapsed && liveHeader.status === 'error';
+  const liveThoughtCaption =
+    showLiveCollapsed &&
+    liveHeader.thoughtLine &&
+    liveHeader.thoughtLine !== liveHeader.targetText
+      ? liveHeader.thoughtLine
+      : null;
 
   return (
     <div
       className="conv-activity-batch conv-tool-chips-batch"
       data-testid="turn-tool-chips-batch"
     >
+      {liveThoughtCaption ? (
+        <div
+          className="conv-tool-chips-live-thought"
+          data-testid="turn-tool-chips-live-thought"
+        >
+          {liveThoughtCaption}
+        </div>
+      ) : null}
       <button
         type="button"
         className={cn(

@@ -151,6 +151,54 @@ describe('Collaboration Pulse UI (Track F5 / R4)', () => {
     expect(banner.className).toContain('bg-success/[0.06]');
   });
 
+  it('lets Bot automations pick new-session, home, or the extra origin chat', async () => {
+    const user = userEvent.setup();
+    const originSpec = buildBotPulseProposalSpec({
+      memberId: 'bot-1',
+      botName: 'Triage Bot',
+      sourceKind: 'jira',
+      evalMode: 'observe',
+      originThreadId: 'direct:bot-1/extra-1',
+    });
+    expect(originSpec.targets[0]).toMatchObject({
+      kind: 'bot',
+      conversationScope: 'bound_thread',
+      threadId: 'direct:bot-1/extra-1',
+    });
+    vi.mocked(pulseApi.saveRule).mockResolvedValue(
+      makeSavedRule({ spec: originSpec })
+    );
+
+    render(
+      <PulseRuleProposalCard
+        initialSpec={originSpec}
+        originThreadId="direct:bot-1/extra-1"
+        contextLabel="Triage Bot"
+      />
+    );
+
+    expect(screen.getByTestId('pulse-bot-runs-in-bound_thread')).toHaveClass(
+      'bg-primary'
+    );
+    await user.click(screen.getByTestId('pulse-bot-runs-in-new_session'));
+    await user.click(screen.getByTestId('pulse-save-rule-btn'));
+    await waitFor(() => {
+      expect(pulseApi.saveRule).toHaveBeenCalledWith(
+        expect.objectContaining({
+          spec: expect.objectContaining({
+            targets: [
+              expect.objectContaining({
+                kind: 'bot',
+                conversationScope: 'new_session',
+                threadId: null,
+              }),
+            ],
+          }),
+        })
+      );
+    });
+  });
+
   it('switches PulseRuleProposalCard labels cleanly between zh-CN and en', async () => {
     const { act } = await import('@testing-library/react');
     const i18n = (await import('@/i18n')).default;

@@ -716,7 +716,8 @@
     "loadedOnly": "The list includes only loaded messages",
     "distribution": "Token distribution",
     "quota": "Plan usage",
-    "manageSubscription": "Manage subscription"
+    "manageSubscription": "Manage subscription",
+    "history": "History"
   },
   "panelRegistry": {
     "fileExplorer": "File Explorer",
@@ -914,6 +915,7 @@
     "chooseRole": "Choose role",
     "chooseAgent": "Choose agent",
     "personaPromptLabel": "Persona (optional)",
+    "personaPromptName": "Persona",
     "personaPromptPlaceholder": "e.g., You are a senior frontend engineer skilled in React and interaction design. Keep answers concise and direct.",
     "teamLabel": "Team (optional)",
     "noTeam": "No team",
@@ -1046,6 +1048,7 @@
     "renameAssistant": "Rename Bot",
     "renameGroup": "Rename group",
     "copyThreadId": "Copy conversation ID",
+    "createNewConversation": "New conversation",
     "createPulseTrigger": "Create Event Trigger…",
     "schedulePulse": "Schedule Pulse…",
     "hideFromSidebar": "Hide from sidebar",
@@ -1968,6 +1971,10 @@
     "slaTimeoutLabel": "SLA Timeout (seconds)",
     "slaTimeoutAria": "SLA Timeout Seconds",
     "subscribeThread": "Auto-follow thread replies",
+    "runsIn": "Runs in",
+    "runsInNewSession": "New session each run",
+    "runsInHome": "Home chat",
+    "runsInCurrent": "This session",
     "groupModes": {
       "specificSeat": "Specific Seat",
       "mentionSeats": "Mention Seats",

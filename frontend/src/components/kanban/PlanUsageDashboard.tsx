@@ -42,7 +42,8 @@ const PLAN_COPY: Record<PlanCapableAgentId, { title: string; source: string }> =
     cursor: { title: 'cursorTitle', source: 'cursorSource' },
     opencode: { title: 'opencodeTitle', source: 'opencodeSource' },
     kimi_code: { title: 'kimiTitle', source: 'kimiSource' },
-    antigravity: { title: 'antigravityTitle', source: 'antigravitySource' },
+    // Temporarily disabled pending an official Google Antigravity quota API.
+    // antigravity: { title: 'antigravityTitle', source: 'antigravitySource' },
   };
 
 function usePlanKey() {

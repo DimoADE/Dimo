@@ -1263,6 +1263,26 @@
       "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.list_sidebar, sidebar.list."
     },
     {
+      "name": "collaboration.thread.createSession",
+      "kind": "op",
+      "port_trait": "crates/plugins/src/collaboration_host.rs:CollaborationHost",
+      "port_method": "call",
+      "implementation": "crates/server/src/host/collaboration.rs:call",
+      "reaches_core": false,
+      "status": "ready",
+      "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.create_session."
+    },
+    {
+      "name": "collaboration.thread.listSessions",
+      "kind": "op",
+      "port_trait": "crates/plugins/src/collaboration_host.rs:CollaborationHost",
+      "port_method": "call",
+      "implementation": "crates/server/src/host/collaboration.rs:call",
+      "reaches_core": false,
+      "status": "ready",
+      "notes": "Handler: crates/server/src/host/collaboration.rs:null. snake_case aliases accepted: thread.list_sessions."
+    },
+    {
       "name": "collaboration.thread.markRead",
       "kind": "op",
       "port_trait": "crates/plugins/src/collaboration_host.rs:CollaborationHost",

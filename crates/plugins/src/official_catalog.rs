@@ -26,7 +26,6 @@ pub const MONOREPO_OFFICIAL_PLUGIN_DIRS: &[(&str, &str)] = &[
     ("browser", "dimo.browser"),
     ("office", "dimo.office"),
     ("workflow-creator", "dimo.workflow-creator"),
-    ("remote-ssh", "dimo.remote-ssh"),
     ("science", "dimo.science"),
     ("computer-use", "dimo-plugin-computer-use"),
     ("kanban-views", "dimo.kanban-views"),
@@ -288,9 +287,11 @@ mod tests {
         assert!(official_plugin_record("dimo.kanban-views").is_none());
         assert!(official_plugin_record("dimo.notes").is_none());
         assert!(official_plugin_record("dimo.prompt-enhancer").is_none());
+        assert!(official_plugin_record("dimo.remote-ssh").is_none());
         assert!(monorepo_official_plugin_root("dimo.kanban-views").is_none());
         assert!(monorepo_official_plugin_root("dimo.notes").is_none());
         assert!(monorepo_official_plugin_root("dimo.prompt-enhancer").is_none());
+        assert!(monorepo_official_plugin_root("dimo.remote-ssh").is_none());
     }
 
     #[test]

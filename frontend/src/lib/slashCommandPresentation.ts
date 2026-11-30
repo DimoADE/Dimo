@@ -18,6 +18,13 @@ export function isDollarInvokedCommand(name: string): boolean {
   return name.trim().replace(/^\/+/, '').startsWith('$');
 }
 
+/** Codex invokes skills as `$name`; Claude and other directory agents use `/name`. */
+export function agentUsesDollarSkillInvocation(
+  executor: string | null | undefined
+): boolean {
+  return executor === 'codex';
+}
+
 export function isSlashCommandSkill(command: SlashCommandDescription): boolean {
   return command.kind === 'SKILL' || isDollarInvokedCommand(command.name);
 }

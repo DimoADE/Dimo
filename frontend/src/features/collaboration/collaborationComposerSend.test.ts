@@ -63,7 +63,7 @@ describe('collaborationComposerSend', () => {
     expect(parsed?.spec.targets[0]).toMatchObject({
       kind: 'bot',
       memberId: 'bot-alpha',
-      conversationScope: 'fixed_primary',
+      conversationScope: 'new_session',
       mailboxPolicy: 'fifo_serial',
     });
   });

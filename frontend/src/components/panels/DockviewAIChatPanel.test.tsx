@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -26,6 +26,7 @@ const {
   openSessionTabMock,
   conversationRenderSpy,
   branchHeaderRenderSpy,
+  getSessionByIdMock,
 } = vi.hoisted(() => {
   let sessions: MockProjectSession[] = [];
   const listeners = new Set<() => void>();
@@ -52,8 +53,15 @@ const {
     openSessionTabMock: vi.fn(),
     conversationRenderSpy: vi.fn(),
     branchHeaderRenderSpy: vi.fn(),
+    getSessionByIdMock: vi.fn(),
   };
 });
+
+vi.mock('@/lib/api', () => ({
+  sessionsApi: {
+    getById: (...args: unknown[]) => getSessionByIdMock(...args),
+  },
+}));
 
 vi.mock('@/contexts/ProjectContext', () => ({
   useOptionalProject: () => projectState,
@@ -135,6 +143,7 @@ interface MockDockviewTabApi {
   setGroupActive: (groupActive: boolean) => void;
   setTitleSpy: ReturnType<typeof vi.fn>;
   updateParametersSpy: ReturnType<typeof vi.fn>;
+  closeSpy: ReturnType<typeof vi.fn>;
 }
 
 function createPanelApi(
@@ -164,6 +173,7 @@ function createPanelApi(
   const updateParametersSpy = vi.fn((nextParams: SessionTabPanelParams) => {
     params = { ...params, ...nextParams };
   });
+  const closeSpy = vi.fn();
 
   const api = {
     id,
@@ -181,6 +191,7 @@ function createPanelApi(
     },
     group: { id: options?.groupId ?? 'right-group' },
     setTitle: setTitleSpy,
+    close: closeSpy,
     getParameters: () => params,
     updateParameters: updateParametersSpy,
     onDidVisibilityChange: (
@@ -235,6 +246,7 @@ function createPanelApi(
     },
     setTitleSpy,
     updateParametersSpy,
+    closeSpy,
   };
 }
 
@@ -274,6 +286,11 @@ describe('DockviewAIChatPanel', () => {
     openSessionTabMock.mockReset();
     conversationRenderSpy.mockReset();
     branchHeaderRenderSpy.mockReset();
+    getSessionByIdMock.mockReset();
+    getSessionByIdMock.mockResolvedValue({
+      id: 'session-1',
+      executor: 'codex',
+    });
   });
 
   afterEach(() => {
@@ -596,5 +613,25 @@ describe('DockviewAIChatPanel', () => {
     expect(
       screen.getByTestId('conversation-view-split-focus-right')
     ).toHaveAttribute('data-mark-viewed', 'true');
+  });
+
+  it('closes restored workflow run session tabs', async () => {
+    getSessionByIdMock.mockResolvedValue({
+      id: 'run-1',
+      executor: 'workflow',
+    });
+    const tab = createPanelApi('ai-chat:run-1', {
+      isVisible: true,
+      isActive: true,
+    });
+
+    renderChatPanel(tab, {
+      sessionId: 'run-1',
+      workspaceId: 'workspace-1',
+    });
+
+    await waitFor(() => {
+      expect(tab.closeSpy).toHaveBeenCalled();
+    });
   });
 });

@@ -58,6 +58,7 @@ import { toConversationPlanItem } from './conversationPlan';
 import { GeneratedImageCard } from './conversation/GeneratedImageCard';
 import DisplayConversationEntry from './DisplayConversationEntry';
 import { toolBlockToNormalizedEntry } from './messageTurnTool';
+import type { AssistantBlockSlice } from '@/components/logs/assistantVirtualSlices';
 import {
   planTurnBlocks,
   type ToolResultBlock,
@@ -223,6 +224,7 @@ function renderItem(
                   taskId={context.taskId}
                   workspacePath={context.workspacePath}
                   isStreaming={isStreaming}
+                  streamingId={`${key}:md:${idx}`}
                 />
               )
             )}
@@ -237,6 +239,7 @@ function renderItem(
           taskId={context.taskId}
           workspacePath={context.workspacePath}
           isStreaming={isStreaming}
+          streamingId={key}
         />
       );
     }
@@ -662,11 +665,7 @@ export const MessageTurnView = memo(function MessageTurnView({
   onEditRetry?: (text: string) => Promise<boolean>;
   collapseProcess?: boolean;
   workspacePath?: string | null;
-  slice?:
-    | { kind: 'process-fold'; count: number; startIndex: number }
-    | { kind: 'block'; itemIndex: number }
-    | { kind: 'status' }
-    | null;
+  slice?: AssistantBlockSlice | null;
   isLastSlice?: boolean;
   /** Slice indexes from the timeline. When omitted, this view reads settings. */
   hideThinking?: boolean;
@@ -826,11 +825,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
   delegations: ConversationDelegationView[];
   onOpenChild?: (childConversationId: string) => void;
   questions: TimelineQuestion[];
-  slice:
-    | { kind: 'process-fold'; count: number; startIndex: number }
-    | { kind: 'block'; itemIndex: number }
-    | { kind: 'status' }
-    | null;
+  slice: AssistantBlockSlice | null;
   isLastSlice: boolean;
 }) {
   const turnInProgress = phase === 'streaming' || phase === 'optimistic';
@@ -1024,6 +1019,37 @@ const AssistantTurnView = memo(function AssistantTurnView({
         data-message-id={turn.id}
       >
         <AssistantStreamingStatus hasContent={false} />
+      </div>
+    );
+  }
+  if (slice?.kind === 'activity-group') {
+    const groupItems = slice.itemIndices
+      .map((index) => items[index])
+      .filter((entry): entry is TurnRenderItem => Boolean(entry));
+    if (groupItems.length === 0) {
+      const trailingProse = renderTrailingProse();
+      if (!trailingProse) return null;
+      return (
+        <div
+          className="conv-entry-item conv-assistant-msg conv-msg-hover group px-4 py-2 text-sm"
+          data-message-id={turn.id}
+        >
+          <div className="conv-assistant-body">{trailingProse}</div>
+        </div>
+      );
+    }
+    return (
+      <div
+        className="conv-entry-item conv-assistant-msg conv-msg-hover group px-4 py-2 text-sm"
+        data-message-id={turn.id}
+        data-block-index={slice.itemIndices[0]}
+      >
+        <div className="conv-assistant-body">
+          {renderUnits(groupItems)}
+          {isLastSlice && showStreamingStatus ? (
+            <AssistantStreamingStatus hasContent />
+          ) : null}
+        </div>
       </div>
     );
   }

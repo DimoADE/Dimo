@@ -11,6 +11,7 @@ import type {
   ConversationQuestionRequest,
   ConversationRowOpBatch,
   DbConversationDetail,
+  RequestPhase,
   TimelineRow,
 } from 'shared/types';
 import { ConversationStatusDock } from '@/components/tasks/follow-up/ConversationStatusDock';
@@ -180,6 +181,43 @@ function makeDetail(rows: TimelineRow[]): DbConversationDetail {
   return {
     timeline: { rows },
   } as unknown as DbConversationDetail;
+}
+
+function makeConnectionStatusRow(
+  status: 'closed' | 'error',
+  revision: bigint,
+  requestPhase?: RequestPhase
+): TimelineRow {
+  return {
+    row_id: 'runtime:connection',
+    revision,
+    row: {
+      kind: 'session_notice',
+      notice: {
+        title: '',
+        message: null,
+        severity: 'error',
+        connection_status: {
+          status,
+          bound: false,
+          connection_id: 'conn-1',
+          message: null,
+          since: '2026-11-15T00:00:00Z',
+        },
+        ...(requestPhase
+          ? {
+              request_status: {
+                turn_id: 'turn-1',
+                prompt_id: null,
+                connection_id: 'conn-1',
+                activity: { phase: requestPhase, retry: null },
+                since: '2026-11-15T00:00:00Z',
+              },
+            }
+          : {}),
+      },
+    },
+  } as TimelineRow;
 }
 
 function Harness(props: Omit<UseSpaceMemberNoticesInput, 'getMemberAvatar'>) {
@@ -441,5 +479,41 @@ describe('useSpaceMemberNotices', () => {
         }),
       })
     );
+  });
+
+  it('does not surface idle ACP closed as a BotSpace connection error', async () => {
+    const bot = makeMember('conv-dm', 'Moxi');
+    render(
+      <Harness
+        spaceId="direct:moxi"
+        members={[bot]}
+        isPrivateChatActive
+        activeBotConversationId="conv-dm"
+        activeBotSideRows={[makeConnectionStatusRow('closed', 8n)]}
+        activeBotTimelineTurns={[]}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText('Agent 连接已断开')).not.toBeInTheDocument();
+    });
+  });
+
+  it('still surfaces a closed connection while a turn is in flight', async () => {
+    const bot = makeMember('conv-dm', 'Moxi');
+    render(
+      <Harness
+        spaceId="direct:moxi"
+        members={[bot]}
+        isPrivateChatActive
+        activeBotConversationId="conv-dm"
+        activeBotSideRows={[
+          makeConnectionStatusRow('closed', 8n, 'responding'),
+        ]}
+        activeBotTimelineTurns={[]}
+      />
+    );
+
+    expect(await screen.findByText('Agent 连接已断开')).toBeInTheDocument();
   });
 });

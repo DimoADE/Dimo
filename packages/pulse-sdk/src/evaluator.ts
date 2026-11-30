@@ -310,6 +310,16 @@ export function validatePulseRuleSpec(
             message: 'Prompt template is required.',
           });
         }
+        if (
+          target.conversationScope === 'bound_thread' &&
+          !target.threadId?.trim()
+        ) {
+          violations.push({
+            path: `${base}.threadId`,
+            code: 'missing_thread_id',
+            message: 'Bound-thread Bot targets require threadId.',
+          });
+        }
         break;
       case 'group':
         if (!target.spaceId.trim()) {

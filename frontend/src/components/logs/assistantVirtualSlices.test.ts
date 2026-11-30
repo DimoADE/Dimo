@@ -29,7 +29,7 @@ function tool(name: string): TurnRenderItem {
 }
 
 describe('assistantBlockSlices', () => {
-  it('keeps a streaming tool run without prose unfolded as individual blocks', () => {
+  it('groups a streaming tool run without prose into a single activity-group slice', () => {
     const items = [tool('a'), tool('b'), tool('c'), tool('d'), tool('e')];
     expect(
       assistantBlockSlices({
@@ -38,16 +38,10 @@ describe('assistantBlockSlices', () => {
         collapseProcess: true,
         processExpanded: () => false,
       })
-    ).toEqual([
-      { kind: 'block', itemIndex: 0 },
-      { kind: 'block', itemIndex: 1 },
-      { kind: 'block', itemIndex: 2 },
-      { kind: 'block', itemIndex: 3 },
-      { kind: 'block', itemIndex: 4 },
-    ]);
+    ).toEqual([{ kind: 'activity-group', itemIndices: [0, 1, 2, 3, 4] }]);
   });
 
-  it('inserts one row per block when a prelude process fold is expanded', () => {
+  it('groups consecutive tools inside an expanded prelude process fold', () => {
     const items = [tool('a'), tool('b'), markdown('Status update'), tool('d')];
     expect(
       assistantBlockSlices({
@@ -58,8 +52,7 @@ describe('assistantBlockSlices', () => {
       })
     ).toEqual([
       { kind: 'process-fold', count: 2, startIndex: 0 },
-      { kind: 'block', itemIndex: 0, inExpandedFold: true },
-      { kind: 'block', itemIndex: 1, inExpandedFold: true },
+      { kind: 'activity-group', itemIndices: [0, 1], inExpandedFold: true },
       { kind: 'block', itemIndex: 2 },
       { kind: 'block', itemIndex: 3 },
     ]);
@@ -100,7 +93,7 @@ describe('assistantBlockSlices', () => {
     ).toEqual([{ kind: 'process-fold', count: 3, startIndex: 0 }]);
   });
 
-  it('leaves tools after the latest prose in the stream', () => {
+  it('groups tools after the latest prose into a single streaming activity-group', () => {
     const items = [
       markdown('answer'),
       tool('a'),
@@ -117,10 +110,7 @@ describe('assistantBlockSlices', () => {
       })
     ).toEqual([
       { kind: 'block', itemIndex: 0 },
-      { kind: 'block', itemIndex: 1 },
-      { kind: 'block', itemIndex: 2 },
-      { kind: 'block', itemIndex: 3 },
-      { kind: 'block', itemIndex: 4 },
+      { kind: 'activity-group', itemIndices: [1, 2, 3, 4] },
     ]);
   });
 
@@ -143,7 +133,30 @@ describe('assistantBlockSlices', () => {
     ).toEqual([
       { kind: 'process-fold', count: 2, startIndex: 0 },
       { kind: 'block', itemIndex: 2 },
-      { kind: 'block', itemIndex: 3 },
+      { kind: 'activity-group', itemIndices: [3, 4, 5] },
+    ]);
+  });
+
+  it('keeps one process-fold row when an ask_user_question card sits mid-turn', () => {
+    const items = [
+      tool('bash'),
+      markdown('我现在发送提问卡片：'),
+      tool('ask_user_question'),
+      tool('grep'),
+      markdown('结合你的回答，已完成处理。'),
+      tool('live'),
+    ];
+    expect(
+      assistantBlockSlices({
+        items,
+        isStreaming: true,
+        collapseProcess: true,
+        processExpanded: () => false,
+      })
+    ).toEqual([
+      { kind: 'process-fold', count: 2, startIndex: 0 },
+      { kind: 'block', itemIndex: 1 },
+      { kind: 'block', itemIndex: 2 },
       { kind: 'block', itemIndex: 4 },
       { kind: 'block', itemIndex: 5 },
     ]);
@@ -203,6 +216,50 @@ describe('buildTimelineVirtualEntries keys', () => {
     ]);
     expect(before[0]?.key).toBe(after[0]?.key);
   });
+
+  it('keeps a prose key stable as streaming text grows from 1 char past 64 chars', () => {
+    const first = entriesFor([{ type: 'text', text: 'a' }]);
+    const mid = entriesFor([{ type: 'text', text: 'abc' }]);
+    const long = entriesFor([{ type: 'text', text: 'a'.repeat(100) }]);
+    expect(first[0]?.key).toBe(mid[0]?.key);
+    expect(mid[0]?.key).toBe(long[0]?.key);
+  });
+
+  it('keeps the virtual row key stable when a single tool grows into an activity-group', () => {
+    const oneTool = entriesFor([
+      {
+        type: 'tool_use',
+        tool_name: 'Read',
+        tool_use_id: 'call-1',
+        input_preview: '{}',
+        meta: null,
+      },
+    ]);
+    const twoTools = entriesFor([
+      {
+        type: 'tool_use',
+        tool_name: 'Read',
+        tool_use_id: 'call-1',
+        input_preview: '{}',
+        meta: null,
+      },
+      {
+        type: 'tool_use',
+        tool_name: 'Read',
+        tool_use_id: 'call-2',
+        input_preview: '{}',
+        meta: null,
+      },
+    ]);
+    expect(oneTool).toHaveLength(1);
+    expect(twoTools).toHaveLength(1);
+    expect(oneTool[0]?.slice).toEqual({ kind: 'block', itemIndex: 0 });
+    expect(twoTools[0]?.slice).toEqual({
+      kind: 'activity-group',
+      itemIndices: [0, 1],
+    });
+    expect(oneTool[0]?.key).toBe(twoTools[0]?.key);
+  });
 });
 
 describe('virtualRowFoldEdge', () => {
@@ -257,11 +314,13 @@ describe('virtualRowFoldEdge', () => {
       collapseProcess: true,
       processExpanded: () => true,
     });
-    const blockIndices = slices
-      .filter(
-        (s): s is Extract<typeof s, { kind: 'block' }> => s.kind === 'block'
-      )
-      .map((s) => s.itemIndex);
-    expect(blockIndices).toEqual(items.map((_, index) => index));
+    const coveredIndices = slices.flatMap((s) =>
+      s.kind === 'block'
+        ? [s.itemIndex]
+        : s.kind === 'activity-group'
+          ? s.itemIndices
+          : []
+    );
+    expect(coveredIndices).toEqual(items.map((_, index) => index));
   });
 });

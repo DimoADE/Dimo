@@ -72,6 +72,10 @@ import {
 import { WorkspaceSessionRow } from '@/components/workspace-session-list/WorkspaceSessionList';
 import { sessionListTitle } from '@/components/workspace-session-list/workspaceSessionListModel';
 import {
+  filterVisibleBotSessions,
+  useHideBotSessions,
+} from '@/lib/hideBotSessions';
+import {
   pickRandomProjectRootFile,
   resolveWelcomeWorkspaceRootPath,
 } from './welcomeRootFile';
@@ -281,6 +285,7 @@ function DockviewWelcomePanel(_props: IDockviewPanelProps) {
   const { data: projectRepos } = useProjectRepos(projectId);
   const { sessions, isLoading: isSessionsLoading } =
     useKanbanProjectSessions(projectId);
+  const hideBotSessions = useHideBotSessions();
   const { projects, isLoading: isProjectsLoading } = useProjects();
   const switchProject = useProjectSwitcher();
   const tauriClient = useTauriClient();
@@ -293,10 +298,11 @@ function DockviewWelcomePanel(_props: IDockviewPanelProps) {
 
   const recentSessions = useMemo(
     () =>
-      sessions
-        .filter((session) => session.status !== 'archived')
-        .slice(0, WELCOME_RECENT_SESSION_LIMIT),
-    [sessions]
+      filterVisibleBotSessions(
+        sessions.filter((session) => session.status !== 'archived'),
+        hideBotSessions
+      ).slice(0, WELCOME_RECENT_SESSION_LIMIT),
+    [hideBotSessions, sessions]
   );
 
   const recentProjects = useMemo(

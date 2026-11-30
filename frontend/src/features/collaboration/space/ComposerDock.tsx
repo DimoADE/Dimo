@@ -35,6 +35,7 @@ import {
   type CollaborationPulseProposalDetail,
 } from '../collaborationPulseEvents';
 import { PulseRuleProposalCard } from '../PulseRuleProposalCard';
+import { parseDirectMemberId } from '../spaceSessions';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BotSpaceSessionSettings } from './BotSpaceSessionSettings';
@@ -296,6 +297,7 @@ export const ComposerDock = memo(function ComposerDock() {
               detail.mode === 'schedule' ? 'time_cron' : 'webhook_standard',
             workspaceId: detail.workspaceId ?? (workspace || null),
             projectId: detail.projectId ?? null,
+            originThreadId: detail.originThreadId ?? activeDirectThreadId,
           }),
           contextLabel: detail.botName,
         });
@@ -340,7 +342,13 @@ export const ComposerDock = memo(function ComposerDock() {
         handleProposalRequest
       );
     };
-  }, [rosterOptions, selected?.name, selected?.space_id, workspace]);
+  }, [
+    activeDirectThreadId,
+    rosterOptions,
+    selected?.name,
+    selected?.space_id,
+    workspace,
+  ]);
 
   const trySubmitAutomateSlash = useCallback(
     (rawValue: string): boolean => {
@@ -351,7 +359,8 @@ export const ComposerDock = memo(function ComposerDock() {
       const botMemberId =
         rosterOptions[0]?.memberId ||
         (activeDirectThreadId
-          ? activeDirectThreadId.replace(/^direct:/, '')
+          ? parseDirectMemberId(activeDirectThreadId) ||
+            activeDirectThreadId.replace(/^direct:/, '').split('/')[0]
           : selected.space_id);
 
       const parsed = parseAutomateSlashIntent(
@@ -363,6 +372,7 @@ export const ComposerDock = memo(function ComposerDock() {
               memberId: botMemberId,
               botName: selected.name,
               workspaceId: workspace || null,
+              originThreadId: activeDirectThreadId,
             }
           : {
               kind: 'group',
@@ -414,6 +424,7 @@ export const ComposerDock = memo(function ComposerDock() {
                 initialSpec={activePulseProposal.spec}
                 contextLabel={activePulseProposal.contextLabel}
                 roster={rosterOptions}
+                originThreadId={activeDirectThreadId}
                 onSaved={() => setActivePulseProposal(null)}
                 onCancel={() => setActivePulseProposal(null)}
               />

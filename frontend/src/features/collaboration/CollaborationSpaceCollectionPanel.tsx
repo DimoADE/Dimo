@@ -278,6 +278,7 @@ export type SpaceCollectionPanelParams = {
   initialTab?: 'details' | 'collection' | 'tasks' | 'members' | 'customize';
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   navigationNonce?: number;
+  originThreadId?: string | null;
 };
 
 export function spaceCollectionPreviewPanelId(spaceId: string): string {
@@ -375,6 +376,7 @@ export function CollaborationSpaceCollectionDockviewPanel(
     initialTab,
     initialTaskCreateKind,
     navigationNonce,
+    originThreadId,
   } = props.params;
   const isAssistant = variant === 'assistant';
   const [detailsTab, setDetailsTab] = useState<
@@ -1161,9 +1163,19 @@ export function CollaborationSpaceCollectionDockviewPanel(
 
       {detailsTab === 'details' ? (
         isAssistant ? (
-          <AssistantDetailsSessionTab conversationId={conversationId} />
+          <AssistantDetailsSessionTab
+            conversationId={conversationId}
+            workspaceId={workspaceId}
+            threadId={spaceId}
+            memberId={memberId}
+            memberName={heroName || spaceName || ''}
+          />
         ) : (
-          <GroupDetailsUsageTab spaceId={spaceId} getAvatar={getAvatar} />
+          <GroupDetailsUsageTab
+            spaceId={spaceId}
+            workspaceId={workspaceId}
+            getAvatar={getAvatar}
+          />
         )
       ) : null}
 
@@ -1172,6 +1184,7 @@ export function CollaborationSpaceCollectionDockviewPanel(
           memberId={memberId}
           botName={heroName || spaceName || ''}
           workspaceId={workspaceId}
+          originThreadId={originThreadId ?? spaceId}
           initialCreateKind={pendingTaskCreate?.kind ?? null}
           createRequestNonce={pendingTaskCreate?.nonce}
         />

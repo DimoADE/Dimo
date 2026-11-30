@@ -219,7 +219,7 @@ describe('collapseTurnSegments', () => {
     ).toHaveLength(1);
   });
 
-  it('keeps ask_user_question tool items outside collapsed process folds at their chronological position', () => {
+  it('keeps ask_user_question visible and uses one process fold for both sides', () => {
     const items = [
       tool('bash'),
       markdown('我现在发送提问卡片：'),
@@ -228,19 +228,56 @@ describe('collapseTurnSegments', () => {
       markdown('结合你的回答，已完成处理。'),
     ];
     expect(collapseTurnSegments(items, { isStreaming: false })).toEqual([
-      { kind: 'fold', startIndex: 0, items: [tool('bash')] },
+      {
+        kind: 'fold',
+        startIndex: 0,
+        items: [tool('bash'), tool('grep')],
+      },
       {
         kind: 'items',
         startIndex: 1,
         items: [markdown('我现在发送提问卡片：')],
       },
       { kind: 'items', startIndex: 2, items: [tool('ask_user_question')] },
-      { kind: 'fold', startIndex: 3, items: [tool('grep')] },
       {
         kind: 'items',
         startIndex: 4,
         items: [markdown('结合你的回答，已完成处理。')],
       },
     ]);
+  });
+
+  it('still uses one process fold while a turn streams past an answered question', () => {
+    const items = [
+      tool('bash'),
+      markdown('我现在发送提问卡片：'),
+      tool('ask_user_question'),
+      tool('grep'),
+      markdown('结合你的回答，已完成处理。'),
+      tool('live'),
+    ];
+    expect(collapseTurnSegments(items, { isStreaming: true })).toEqual([
+      {
+        kind: 'fold',
+        startIndex: 0,
+        items: [tool('bash'), tool('grep')],
+      },
+      {
+        kind: 'items',
+        startIndex: 1,
+        items: [markdown('我现在发送提问卡片：')],
+      },
+      { kind: 'items', startIndex: 2, items: [tool('ask_user_question')] },
+      {
+        kind: 'items',
+        startIndex: 4,
+        items: [markdown('结合你的回答，已完成处理。'), tool('live')],
+      },
+    ]);
+    expect(
+      collapseTurnSegments(items, { isStreaming: true }).filter(
+        (segment) => segment.kind === 'fold'
+      )
+    ).toHaveLength(1);
   });
 });

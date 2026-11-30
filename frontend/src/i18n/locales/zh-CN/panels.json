@@ -716,7 +716,8 @@
     "loadedOnly": "列表只包含已加载的消息",
     "distribution": "Token 分布",
     "quota": "套餐用量",
-    "manageSubscription": "管理订阅"
+    "manageSubscription": "管理订阅",
+    "history": "历史记录"
   },
   "panelRegistry": {
     "fileExplorer": "文件管理器",
@@ -914,6 +915,7 @@
     "chooseRole": "选择角色",
     "chooseAgent": "选择 Agent",
     "personaPromptLabel": "人设（可选）",
+    "personaPromptName": "人设",
     "personaPromptPlaceholder": "例如：你是资深前端工程师，擅长 React 与交互设计，回答简洁直接。",
     "teamLabel": "归属团队（可选）",
     "noTeam": "不属于任何团队",
@@ -1046,6 +1048,7 @@
     "renameAssistant": "重命名助手",
     "renameGroup": "重命名群组",
     "copyThreadId": "复制对话 ID",
+    "createNewConversation": "创建新对话",
     "createPulseTrigger": "创建事件任务…",
     "schedulePulse": "创建定时任务…",
     "hideFromSidebar": "从侧边栏隐藏",
@@ -1965,6 +1968,10 @@
     "slaTimeoutLabel": "SLA 超时（秒）",
     "slaTimeoutAria": "SLA 超时秒数",
     "subscribeThread": "自动跟进线程后续回复",
+    "runsIn": "运行会话",
+    "runsInNewSession": "每次新会话",
+    "runsInHome": "主会话",
+    "runsInCurrent": "当前会话",
     "groupModes": {
       "specificSeat": "指定席位",
       "mentionSeats": "提及席位",

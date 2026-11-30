@@ -13,13 +13,13 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 
 ## Summary
 
-- host-api ops: **155**
+- host-api ops: **157**
 - host.call capabilities: **32** (22 registered in host-api.v1.json, 10 absent)
-- binding entries: 187 (155 op, 32 capability)
-- host-api ops with `reaches_core=true`: **19 / 155**
+- binding entries: 189 (157 op, 32 capability)
+- host-api ops with `reaches_core=true`: **19 / 157**
 - implementation files containing `sqlx::`: **5** (`crates/server/src/host/plugin_conversation.rs` 6, `crates/server/src/host/provider_bind.rs` 2, `crates/plugins/src/control_plane.rs` 3, `crates/plugins/src/host_capability_broker.rs` 1, `crates/server/src/host/collaboration.rs` 25)
-- contribution kinds: 23 catalogued, 15 used by official plugins
-- official plugins scanned: 15
+- contribution kinds: 23 catalogued, 14 used by official plugins
+- official plugins scanned: 14
 
 ## 1. Unregistered but used
 
@@ -39,11 +39,12 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 | `provider.model.importSource` | preview | `frontend/src/pages/settings/AgentModelProviderManager.tsx` | no official plugin declares it |
 | `provider.model.catalog` | preview | `frontend/src/features/plugins/providers/hostProviderServices.ts` | no official plugin declares it |
 | `app.tab` | preview | `frontend/src/components/layout/Toolbar.tsx` | no official plugin declares it |
+| `provider.remote.provisioner` | ready | `frontend/src/pages/settings/RemoteClientSettings.tsx` | no official plugin declares it |
 
 Capabilities declared but never called by an official plugin (informational, not a
 failure by itself — some are host-side only):
 
-`runtime.execute`, `runtime.lock`, `exec`, `artifact`, `storage.kv`, `secrets`, `secret`, `secret.keep`, `files`, `fs`, `fs.read`, `fs.write`, `net`, `net.fetch`, `net.websocket`, `env`, `env.read`, `log`, `events`, `agent`, `conversation`, `collaboration`, `workspace`, `blob`, `plugin.self`, `provider.presets`
+`runtime.execute`, `runtime.lock`, `exec`, `artifact`, `storage.kv`, `secrets`, `secret`, `secret.keep`, `files`, `fs`, `fs.read`, `fs.write`, `net`, `net.fetch`, `net.websocket`, `env`, `env.read`, `log`, `events`, `agent`, `conversation`, `collaboration`, `workspace`, `blob`, `app`, `plugin.self`, `provider.presets`, `remote`
 
 ## 3. Bound to implementations that do not reach the Application Core
 
@@ -75,7 +76,7 @@ failure by itself — some are host-side only):
 | `net.websocket` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
 | `env` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
 | `env.read` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `collaboration` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 56 |
+| `collaboration` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 58 |
 | `workspace` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 2 |
 | `browser` | `crates/browser-host/src/service.rs` | `crates/browser-host` | 38 |
 | `blob` | `crates/plugins/src/blob_store.rs` | `—` | 7 |
@@ -188,6 +189,8 @@ failure by itself — some are host-side only):
 | `collaboration.contactGroup.reorder` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.thread.setGroup` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.thread.listSidebar` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
+| `collaboration.thread.createSession` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
+| `collaboration.thread.listSessions` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.thread.markRead` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.thread.markUnread` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.thread.update` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |

@@ -111,10 +111,17 @@ export type ConversationTimelineItem =
   | { kind: 'message'; revision: bigint; item: ConversationTimelineTurn }
   | { kind: 'side'; revision: bigint; row: TimelineRow };
 
+export type LiveTextOverlaySegment = {
+  stream: 'text' | 'reasoning';
+  text: string;
+};
+
 /** Accumulated streaming text for one row, since its last upsert. */
 export type LiveTextOverlay = {
   text: string;
   reasoning: string;
+  /** Ordered stream segments so interleaved reasoning/text replay in arrival order. */
+  segments?: LiveTextOverlaySegment[];
   /** Highest applied append revision, for idempotent dedup. */
   revision: bigint;
   /** Highest applied monotonic live_sequence for unpersisted streaming deltas. */

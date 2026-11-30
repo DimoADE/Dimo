@@ -583,6 +583,7 @@ const CollaborationNoThreadPulseOverlay = memo(
                 detail.mode === 'schedule' ? 'time_cron' : 'webhook_standard',
               workspaceId: detail.workspaceId ?? workspaceId,
               projectId: detail.projectId ?? null,
+              originThreadId: detail.originThreadId ?? null,
             }),
             contextLabel: detail.botName,
           });
@@ -629,6 +630,11 @@ const CollaborationNoThreadPulseOverlay = memo(
           key={proposal.key}
           initialSpec={proposal.spec}
           contextLabel={proposal.contextLabel}
+          originThreadId={
+            proposal.spec.targets[0]?.kind === 'bot'
+              ? proposal.spec.targets[0].threadId
+              : null
+          }
           onSaved={() => setProposal(null)}
           onCancel={() => setProposal(null)}
         />

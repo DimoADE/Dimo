@@ -1,11 +1,14 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Brain, ChevronDown } from 'lucide-react';
 import { useExpandable } from '@/stores/useExpandableStore';
 import { AstryxMarkdown } from './AstryxMarkdown';
+import { extractLiveThoughtLine } from './liveThoughtLine';
 import { cn } from '@/lib/utils';
 import { useNestedWheel } from './nestedScroll';
 import { PixelGridLoader } from '@/components/ui/pixel-grid-loader';
+
+const FOLLOW_BOTTOM_THRESHOLD_PX = 16;
 
 export const ThinkingEntry: React.FC<{
   content: string;
@@ -29,12 +32,32 @@ export const ThinkingEntry: React.FC<{
 }) => {
   const { t } = useTranslation(['conversation']);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [expanded, toggle] = useExpandable(
-    `thinking:${expansionKey}:${isStreaming ? 'streaming' : 'finished'}`,
-    isStreaming
+  const followLiveRef = useRef(true);
+  const [expanded, toggle] = useExpandable(`thinking:${expansionKey}`, false);
+
+  const livePreview = useMemo(
+    () => (isStreaming && !expanded ? extractLiveThoughtLine(content) : ''),
+    [content, expanded, isStreaming]
   );
 
   useNestedWheel(contentRef, { enabled: expanded });
+
+  useEffect(() => {
+    if (!expanded || !isStreaming) {
+      followLiveRef.current = true;
+      return;
+    }
+    const el = contentRef.current;
+    if (!el || !followLiveRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [content, expanded, isStreaming]);
+
+  const handleContentScroll = () => {
+    const el = contentRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    followLiveRef.current = distanceFromBottom <= FOLLOW_BOTTOM_THRESHOLD_PX;
+  };
 
   return (
     <div
@@ -44,8 +67,10 @@ export const ThinkingEntry: React.FC<{
         type="button"
         className="conv-thinking-header"
         onClick={() => {
-          toggle(!expanded);
-          onExpandedChange?.(!expanded);
+          const next = !expanded;
+          followLiveRef.current = true;
+          toggle(next);
+          onExpandedChange?.(next);
         }}
         aria-expanded={expanded}
         aria-label={expanded ? t('thinking.collapse') : t('thinking.expand')}
@@ -66,6 +91,14 @@ export const ThinkingEntry: React.FC<{
         >
           {isStreaming ? t('thinking.streaming') : t('thinking.label')}
         </span>
+        {livePreview ? (
+          <span
+            className="conv-thinking-preview"
+            data-testid="thinking-live-preview"
+          >
+            {livePreview}
+          </span>
+        ) : null}
         {count > 1 ? (
           <span className="conv-thinking-count">{count}</span>
         ) : null}
@@ -81,6 +114,7 @@ export const ThinkingEntry: React.FC<{
           ref={contentRef}
           className="conv-thinking-content"
           data-nested-scroll=""
+          onScroll={handleContentScroll}
         >
           <AstryxMarkdown
             value={content}
@@ -88,6 +122,7 @@ export const ThinkingEntry: React.FC<{
             taskId={taskId}
             workspacePath={workspacePath}
             isStreaming={isStreaming}
+            streamingId={`thinking:${expansionKey}`}
           />
         </div>
       ) : null}

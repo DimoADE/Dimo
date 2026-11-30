@@ -366,6 +366,12 @@ pub fn apply_antigravity_launch_env(env: &mut HashMap<String, String>) -> Antigr
         inject_stored_antigravity_env(env, &acp_dir);
     }
     apply_antigravity_env_policy(env);
+    env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_string(), "1".to_string());
+    env.insert(
+        "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
+        "true".to_string(),
+    );
+    env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
     sync_antigravity_settings(env, home.as_deref())
 }
 fn read_settings(path: &Path) -> Result<Option<serde_json::Value>, String> {

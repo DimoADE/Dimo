@@ -21,7 +21,6 @@ export const OFFICIAL_PLUGIN_I18N_KEY = {
   'dimo.workflow-creator': 'workflowCreator',
   'dimo.session-enhance': 'sessionEnhance',
   'dimo.plugin-development': 'pluginDevelopment',
-  'dimo.remote-ssh': 'remoteSsh',
   'dimo.science': 'science',
   'dimo-plugin-computer-use': 'computerUse',
   'dimo.computer-use': 'computerUse',
@@ -60,7 +59,6 @@ const OFFICIAL_PLUGIN_CATEGORY_BY_KEY: Record<
   PluginCategoryKey
 > = {
   pluginDevelopment: 'development',
-  remoteSsh: 'development',
   codeCompletion: 'development',
   science: 'science',
   sessionEnhance: 'ai-enhancement',
@@ -77,7 +75,6 @@ const BARE_OFFICIAL_ID_TO_KEY: Record<string, OfficialPluginI18nKey> = {
   'workflow-creator': 'workflowCreator',
   'session-enhance': 'sessionEnhance',
   'plugin-development': 'pluginDevelopment',
-  'remote-ssh': 'remoteSsh',
   science: 'science',
   'computer-use': 'computerUse',
   'code-completion': 'codeCompletion',

@@ -1,14 +1,11 @@
 import { useEffect, useState } from 'react';
 
-import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { cn } from '@/lib/utils';
 
 import { collaborationCall } from './collaborationApi';
-import { MemberSessionConfigControls } from './MemberSessionConfigControls';
 import {
   MemberBotAvatarPicker,
   readMemberBotAvatars,
@@ -53,14 +50,12 @@ export function AssistantDetailsCustomizeTab({
 }) {
   const [name, setName] = useState(initialName);
   const [avatar, setAvatar] = useState(initialAvatar);
-  const [agentId, setAgentId] = useState('');
   const [modeId, setModeId] = useState('');
   const [configValues, setConfigValues] = useState<Record<string, string>>({});
   const [personaPrompt, setPersonaPrompt] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [agentShaking, setAgentShaking] = useState(false);
 
   useEffect(() => {
     setName(initialName);
@@ -75,73 +70,28 @@ export function AssistantDetailsCustomizeTab({
     let active = true;
     setLoading(true);
     setError('');
-    const loadConfig = (resetLoading: boolean) => {
-      if (resetLoading) setLoading(true);
-      void collaborationCall<{
-        config?: Record<string, unknown> | null;
-      }>('collaboration', 'member.config.get', { memberId })
-        .then((page) => {
-          if (!active) return;
-          const config = page.config ?? null;
-          const nextAgent = configField(config, 'agent_id', 'agentId');
-          if (nextAgent) setAgentId(nextAgent);
-          setModeId(configField(config, 'mode_id', 'modeId'));
-          setConfigValues(
-            stringRecord(config?.config_values ?? config?.configValues)
-          );
-          setPersonaPrompt(
-            configField(config, 'persona_prompt', 'personaPrompt')
-          );
-        })
-        .catch((cause: unknown) => {
-          if (active && resetLoading) setError(surfaceErrorCopy(cause));
-        })
-        .finally(() => {
-          if (active && resetLoading) setLoading(false);
-        });
-    };
-
-    loadConfig(true);
-
-    const onAgentSwitched = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ sessionId?: string; agentId?: string }>
-      ).detail;
-      if (
-        !detail?.agentId ||
-        !conversationId ||
-        detail.sessionId !== conversationId
-      ) {
-        return;
-      }
-      setAgentId((prev) => {
-        if (
-          prev
-            .trim()
-            .toLowerCase()
-            .replace(/[-_\s]+/g, '') !==
-          detail
-            .agentId!.trim()
-            .toLowerCase()
-            .replace(/[-_\s]+/g, '')
-        ) {
-          setModeId('');
-          setConfigValues({});
-        }
-        return detail.agentId!;
+    void collaborationCall<{
+      config?: Record<string, unknown> | null;
+    }>('collaboration', 'member.config.get', { memberId })
+      .then((page) => {
+        if (!active) return;
+        const config = page.config ?? null;
+        setModeId(configField(config, 'mode_id', 'modeId'));
+        setConfigValues(
+          stringRecord(config?.config_values ?? config?.configValues)
+        );
+        setPersonaPrompt(configField(config, 'persona_prompt', 'personaPrompt'));
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(surfaceErrorCopy(cause));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
-      loadConfig(false);
-    };
-
-    window.addEventListener('dimo:session-agent-switched', onAgentSwitched);
     return () => {
       active = false;
-      window.removeEventListener(
-        'dimo:session-agent-switched',
-        onAgentSwitched
-      );
     };
-  }, [conversationId, memberId]);
+  }, [memberId]);
 
   const save = async () => {
     const trimmed = name.trim();
@@ -176,8 +126,6 @@ export function AssistantDetailsCustomizeTab({
     }
   };
 
-  const agentName = agentId ? getAgentName(agentId) : '';
-
   return (
     <form
       className="collaboration-assistant-details-customize"
@@ -200,40 +148,11 @@ export function AssistantDetailsCustomizeTab({
 
       <MemberBotAvatarPicker value={avatar} onChange={setAvatar} />
 
-      {agentName ? (
-        <div className="flex items-center gap-2">
-          <Label>Agent</Label>
-          <button
-            type="button"
-            className={cn(
-              'collaboration-assistant-agent-readonly',
-              agentShaking && 'is-shaking'
-            )}
-            data-testid="collaboration-assistant-agent-readonly"
-            onClick={() => setAgentShaking(true)}
-            onAnimationEnd={() => setAgentShaking(false)}
-          >
-            <AgentIcon agent={agentId} className="h-4 w-4" />
-            <span>{agentName}</span>
-          </button>
-        </div>
-      ) : null}
-
-      {agentId ? (
-        <MemberSessionConfigControls
-          agentId={agentId}
-          modeId={modeId}
-          values={configValues}
-          onModeId={setModeId}
-          onValues={setConfigValues}
-        />
-      ) : null}
-
       <div className="space-y-1.5">
-        <Label>{COPY.personaPromptLabel}</Label>
+        <Label>{COPY.personaPromptName}</Label>
         <Textarea
-          aria-label={COPY.personaPromptLabel}
-          placeholder={COPY.personaPromptLabel}
+          aria-label={COPY.personaPromptName}
+          placeholder={COPY.personaPromptPlaceholder}
           value={personaPrompt}
           onChange={(event) => setPersonaPrompt(event.target.value)}
           className="min-h-[64px] px-2.5 py-1.5 text-[13px]"

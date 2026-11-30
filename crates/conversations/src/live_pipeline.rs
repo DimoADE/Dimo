@@ -782,8 +782,8 @@ fn is_streaming_batch(records: &[ConversationEventRecord], ops: &[ConversationRo
             matches!(
                 record.event_kind.as_str(),
                 "assistant_text_delta"
-                    | "assistant_thinking_delta"
-                    | "assistant_content_block"
+                    | "assistant_reasoning_delta"
+                    | "assistant_content_appended"
                     | "tool_call_upsert"
                     | "tool_call_update"
                     | "tool_call_completed"

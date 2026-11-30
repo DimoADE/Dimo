@@ -57,6 +57,7 @@ import {
   questionRequestFromToolUse,
   questionTabsFromRequest,
 } from '@/components/tasks/follow-up/agentQuestionModel';
+import { extractLiveThoughtLine } from './liveThoughtLine';
 import {
   applySubagentLifecycle,
   buildSubagentCardModel,
@@ -908,18 +909,51 @@ export function TurnActivity({
   const liveHeaderForBatch = (
     batch: ActivityEntry[]
   ): TurnToolBatchLiveHeader | null => {
+    let latestThought = '';
+    for (let idx = batch.length - 1; idx >= 0; idx -= 1) {
+      const entry = batch[idx]!;
+      if (entry.kind === 'thinking') {
+        const tailText = entry.texts[entry.texts.length - 1] ?? '';
+        const extracted = extractLiveThoughtLine(tailText);
+        if (extracted) {
+          latestThought = extracted;
+          break;
+        }
+      }
+    }
+
+    const tailEntry = batch[batch.length - 1];
+    const hasTrailingThinking = tailEntry?.kind === 'thinking' && isStreaming;
+
     for (let idx = batch.length - 1; idx >= 0; idx -= 1) {
       const entry = batch[idx]!;
       if (entry.kind === 'tool') {
+        const status =
+          entry.call.status === 'running' || entry.call.status === 'pending'
+            ? entry.call.status
+            : hasTrailingThinking
+              ? 'running'
+              : entry.call.status;
         return {
           icon: entry.call.icon,
           label: entry.call.label,
           targetText: entry.call.targetText,
           monoTarget: entry.call.monoChip,
-          status: entry.call.status,
+          status,
+          thoughtLine: latestThought || undefined,
         };
       }
     }
+
+    if (hasTrailingThinking) {
+      return {
+        icon: 'tool',
+        label: t('thinking.streaming'),
+        targetText: latestThought || undefined,
+        status: 'running',
+      };
+    }
+
     return null;
   };
 

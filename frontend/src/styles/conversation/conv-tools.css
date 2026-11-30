@@ -1200,6 +1200,19 @@ button.dimo-tool-call-target-label:hover {
   height: 0;
 }
 
+.conv-thinking-preview {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--conv-text-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
 .conv-thinking-content {
   margin-top: 6px;
   max-height: 100lh;

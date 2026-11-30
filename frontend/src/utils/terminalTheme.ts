@@ -97,7 +97,7 @@ export function getTerminalTheme(): ITheme {
 
   const bgHex = resolveThemeColor(
     'hsl(var(--console-background))',
-    isDark ? '#0e1319' : '#f3f4f6',
+    isDark ? '#0e1319' : '#ffffff',
     'backgroundColor'
   );
   const fgHex = resolveThemeColor(

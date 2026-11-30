@@ -593,7 +593,6 @@ export const OFFICIAL_GLYPHS: Record<
   workflowCreator: PluginArtworkWorkflowCreator,
   sessionEnhance: PluginArtworkSessionEnhance,
   pluginDevelopment: PluginArtworkDevTools,
-  remoteSsh: PluginArtworkTerminal,
   science: PluginArtworkScience,
   browser: PluginArtworkWebSearch,
   computerUse: PluginArtworkComputerUse,

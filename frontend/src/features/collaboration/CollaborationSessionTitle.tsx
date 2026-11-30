@@ -7,6 +7,7 @@ import {
   MemberBotAvatar,
   readMemberBotAvatars,
   resolveMemberBotAvatar,
+  type MemberBotAvatarConfig,
 } from './MemberBotAvatar';
 import {
   COLLABORATION_SESSION_USER_LABEL,
@@ -14,9 +15,81 @@ import {
 } from './sessionCollaboration';
 import { readSpaceTags, SPACE_TAG_PRESETS } from './spaceModel';
 
+export function isGroupCollaborationSession(
+  collaboration: KanbanSessionCollaboration | null | undefined
+): collaboration is KanbanSessionCollaboration {
+  return collaboration?.threadKind === 'group';
+}
+
+export function resolveCollaborationSessionChrome(
+  collaboration: KanbanSessionCollaboration,
+  conversationId: string
+): {
+  isGroup: boolean;
+  botAvatar: MemberBotAvatarConfig;
+  groupAvatars: MemberBotAvatarConfig[];
+  tagHue: string | undefined;
+} {
+  const isGroup = isGroupCollaborationSession(collaboration);
+  const stored = readMemberBotAvatars();
+  const tagColorId = isGroup
+    ? readSpaceTags()[collaboration.threadId]?.colorId
+    : undefined;
+  return {
+    isGroup,
+    botAvatar: resolveMemberBotAvatar({
+      conversationId,
+      nickname: collaboration.memberName,
+      identityMemberId: collaboration.memberId,
+      stored,
+    }),
+    groupAvatars: isGroup
+      ? collaboration.threadMembers.map((member) =>
+          resolveMemberBotAvatar({
+            conversationId: member.conversationId,
+            nickname: member.name,
+            identityMemberId: member.memberId,
+            stored,
+          })
+        )
+      : [],
+    tagHue: tagColorId
+      ? SPACE_TAG_PRESETS.find((preset) => preset.id === tagColorId)?.hue
+      : undefined,
+  };
+}
+
+/** Compact group avatar used as session-list / card chrome. */
+export function CollaborationGroupAvatar({
+  conversationId,
+  collaboration,
+  size = 16,
+  className,
+}: {
+  conversationId: string;
+  collaboration: KanbanSessionCollaboration;
+  size?: number;
+  className?: string;
+}) {
+  const { groupAvatars, tagHue } = useMemo(
+    () => resolveCollaborationSessionChrome(collaboration, conversationId),
+    [collaboration, conversationId]
+  );
+  if (groupAvatars.length === 0) return null;
+  return (
+    <GroupAvatar
+      avatars={groupAvatars}
+      tagHue={tagHue}
+      size={size}
+      className={cn('shrink-0', className)}
+    />
+  );
+}
+
 /**
  * Bot session title: `User → Bot` for a direct chat, `Group → Bot` for a
- * group seat. Group and Bot carry their avatars; User is accent-colored text.
+ * group seat. The group avatar lives on the session chrome (row icon / card);
+ * the title keeps the group name, arrow, and Bot avatar.
  */
 export function CollaborationSessionTitle({
   conversationId,
@@ -27,34 +100,10 @@ export function CollaborationSessionTitle({
   collaboration: KanbanSessionCollaboration;
   className?: string;
 }) {
-  const isGroup = collaboration.threadKind === 'group';
-  const { botAvatar, groupAvatars, tagHue } = useMemo(() => {
-    const stored = readMemberBotAvatars();
-    const tagColorId = isGroup
-      ? readSpaceTags()[collaboration.threadId]?.colorId
-      : undefined;
-    return {
-      botAvatar: resolveMemberBotAvatar({
-        conversationId,
-        nickname: collaboration.memberName,
-        identityMemberId: collaboration.memberId,
-        stored,
-      }),
-      groupAvatars: isGroup
-        ? collaboration.threadMembers.map((member) =>
-            resolveMemberBotAvatar({
-              conversationId: member.conversationId,
-              nickname: member.name,
-              identityMemberId: member.memberId,
-              stored,
-            })
-          )
-        : [],
-      tagHue: tagColorId
-        ? SPACE_TAG_PRESETS.find((preset) => preset.id === tagColorId)?.hue
-        : undefined,
-    };
-  }, [collaboration, conversationId, isGroup]);
+  const { isGroup, botAvatar } = useMemo(
+    () => resolveCollaborationSessionChrome(collaboration, conversationId),
+    [collaboration, conversationId]
+  );
 
   return (
     <span
@@ -62,17 +111,7 @@ export function CollaborationSessionTitle({
       className={cn('flex min-w-0 items-center gap-1', className)}
     >
       {isGroup ? (
-        <>
-          {groupAvatars.length > 0 ? (
-            <GroupAvatar
-              avatars={groupAvatars}
-              tagHue={tagHue}
-              size={14}
-              className="shrink-0"
-            />
-          ) : null}
-          <span className="min-w-0 truncate">{collaboration.threadName}</span>
-        </>
+        <span className="min-w-0 truncate">{collaboration.threadName}</span>
       ) : (
         <span className="shrink-0 text-primary">
           {COLLABORATION_SESSION_USER_LABEL}

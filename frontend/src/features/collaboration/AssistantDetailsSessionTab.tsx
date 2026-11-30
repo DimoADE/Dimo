@@ -15,13 +15,22 @@ import {
   SESSION_AGENT_SWITCHED_EVENT,
   type SessionAgentSwitchedDetail,
 } from '@/lib/sessionQueryCache';
+import { SpaceSessionHistory } from './SpaceSessionHistory';
 
 export function AssistantDetailsSessionTab({
   conversationId,
   fallbackAgentId,
+  workspaceId,
+  threadId,
+  memberId,
+  memberName,
 }: {
   conversationId: string | null | undefined;
   fallbackAgentId?: string | null;
+  workspaceId?: string | null;
+  threadId?: string | null;
+  memberId?: string | null;
+  memberName?: string | null;
 }) {
   const sessionId = conversationId?.trim() || null;
   const queryClient = useQueryClient();
@@ -90,6 +99,15 @@ export function AssistantDetailsSessionTab({
       <SessionDetailsView
         model={model.kind === 'ready' ? { ...model, messages: [] } : model}
         showMessages={false}
+        showFacts={false}
+        history={
+          <SpaceSessionHistory
+            workspaceId={workspaceId}
+            threadId={threadId}
+            memberId={memberId}
+            memberName={memberName}
+          />
+        }
         quota={
           <SessionQuota agentId={facts.agentId} onActive={setQuotaActive} />
         }
