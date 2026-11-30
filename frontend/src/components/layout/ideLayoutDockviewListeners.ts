@@ -65,6 +65,7 @@ import {
 } from '@/utils/dockviewGroupRole';
 import { installDockviewSashResizeGuard } from '@/utils/dockviewSashResizeState';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
+import { bindSessionTabDropApi } from '@/utils/sessionTabDrop';
 import { isDockviewApiDisposed } from '@/utils/dockviewSessionPanel';
 import {
   layoutDockviewPreservingGroupWidths,
@@ -488,6 +489,9 @@ export function attachDockviewWorkspaceListeners(
   const pointerTabDndDisposable = dockviewRootEl
     ? installDockviewPointerTabDnd(dockviewRootEl)
     : null;
+  const unbindSessionTabDrop = dockviewRootEl
+    ? bindSessionTabDropApi(dockviewRootEl, api)
+    : null;
   const preventGroupDrag = (event: PointerEvent) => {
     if (
       event.target instanceof Element &&
@@ -810,6 +814,7 @@ export function attachDockviewWorkspaceListeners(
       cancelAnimationFrame(resizeFrame);
     }
     pointerTabDndDisposable?.dispose();
+    unbindSessionTabDrop?.();
     dockviewRootEl?.removeEventListener('pointerdown', preventGroupDrag, true);
     disposeSashResizeGuard?.();
     dndGuardDisposable.dispose();

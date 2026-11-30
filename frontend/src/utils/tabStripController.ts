@@ -512,13 +512,7 @@ export function tabHeaderAtPoint(
   return fallback ? headerFromHit(root, fallback, clientX, clientY) : null;
 }
 
-function ensureGap(sourceTab: HTMLElement): HTMLElement {
-  const sourceWidth = Number.parseFloat(sourceTab.dataset.tabStripWidth ?? '');
-  const width = dropGapWidth(
-    Number.isFinite(sourceWidth) && sourceWidth > 0
-      ? sourceWidth
-      : sourceTab.getBoundingClientRect().width
-  );
+function ensureGapWidth(width: number): HTMLElement {
   if (!activeGap) {
     activeGap = document.createElement('div');
     activeGap.setAttribute(GAP_ATTR, 'true');
@@ -529,20 +523,20 @@ function ensureGap(sourceTab: HTMLElement): HTMLElement {
   return activeGap;
 }
 
-function placeGap(
+function placeGapAt(
   header: HTMLElement,
-  sourceTab: HTMLElement,
-  insertBefore: HTMLElement | null
+  width: number,
+  insertBefore: HTMLElement | null,
+  sourceHeader: HTMLElement | null
 ): void {
   const list = tabListElement(header);
   if (!list) return;
-  const snapshot = dragSnapshots.get(sourceTab);
   if (gapHeader && gapHeader !== header) {
-    releaseHeldHeader(gapHeader, snapshot?.header ?? null);
+    releaseHeldHeader(gapHeader, sourceHeader);
   }
   holdHeaderForDrag(header);
   gapHeader = header;
-  const gap = ensureGap(sourceTab);
+  const gap = ensureGapWidth(width);
   if (insertBefore && insertBefore.parentElement === list) {
     if (gap.parentElement === list && gap.nextSibling === insertBefore) return;
     list.insertBefore(gap, insertBefore);
@@ -550,6 +544,50 @@ function placeGap(
   }
   if (gap.parentElement === list && gap.nextSibling === null) return;
   list.appendChild(gap);
+}
+
+function placeGap(
+  header: HTMLElement,
+  sourceTab: HTMLElement,
+  insertBefore: HTMLElement | null
+): void {
+  const snapshot = dragSnapshots.get(sourceTab);
+  const sourceWidth = Number.parseFloat(sourceTab.dataset.tabStripWidth ?? '');
+  placeGapAt(
+    header,
+    dropGapWidth(
+      Number.isFinite(sourceWidth) && sourceWidth > 0
+        ? sourceWidth
+        : sourceTab.getBoundingClientRect().width
+    ),
+    insertBefore,
+    snapshot?.header ?? null
+  );
+}
+
+/** Drop gap for a drag that did not start on a tab, such as a session-list row. */
+export function showExternalTabStripGap(
+  root: HTMLElement,
+  clientX: number,
+  clientY: number,
+  gapWidth: number
+): { header: HTMLElement; index: number } | null {
+  const header = tabHeaderAtPoint(root, clientX, clientY);
+  if (!header) {
+    clearGap(null);
+    return null;
+  }
+  const tabs = tabsOf(header);
+  const anchor = insertionAnchor(tabs, clientX);
+  placeGapAt(header, gapWidth, anchor, null);
+  return {
+    header,
+    index: anchor ? Math.max(0, tabs.indexOf(anchor)) : tabs.length,
+  };
+}
+
+export function clearExternalTabStripGap(): void {
+  clearGap(null);
 }
 
 function clearGap(sourceHeader: HTMLElement | null): void {

@@ -10,6 +10,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragMoveEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
 import {
@@ -31,6 +32,7 @@ import { cn } from '@/lib/utils';
 import {
   SESSION_ARCHIVE_DROP_ID,
   getSessionMarker,
+  sessionListAgentKey,
   type SessionMarker,
 } from '@/components/kanban/session-hub/utils';
 import { getCanvasWorkspaceController } from '@/components/kanban/canvas/canvasWorkspaceBridge';
@@ -43,6 +45,11 @@ import {
   sessionListDragOverlaySizeStyle,
 } from '@/components/kanban/session-hub/sessionListDrag';
 import { SessionListDragOverlay } from '@/components/kanban/session-hub/SessionListDragOverlay';
+import {
+  clearSessionTabDropPreview,
+  dropSessionOnWorkspace,
+  previewSessionTabDrag,
+} from '@/utils/sessionTabDrop';
 import type { KanbanSessionListView } from '@/lib/kanbanSessionListView';
 import {
   SessionListAppearanceContext,
@@ -54,6 +61,7 @@ import {
   groupWorkspaceSessionsByStatus,
   moveSessionInOrder,
   pinnedWorkspaceSessions,
+  sessionListTitle,
   readCollapsedWorkspaceIds,
   readWorkspaceSessionOrders,
   workspaceGroupStatusTone,
@@ -182,6 +190,7 @@ export function WorkspaceSessionList({
   const [activeDragCardWidth, setActiveDragCardWidth] = useState<number | null>(
     null
   );
+  const [draggingAsTab, setDraggingAsTab] = useState(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
@@ -198,6 +207,8 @@ export function WorkspaceSessionList({
   };
 
   const prevActiveWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
+
+  useEffect(() => () => clearSessionTabDropPreview(), []);
 
   useEffect(() => {
     const previousWorkspaceId = prevActiveWorkspaceIdRef.current;
@@ -272,6 +283,24 @@ export function WorkspaceSessionList({
     return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
   };
 
+  const sessionFromDrag = (event: Pick<DragStartEvent, 'active'>) => {
+    const sessionId = resolveDraggedSessionId(event);
+    return sessions.find((session) => session.id === sessionId) ?? null;
+  };
+
+  const handleDragMove = (event: DragMoveEvent) => {
+    const session = sessionFromDrag(event);
+    const point = dragEndClientPoint(event);
+    if (!session || !point) {
+      clearSessionTabDropPreview();
+      setDraggingAsTab(false);
+      return;
+    }
+    setDraggingAsTab(
+      previewSessionTabDrag(sessionListTitle(session), point.x, point.y)
+    );
+  };
+
   const handleDragStart = (event: DragStartEvent) => {
     if (isDeleteMode) return;
     if (dndContextProvided && !enableExternalDrag && sortSpecs.length > 0) {
@@ -285,8 +314,28 @@ export function WorkspaceSessionList({
     const { over } = event;
     const draggedWidth =
       activeDragCardWidth ?? sessionListCardWidthFromDragStart(event);
+    const draggedSession = sessionFromDrag(event);
+    const dropPoint = dragEndClientPoint(event);
     setActiveId(null);
     setActiveDragCardWidth(null);
+    setDraggingAsTab(false);
+    if (
+      draggedSession &&
+      dropPoint &&
+      dropSessionOnWorkspace(
+        {
+          sessionId: draggedSession.id,
+          workspaceId: draggedSession.workspace.id,
+          title: sessionListTitle(draggedSession),
+          agentId: sessionListAgentKey(draggedSession),
+        },
+        dropPoint
+      )
+    ) {
+      onSessionClick(draggedSession);
+      return;
+    }
+    clearSessionTabDropPreview();
     if (isDeleteMode) return;
 
     const activeSessionIdValue = resolveDraggedSessionId(event);
@@ -398,7 +447,10 @@ export function WorkspaceSessionList({
           <WorkspaceSessionListDndMonitor
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
+            onDragMove={handleDragMove}
             onDragCancel={() => {
+              clearSessionTabDropPreview();
+              setDraggingAsTab(false);
               setActiveId(null);
               setActiveDragCardWidth(null);
             }}
@@ -434,7 +486,7 @@ export function WorkspaceSessionList({
           {groups.map((group) => renderGroup(group))}
         </div>
         <SessionListDragOverlay>
-          {activeSession ? (
+          {activeSession && !draggingAsTab ? (
             <div
               className={`${SESSION_LIST_DRAG_OVERLAY_CLASS} pointer-events-none`}
               style={sessionListDragOverlaySizeStyle(activeDragCardWidth)}
@@ -461,8 +513,11 @@ export function WorkspaceSessionList({
       sensors={sensors}
       collisionDetection={closestCenter}
       onDragStart={handleDragStart}
+      onDragMove={handleDragMove}
       onDragEnd={handleDragEnd}
       onDragCancel={() => {
+        clearSessionTabDropPreview();
+        setDraggingAsTab(false);
         setActiveId(null);
         setActiveDragCardWidth(null);
       }}
@@ -474,15 +529,18 @@ export function WorkspaceSessionList({
 
 function WorkspaceSessionListDndMonitor({
   onDragStart,
+  onDragMove,
   onDragEnd,
   onDragCancel,
 }: {
   onDragStart: (event: DragStartEvent) => void;
+  onDragMove: (event: DragMoveEvent) => void;
   onDragEnd: (event: DragEndEvent) => void;
   onDragCancel: () => void;
 }) {
   useDndMonitor({
     onDragStart,
+    onDragMove,
     onDragEnd,
     onDragCancel,
   });

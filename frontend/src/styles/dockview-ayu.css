@@ -1141,6 +1141,34 @@
   font-weight: inherit;
 }
 
+.workspace-session-tab-ghost {
+  position: fixed;
+  z-index: 100000;
+  display: flex;
+  box-sizing: border-box;
+  width: var(--dv-tab-default-width, 168px);
+  height: 36px;
+  pointer-events: none;
+  opacity: 0.92;
+  border: 2px dashed hsl(var(--primary) / 0.72);
+  border-radius: var(--radius);
+  background: var(--dv-connected-chrome);
+  box-shadow: 0 4px 16px hsl(var(--shadow-ink) / 0.18);
+}
+
+.workspace-session-tab-ghost .workspace-tab-surface {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0 12px;
+  overflow: hidden;
+  color: var(--dv-theme-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .workspace-tab-drop-gap {
   flex: 0 0 auto;
   align-self: stretch;
