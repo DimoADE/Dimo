@@ -247,7 +247,10 @@ impl AgentConnectionRunner {
                 )
                 .await
             }
-            None => self.session_mcp_servers().await,
+            None => {
+                self.session_mcp_servers_for_conversation(None, &self.snapshot.working_dir)
+                    .await
+            }
         };
 
         let mut map = Map::new();

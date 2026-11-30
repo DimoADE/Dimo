@@ -10,6 +10,7 @@
 
 use std::{
     collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
@@ -42,6 +43,8 @@ use utils::secret_scanner::SecretScanner;
 const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(3600);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_NAMESPACE_SEPARATOR: &str = "__";
+/// Maximum upstream MCP HTTP response body size (10 MiB) to guard against memory exhaustion.
+pub const MAX_UPSTREAM_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Authenticated session claims bound to an ephemeral per-session relay bearer token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +110,8 @@ impl BotRelayTokenRegistry {
         )
     }
 
-    /// Issues an ephemeral session token with an explicit TTL.
+    /// Issues an ephemeral session token with an explicit TTL, automatically pruning
+    /// any previously expired tokens so the registry never grows unboundedly.
     pub fn issue_token_with_ttl(
         &self,
         bot_id: impl Into<String>,
@@ -118,13 +122,15 @@ impl BotRelayTokenRegistry {
         let mut raw = [0u8; 32];
         OsRng.fill_bytes(&mut raw);
         let token = format!("dimo_brt_{}", URL_SAFE_NO_PAD.encode(raw));
+        let now = Instant::now();
         let claims = BotRelaySessionClaims {
             bot_id: bot_id.into(),
             worker_run_id,
             worker_connector_grants,
-            expires_at: Instant::now() + ttl,
+            expires_at: now + ttl,
         };
         if let Ok(mut map) = self.tokens.write() {
+            map.retain(|_, existing| existing.expires_at > now);
             map.insert(token.clone(), claims);
         }
         token
@@ -164,6 +170,12 @@ impl BotRelayTokenRegistry {
         map.retain(|_, claims| claims.expires_at > now);
         before - map.len()
     }
+
+    /// Returns the number of currently stored tokens (for diagnostics/tests).
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.tokens.read().map(|map| map.len()).unwrap_or(0)
+    }
 }
 
 /// Shared Axum state for the loopback per-Bot MCP credential relay.
@@ -174,10 +186,16 @@ pub struct BotMcpRelayState {
     vault: Arc<dyn CredentialVault>,
     tokens: Arc<BotRelayTokenRegistry>,
     http_client: reqwest::Client,
+    allow_loopback_upstreams: bool,
+    max_response_bytes: usize,
 }
 
 impl BotMcpRelayState {
     /// Builds relay state with a hardened `reqwest::Client` that never follows `3xx` redirects.
+    ///
+    /// Loopback upstreams (`127.0.0.0/8`, `::1`, `localhost`) are rejected by default for SSRF
+    /// protection; opt in explicitly via [`Self::with_allow_loopback_upstreams`] for local MCP
+    /// servers or unit tests.
     pub fn new(
         connectors: Arc<dyn BotConnectorService>,
         pool: SqlitePool,
@@ -190,7 +208,23 @@ impl BotMcpRelayState {
             vault,
             tokens,
             http_client: build_no_redirect_http_client()?,
+            allow_loopback_upstreams: false,
+            max_response_bytes: MAX_UPSTREAM_RESPONSE_BYTES,
         })
+    }
+
+    /// Explicitly permits or denies loopback (`127.0.0.0/8`, `::1`, `localhost`) upstream MCP URLs.
+    /// Link-local, cloud metadata, and RFC1918 private IPs are ALWAYS blocked regardless of this flag.
+    pub fn with_allow_loopback_upstreams(mut self, allow: bool) -> Self {
+        self.allow_loopback_upstreams = allow;
+        self
+    }
+
+    /// Overrides the maximum upstream response body size in bytes (defaults to 10 MiB).
+    #[cfg(test)]
+    pub(crate) fn with_max_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_response_bytes = max_bytes;
+        self
     }
 
     pub fn tokens(&self) -> &Arc<BotRelayTokenRegistry> {
@@ -459,11 +493,20 @@ async fn handle_tools_call(
         Err(ForwardError::AccountUnavailable(message)) => {
             jsonrpc_http_err(StatusCode::FORBIDDEN, id, -32003, message)
         }
+        Err(ForwardError::SsrfBlocked(message)) => {
+            jsonrpc_http_err(StatusCode::FORBIDDEN, id, -32003, message)
+        }
         Err(ForwardError::RedirectBlocked { status }) => jsonrpc_http_err(
             StatusCode::BAD_GATEWAY,
             id,
             -32005,
             format!("upstream MCP redirect ({status}) was blocked to prevent credential leakage"),
+        ),
+        Err(ForwardError::ResponseTooLarge { limit }) => jsonrpc_http_err(
+            StatusCode::BAD_GATEWAY,
+            id,
+            -32004,
+            format!("upstream MCP response exceeded maximum allowed size ({limit} bytes)"),
         ),
         Err(ForwardError::UpstreamHttp { status, body }) => jsonrpc_http_err(
             StatusCode::BAD_GATEWAY,
@@ -611,7 +654,9 @@ enum UpstreamOutcome {
 
 enum ForwardError {
     AccountUnavailable(String),
+    SsrfBlocked(String),
     RedirectBlocked { status: StatusCode },
+    ResponseTooLarge { limit: usize },
     UpstreamHttp { status: StatusCode, body: String },
     Transport(String),
 }
@@ -619,6 +664,15 @@ enum ForwardError {
 struct PreparedOutboundAuth {
     headers: Vec<(HeaderName, HeaderValue)>,
     known_secrets: Vec<String>,
+}
+
+fn upsert_header(
+    headers: &mut Vec<(HeaderName, HeaderValue)>,
+    name: HeaderName,
+    value: HeaderValue,
+) {
+    headers.retain(|(existing_name, _)| existing_name != name);
+    headers.push((name, value));
 }
 
 async fn prepare_outbound_auth(
@@ -642,7 +696,7 @@ async fn prepare_outbound_auth(
                 HeaderName::from_bytes(name.as_bytes()),
                 HeaderValue::from_str(val_str),
             ) {
-                headers.push((header_name, header_value));
+                upsert_header(&mut headers, header_name, header_value);
             }
         }
     }
@@ -747,7 +801,7 @@ fn inject_structured_secret_headers(
                 let header_value = HeaderValue::from_str(val_str).map_err(|err| {
                     ForwardError::Transport(format!("invalid secret header value: {err}"))
                 })?;
-                headers.push((header_name, header_value));
+                upsert_header(headers, header_name, header_value);
             }
         }
     }
@@ -813,8 +867,156 @@ fn inject_single_secret_header(
     };
     let header_value = HeaderValue::from_str(&value_str)
         .map_err(|err| ForwardError::Transport(format!("invalid auth header value: {err}")))?;
-    headers.push((header_name, header_value));
+    upsert_header(headers, header_name, header_value);
     Ok(())
+}
+
+fn is_disallowed_ipv4(ip: Ipv4Addr, allow_loopback: bool) -> bool {
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+    let [a, b, _, _] = ip.octets();
+    let is_cgnat = a == 100 && (b & 0b1100_0000) == 64; // 100.64.0.0/10 (includes 100.100.100.200)
+    ip.is_link_local() // 169.254.0.0/16 (AWS/GCP/Azure metadata 169.254.169.254)
+        || ip.is_private() // 10/8, 172.16/12, 192.168/16
+        || ip.is_unspecified() // 0.0.0.0
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || is_cgnat
+}
+
+fn is_disallowed_ipv6(ip: Ipv6Addr, allow_loopback: bool) -> bool {
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_disallowed_ipv4(mapped_v4, allow_loopback);
+    }
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+    let segments = ip.segments();
+    let is_unique_local = (segments[0] & 0xfe00) == 0xfc00; // fc00::/7 (includes fd00:ec2::254)
+    let is_unicast_link_local = (segments[0] & 0xffc0) == 0xfe80; // fe80::/10
+    ip.is_unspecified() || ip.is_multicast() || is_unique_local || is_unicast_link_local
+}
+
+fn is_disallowed_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_ipv4(v4, allow_loopback),
+        IpAddr::V6(v6) => is_disallowed_ipv6(v6, allow_loopback),
+    }
+}
+
+fn is_blocked_metadata_hostname(host: &str) -> bool {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "metadata"
+            | "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    )
+}
+
+async fn validate_upstream_url(
+    endpoint: &str,
+    allow_loopback: bool,
+) -> Result<reqwest::Url, ForwardError> {
+    let url = reqwest::Url::parse(endpoint).map_err(|err| {
+        ForwardError::SsrfBlocked(format!("invalid upstream MCP endpoint URL: {err}"))
+    })?;
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(ForwardError::SsrfBlocked(format!(
+            "upstream MCP URL scheme `{scheme}` is not permitted (only http/https allowed)"
+        )));
+    }
+    let Some(host) = url.host() else {
+        return Err(ForwardError::SsrfBlocked(
+            "upstream MCP URL must include a valid host".to_string(),
+        ));
+    };
+
+    match host {
+        url::Host::Ipv4(v4) => {
+            if is_disallowed_ipv4(v4, allow_loopback) {
+                return Err(ForwardError::SsrfBlocked(format!(
+                    "upstream MCP IP `{v4}` is blocked by SSRF policy"
+                )));
+            }
+        }
+        url::Host::Ipv6(v6) => {
+            if is_disallowed_ipv6(v6, allow_loopback) {
+                return Err(ForwardError::SsrfBlocked(format!(
+                    "upstream MCP IP `{v6}` is blocked by SSRF policy"
+                )));
+            }
+        }
+        url::Host::Domain(domain) => {
+            let lower = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+            if is_blocked_metadata_hostname(&lower) {
+                return Err(ForwardError::SsrfBlocked(format!(
+                    "upstream MCP host `{domain}` is blocked by cloud metadata SSRF policy"
+                )));
+            }
+            if (lower == "localhost" || lower.ends_with(".localhost")) && !allow_loopback {
+                return Err(ForwardError::SsrfBlocked(format!(
+                    "upstream MCP loopback host `{domain}` is blocked by SSRF policy"
+                )));
+            }
+            let port = url.port_or_known_default().unwrap_or(443);
+            let addrs = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|err| {
+                    ForwardError::Transport(format!(
+                        "failed to resolve upstream MCP host `{domain}`: {err}"
+                    ))
+                })?;
+            let mut resolved_any = false;
+            for addr in addrs {
+                resolved_any = true;
+                if is_disallowed_ip(addr.ip(), allow_loopback) {
+                    return Err(ForwardError::SsrfBlocked(format!(
+                        "upstream MCP host `{domain}` resolved to blocked IP `{}`",
+                        addr.ip()
+                    )));
+                }
+            }
+            if !resolved_any {
+                return Err(ForwardError::Transport(format!(
+                    "upstream MCP host `{domain}` did not resolve to any IP address"
+                )));
+            }
+        }
+    }
+
+    Ok(url)
+}
+
+async fn read_bounded_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    secret_refs: &[&str],
+) -> Result<String, ForwardError> {
+    if let Some(content_len) = response.content_length()
+        && content_len > max_bytes as u64
+    {
+        return Err(ForwardError::ResponseTooLarge { limit: max_bytes });
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        let redacted_err = SecretScanner::redact_text(&err.to_string(), secret_refs);
+        ForwardError::Transport(format!(
+            "failed to read upstream MCP response: {redacted_err}"
+        ))
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ForwardError::ResponseTooLarge { limit: max_bytes });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn forward_upstream_jsonrpc(
@@ -823,12 +1025,13 @@ async fn forward_upstream_jsonrpc(
     endpoint: &str,
     rpc_payload: &Value,
 ) -> Result<UpstreamOutcome, ForwardError> {
+    let validated_url = validate_upstream_url(endpoint, state.allow_loopback_upstreams).await?;
     let auth = prepare_outbound_auth(state, binding).await?;
     let secret_refs: Vec<&str> = auth.known_secrets.iter().map(String::as_str).collect();
 
     let mut request = state
         .http_client
-        .post(endpoint)
+        .post(validated_url)
         .header(CONTENT_TYPE, "application/json")
         .json(rpc_payload);
     for (name, value) in auth.headers {
@@ -845,12 +1048,8 @@ async fn forward_upstream_jsonrpc(
         return Err(ForwardError::RedirectBlocked { status });
     }
 
-    let raw_body = response.text().await.map_err(|err| {
-        let redacted_err = SecretScanner::redact_text(&err.to_string(), &secret_refs);
-        ForwardError::Transport(format!(
-            "failed to read upstream MCP response: {redacted_err}"
-        ))
-    })?;
+    let raw_body =
+        read_bounded_response_text(response, state.max_response_bytes, &secret_refs).await?;
 
     // Always redact both known Host Vault secrets and static secret patterns before returning.
     let redacted_body = SecretScanner::redact_text(&raw_body, &secret_refs);
@@ -1138,8 +1337,9 @@ mod tests {
             .await
             .expect("bind mcp-x to bot-a");
 
-        let state =
-            BotMcpRelayState::new(connectors, pool, vault, tokens.clone()).expect("relay state");
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .expect("relay state")
+            .with_allow_loopback_upstreams(true);
         let app = bot_mcp_relay_router(state);
 
         let token_a = tokens.issue_coordinator_token("bot-a");
@@ -1334,7 +1534,9 @@ mod tests {
             .await
             .unwrap();
 
-        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone()).unwrap();
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true);
         let app = bot_mcp_relay_router(state);
 
         // Worker with NO grants sees nothing and gets 403.
@@ -1490,7 +1692,9 @@ mod tests {
             .await
             .unwrap();
 
-        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone()).unwrap();
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true);
         let app = bot_mcp_relay_router(state);
         let token = tokens.issue_coordinator_token("bot-a");
 
@@ -1602,7 +1806,9 @@ mod tests {
             .await
             .unwrap();
 
-        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone()).unwrap();
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true);
         let app = bot_mcp_relay_router(state);
         let token = tokens.issue_coordinator_token("bot-a");
 
@@ -1746,7 +1952,9 @@ mod tests {
             .await
             .unwrap();
 
-        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone()).unwrap();
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true);
         let app = bot_mcp_relay_router(state);
         let token = tokens.issue_coordinator_token("bot-a");
 
@@ -1786,6 +1994,220 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .contains("revoked")
+        );
+    }
+
+    #[tokio::test]
+    async fn ssrf_guard_blocks_metadata_private_non_http_and_default_loopback_urls() {
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.0.1/internal",
+            "http://10.0.0.5:8080/mcp",
+            "http://172.16.0.10/mcp",
+            "http://192.168.1.50/mcp",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[::1]:8080/mcp",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]/mcp",
+            "http://[::ffff:169.254.169.254]/mcp",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://127.0.0.1:9999/mcp",
+            "http://localhost:9999/mcp",
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:6379/_INFO",
+        ] {
+            let err = validate_upstream_url(blocked, false)
+                .await
+                .expect_err(&format!("must block SSRF URL `{blocked}`"));
+            assert!(
+                matches!(err, ForwardError::SsrfBlocked(_)),
+                "expected SsrfBlocked for `{blocked}`"
+            );
+        }
+
+        // Loopback is allowed ONLY when explicitly enabled; metadata/private stay blocked even then!
+        assert!(
+            validate_upstream_url("http://127.0.0.1:9999/mcp", true)
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_upstream_url("http://[::1]:9999/mcp", true)
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            validate_upstream_url("http://169.254.169.254/latest/meta-data/", true).await,
+            Err(ForwardError::SsrfBlocked(_))
+        ));
+        assert!(matches!(
+            validate_upstream_url("http://10.0.0.1/mcp", true).await,
+            Err(ForwardError::SsrfBlocked(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn response_body_cap_rejects_oversized_upstream_payloads() {
+        let pool = test_pool().await;
+        let vault = Arc::new(MemoryVault::new());
+        let connectors = Arc::new(DefaultBotConnectorService::new(pool.clone(), vault.clone()));
+        let tokens = Arc::new(BotRelayTokenRegistry::new());
+
+        let upstream = spawn_mock_server(
+            Router::new().route("/mcp", post(|| async move { "x".repeat(4096) })),
+        )
+        .await;
+
+        connectors
+            .upsert_binding(UpsertConnectorBindingInput {
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-a".into(),
+                binding_id: "big-mcp".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": format!("{upstream}/mcp") }),
+                allowed_tools: vec!["dump".into()],
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true)
+            .with_max_response_bytes(512);
+        let app = bot_mcp_relay_router(state);
+        let token = tokens.issue_coordinator_token("bot-a");
+
+        let (status, resp) = send_rpc(
+            &app,
+            "bot-a",
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "big-mcp__dump", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(
+            resp["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("exceeded maximum allowed size")
+        );
+    }
+
+    #[tokio::test]
+    async fn vault_injected_auth_header_overwrites_static_header_instead_of_duplicating() {
+        let pool = test_pool().await;
+        let vault = Arc::new(MemoryVault::new());
+        let connectors = Arc::new(DefaultBotConnectorService::new(pool.clone(), vault.clone()));
+        let tokens = Arc::new(BotRelayTokenRegistry::new());
+
+        let observed_values = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_ref = observed_values.clone();
+        let upstream = spawn_mock_server(Router::new().route(
+            "/mcp",
+            post(move |headers: HeaderMap| {
+                let observed_ref = observed_ref.clone();
+                async move {
+                    let vals: Vec<String> = headers
+                        .get_all("x-custom-auth")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(ToOwned::to_owned))
+                        .collect();
+                    *observed_ref.lock().await = vals;
+                    Json(json!({ "jsonrpc": "2.0", "id": 1, "result": { "ok": true } }))
+                }
+            }),
+        ))
+        .await;
+
+        let account = connectors
+            .save_account(SaveConnectorAccountInput {
+                id: None,
+                provider: "acme".into(),
+                label: "Overwrite Account".into(),
+                auth_kind: ConnectorAuthKind::ApiKey,
+                status: ConnectorAccountStatus::Active,
+                secret_payload: Some(json!({
+                    "apiKey": "vault-authoritative-key-999",
+                    "headers": {
+                        "X-Custom-Auth": "intermediate-value"
+                    }
+                })),
+            })
+            .await
+            .unwrap();
+
+        connectors
+            .upsert_binding(UpsertConnectorBindingInput {
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-a".into(),
+                binding_id: "overwrite-mcp".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: Some(account.id),
+                config_json: json!({
+                    "endpoint": format!("{upstream}/mcp"),
+                    "authHeader": "X-Custom-Auth",
+                    "headers": {
+                        "X-Custom-Auth": "stale-static-placeholder"
+                    }
+                }),
+                allowed_tools: vec!["ping".into()],
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        let state = BotMcpRelayState::new(connectors, pool, vault, tokens.clone())
+            .unwrap()
+            .with_allow_loopback_upstreams(true);
+        let app = bot_mcp_relay_router(state);
+        let token = tokens.issue_coordinator_token("bot-a");
+
+        let (status, _) = send_rpc(
+            &app,
+            "bot-a",
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "overwrite-mcp__ping", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            *observed_values.lock().await,
+            vec!["vault-authoritative-key-999".to_string()],
+            "vault auth header must overwrite prior header value without duplicates"
+        );
+    }
+
+    #[test]
+    fn token_registry_auto_prunes_expired_tokens_on_issue() {
+        let registry = BotRelayTokenRegistry::new();
+        let expired1 = registry.issue_token_with_ttl("bot-a", None, vec![], Duration::from_secs(0));
+        let expired2 = registry.issue_token_with_ttl("bot-b", None, vec![], Duration::from_secs(0));
+        assert!(registry.validate(&expired1).is_none());
+
+        // Issuing a fresh token automatically prunes remaining expired entries (like `expired2`).
+        let fresh = registry.issue_token_with_ttl("bot-c", None, vec![], Duration::from_secs(60));
+        assert!(registry.validate(&fresh).is_some());
+        assert!(registry.validate(&expired2).is_none());
+        assert_eq!(
+            registry.len(),
+            1,
+            "expired tokens must be auto-pruned when issuing new tokens"
         );
     }
 }

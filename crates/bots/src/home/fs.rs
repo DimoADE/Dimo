@@ -676,20 +676,20 @@ fn default_memory_markdown(name: &str) -> String {
 
 fn default_memory_tidy_up_automation(bot_id: &str) -> BotAutomationRecord {
     BotAutomationRecord {
-        id: "memory-tidy-up".to_string(),
+        id: crate::memory::BUILTIN_MEMORY_TIDY_UP_ID.to_string(),
         bot_id: bot_id.to_string(),
-        kind: "builtin:memory-tidy-up".to_string(),
-        name: "Memory Tidy-up".to_string(),
+        kind: crate::memory::BUILTIN_MEMORY_TIDY_UP_ID.to_string(),
+        name: "Memory Tidy-Up".to_string(),
         enabled: true,
-        schedule: Some("0 3 * * *".to_string()),
+        schedule: Some(crate::memory::DEFAULT_MEMORY_TIDY_SCHEDULE.to_string()),
         model_id: None,
         consecutive_failures: 0,
         config_json: json!({
-            "softLineCap": 80,
-            "hardLineCap": 120,
-            "maxLossRatio": 0.25,
-            "readdGuardTtlDays": 14,
-            "undoRetention": 30
+            "softLineCap": crate::memory::MEMORY_SOFT_LINE_CAP,
+            "hardLineCap": crate::memory::MEMORY_HARD_LINE_CAP,
+            "maxLossRatio": crate::memory::MEMORY_TIDY_MAX_LOSS_RATIO,
+            "readdGuardTtlDays": crate::memory::READD_GUARD_TTL_DAYS,
+            "undoRetention": crate::memory::UNDO_SNAPSHOT_RETENTION
         }),
         last_run_at: None,
         next_run_at: None,
@@ -698,17 +698,17 @@ fn default_memory_tidy_up_automation(bot_id: &str) -> BotAutomationRecord {
 
 fn default_look_around_automation(bot_id: &str) -> BotAutomationRecord {
     BotAutomationRecord {
-        id: "look-around".to_string(),
+        id: crate::memory::BUILTIN_LOOK_AROUND_ID.to_string(),
         bot_id: bot_id.to_string(),
-        kind: "builtin:look-around".to_string(),
+        kind: crate::memory::BUILTIN_LOOK_AROUND_ID.to_string(),
         name: "Look Around".to_string(),
         enabled: false,
-        schedule: Some("0 */6 * * *".to_string()),
+        schedule: Some(crate::memory::DEFAULT_LOOK_AROUND_SCHEDULE.to_string()),
         model_id: None,
         consecutive_failures: 0,
         config_json: json!({
             "readOnly": true,
-            "maxConsecutiveFailures": 3
+            "maxConsecutiveFailures": crate::memory::LOOK_AROUND_MAX_CONSECUTIVE_FAILURES
         }),
         last_run_at: None,
         next_run_at: None,

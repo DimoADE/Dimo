@@ -119,6 +119,27 @@ fn validate_slug_syntax(slug: &str) -> BotResult<()> {
     Ok(())
 }
 
+/// Strip Windows `\\?\` / `\\?\UNC\` verbatim prefixes returned by `fs::canonicalize`
+/// so canonical group paths compare and serialize consistently with normal paths.
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    path
+}
+
+fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(strip_windows_verbatim_prefix)
+}
+
 /// Resolve `~/.dimo/groups/<slug>` while guaranteeing the directory stays strictly inside
 /// `groups_root`.
 pub fn resolve_group_home_path(groups_root: &Path, slug: &str) -> BotResult<PathBuf> {
@@ -129,7 +150,7 @@ pub fn resolve_group_home_path(groups_root: &Path, slug: &str) -> BotResult<Path
     }
     validate_slug_syntax(slug)?;
     std::fs::create_dir_all(groups_root)?;
-    let canonical_root = std::fs::canonicalize(groups_root)?;
+    let canonical_root = canonicalize_clean(groups_root)?;
     let candidate = canonical_root.join(slug);
     if candidate.parent() != Some(canonical_root.as_path())
         || !candidate.starts_with(&canonical_root)
@@ -174,7 +195,7 @@ pub fn resolve_safe_relative_path(root: &Path, relative_path: &str) -> BotResult
         ));
     }
 
-    let canonical_root = std::fs::canonicalize(root)?;
+    let canonical_root = canonicalize_clean(root)?;
     let candidate = canonical_root.join(&normalized_rel);
 
     // Ensure the deepest existing ancestor does not symlink outside `canonical_root`.
@@ -186,7 +207,7 @@ pub fn resolve_safe_relative_path(root: &Path, relative_path: &str) -> BotResult
         probe = parent;
     }
     if probe.exists() {
-        let canonical_probe = std::fs::canonicalize(probe)?;
+        let canonical_probe = canonicalize_clean(probe)?;
         if !canonical_probe.starts_with(&canonical_root) {
             return Err(BotError::PathTraversal(format!(
                 "path `{trimmed}` resolves outside group home"
@@ -200,13 +221,13 @@ pub fn resolve_safe_relative_path(root: &Path, relative_path: &str) -> BotResult
 /// Atomically write `bytes` to `relative_path` under `root` via same-directory temp file,
 /// `sync_all`, handle close, and `rename`.
 pub fn atomic_write_file(root: &Path, relative_path: &str, bytes: &[u8]) -> BotResult<PathBuf> {
-    let canonical_root = std::fs::canonicalize(root)?;
+    let canonical_root = canonicalize_clean(root)?;
     let dest = resolve_safe_relative_path(&canonical_root, relative_path)?;
     let parent = dest.parent().ok_or_else(|| {
         BotError::InvalidInput(format!("file `{relative_path}` has no parent directory"))
     })?;
     std::fs::create_dir_all(parent)?;
-    let canonical_parent = std::fs::canonicalize(parent)?;
+    let canonical_parent = canonicalize_clean(parent)?;
     if !canonical_parent.starts_with(&canonical_root) {
         return Err(BotError::PathTraversal(format!(
             "parent directory for `{relative_path}` escapes group home"
@@ -259,8 +280,8 @@ pub fn scaffold_group_home(
     }
 
     std::fs::create_dir_all(&home_dir)?;
-    let canonical_home = std::fs::canonicalize(&home_dir)?;
-    let canonical_root = std::fs::canonicalize(groups_root)?;
+    let canonical_home = canonicalize_clean(&home_dir)?;
+    let canonical_root = canonicalize_clean(groups_root)?;
     if !canonical_home.starts_with(&canonical_root) || canonical_home == canonical_root {
         return Err(BotError::PathTraversal(format!(
             "scaffolded group home `{}` escapes groups root",
@@ -313,19 +334,20 @@ pub fn sync_group_manifest(
     manifest: &GroupManifest,
 ) -> BotResult<()> {
     std::fs::create_dir_all(groups_root)?;
-    let canonical_root = std::fs::canonicalize(groups_root)?;
+    let canonical_root = canonicalize_clean(groups_root)?;
     if !home_path.exists() {
         // Re-verify safe location before creating missing directory.
         let expected = resolve_group_home_path(&canonical_root, &manifest.slug)?;
-        if expected != home_path {
+        let normalized_home = strip_windows_verbatim_prefix(home_path.to_path_buf());
+        if expected != normalized_home {
             return Err(BotError::PathTraversal(format!(
                 "group home `{}` does not match canonical location under groups root",
                 home_path.display()
             )));
         }
-        std::fs::create_dir_all(home_path)?;
+        std::fs::create_dir_all(&expected)?;
     }
-    let canonical_home = std::fs::canonicalize(home_path)?;
+    let canonical_home = canonicalize_clean(home_path)?;
     if canonical_home == canonical_root || !canonical_home.starts_with(&canonical_root) {
         return Err(BotError::PathTraversal(format!(
             "group home `{}` escapes groups root",
@@ -340,8 +362,8 @@ pub fn delete_group_home(groups_root: &Path, home_path: &Path) -> BotResult<bool
     if !home_path.exists() {
         return Ok(false);
     }
-    let canonical_root = std::fs::canonicalize(groups_root)?;
-    let canonical_home = std::fs::canonicalize(home_path)?;
+    let canonical_root = canonicalize_clean(groups_root)?;
+    let canonical_home = canonicalize_clean(home_path)?;
     if canonical_home == canonical_root || !canonical_home.starts_with(&canonical_root) {
         return Err(BotError::PathTraversal(format!(
             "refusing to delete group home `{}` outside groups root",
@@ -382,6 +404,47 @@ fn default_group_memory(name: &str) -> String {
 fn default_group_connectors_json() -> String {
     format!(
         "{{\n  \"schemaVersion\": {},\n  \"bindings\": []\n}}\n",
-        GROUP_MANIFEST_SCHEMA_VERSION
+        crate::connectors::CONNECTORS_FILE_SCHEMA_VERSION
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn default_group_connectors_uses_connectors_schema_version_one() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&default_group_connectors_json()).expect("valid json");
+        assert_eq!(
+            parsed["schemaVersion"].as_u64(),
+            Some(u64::from(crate::connectors::CONNECTORS_FILE_SCHEMA_VERSION))
+        );
+        assert_eq!(parsed["schemaVersion"].as_u64(), Some(1));
+    }
+
+    #[test]
+    fn scaffold_and_resolve_strip_windows_verbatim_prefix() {
+        let tmp = TempDir::new().unwrap();
+        let manifest = GroupManifest {
+            id: "grp-1".into(),
+            slug: "ops-squad".into(),
+            name: "Ops Squad".into(),
+            governance_mode: GroupGovernanceMode::PeerRoundRobin,
+            status: BotStatus::Active,
+            members: Vec::new(),
+            schema_version: GROUP_MANIFEST_SCHEMA_VERSION,
+        };
+        let home = scaffold_group_home(tmp.path(), &manifest, None).unwrap();
+        assert!(
+            !home.to_string_lossy().starts_with(r"\\?\"),
+            "group home path should not carry Windows verbatim prefix: {}",
+            home.display()
+        );
+        let connectors_raw = std::fs::read_to_string(home.join(GROUP_CONNECTORS_FILE)).unwrap();
+        let connectors_json: serde_json::Value = serde_json::from_str(&connectors_raw).unwrap();
+        assert_eq!(connectors_json["schemaVersion"].as_u64(), Some(1));
+    }
 }

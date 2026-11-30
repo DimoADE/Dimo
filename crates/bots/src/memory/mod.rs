@@ -31,9 +31,10 @@ pub use store::{
     fence_memory_for_prompt, parse_memory_markdown, sha256_hex, validate_safe_slug,
 };
 pub use tidy::{
-    ArchivedMemoryProposal, MemoryTidyUndoSnapshot, MemoryTidyUpRunner, NoopMemoryTidyModel,
-    TidyGuardInput, TidyPromptInput, TidyProposal, ToolFreeMemoryTidyModel, TopicUndoSnapshot,
-    TopicWriteProposal, ValidatedTidyCommit, prune_undo_snapshots, validate_tidy_proposal,
+    ArchivedMemoryProposal, DEFAULT_STALE_FACT_DAYS, MemoryTidyUndoSnapshot, MemoryTidyUpRunner,
+    NoopMemoryTidyModel, RuleBasedMemoryTidyModel, TidyGuardInput, TidyPromptInput, TidyProposal,
+    ToolFreeMemoryTidyModel, TopicUndoSnapshot, TopicWriteProposal, ValidatedTidyCommit,
+    prune_undo_snapshots, validate_tidy_proposal,
 };
 
 use crate::error::BotResult;

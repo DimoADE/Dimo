@@ -66,7 +66,20 @@ pub enum CompanionInjectionList {
     Unsupported { code: &'static str },
 }
 
+/// A forwarded stdio MCP server paired with its resolved `(KEY, VALUE)` environment entries.
+pub type ForwardedStdioServerEntry = (InjectedMcpServer, Vec<(String, String)>);
+
+/// Boxed future returning conversation-scoped forwarded stdio MCP servers.
+pub type ForwardedStdioServersFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Vec<ForwardedStdioServerEntry>> + Send + 'a>,
+>;
+
+/// Boxed future returning conversation-scoped remote MCP servers.
+pub type RemoteMcpServersFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<InjectedRemoteMcpServer>> + Send + 'a>>;
+
 /// Asked, per new ACP session, for companion MCP servers to inject.
+///
 /// Implementations may mint + register a per-launch token as a side
 /// effect; they must be cheap and non-blocking (called on the connection runner).
 pub trait DelegationInjector: std::fmt::Debug + Send + Sync {
@@ -92,11 +105,27 @@ pub trait DelegationInjector: std::fmt::Debug + Send + Sync {
         Box::pin(std::future::ready(self.injected_stdio_servers(context)))
     }
 
-    fn forwarded_stdio_servers(
-        &self,
-        _agent_id: &AgentId,
-    ) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
+    fn forwarded_stdio_servers(&self, _agent_id: &AgentId) -> Vec<ForwardedStdioServerEntry> {
         Vec::new()
+    }
+
+    fn forwarded_stdio_servers_for_conversation(
+        &self,
+        _conversation_id: Uuid,
+        agent_id: &AgentId,
+    ) -> Vec<ForwardedStdioServerEntry> {
+        self.forwarded_stdio_servers(agent_id)
+    }
+
+    fn forwarded_stdio_servers_for_conversation_async<'a>(
+        &'a self,
+        conversation_id: Uuid,
+        _working_root: &'a Path,
+        agent_id: &'a AgentId,
+    ) -> ForwardedStdioServersFuture<'a> {
+        Box::pin(std::future::ready(
+            self.forwarded_stdio_servers_for_conversation(conversation_id, agent_id),
+        ))
     }
 
     fn remote_servers(&self) -> Vec<InjectedRemoteMcpServer> {
@@ -105,5 +134,23 @@ pub trait DelegationInjector: std::fmt::Debug + Send + Sync {
 
     fn remote_servers_for_agent(&self, _agent_id: &AgentId) -> Vec<InjectedRemoteMcpServer> {
         self.remote_servers()
+    }
+
+    fn remote_servers_for_conversation(
+        &self,
+        _conversation_id: Uuid,
+    ) -> Vec<InjectedRemoteMcpServer> {
+        self.remote_servers()
+    }
+
+    fn remote_servers_for_conversation_async<'a>(
+        &'a self,
+        conversation_id: Uuid,
+        _working_root: &'a Path,
+        _agent_id: &'a AgentId,
+    ) -> RemoteMcpServersFuture<'a> {
+        Box::pin(std::future::ready(
+            self.remote_servers_for_conversation(conversation_id),
+        ))
     }
 }

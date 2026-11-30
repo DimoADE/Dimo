@@ -486,17 +486,50 @@ fn extract_conversation_id(headers: &HeaderMap) -> Option<Uuid> {
         .filter(|id| !id.is_nil())
 }
 
-fn resolve_bot_caller_claims(
+fn resolve_authenticated_bot_claims(
     state: &GatewayState,
     headers: &HeaderMap,
     bearer: &str,
-    fallback_conversation_id: Option<Uuid>,
-) -> Option<BotMcpCallerClaims> {
+) -> Result<Option<BotMcpCallerClaims>, (StatusCode, String)> {
+    let header_conv = extract_conversation_id(headers);
+    let token_entry = state.tokens.lookup(bearer);
+
     if let Some(claims) = state.bot_sessions.lookup_token(bearer) {
-        return Some(claims);
+        if let (Some(header_id), Some(entry)) = (header_conv, token_entry.as_ref())
+            && header_id != entry.parent_conversation_id
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "X-Dimo-Conversation-Id does not match authenticated session token".to_string(),
+            ));
+        }
+        return Ok(Some(claims));
     }
-    let conversation_id = extract_conversation_id(headers).or(fallback_conversation_id)?;
-    state.bot_sessions.lookup_conversation(conversation_id)
+
+    if let Some(entry) = token_entry {
+        if let Some(header_id) = header_conv
+            && header_id != entry.parent_conversation_id
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "X-Dimo-Conversation-Id does not match authenticated session token".to_string(),
+            ));
+        }
+        return Ok(state
+            .bot_sessions
+            .lookup_conversation(entry.parent_conversation_id));
+    }
+
+    if let Some(header_id) = header_conv
+        && state.bot_sessions.lookup_conversation(header_id).is_some()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "shared product token cannot impersonate a Bot session via X-Dimo-Conversation-Id; a bound Bot session token is required".to_string(),
+        ));
+    }
+
+    Ok(None)
 }
 
 fn default_permissions_for_bot_role(role: BotMcpCallerRole) -> TokenPermissions {
@@ -512,7 +545,7 @@ fn default_permissions_for_bot_role(role: BotMcpCallerRole) -> TokenPermissions 
 /// Accepts either:
 /// - Per-session Bearer tokens registered in `TokenRegistry`, or
 /// - Product tokens validated by `OfficialMcpRuntime` paired with
-///   `X-Dimo-Conversation-Id`.
+///   `X-Dimo-Conversation-Id` (never allowed to impersonate a Bot session).
 async fn mcp_jsonrpc(
     State(state): State<GatewayState>,
     headers: HeaderMap,
@@ -551,17 +584,33 @@ async fn mcp_jsonrpc(
             if state.tokens.lookup(bearer).is_none() && !state.gate.is_valid_product_token(bearer) {
                 return StatusCode::UNAUTHORIZED.into_response();
             }
-            let tools =
-                if let Some(claims) = resolve_bot_caller_claims(&state, &headers, bearer, None) {
-                    let permissions = state
-                        .tokens
-                        .permissions(bearer)
-                        .unwrap_or_else(|| default_permissions_for_bot_role(claims.role));
-                    let scopes = scopes_for_bot_claims(&claims);
-                    bot_v2_tool_schemas_for_caller(&claims, &permissions, &scopes)
-                } else {
-                    orchestration_tool_schemas()
-                };
+            let bot_claims = match resolve_authenticated_bot_claims(&state, &headers, bearer) {
+                Ok(claims) => claims,
+                Err((status, message)) => {
+                    return (
+                        status,
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id.unwrap_or(Value::Null),
+                            "error": {
+                                "code": -32001,
+                                "message": message,
+                            },
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            let tools = if let Some(claims) = bot_claims {
+                let permissions = state
+                    .tokens
+                    .permissions(bearer)
+                    .unwrap_or_else(|| default_permissions_for_bot_role(claims.role));
+                let scopes = scopes_for_bot_claims(&claims);
+                bot_v2_tool_schemas_for_caller(&claims, &permissions, &scopes)
+            } else {
+                orchestration_tool_schemas()
+            };
             return jsonrpc_ok(
                 id,
                 json!({
@@ -596,19 +645,44 @@ async fn mcp_jsonrpc(
             if status == StatusCode::UNAUTHORIZED {
                 return StatusCode::UNAUTHORIZED.into_response();
             }
+            if status == StatusCode::FORBIDDEN {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32001,
+                            "message": message,
+                        },
+                    })),
+                )
+                    .into_response();
+            }
             return jsonrpc_err(id, -32001, message);
         }
     };
     let bearer = extract_bearer(&headers).unwrap_or_default();
-    let bot_claims = resolve_bot_caller_claims(
-        &state,
-        &headers,
-        bearer,
-        (!ctx.caller_conversation_id.is_nil()).then_some(ctx.caller_conversation_id),
-    );
+    let bot_claims = match resolve_authenticated_bot_claims(&state, &headers, bearer) {
+        Ok(claims) => claims,
+        Err((status, message)) => {
+            return (
+                status,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "error": {
+                        "code": -32001,
+                        "message": message,
+                    },
+                })),
+            )
+                .into_response();
+        }
+    };
 
     if is_bot_v2_tool(tool_name) {
-        let Some(claims) = bot_claims else {
+        let Some(mut claims) = bot_claims else {
             let payload = json!({
                 "error_code": "forbidden",
                 "message": "Bot v2 tools require an authenticated Bot Coordinator or Bot Worker session",
@@ -631,6 +705,8 @@ async fn mcp_jsonrpc(
                 "bot v2 MCP tools service is not enabled on this gateway",
             );
         };
+        // Enforce monotonic request mode_limit ceiling across Bot v2 tool invocations.
+        claims.mode_limit = claims.mode_limit.intersect(ctx.mode_limit);
         let scopes = scopes_for_bot_claims(&claims);
         return match call_bot_v2_tool(
             &bot_ctx,
@@ -670,13 +746,16 @@ async fn mcp_jsonrpc(
         };
     }
 
-    if let Some(claims) = bot_claims.as_ref()
-        && claims.role == BotMcpCallerRole::Worker
-        && !ctx.permissions.delegation
-    {
+    if let Some(claims) = bot_claims.as_ref() {
+        let role_label = match claims.role {
+            BotMcpCallerRole::Coordinator => "Bot Coordinator",
+            BotMcpCallerRole::Worker => "Bot Worker",
+        };
         let payload = json!({
             "error_code": "forbidden",
-            "message": format!("Bot Worker session is not permitted to invoke '{tool_name}'"),
+            "message": format!(
+                "{role_label} session is not permitted to invoke legacy global orchestration tool '{tool_name}'; use scoped Bot v2 tools instead"
+            ),
         });
         let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
         return jsonrpc_ok(
@@ -862,6 +941,14 @@ async fn resolve_mcp_invocation_context(
 
     // 1. Direct per-session token registered in TokenRegistry (zero DB lookup for identity).
     if let Some(entry) = state.tokens.lookup(bearer) {
+        if let Some(header_conv) = extract_conversation_id(headers)
+            && header_conv != entry.parent_conversation_id
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "X-Dimo-Conversation-Id does not match authenticated session token".to_string(),
+            ));
+        }
         let permissions = state.tokens.permissions(bearer).unwrap_or_default();
         let mut base_limit = state.tokens.mode_limit(bearer).unwrap_or_default();
         if let Some(header_limit) = header_mode_limit {
@@ -899,6 +986,19 @@ async fn resolve_mcp_invocation_context(
         .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
         .unwrap_or(Uuid::nil());
 
+    // Never allow a shared product token to impersonate a registered Bot session.
+    if !conversation_id.is_nil()
+        && state
+            .bot_sessions
+            .lookup_conversation(conversation_id)
+            .is_some()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "shared product token cannot impersonate a Bot session via X-Dimo-Conversation-Id; a bound Bot session token is required".to_string(),
+        ));
+    }
+
     let (connection_id, working_root) = if !conversation_id.is_nil() {
         state
             .sessions
@@ -909,23 +1009,9 @@ async fn resolve_mcp_invocation_context(
         (String::new(), PathBuf::from("."))
     };
 
-    let bot_claims = if !conversation_id.is_nil() {
-        state.bot_sessions.lookup_conversation(conversation_id)
-    } else {
-        None
-    };
-
-    let permissions = if product == "bot-worker"
-        || bot_claims
-            .as_ref()
-            .is_some_and(|c| c.role == BotMcpCallerRole::Worker)
-    {
+    let permissions = if product == "bot-worker" {
         bot_worker_token_permissions()
-    } else if product == "bot-coordinator"
-        || bot_claims
-            .as_ref()
-            .is_some_and(|c| c.role == BotMcpCallerRole::Coordinator)
-    {
+    } else if product == "bot-coordinator" {
         bot_coordinator_token_permissions()
     } else {
         let delegation_on = state.gate.allow_delegation_mcp();
@@ -1636,6 +1722,248 @@ mod mcp_http_tests {
         assert_eq!(
             cross_bot["result"]["structuredContent"]["error_code"],
             "forbidden"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_endpoint_rejects_spoofed_conversation_header_and_legacy_tools_for_bots() {
+        let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+        let tokens = Arc::new(TokenRegistry::new());
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(plugins::OfficialMcpBinding {
+            plugin_id: "dimo.delegation".into(),
+            binary_id: "dimo-mcp".into(),
+            product: "superagent".into(),
+            features: plugins::SESSION_FEAT_ALL,
+            token: "shared-product-token".into(),
+        });
+        let bot_tools = BotMcpToolsHost::default();
+        bot_tools.attach(Arc::new(fx.ctx.clone())).await;
+        let bot_sessions = Arc::new(BotSessionTokenRegistry::new());
+
+        let coord_conv = Uuid::new_v4();
+        let coord_token = "bound-coord-token";
+        tokens.register_with_permissions(
+            coord_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-coord".into(),
+                parent_conversation_id: coord_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_coordinator_token_permissions(),
+        );
+        bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+        bot_sessions
+            .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_bot_tools(
+            listener,
+            tokens,
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            bot_tools,
+            bot_sessions,
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Shared product token spoofing X-Dimo-Conversation-Id for a Bot Coordinator -> 403.
+        let spoof_list = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("shared-product-token")
+            .header("x-dimo-conversation-id", coord_conv.to_string())
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof_list.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let spoof_call = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("shared-product-token")
+            .header("x-dimo-conversation-id", coord_conv.to_string())
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "bot_item_create",
+                    "arguments": { "title": "Spoofed item" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof_call.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. Bound coordinator token sending a mismatched X-Dimo-Conversation-Id -> 403.
+        let mismatch_call = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .header("x-dimo-conversation-id", Uuid::new_v4().to_string())
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "bot_item_list",
+                    "arguments": {}
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch_call.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. Authenticated Bot Coordinator is DENIED legacy global orchestration tools.
+        for legacy_tool in [
+            "delegate_task",
+            "thread_launch",
+            "create_threads",
+            "project_create",
+            "thread_send",
+        ] {
+            let resp: Value = client
+                .post(format!("{base}/mcp"))
+                .bearer_auth(coord_token)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 23,
+                    "method": "tools/call",
+                    "params": {
+                        "name": legacy_tool,
+                        "arguments": {}
+                    }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "coordinator denied {legacy_tool}"
+            );
+            assert_eq!(
+                resp["result"]["structuredContent"]["error_code"], "forbidden",
+                "coordinator forbidden {legacy_tool}"
+            );
+        }
+
+        // 4. Request X-Dimo-Mode-Limit ceiling is enforced into worker_respond _modeLimit.
+        let created: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 24,
+                "method": "tools/call",
+                "params": {
+                    "name": "bot_item_create",
+                    "arguments": { "title": "Mode limit check" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let item_id = created["result"]["structuredContent"]["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let dispatched: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 25,
+                "method": "tools/call",
+                "params": {
+                    "name": "worker_dispatch",
+                    "arguments": { "item_id": item_id, "prompt": "Check ceiling" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let worker_id = dispatched["result"]["structuredContent"]["worker"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let worker_conv_id = dispatched["result"]["structuredContent"]["worker"]["conversationId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let respond: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .header(
+                "x-dimo-mode-limit",
+                OrchestrationModeLimit::approval_required().to_header_value(),
+            )
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 26,
+                "method": "tools/call",
+                "params": {
+                    "name": "worker_respond",
+                    "arguments": {
+                        "worker_run_id": worker_id,
+                        "response": {
+                            "approved": true,
+                            "_modeLimit": OrchestrationModeLimit::default().to_header_value()
+                        }
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(respond["result"]["isError"], false);
+        let captured = fx.adapter.recorded_responses(&worker_conv_id);
+        let last_payload = captured
+            .last()
+            .expect("worker_respond should deliver payload to adapter");
+        assert_eq!(
+            last_payload["_modeLimit"].as_str(),
+            Some(
+                OrchestrationModeLimit::approval_required()
+                    .to_header_value()
+                    .as_str()
+            )
         );
     }
 }

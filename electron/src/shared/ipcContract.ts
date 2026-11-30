@@ -69,7 +69,9 @@ export type HostRpcProxyResponse =
     };
 
 export function isValidHostCommandName(command: unknown): command is string {
-  return typeof command === 'string' && /^[a-z0-9_]+$/.test(command);
+  return (
+    typeof command === 'string' && /^[a-z0-9_]+(\.[a-z0-9_]+)*$/.test(command)
+  );
 }
 
 export interface SidecarReadyPayload {

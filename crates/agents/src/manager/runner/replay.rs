@@ -417,7 +417,9 @@ impl AgentConnectionRunner {
         if !crate::profile_delivers_session_mcp(&self.snapshot.agent_id) {
             return Vec::new();
         }
-        let mut servers = self.session_mcp_servers().await;
+        let mut servers = self
+            .session_mcp_servers_for_conversation(Some(session_id), working_dir)
+            .await;
         // Restored sessions need the same companion as newly created sessions.
         if companion_capabilities.accepts_session_mcp_servers
             && let Some(injector) = &self.delegation_injector
@@ -448,7 +450,14 @@ impl AgentConnectionRunner {
                     );
                 }
             }
-            for (server, env) in injector.forwarded_stdio_servers(&self.snapshot.agent_id) {
+            for (server, env) in injector
+                .forwarded_stdio_servers_for_conversation_async(
+                    session_id.0,
+                    working_dir,
+                    &self.snapshot.agent_id,
+                )
+                .await
+            {
                 let mut stdio = acp::schema::v1::McpServerStdio::new(server.name, server.command)
                     .args(server.args);
                 if !env.is_empty() {
@@ -476,11 +485,23 @@ impl AgentConnectionRunner {
         servers
     }
 
-    pub(in crate::manager) async fn session_mcp_servers(&self) -> Vec<acp::schema::v1::McpServer> {
+    pub(in crate::manager) async fn session_mcp_servers_for_conversation(
+        &self,
+        session_id: Option<AgentSessionId>,
+        working_dir: &Path,
+    ) -> Vec<acp::schema::v1::McpServer> {
         let offer = wire_mcp_offer(&*self.capabilities.read().await);
         let mut servers = Vec::new();
         if let Some(injector) = &self.delegation_injector {
-            for server in injector.remote_servers_for_agent(&self.snapshot.agent_id) {
+            let conversation_id = session_id.map(|sid| sid.0).unwrap_or_else(uuid::Uuid::nil);
+            for server in injector
+                .remote_servers_for_conversation_async(
+                    conversation_id,
+                    working_dir,
+                    &self.snapshot.agent_id,
+                )
+                .await
+            {
                 let headers = server
                     .headers
                     .into_iter()

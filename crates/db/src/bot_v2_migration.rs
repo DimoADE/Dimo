@@ -689,7 +689,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             let member_id: String = row.try_get("id")?;
             let raw_name: String = row.try_get("name")?;
             let name = if raw_name.trim().is_empty() {
-                format!("Bot {}", &member_id[..member_id.len().min(8)])
+                format!("Bot {}", take_chars(&member_id, 8))
             } else {
                 raw_name.trim().to_string()
             };
@@ -775,7 +775,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
         }
 
         let name = if seat.nickname.trim().is_empty() {
-            format!("Bot {}", &seat.member_id[..seat.member_id.len().min(8)])
+            format!("Bot {}", take_chars(&seat.member_id, 8))
         } else {
             seat.nickname.trim().to_string()
         };
@@ -905,7 +905,7 @@ pub async fn scan_legacy_snapshot(pool: &SqlitePool) -> Result<LegacyDbSnapshot,
             .or_else(|| members.iter().find_map(|m| m.conversation_id.clone()));
 
         let group_name = if space.name.trim().is_empty() {
-            format!("Group {}", &space.id[..space.id.len().min(8)])
+            format!("Group {}", take_chars(&space.id, 8))
         } else {
             space.name.trim().to_string()
         };
@@ -1001,6 +1001,30 @@ fn resolve_member_primary_conversation_id(
         })
 }
 
+fn take_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+/// Persists the `MIGRATION_RUN_MARKER_KEY = "completed"` marker in `bot_v2_migration_state`.
+///
+/// Callers performing multi-phase migration (DB + filesystem + Vault) should invoke this only
+/// after all phases complete so failed runs are never falsely marked completed.
+pub async fn mark_migration_run_completed(
+    pool: &SqlitePool,
+    metadata: &Value,
+) -> Result<(), BotV2DbError> {
+    ensure_migration_state_table(pool).await?;
+    upsert_migration_mapping(
+        pool,
+        MigrationEntityKind::Run,
+        MIGRATION_RUN_MARKER_KEY,
+        "completed",
+        None,
+        metadata,
+    )
+    .await
+}
+
 /// Idempotently migrates legacy direct Bots and multi-member GroupSpaces in SQLite into
 /// `bots`, `group_spaces_v2`, and `group_memberships_v2` without mutating `conversation_events`.
 ///
@@ -1010,6 +1034,18 @@ pub async fn migrate_legacy_db(
     bots_root: &Path,
     groups_root: &Path,
     dry_run: bool,
+) -> Result<DbMigrationReport, BotV2DbError> {
+    migrate_legacy_db_with_options(pool, bots_root, groups_root, dry_run, !dry_run).await
+}
+
+/// Same as [`migrate_legacy_db`], allowing multi-phase callers to defer writing the
+/// `MIGRATION_RUN_MARKER_KEY = "completed"` marker until filesystem and Vault migration succeed.
+pub async fn migrate_legacy_db_with_options(
+    pool: &SqlitePool,
+    bots_root: &Path,
+    groups_root: &Path,
+    dry_run: bool,
+    write_completion_marker: bool,
 ) -> Result<DbMigrationReport, BotV2DbError> {
     if !dry_run {
         ensure_bot_v2_schema(pool).await?;
@@ -1324,13 +1360,9 @@ pub async fn migrate_legacy_db(
         && report.migrated_groups == 0
         && report.migrated_memberships == 0;
 
-    if !dry_run {
-        upsert_migration_mapping(
+    if !dry_run && write_completion_marker {
+        mark_migration_run_completed(
             pool,
-            MigrationEntityKind::Run,
-            MIGRATION_RUN_MARKER_KEY,
-            "completed",
-            None,
             &json!({
                 "totalBots": report.bot_mappings.len(),
                 "totalGroups": report.group_mappings.len(),
@@ -1732,5 +1764,63 @@ mod tests {
         assert_eq!(rerun.migrated_groups, 0);
         assert_eq!(rerun.skipped_bots, 2);
         assert_eq!(rerun.skipped_groups, 1);
+    }
+
+    #[tokio::test]
+    async fn handles_multibyte_utf8_ids_without_panicking() {
+        let pool = memory_pool(false).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        sqlx::query(
+            "CREATE TABLE collaboration_members (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE collaboration_spaces (
+                id TEXT PRIMARY KEY NOT NULL,
+                workspace_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_by_conversation_id TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE collaboration_space_members (
+                space_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                conversation_id TEXT,
+                nickname TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                visible_to_agents INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO collaboration_members (id, name) VALUES ('中文成员甲乙丙丁戊', '');
+            INSERT INTO collaboration_spaces (id, workspace_id, name, created_by_conversation_id, created_at)
+            VALUES ('中文空间甲乙丙丁戊', 'ws-utf8', '', 'conv-utf8', '2026-09-01T00:00:00Z');
+            INSERT INTO collaboration_space_members (space_id, member_id, conversation_id, nickname, kind, visible_to_agents)
+            VALUES ('中文空间甲乙丙丁戊', '中文成员甲乙丙丁戊', 'conv-m1', '', 'agent', 1),
+                   ('中文空间甲乙丙丁戊', '日本語メンバー一二三四', 'conv-m2', '', 'agent', 1);",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed utf8 legacy rows");
+
+        let report = migrate_legacy_db(
+            &pool,
+            &tmp.path().join("bots"),
+            &tmp.path().join("groups"),
+            false,
+        )
+        .await
+        .expect("migrate multibyte utf8 ids without panic");
+        assert_eq!(report.migrated_bots, 2);
+        assert_eq!(report.migrated_groups, 1);
+        assert!(
+            report
+                .bot_mappings
+                .iter()
+                .any(|b| b.bot.name == "Bot 中文成员甲乙丙丁")
+        );
+        assert_eq!(
+            report.group_mappings[0].group.name,
+            "Group 中文空间甲乙丙丁"
+        );
     }
 }

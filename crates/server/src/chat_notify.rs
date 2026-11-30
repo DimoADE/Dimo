@@ -886,6 +886,50 @@ async fn resolve_feishu_bearer_token(
         .ok_or_else(|| "Feishu credentials missing app_id/app_secret or tenant token".to_string())
 }
 
+fn encode_feishu_path_segment(label: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("Feishu `{label}` must not be empty"));
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed
+            .chars()
+            .any(|ch| matches!(ch, '/' | '\\' | '?' | '#') || ch.is_control() || ch.is_whitespace())
+    {
+        return Err(format!(
+            "Feishu `{label}` contains forbidden URL path characters"
+        ));
+    }
+    let mut encoded = String::with_capacity(trimmed.len());
+    for byte in trimmed.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    Ok(encoded)
+}
+
+fn validate_qq_reply_message_id(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("QQ OneBot reply_to_message_id must not be empty".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|ch| matches!(ch, '[' | ']' | ',' | '&') || ch.is_control() || ch.is_whitespace())
+    {
+        return Err(format!(
+            "QQ OneBot reply_to_message_id `{trimmed}` contains forbidden CQ-code characters"
+        ));
+    }
+    Ok(trimmed)
+}
+
 #[async_trait]
 impl ImReactionAdapter for HttpImReactionAdapter {
     async fn add_ack_reaction(
@@ -904,6 +948,7 @@ impl ImReactionAdapter for HttpImReactionAdapter {
         let known = creds.known_secrets();
         match req.platform {
             ImPlatform::Feishu => {
+                let encoded_msg_id = encode_feishu_path_segment("message_id", message_id)?;
                 let api_base = self
                     .api_base_override
                     .as_deref()
@@ -912,7 +957,7 @@ impl ImReactionAdapter for HttpImReactionAdapter {
                 let bearer =
                     resolve_feishu_bearer_token(creds, api_base, self.allow_loopback).await?;
                 let url = format!(
-                    "{}/open-apis/im/v1/messages/{message_id}/reactions",
+                    "{}/open-apis/im/v1/messages/{encoded_msg_id}/reactions",
                     api_base.trim_end_matches('/')
                 );
                 let client = crate::pulse_outbox::build_safe_outbound_client(
@@ -1100,6 +1145,8 @@ impl ImReactionAdapter for HttpImReactionAdapter {
                 else {
                     return Ok(());
                 };
+                let encoded_msg_id = encode_feishu_path_segment("message_id", &handle.message_id)?;
+                let encoded_reaction_id = encode_feishu_path_segment("reaction_id", reaction_id)?;
                 let api_base = self
                     .api_base_override
                     .as_deref()
@@ -1108,9 +1155,8 @@ impl ImReactionAdapter for HttpImReactionAdapter {
                 let bearer =
                     resolve_feishu_bearer_token(creds, api_base, self.allow_loopback).await?;
                 let url = format!(
-                    "{}/open-apis/im/v1/messages/{}/reactions/{reaction_id}",
+                    "{}/open-apis/im/v1/messages/{encoded_msg_id}/reactions/{encoded_reaction_id}",
                     api_base.trim_end_matches('/'),
-                    handle.message_id
                 );
                 let client = crate::pulse_outbox::build_safe_outbound_client(
                     &url,
@@ -1345,6 +1391,7 @@ pub fn build_feishu_reply_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let encoded_reply_id = encode_feishu_path_segment("reply_to_message_id", reply_msg_id)?;
         let mut body = json!({
             "msg_type": msg_type,
             "content": content,
@@ -1357,7 +1404,7 @@ pub fn build_feishu_reply_request(
             body["reply_in_thread"] = Value::Bool(true);
         }
         Ok(PreparedImHttpRequest {
-            url: format!("{base}/open-apis/im/v1/messages/{reply_msg_id}/reply"),
+            url: format!("{base}/open-apis/im/v1/messages/{encoded_reply_id}/reply"),
             bearer_token: Some(bearer_token.to_string()),
             body,
         })
@@ -1479,7 +1526,8 @@ pub fn build_qq_reply_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        message = format!("[CQ:reply,id={reply_id}]{message}");
+        let safe_reply_id = validate_qq_reply_message_id(reply_id)?;
+        message = format!("[CQ:reply,id={safe_reply_id}]{message}");
     }
     let body = if is_private {
         json!({ "user_id": target_id, "message": message })
@@ -2422,5 +2470,96 @@ mod tests {
         assert_eq!(due[0].target_kind, "user_interaction_mirror");
         assert_eq!(due[0].payload["destination"], "im:telegram:555000");
         assert_eq!(due[0].payload["needsYou"]["itemId"], "item_abc123");
+    }
+
+    #[tokio::test]
+    async fn feishu_path_injection_and_qq_cq_code_injection_are_rejected() {
+        let payload = ImReplyPayload::plain("hello");
+
+        // Feishu reply_to_message_id rejects path traversal, slashes, query, fragment.
+        for bad_id in [
+            "om_1/../../admin",
+            "om_1?foo=bar",
+            "om_1#frag",
+            "..",
+            "om_1..evil",
+            "om_1\\evil",
+        ] {
+            let target = ImReplyTarget {
+                platform: ImPlatform::Feishu,
+                channel_id: Some("ch-fs".into()),
+                chat_id: "oc_1".into(),
+                reply_to_message_id: Some(bad_id.into()),
+                thread_id: None,
+                message_type: None,
+                ack_handle: None,
+            };
+            assert!(
+                build_feishu_reply_request(&target, &payload, "https://open.feishu.cn", "tok")
+                    .is_err(),
+                "Feishu reply_to_message_id `{bad_id}` must be rejected"
+            );
+        }
+
+        // Feishu reaction add/remove also reject malicious message_id and reaction_id.
+        let adapter = HttpImReactionAdapter::new(false);
+        let creds = ImChannelCredentials {
+            token: Some("tenant-tok".into()),
+            ..Default::default()
+        };
+        assert!(
+            adapter
+                .add_ack_reaction(
+                    &ImAckRequest::eyes(
+                        ImPlatform::Feishu,
+                        "ch-fs",
+                        "oc_1",
+                        Some("om_1/../../evil".into()),
+                        None,
+                    ),
+                    &creds,
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            adapter
+                .remove_ack_reaction(
+                    &ImAckHandle {
+                        platform: ImPlatform::Feishu,
+                        channel_id: "ch-fs".into(),
+                        chat_id: "oc_1".into(),
+                        message_id: "om_1".into(),
+                        reaction_id: Some("rx_1?delete_all=1".into()),
+                        emoji: "EYES".into(),
+                    },
+                    &creds,
+                )
+                .await
+                .is_err()
+        );
+
+        // QQ OneBot reply_to_message_id rejects CQ-code metacharacters [, ], ,, &.
+        for bad_qq_id in [
+            "42][CQ:at,qq=all",
+            "42,extra=1",
+            "42&amp;1",
+            "42[CQ:poke]",
+            "42\nnext",
+        ] {
+            let target = ImReplyTarget {
+                platform: ImPlatform::Qq,
+                channel_id: Some("ch-qq".into()),
+                chat_id: "888888".into(),
+                reply_to_message_id: Some(bad_qq_id.into()),
+                thread_id: None,
+                message_type: Some("group".into()),
+                ack_handle: None,
+            };
+            assert!(
+                build_qq_reply_request(&target, &payload, "http://127.0.0.1:5700", None).is_err(),
+                "QQ reply_to_message_id `{bad_qq_id}` must be rejected"
+            );
+        }
     }
 }

@@ -312,17 +312,11 @@ impl HeadlessDelegationRuntime {
         if let Ok(mut slot) = ACTIVE_ORCHESTRATION.write() {
             *slot = Some(orchestration.clone());
         }
-        static ORCHESTRATION_BEFORE_TURN_INSTALLED: std::sync::Once = std::sync::Once::new();
-        ORCHESTRATION_BEFORE_TURN_INSTALLED.call_once(|| {
-            let official_mcp_for_hook = official_mcp.clone();
-            delegation::install_orchestration_before_turn_hook(pool.clone(), move || {
-                official_mcp_for_hook.allow_delegation_mcp()
-            });
-            install_bot_v2_before_turn_hook(
-                pool.clone(),
-                bot_sessions.clone(),
-                global_bot_preamble_deps_host(),
-            );
+        rebind_process_before_turn_hook_target(RebindableBeforeTurnTarget {
+            pool: pool.clone(),
+            official_mcp: official_mcp.clone(),
+            bot_sessions: bot_sessions.clone(),
+            preamble_deps: global_bot_preamble_deps_host(),
         });
         let reactors = delegation::orchestration::spawn_orchestration_reactors(
             conversation_context.clone(),
@@ -879,10 +873,13 @@ impl BotSessionLookup {
                         .ok()
                         .flatten()
                         .map(|bot| PathBuf::from(bot.home_path));
+                    let connector_grants = bots::items::load_worker_connector_grants(pool, &run.id)
+                        .await
+                        .unwrap_or_default();
                     return Some(BotSessionIdentity::worker(
                         run.bot_id,
                         run.id,
-                        Vec::new(),
+                        connector_grants,
                         home_path,
                     ));
                 }
@@ -1177,16 +1174,55 @@ impl DelegationInjector for DimoDelegationInjector {
         (self.global_remote_provider)()
     }
 
+    fn remote_servers_for_conversation(
+        &self,
+        conversation_id: Uuid,
+    ) -> Vec<InjectedRemoteMcpServer> {
+        self.remote_servers_for_session_sync(conversation_id, Path::new(""))
+    }
+
+    fn remote_servers_for_conversation_async<'a>(
+        &'a self,
+        conversation_id: Uuid,
+        working_root: &'a Path,
+        _agent_id: &'a AgentId,
+    ) -> agents::delegation_inject::RemoteMcpServersFuture<'a> {
+        Box::pin(async move {
+            self.remote_servers_for_session(conversation_id, working_root)
+                .await
+        })
+    }
+
     fn forwarded_stdio_servers(
         &self,
         agent_id: &AgentId,
-    ) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
+    ) -> Vec<agents::delegation_inject::ForwardedStdioServerEntry> {
         // ADR-0095: Bot Coordinator and Bot Worker sessions MUST NEVER inherit global
         // forwarded stdio MCP servers.
         if active_bot_session_scope().is_some() {
             return Vec::new();
         }
         (self.global_forwarded_stdio_provider)(agent_id)
+    }
+
+    fn forwarded_stdio_servers_for_conversation(
+        &self,
+        conversation_id: Uuid,
+        agent_id: &AgentId,
+    ) -> Vec<agents::delegation_inject::ForwardedStdioServerEntry> {
+        self.forwarded_stdio_servers_for_session_sync(conversation_id, Path::new(""), agent_id)
+    }
+
+    fn forwarded_stdio_servers_for_conversation_async<'a>(
+        &'a self,
+        conversation_id: Uuid,
+        working_root: &'a Path,
+        agent_id: &'a AgentId,
+    ) -> agents::delegation_inject::ForwardedStdioServersFuture<'a> {
+        Box::pin(async move {
+            self.forwarded_stdio_servers_for_session(conversation_id, working_root, agent_id)
+                .await
+        })
     }
 }
 
@@ -1657,6 +1693,104 @@ pub async fn build_bot_coordinator_turn_blocks(
     }
 }
 
+#[derive(Clone)]
+struct RebindableBeforeTurnTarget {
+    pool: SqlitePool,
+    official_mcp: Arc<OfficialMcpRuntime>,
+    bot_sessions: BotSessionLookup,
+    preamble_deps: BotPreambleDepsHost,
+}
+
+static ACTIVE_BEFORE_TURN_TARGET: std::sync::RwLock<Option<RebindableBeforeTurnTarget>> =
+    std::sync::RwLock::new(None);
+static PROCESS_BEFORE_TURN_HOOK_REGISTERED: std::sync::Once = std::sync::Once::new();
+
+fn rebind_process_before_turn_hook_target(target: RebindableBeforeTurnTarget) {
+    if let Ok(mut guard) = ACTIVE_BEFORE_TURN_TARGET.write() {
+        *guard = Some(target);
+    }
+    PROCESS_BEFORE_TURN_HOOK_REGISTERED.call_once(|| {
+        conversations::register_async_before_turn_hook(|ctx| async move {
+            let Some(active) = ACTIVE_BEFORE_TURN_TARGET
+                .read()
+                .ok()
+                .and_then(|guard| guard.clone())
+            else {
+                return Vec::new();
+            };
+            let mut blocks = delegation::orchestration::build_orchestration_before_turn_blocks(
+                &active.pool,
+                &ctx,
+                active.official_mcp.allow_delegation_mcp(),
+            )
+            .await;
+            let bot_blocks = build_bot_v2_before_turn_blocks(
+                &active.pool,
+                &active.bot_sessions,
+                &active.preamble_deps,
+                &ctx,
+            )
+            .await;
+            blocks.extend(bot_blocks);
+            blocks
+        });
+    });
+}
+
+async fn resolve_before_turn_working_root(pool: &SqlitePool, workspace_id: Uuid) -> PathBuf {
+    // 1. Direct lookup on `workspaces` (covers both Uuid BLOB and TEXT schemas).
+    let direct_path: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(
+            NULLIF(TRIM(agent_working_dir), ''),
+            NULLIF(TRIM(container_ref), '')
+        )
+        FROM workspaces
+        WHERE id = ?1 OR id = ?2
+        LIMIT 1
+        "#,
+    )
+    .bind(workspace_id)
+    .bind(workspace_id.to_string())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    if let Some(path) = direct_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(path);
+    }
+
+    // 2. Fallback to project default working directory if workspace row has no explicit dir.
+    let project_path: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT NULLIF(TRIM(p.default_agent_working_dir), '')
+        FROM workspaces w
+        JOIN projects p ON p.id = w.project_id
+        WHERE w.id = ?1 OR w.id = ?2
+        LIMIT 1
+        "#,
+    )
+    .bind(workspace_id)
+    .bind(workspace_id.to_string())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    if let Some(path) = project_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(path);
+    }
+
+    PathBuf::new()
+}
+
 /// Evaluates the Bot v2 `before_turn` hook for a conversation.
 ///
 /// Only Bot Coordinator sessions receive `<dimo_bot_v2_preamble>` (Turn 1) or
@@ -1668,7 +1802,8 @@ pub async fn build_bot_v2_before_turn_blocks(
     deps_host: &BotPreambleDepsHost,
     ctx: &BeforeTurnContext,
 ) -> Vec<InternalPromptBlock> {
-    let Some(identity) = sessions.resolve(ctx.conversation_id, Path::new("")).await else {
+    let working_root = resolve_before_turn_working_root(pool, ctx.workspace_id).await;
+    let Some(identity) = sessions.resolve(ctx.conversation_id, &working_root).await else {
         return Vec::new();
     };
     if identity.is_worker() {
@@ -1695,6 +1830,7 @@ pub async fn build_bot_v2_before_turn_blocks(
 
 /// Registers the async `before_turn` hook that injects `<dimo_bot_v2_preamble>` on
 /// Turn 1 and `<bot_context_delta>` on Turn 2+ for Bot v2 Coordinator sessions.
+#[allow(dead_code)]
 pub fn install_bot_v2_before_turn_hook(
     pool: SqlitePool,
     sessions: BotSessionLookup,
@@ -2291,5 +2427,272 @@ mod official_mcp_tests {
         assert_eq!(turn5.len(), 1);
         assert!(turn5[0].content.contains("<bot_context_delta"));
         assert!(turn5[0].content.contains("connectors"));
+    }
+
+    async fn setup_bot_sqlite_fixture()
+    -> (tempfile::TempDir, SqlitePool, api_types::bot_v2::BotRecord) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(":memory:")
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory sqlite");
+        db::models::bot_v2::ensure_bot_v2_schema(&pool)
+            .await
+            .expect("ensure bot v2 schema");
+
+        let homes = bots::home::FsBotHomeService::new(pool.clone(), tmp.path().join("bots"));
+        let bot_a = homes
+            .create_bot(api_types::bot_v2::CreateBotRequest {
+                name: "Alpha Bot".into(),
+                slug: Some("alpha-bot".into()),
+                default_agent_id: Some("claude_code".into()),
+                default_model: Some("claude-sonnet-4-5".into()),
+                soul_markdown: Some("# Alpha Soul\nCoordinate carefully.\n".into()),
+                memory_markdown: Some("# Memory\n- Verify tests\n".into()),
+            })
+            .await
+            .expect("create bot_a");
+        (tmp, pool, bot_a)
+    }
+
+    #[tokio::test]
+    async fn cross_tokio_spawn_bot_mcp_isolation_blocks_global_servers_without_task_local() {
+        let (_tmp, pool, bot_a) = setup_bot_sqlite_fixture().await;
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(binding("delegation"));
+        gate.publish_binding(binding("session"));
+
+        let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
+        let relay_cfg =
+            BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
+        let bot_claims = Arc::new(BotSessionTokenRegistry::new());
+        let token_registry = Arc::new(TokenRegistry::new());
+        let bot_registry = Arc::new(BotSessionRegistry::new());
+
+        let coord_conv = Uuid::new_v4();
+        let ordinary_conv = Uuid::new_v4();
+        bot_registry.register(
+            coord_conv,
+            BotSessionIdentity::coordinator(
+                bot_a.id.clone(),
+                Some(PathBuf::from(&bot_a.home_path)),
+            ),
+        );
+
+        let injector: Arc<dyn DelegationInjector> = Arc::new(
+            DimoDelegationInjector::new(
+                token_registry,
+                PathBuf::from("/tmp/dimo-delegation-test.sock"),
+                gate,
+                fake_locate_binary,
+                SpaceSessionLookup::sync(|_| false),
+            )
+            .with_bot_sessions(BotSessionLookup::pool_with_registry(pool, bot_registry))
+            .with_bot_relay(relay_cfg)
+            .with_bot_session_claims(bot_claims)
+            .with_global_mcp_providers(fake_global_remote_provider(), fake_global_stdio_provider()),
+        );
+        let agent_id = AgentId::parse("vendor.capable-agent").unwrap();
+
+        // Spawn onto an independent Tokio task (no `tokio::task_local!` propagated!).
+        let bot_id_a = bot_a.id.clone();
+        let (bot_remotes, bot_stdios, ordinary_remotes, ordinary_stdios) =
+            tokio::spawn(async move {
+                let bot_r = injector
+                    .remote_servers_for_conversation_async(coord_conv, Path::new(""), &agent_id)
+                    .await;
+                let bot_s = injector
+                    .forwarded_stdio_servers_for_conversation_async(
+                        coord_conv,
+                        Path::new(""),
+                        &agent_id,
+                    )
+                    .await;
+                let ord_r = injector
+                    .remote_servers_for_conversation_async(ordinary_conv, Path::new(""), &agent_id)
+                    .await;
+                let ord_s = injector
+                    .forwarded_stdio_servers_for_conversation_async(
+                        ordinary_conv,
+                        Path::new(""),
+                        &agent_id,
+                    )
+                    .await;
+                (bot_r, bot_s, ord_r, ord_s)
+            })
+            .await
+            .expect("spawned task");
+
+        // Bot coordinator MUST get ONLY `/mcp/bot/<bot_id_a>` and ZERO global servers.
+        assert_eq!(bot_remotes.len(), 1);
+        assert!(
+            bot_remotes[0]
+                .url
+                .ends_with(&format!("/mcp/bot/{bot_id_a}")),
+            "expected dedicated bot relay URL, got {}",
+            bot_remotes[0].url
+        );
+        assert!(
+            bot_stdios.is_empty(),
+            "bot session must never receive global forwarded stdio"
+        );
+
+        // Ordinary session continues to receive global remote + forwarded stdio servers.
+        assert!(!ordinary_remotes.is_empty());
+        assert!(!ordinary_stdios.is_empty());
+    }
+
+    #[tokio::test]
+    async fn worker_db_fallback_restores_persisted_connector_grants() {
+        let (_tmp, pool, bot_a) = setup_bot_sqlite_fixture().await;
+        let item = bots::items::SqliteBotItemService::new(pool.clone())
+            .create_item(api_types::bot_v2::CreateBotItemRequest {
+                bot_id: bot_a.id.clone(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Worker grant restore".into(),
+                summary: "Verify connector grant restore".into(),
+                status: BotItemStatus::Open,
+                priority: api_types::bot_v2::BotItemPriority::Normal,
+                source_kind: api_types::bot_v2::BotItemSourceKind::default(),
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item");
+
+        let worker_conv = Uuid::new_v4();
+        let worker_run_id = "worker-restore-grants-1".to_string();
+        db::models::bot_v2::BotWorkerRunDb::insert(
+            &pool,
+            db::models::bot_v2::NewBotWorkerRunRow {
+                id: worker_run_id.clone(),
+                item_id: item.id.clone(),
+                bot_id: bot_a.id.clone(),
+                delegation_run_id: None,
+                conversation_id: Some(worker_conv.to_string()),
+                role_label: Some("backend".into()),
+                target_environment_id: Some("local".into()),
+                target_project_id: None,
+                worktree_strategy: api_types::bot_v2::BotWorktreeStrategy::NewWorktree,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: "claude_code".into(),
+                model_id: None,
+                status: api_types::bot_v2::BotWorkerStatus::Running,
+                progress_phase: Some("running".into()),
+            },
+        )
+        .await
+        .expect("insert worker run");
+
+        bots::items::persist_worker_connector_grants(
+            &pool,
+            &worker_run_id,
+            &["binding-gh".into(), "binding-jira".into()],
+        )
+        .await
+        .expect("persist connector grants");
+
+        // Fresh empty registry forces DB fallback path.
+        let lookup = BotSessionLookup::pool(pool);
+        let resolved = lookup
+            .resolve(worker_conv, Path::new(""))
+            .await
+            .expect("resolve worker from DB fallback");
+        match resolved.role {
+            BotSessionRole::Worker {
+                worker_run_id: id,
+                connector_grants,
+            } => {
+                assert_eq!(id, worker_run_id);
+                assert_eq!(
+                    connector_grants,
+                    vec!["binding-gh".to_string(), "binding-jira".to_string()]
+                );
+            }
+            BotSessionRole::Coordinator => panic!("expected Worker role"),
+        }
+    }
+
+    #[tokio::test]
+    async fn before_turn_blocks_resolve_working_root_from_workspaces_table() {
+        let (tmp, pool, bot_a) = setup_bot_sqlite_fixture().await;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS workspaces (
+                id TEXT PRIMARY KEY NOT NULL,
+                agent_working_dir TEXT,
+                container_ref TEXT
+            );
+            CREATE TABLE IF NOT EXISTS conversation_turns (
+                id TEXT PRIMARY KEY NOT NULL,
+                conversation_id BLOB NOT NULL
+            );",
+        )
+        .execute(&pool)
+        .await
+        .expect("create workspaces/turns tables");
+
+        let ws_id = Uuid::new_v4();
+        let conv_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces (id, agent_working_dir) VALUES (?1, ?2)")
+            .bind(ws_id.to_string())
+            .bind(&bot_a.home_path)
+            .execute(&pool)
+            .await
+            .expect("insert workspace");
+
+        let home_path = PathBuf::from(&bot_a.home_path);
+        std::fs::write(
+            home_path.join(SOUL_FILE),
+            "# Alpha Soul\nLoaded from workspace dir.\n",
+        )
+        .unwrap();
+
+        let homes: Arc<dyn BotHomeService> = Arc::new(bots::home::FsBotHomeService::new(
+            pool.clone(),
+            tmp.path().join("bots"),
+        ));
+        let item_service = Arc::new(bots::items::SqliteBotItemService::new(pool.clone()));
+        let items: Arc<dyn BotItemService> = item_service.clone();
+        let adapter = Arc::new(bots::items::InMemoryWorkerExecutionAdapter::new());
+        let workers: Arc<dyn BotWorkerOrchestrator> = Arc::new(
+            bots::items::DefaultBotWorkerOrchestrator::new(item_service, adapter),
+        );
+        let vault: Arc<dyn services::vault::CredentialVault> =
+            Arc::new(services::vault::MemoryVault::new());
+        let connectors: Arc<dyn BotConnectorService> = Arc::new(
+            bots::connectors::DefaultBotConnectorService::new(pool.clone(), vault),
+        );
+        let deps_host = BotPreambleDepsHost::default();
+        deps_host
+            .attach(Arc::new(BotPreambleDeps {
+                homes,
+                items,
+                workers,
+                connectors,
+            }))
+            .await;
+
+        // Fresh empty registry — resolution MUST work via SQLite `workspaces` working_root lookup!
+        let sessions = BotSessionLookup::pool(pool.clone());
+        let ctx = BeforeTurnContext {
+            conversation_id: conv_id,
+            workspace_id: ws_id,
+            agent_id: AgentId::parse("vendor.capable-agent").unwrap(),
+            text: "Hello".into(),
+            display_text: "Hello".into(),
+            origin: "user".into(),
+        };
+        let blocks = build_bot_v2_before_turn_blocks(&pool, &sessions, &deps_host, &ctx).await;
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].content.contains("Loaded from workspace dir."));
     }
 }

@@ -266,6 +266,15 @@ impl DefaultBotWorkerOrchestrator {
 
         self.emit_worker_updated(&updated);
 
+        let sibling_workers = BotWorkerRunDb::list_by_item(&self.pool, &worker.item_id).await?;
+        let has_active_sibling = sibling_workers.iter().any(|candidate| {
+            candidate.id != worker.id
+                && matches!(
+                    candidate.status,
+                    BotWorkerStatus::Running | BotWorkerStatus::Preparing
+                )
+        });
+
         let reset_at_clone = normalized_reset_at.clone();
         self.update_parent_item_with_retry(&worker.item_id, move |item| {
             let earliest_wait = match item.waiting_until.as_deref() {
@@ -274,7 +283,7 @@ impl DefaultBotWorkerOrchestrator {
                 }
                 _ => reset_at_clone.clone(),
             };
-            let next_status = if item.status == BotItemStatus::NeedsYou {
+            let next_status = if item.status == BotItemStatus::NeedsYou || has_active_sibling {
                 None
             } else {
                 Some(BotItemStatus::Waiting)
@@ -530,6 +539,17 @@ impl DefaultBotWorkerOrchestrator {
 
         self.emit_worker_updated(&preparing);
 
+        let connector_grants = request.connector_grants;
+        if let Err(err) =
+            persist_worker_connector_grants(&self.pool, &worker_run_id, &connector_grants).await
+        {
+            tracing::warn!(
+                worker_run_id = %worker_run_id,
+                error = %err,
+                "failed to persist worker connector_grants metadata"
+            );
+        }
+
         let spec = WorkerLaunchSpec {
             worker_run_id: worker_run_id.clone(),
             bot_id: request.bot_id.clone(),
@@ -544,7 +564,7 @@ impl DefaultBotWorkerOrchestrator {
             agent_id: validated.agent_id,
             model_id: validated.model_id,
             completion_wake: request.completion_wake,
-            connector_grants: request.connector_grants,
+            connector_grants,
         };
 
         let handle = match self.adapter.launch_worker(spec).await {
@@ -584,10 +604,10 @@ impl DefaultBotWorkerOrchestrator {
             &worker_run_id,
             UpdateBotWorkerRunRow {
                 status: BotWorkerStatus::Running,
-                delegation_run_id: Some(handle.delegation_run_id),
-                conversation_id: Some(Some(handle.conversation_id)),
-                worktree_path: handle.worktree_path.map(Some),
-                git_branch: handle.git_branch.map(Some),
+                delegation_run_id: Some(handle.delegation_run_id.clone()),
+                conversation_id: Some(Some(handle.conversation_id.clone())),
+                worktree_path: handle.worktree_path.clone().map(Some),
+                git_branch: handle.git_branch.clone().map(Some),
                 progress_phase: Some(Some("running".into())),
                 ..Default::default()
             },
@@ -595,7 +615,32 @@ impl DefaultBotWorkerOrchestrator {
         .await
         {
             Ok(record) => record,
-            Err(err) => return SingleDispatchOutcome::Rejected(BotError::from(err)),
+            Err(err) => {
+                tracing::error!(
+                    worker_run_id = %worker_run_id,
+                    conversation_id = %handle.conversation_id,
+                    error = %err,
+                    "failed to persist Running state after worker launch; cancelling launched worker to avoid zombie execution"
+                );
+                if let Err(cancel_err) = self
+                    .adapter
+                    .cancel_execution(
+                        Some(&handle.conversation_id),
+                        handle.delegation_run_id.as_deref(),
+                        request.target_environment_id.as_deref(),
+                        Some("failed to persist worker running status"),
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        worker_run_id = %worker_run_id,
+                        conversation_id = %handle.conversation_id,
+                        error = %cancel_err,
+                        "failed to cancel zombie worker after Running status persistence error"
+                    );
+                }
+                return SingleDispatchOutcome::Rejected(BotError::from(err));
+            }
         };
 
         if let Err(err) = self
@@ -1099,5 +1144,79 @@ impl BotWorkerOrchestrator for DefaultBotWorkerOrchestrator {
             snapshot.generated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         }
         Ok(snapshot)
+    }
+}
+
+const WORKER_CONNECTOR_GRANTS_TABLE_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS bot_worker_connector_grants (
+    worker_run_id TEXT PRIMARY KEY NOT NULL,
+    grants_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+);
+"#;
+
+/// Persists the explicit connector binding IDs granted to a Worker run so session
+/// restoration from SQLite never loses per-worker connector grants across restarts.
+pub async fn persist_worker_connector_grants(
+    pool: &SqlitePool,
+    worker_run_id: &str,
+    grants: &[String],
+) -> BotResult<()> {
+    let normalized: Vec<String> = grants
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    sqlx::query(WORKER_CONNECTOR_GRANTS_TABLE_DDL)
+        .execute(pool)
+        .await
+        .map_err(|err| BotError::Database(db::models::bot_v2::BotV2DbError::Sqlx(err)))?;
+    let grants_json = serde_json::to_string(&normalized)?;
+    sqlx::query(
+        r#"
+        INSERT INTO bot_worker_connector_grants (worker_run_id, grants_json, updated_at)
+        VALUES (?1, ?2, datetime('now', 'subsec'))
+        ON CONFLICT(worker_run_id) DO UPDATE SET
+            grants_json = excluded.grants_json,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(worker_run_id)
+    .bind(grants_json)
+    .execute(pool)
+    .await
+    .map_err(|err| BotError::Database(db::models::bot_v2::BotV2DbError::Sqlx(err)))?;
+    Ok(())
+}
+
+/// Loads persisted connector binding IDs for a Worker run from SQLite.
+///
+/// Returns an empty list if no grants were recorded or the auxiliary table does not yet exist.
+pub async fn load_worker_connector_grants(
+    pool: &SqlitePool,
+    worker_run_id: &str,
+) -> BotResult<Vec<String>> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_connector_grants' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| BotError::Database(db::models::bot_v2::BotV2DbError::Sqlx(err)))?;
+    if exists.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT grants_json FROM bot_worker_connector_grants WHERE worker_run_id = ?1 LIMIT 1",
+    )
+    .bind(worker_run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| BotError::Database(db::models::bot_v2::BotV2DbError::Sqlx(err)))?;
+
+    match raw {
+        Some(json_str) => Ok(serde_json::from_str::<Vec<String>>(&json_str)?),
+        None => Ok(Vec::new()),
     }
 }
