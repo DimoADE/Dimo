@@ -72,10 +72,10 @@ describe('session list drag onto page blocks', () => {
 
     const originalFromPoint = document.elementFromPoint;
     const originalFromPoints = document.elementsFromPoint?.bind(document);
-    document.elementsFromPoint = vi.fn((x: number, y: number) => [
+    document.elementsFromPoint = vi.fn((_x: number, y: number) => [
       y < 36 ? tab : content,
     ]);
-    document.elementFromPoint = vi.fn((x: number, y: number) =>
+    document.elementFromPoint = vi.fn((_x: number, y: number) =>
       y < 36 ? tab : content
     );
 

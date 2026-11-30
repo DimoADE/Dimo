@@ -85,11 +85,17 @@ export function isBoxAdjacentToWorkspaceEdge(
     case 'top':
       return Math.abs(box.y - workspace.y) <= tolerance;
     case 'bottom':
-      return Math.abs(box.y + box.height - (workspace.y + workspace.height)) <= tolerance;
+      return (
+        Math.abs(box.y + box.height - (workspace.y + workspace.height)) <=
+        tolerance
+      );
     case 'left':
       return Math.abs(box.x - workspace.x) <= tolerance;
     case 'right':
-      return Math.abs(box.x + box.width - (workspace.x + workspace.width)) <= tolerance;
+      return (
+        Math.abs(box.x + box.width - (workspace.x + workspace.width)) <=
+        tolerance
+      );
   }
 }
 

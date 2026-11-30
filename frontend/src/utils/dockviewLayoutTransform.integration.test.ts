@@ -122,11 +122,15 @@ function splitAxis(
   leftId: string,
   rightId: string
 ): 'horizontal' | 'vertical' {
-  const left = api.getGroup(leftId);
-  const right = api.getGroup(rightId);
-  if (!left?.element || !right?.element) return 'vertical';
-  const leftPath = gridLocationFromElement(left.element);
-  const rightPath = gridLocationFromElement(right.element);
+  const leftElement = (
+    api.getGroup(leftId) as { element?: HTMLElement } | undefined
+  )?.element;
+  const rightElement = (
+    api.getGroup(rightId) as { element?: HTMLElement } | undefined
+  )?.element;
+  if (!leftElement || !rightElement) return 'vertical';
+  const leftPath = gridLocationFromElement(leftElement);
+  const rightPath = gridLocationFromElement(rightElement);
   let index = 0;
   while (
     index < leftPath.length &&

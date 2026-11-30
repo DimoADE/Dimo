@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import type { DockviewApi } from 'dockview-react';
 import {
   CANVAS_WINDOW_SLOT_COUNT,
   sessionSlotClasses,
@@ -7,6 +6,10 @@ import {
   type SessionMarker,
 } from '@/components/kanban/session-hub/utils';
 import { SESSION_PANEL_PREFIX } from '@/utils/dockviewGroupPolicy';
+
+type DockviewPanelsLike = {
+  readonly panels: ReadonlyArray<{ readonly id: string }>;
+};
 
 const listeners = new Set<() => void>();
 let openSessionIdsSnapshot: string[] = [];
@@ -30,7 +33,7 @@ export function extractSessionIdFromPanelId(panelId: string): string | null {
 }
 
 export function collectOpenSessionIdsFromDockview(
-  api: Pick<DockviewApi, 'panels'> | null | undefined
+  api: DockviewPanelsLike | null | undefined
 ): string[] {
   if (!api) return [];
   const seen = new Set<string>();
@@ -76,7 +79,7 @@ export function setWorkspaceOpenSessionIds(nextIds: readonly string[]): void {
 }
 
 export function syncWorkspaceOpenSessionIdsFromDockview(
-  api: Pick<DockviewApi, 'panels'> | null | undefined
+  api: DockviewPanelsLike | null | undefined
 ): void {
   const incoming = collectOpenSessionIdsFromDockview(api);
   const incomingSet = new Set(incoming);
