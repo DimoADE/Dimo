@@ -1,4 +1,14 @@
 import { getPanelData } from 'dockview-core';
+import {
+  beginTabStripDrag,
+  endTabStripDrag,
+  installTabStripLayout,
+  pauseTabStripDragGap,
+  pointerInTabHeader,
+  restoreTabStripWidths,
+  sameStripDropElement,
+  updateTabStripDragFromPointer,
+} from './tabStripController';
 
 interface PendingTabPointer {
   pointerId: number;
@@ -27,19 +37,20 @@ function isInteractiveTabControl(target: EventTarget | null): boolean {
 function createSyntheticDragEvent(
   type: string,
   clientX: number,
-  clientY: number
+  clientY: number,
+  bubbles = true
 ): DragEvent {
   let event: DragEvent;
   if (typeof DragEvent === 'function') {
     event = new DragEvent(type, {
-      bubbles: true,
+      bubbles,
       cancelable: true,
       clientX,
       clientY,
     });
   } else {
     event = new MouseEvent(type, {
-      bubbles: true,
+      bubbles,
       cancelable: true,
       clientX,
       clientY,
@@ -66,8 +77,8 @@ function createTabDragGhost(
 
   ghost.setAttribute('data-dockview-tab-drag-ghost', 'true');
   ghost.style.position = 'fixed';
-  ghost.style.left = `${Math.round(clientX + 10)}px`;
-  ghost.style.top = `${Math.round(clientY + 10)}px`;
+  ghost.style.left = `${Math.round(clientX + 8)}px`;
+  ghost.style.top = `${Math.round(clientY + 8)}px`;
 
   // Match the original tab's exact dimensions, including the border we add.
   if (rect.width > 0) {
@@ -110,13 +121,17 @@ function updateTabDragGhostPosition(
   clientY: number
 ): void {
   if (!ghost) return;
-  ghost.style.left = `${Math.round(clientX + 10)}px`;
-  ghost.style.top = `${Math.round(clientY + 10)}px`;
+  ghost.style.left = `${Math.round(clientX + 8)}px`;
+  ghost.style.top = `${Math.round(clientY + 8)}px`;
 }
 
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
   return Math.min(Math.max(value, min), max);
+}
+
+function eventBubbles(dropzone: HTMLElement): boolean {
+  return !dropzone.closest('.dv-tabs-and-actions-container');
 }
 
 function resolveDropTargetAtPoint(
@@ -281,6 +296,13 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     clientY: number,
     fallbackTarget?: EventTarget | null
   ) => {
+    if (activeSourceTab && pointerInTabHeader(activeSourceTab, clientX, clientY)) {
+      updateTabStripDragFromPointer(activeSourceTab, clientX);
+      clearCurrentDropzone(clientX, clientY);
+      return;
+    }
+    if (activeSourceTab) pauseTabStripDragGap(activeSourceTab);
+
     const resolved = resolveDropTargetAtPoint(
       rootElement,
       clientX,
@@ -296,7 +318,8 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
           createSyntheticDragEvent(
             'dragenter',
             resolved.clientX,
-            resolved.clientY
+            resolved.clientY,
+            eventBubbles(resolved.dropzone)
           )
         );
       }
@@ -305,7 +328,12 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     if (resolved && currentDropzone) {
       lastResolved = resolved;
       currentDropzone.dispatchEvent(
-        createSyntheticDragEvent('dragover', resolved.clientX, resolved.clientY)
+        createSyntheticDragEvent(
+          'dragover',
+          resolved.clientX,
+          resolved.clientY,
+          eventBubbles(resolved.dropzone)
+        )
       );
     }
   };
@@ -317,6 +345,12 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     fallbackTarget?: EventTarget | null
   ) => {
     const sourceTab = activeSourceTab;
+    const sourceHeader = sourceTab?.closest('.dv-tabs-and-actions-container');
+    const reorderTarget =
+      commitDrop && sourceTab && pointerInTabHeader(sourceTab, clientX, clientY)
+        ? sameStripDropElement(sourceTab, clientX)
+        : null;
+    if (sourceTab) endTabStripDrag(sourceTab);
     activeSourceTab = null;
     pending = null;
 
@@ -343,7 +377,21 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
 
     document.body.style.cursor = previousBodyCursor;
 
-    if (commitDrop) {
+    if (reorderTarget) {
+      const rect = reorderTarget.getBoundingClientRect();
+      const dropX = rect.width > 0 ? rect.left + rect.width * 0.25 : clientX;
+      const dropY = rect.height > 0 ? rect.top + rect.height / 2 : clientY;
+      reorderTarget.dispatchEvent(
+        createSyntheticDragEvent('dragover', dropX, dropY, false)
+      );
+      reorderTarget.dispatchEvent(
+        createSyntheticDragEvent('drop', dropX, dropY, false)
+      );
+      if (sourceHeader instanceof HTMLElement) {
+        restoreTabStripWidths(sourceHeader);
+        requestAnimationFrame(() => restoreTabStripWidths(sourceHeader));
+      }
+    } else if (commitDrop) {
       updateHoveredDropTarget(clientX, clientY, fallbackTarget);
       if (currentDropzone && lastResolved) {
         const dropTarget = currentDropzone;
@@ -352,7 +400,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
         currentDropzone = null;
         lastResolved = null;
         dropTarget.dispatchEvent(
-          createSyntheticDragEvent('drop', dropX, dropY)
+          createSyntheticDragEvent('drop', dropX, dropY, eventBubbles(dropTarget))
         );
       }
     } else {
@@ -385,6 +433,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       tabElement.setAttribute('draggable', 'false');
     }
 
+    beginTabStripDrag(tabElement);
     ghostElement = createTabDragGhost(tabElement, clientX, clientY);
 
     window.addEventListener('pointermove', handleWindowPointerMove, true);
@@ -580,9 +629,11 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
   rootElement.addEventListener('pointerdown', handleRootPointerDown, true);
   rootElement.addEventListener('dragstart', handleRootDragStartCapture, true);
   rootElement.addEventListener('dragstart', handleRootDragStart, false);
+  const tabStripLayout = installTabStripLayout(rootElement);
 
   return {
     dispose: () => {
+      tabStripLayout.dispose();
       if (activeSourceTab) {
         endActiveDragSession(0, 0, false);
       }

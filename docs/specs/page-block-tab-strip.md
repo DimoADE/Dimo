@@ -1,6 +1,6 @@
 # 页块标签栏
 
-状态：交互合同已定，代码尚未按本合同改。页块分裂与工作区贴边仍以 [`workspace-sidebar-and-docking.md`](workspace-sidebar-and-docking.md) 为准；标签栏矩形从那些边缘带里剔除。
+状态：已实现。宽度在 `frontend/src/utils/tabStripGeometry.ts`，关闭冻结、让位空档和 500ms 回稳在 `frontend/src/utils/tabStripController.ts`，标签栏命中排除在 `ideLayoutDockviewListeners.ts`。页块分裂比例仍以 [`workspace-sidebar-and-docking.md`](workspace-sidebar-and-docking.md) 为准。
 
 ## 1. 目标
 
@@ -27,39 +27,13 @@
 
 坐标：标签栏内容区左缘为 `x = 0`，右缘为 `x = W`。`W` 是去掉两侧动作按钮后的标签行内宽。关闭键中心是 `tab.right - c`。
 
-## 3. 当前实现
+## 3. 实现位置
 
-这些数字来自 `frontend/src/styles/dockview-ayu.css` 和 Dockview 的放置逻辑。
-
-未选中标签是 `flex: 0 1 92px`，`min-width: 48px`，`max-width: 92px`。表面高 24px，并且 `margin-top: 2px`。标题用 14px 渐隐遮罩。按 92px 的上限估算可读标题：
-
-```text
-92 - 标签左右 padding 10 - 表面左右 padding 16 - 图标 16 - 间距 6 - 渐隐 14 ≈ 30px
-30px / 12px ≈ 2.5 个汉字
-```
-
-所以五个汉字放不进未选中标签。选中标签则是另一套盒子：`min-width: calc(2 * var(--dv-tab-gap) + 64px + 6ch)`，在 12px 字号下约 146px，`max-width: 200px`，表面 `height: 100%`，并带向下衔接的圆角耳。这就是选中标签变宽、文字相对下沉的来源。
-
-宽度完全由 flex 即时计算。关闭任何一个标签，所有标签立刻重排，关闭键跟着跳。
-
-页块内换位的 Dockview 路径是：标签的 drop 被改写成 `position: 'center'` 加目标下标（`dockviewGroupPanelModel.js` 的 header drop）。左右半区只决定示意，不决定分裂。示意画在 group 的覆盖层上，不在标签之间留空位。标签宽度小于 Dockview 的 `SMALL_WIDTH_BOUNDARY`（100px）时，左右示意被收成 4px。未选中标签上限 92px，所以示意几乎看不见。
-
-贴边和标签栏叠在同一段 y 上。页块内容区的分裂激活是高或宽的 30%（`IDELayout` 的 `dndEdges`，以及 `ideLayoutDockviewListeners.ts` 的 `activationSize: 30`）。工作区边缘带是 20%。两组盒子都从页块顶缘起算，顶缘上面就是 36px 标签栏。
-
-```text
-页块盒子 x=200 y=80 w=720 h=480，贴在工作区顶边
-
-y=80  ┌──────────────────────────────── 页块顶
-      │ 标签栏 H=36
-y=116 ├──────────────────────────────── 内容顶
-      │ 工作区顶边缘带 20%：y = 80 .. 176，整条标签栏在里面
-      │ 内容区顶部分裂 30%：从 y=116 向下 0.30*(480-36)=133px，到 y=249
-y=249 │
-```
-
-指针还在标签栏里时，已经满足工作区顶边缘带。指针再向下滑进内容区顶部 133px，就变成页块向上分裂。两条带都没有把标签栏挖掉。
-
-拖动本身由 `frontend/src/utils/dockviewPointerTabDnd.ts` 用指针事件合成拖拽，用来避开 Windows WebView2 把页内拖拽判成禁止放置。幽灵跟在指针右下方 10px。源标签留在原位，两侧标签不平移。
+- 稳定宽度、关闭后的宽度、拖动空位下标：`frontend/src/utils/tabStripGeometry.ts`。
+- 把这些宽度写到标签上、关闭时冻结、指针离开 500ms 后回到稳定宽度：`frontend/src/utils/tabStripController.ts`。它挂在 `installDockviewPointerTabDnd` 上。
+- 同一页块内的空位和放置下标：`frontend/src/utils/dockviewPointerTabDnd.ts`。源标签在拖动中收成 0 宽，空位是 `.workspace-tab-drop-gap`。标签栏上的合成拖拽事件不冒泡，避免工作区根上的边缘放置把排序抢走。
+- 指针落在 `.dv-tabs-and-actions-container` 内时，`ideLayoutDockviewListeners.ts` 取消贴边和页块分裂预览。
+- 选中与未选中共用标签栏高度。选中只多一层填充和字重。关闭键始终占在标签右缘，中心距右缘 14px。
 
 ## 4. 稳定宽度
 

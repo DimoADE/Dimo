@@ -216,6 +216,16 @@ function workspaceEdgeMatches(
   );
 }
 
+function isPointerInTabStrip(point: Point): boolean {
+  if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
+    return false;
+  }
+  const hit = document.elementFromPoint(point.x, point.y);
+  return Boolean(
+    hit instanceof Element && hit.closest('.dv-tabs-and-actions-container')
+  );
+}
+
 function isWorkspaceEdgeDrop(
   api: DockviewApi,
   point: Point,
@@ -264,6 +274,23 @@ export function registerDockviewOverlayDropGuard(
   const overlayDisposable = api.onWillShowOverlay((event) => {
     const ev: DockviewWillShowOverlayLocationEvent = event;
     const panelData = ev.getData?.();
+    // In-strip reorder uses the tab's left/right zones. Those are not page
+    // splits. Cancelling them leaves the drop without a target, so the tab
+    // order never changes.
+    if (ev.kind === 'tab' || ev.kind === 'header_space') {
+      return;
+    }
+    const nativePoint = ev.nativeEvent
+      ? { x: ev.nativeEvent.clientX, y: ev.nativeEvent.clientY }
+      : null;
+    if (
+      nativePoint &&
+      isPointerInTabStrip(nativePoint) &&
+      (ev.kind === 'edge' || isPageBlockSplitPosition(ev.position))
+    ) {
+      event.preventDefault();
+      return;
+    }
     if (ev.kind === 'edge') {
       const nativeEvent = ev.nativeEvent;
       if (!nativeEvent) {

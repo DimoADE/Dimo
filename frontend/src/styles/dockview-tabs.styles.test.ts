@@ -72,61 +72,55 @@ describe('workspace tab strip chrome', () => {
     );
 
     expect(strip['border-bottom']?.value).toBe('0');
-    expect(tabs['--dv-tab-scroll-slack']?.value).toBe(
-      'calc(var(--dv-tab-curve) - var(--dv-tab-gap) + 1px)'
-    );
-    expect(tabs.padding?.value).toBe(
-      '4px var(--dv-tab-scroll-slack) 0 var(--dv-tab-scroll-slack)'
-    );
-    expect(active['border-radius']?.value).toBe(
-      'var(--radius) var(--radius) 0 0'
-    );
+    expect(tabs['--dv-tab-scroll-slack']?.value).toBe('0px');
+    expect(tabs.padding?.value).toBe('0');
     expect(active['background-color']?.value).toBe(
       'var(--dv-connected-chrome)'
     );
     expect(theme['--dv-tab-curve']?.value).toBe('var(--radius)');
     expect(theme['--dv-tab-gap']?.value).toBe('calc(var(--radius) * 0.5)');
-    expect(theme['--dv-tab-min-width']?.value).toBe(
-      'calc(2 * var(--dv-tab-gap) + 64px + 6ch)'
-    );
-    expect(ears.width?.value).toBe('var(--dv-tab-curve)');
-    expect(leftEar.background?.value).toContain('radial-gradient');
-    expect(leftEar.background?.value).toContain('circle at 0 0');
-    expect(rightEar.background?.value).toContain('circle at 100% 0');
+    expect(theme['--dv-tab-default-width']?.value).toBe('168px');
+    expect(theme['--dv-tab-floor-width']?.value).toBe('36px');
+    expect(theme['--dv-tab-min-width']?.value).toBe('var(--dv-tab-floor-width)');
+    expect(ears).toEqual({});
+    expect(leftEar).toEqual({});
+    expect(rightEar).toEqual({});
   });
 
-  it('keeps a short active tab wide enough to show its title beside the close control', () => {
+  it('gives selected and idle tabs the same box and lets the title shrink', () => {
     const activeTab = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab"
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab, [class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab"
     );
-    const activeTitle = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab .dv-default-tab-content"
-    );
-
-    expect(activeTab['min-width']?.value).toBe('var(--dv-tab-min-width)');
-    expect(activeTab['flex']?.value).toBe('0 0 auto');
-    expect(activeTitle['min-width']?.value).toBe('6ch');
-  });
-
-  it('keeps inactive hover pills white and clear of the panel seam', () => {
-    const strip = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-groupview > .dv-tabs-and-actions-container"
-    );
-    const idle = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab .workspace-tab-surface"
-    );
-    const hover = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab:hover .workspace-tab-surface"
+    const title = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-default-tab-content"
     );
     const tab = declarationsFor(
       "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab"
     );
 
+    expect(activeTab.flex?.value).toBe('0 0 auto');
+    expect(activeTab['min-width']).toBeUndefined();
+    expect(title['min-width']?.value).toBe('0');
+    expect(title['max-width']?.value).toBe('none');
+    expect(tab.padding?.value).toBe('0');
+    expect(tab['min-width']?.value).toBe('var(--dv-tab-floor-width)');
+  });
+
+  it('keeps idle and selected tab faces the same height', () => {
+    const strip = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-groupview > .dv-tabs-and-actions-container"
+    );
+    const idle = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab .workspace-tab-surface"
+    );
+    const hover = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab:hover .workspace-tab-surface"
+    );
+
     expect(strip['z-index']?.value).toBe('1');
-    expect(idle.height?.value).toBe('24px');
-    expect(idle.margin?.value).toBe('2px 0 0');
-    expect(hover['background-color']?.value).toBe('var(--dv-connected-chrome)');
-    expect(tab.padding?.value).toBe('0 var(--dv-tab-gap)');
+    expect(idle.height?.value).toBe('100%');
+    expect(idle.margin?.value).toBe('0');
+    expect(hover['background-color']?.value).toBe('var(--surface-control-hover)');
   });
 
   it('hides the native tab-strip scrollbar without turning the strip into a scrollport', () => {

@@ -3,6 +3,7 @@ import { getPanelData, type DockviewApi } from 'dockview-core';
 import { DockviewReact, type DockviewReadyEvent } from 'dockview-react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { syncDockviewGroupRegistry } from '@/utils/dockviewHelpers';
+import { registerDockviewOverlayDropGuard } from '@/components/layout/ideLayoutDockviewListeners';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
 import { WorkspaceDockviewTab } from './PanelRegistry';
 
@@ -224,6 +225,109 @@ describe('workspace tab drag', () => {
         document.elementFromPoint = originalElementFromPoint;
       }
     } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('reorders tabs in the same page block when the drop stays on the tab bar', () => {
+    let api: DockviewApi | undefined;
+
+    const onReady = (event: DockviewReadyEvent) => {
+      api = event.api;
+      const first = event.api.addPanel({
+        id: 'alpha-tab',
+        component: 'panel',
+        title: 'Alpha',
+      });
+      event.api.addPanel({
+        id: 'beta-tab',
+        component: 'panel',
+        title: 'Beta',
+        position: { referencePanel: first, direction: 'within' },
+      });
+    };
+
+    const { container } = render(
+      <DockviewReact
+        components={{ panel: Panel }}
+        defaultTabComponent={WorkspaceDockviewTab}
+        onReady={onReady}
+      />
+    );
+
+    const bridge = installDockviewPointerTabDnd(container);
+    const guard = registerDockviewOverlayDropGuard(api!, { current: null });
+
+    try {
+      const notesTab = screen.getByText('Alpha').closest('.dv-tab') as HTMLElement;
+      const previewTab = screen.getByText('Beta').closest('.dv-tab') as HTMLElement;
+      const header = notesTab.closest(
+        '.dv-tabs-and-actions-container'
+      ) as HTMLElement;
+      expect(notesTab).toBeTruthy();
+      expect(previewTab).toBeTruthy();
+      expect(header).toBeTruthy();
+
+      notesTab.style.width = '168px';
+      mockElementDimensions(notesTab, {
+        left: 0,
+        top: 4,
+        width: 168,
+        height: 28,
+      });
+      mockElementDimensions(previewTab, {
+        left: 120,
+        top: 4,
+        width: 120,
+        height: 28,
+      });
+      header.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          right: 400,
+          bottom: 36,
+          width: 400,
+          height: 36,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      const originalElementFromPoint = document.elementFromPoint;
+      document.elementFromPoint = vi.fn(() => previewTab);
+
+      try {
+        fireEvent.pointerDown(notesTab, {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: 40,
+          clientY: 16,
+        });
+        fireEvent.pointerMove(window, {
+          buttons: 1,
+          pointerId: 1,
+          clientX: 200,
+          clientY: 16,
+        });
+        fireEvent.pointerUp(window, {
+          button: 0,
+          pointerId: 1,
+          clientX: 200,
+          clientY: 16,
+        });
+
+        expect(
+          api?.getPanel('alpha-tab')?.group.panels.map((panel) => panel.id)
+        ).toEqual(['beta-tab', 'alpha-tab']);
+        const moved = screen.getByText('Alpha').closest('.dv-tab') as HTMLElement;
+        expect(moved.style.width).toBe('168px');
+      } finally {
+        document.elementFromPoint = originalElementFromPoint;
+      }
+    } finally {
+      guard.dispose();
       bridge.dispose();
     }
   });

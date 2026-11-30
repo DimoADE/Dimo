@@ -53,11 +53,10 @@
   --dv-connected-chrome: var(--surface-dialog);
   --dv-tab-gap: calc(var(--radius) * 0.5);
   --dv-tab-curve: var(--radius);
-  /* Active tabs size to their title. A short Conversation title then
-     collapses the label and leaves the close control as the whole hit
-     target. Floor = tab padding + surface padding (12px) + icon (16px)
-     + gaps (12px) + 6ch of title + close (18px). */
-  --dv-tab-min-width: calc(2 * var(--dv-tab-gap) + 64px + 6ch);
+  /* Resting tab width and the compressed floor. See docs/specs/page-block-tab-strip.md. */
+  --dv-tab-default-width: 168px;
+  --dv-tab-floor-width: 36px;
+  --dv-tab-min-width: var(--dv-tab-floor-width);
   --dv-activegroup-visiblepanel-tab-background-color: var(
     --dv-connected-chrome
   );
@@ -756,11 +755,10 @@
   --dv-connected-chrome: var(--surface-dialog);
   --dv-tab-gap: calc(var(--radius) * 0.5);
   --dv-tab-curve: var(--radius);
-  /* Active tabs size to their title. A short Conversation title then
-     collapses the label and leaves the close control as the whole hit
-     target. Floor = tab padding + surface padding (12px) + icon (16px)
-     + gaps (12px) + 6ch of title + close (18px). */
-  --dv-tab-min-width: calc(2 * var(--dv-tab-gap) + 64px + 6ch);
+  /* Resting tab width and the compressed floor. See docs/specs/page-block-tab-strip.md. */
+  --dv-tab-default-width: 168px;
+  --dv-tab-floor-width: 36px;
+  --dv-tab-min-width: var(--dv-tab-floor-width);
   --dv-activegroup-visiblepanel-tab-background-color: var(
     --dv-connected-chrome
   );
@@ -869,7 +867,7 @@
 [class*='dockview-theme-ayu']
   .dv-tabs-and-actions-container
   > .dv-void-container {
-  min-width: 16px;
+  min-width: 0;
   min-height: var(--dv-tabs-and-actions-container-height, 36px);
 }
 
@@ -942,22 +940,25 @@
    plus 1px, or Dockview's scrollWidth > clientWidth check treats those
    pixels as overflow and paints a scrollbar when the strip is hovered. */
 [class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) {
-  width: 100%;
+  width: max-content;
   max-width: 100%;
   box-sizing: border-box;
   align-items: stretch;
   gap: 0;
-  --dv-tab-scroll-slack: calc(var(--dv-tab-curve) - var(--dv-tab-gap) + 1px);
-  padding: 4px var(--dv-tab-scroll-slack) 0 var(--dv-tab-scroll-slack);
+  overflow: hidden;
+  --dv-tab-scroll-slack: 0px;
+  padding: 0;
 }
 
 [class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab {
   display: flex;
   align-items: stretch;
-  height: auto;
-  min-height: 28px;
+  height: 100%;
+  min-height: 0;
   margin: 0;
-  padding: 0 var(--dv-tab-gap);
+  padding: 0;
+  flex: 0 0 auto;
+  min-width: var(--dv-tab-floor-width);
   border: 0;
   background-color: transparent !important;
   border-radius: 0;
@@ -967,12 +968,14 @@
 [class*='dockview-theme-ayu'] .workspace-tab-surface {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   box-sizing: border-box;
   width: 100%;
+  height: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 4px 0 8px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 5px 0 12px;
   border-radius: var(--radius);
   /* The face fills .dv-tab, which is the only drag source. Marking this face
      draggable makes WebView2 the drag source and the cursor stays no-drop,
@@ -987,9 +990,10 @@
 
 [class*='dockview-theme-ayu'] .workspace-tab-icon {
   display: inline-flex;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
+  width: 14px;
+  height: 14px;
+  flex: 0 1 14px;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   overflow: hidden;
@@ -1027,6 +1031,7 @@
   width: 18px;
   height: 18px;
   flex: 0 0 18px;
+  margin-left: auto;
   padding: 0;
   border-radius: 999px;
 }
@@ -1076,11 +1081,12 @@
 
 [class*='dockview-theme-ayu']
   .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-inactive-tab {
-  flex: 0 1 92px;
-  min-width: 48px;
-  max-width: 92px;
-  align-items: flex-start;
+  > .dv-tab.dv-inactive-tab,
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab {
+  flex: 0 0 auto;
+  align-items: stretch;
   overflow: hidden;
 }
 
@@ -1088,14 +1094,7 @@
   z-index: 1;
   background-color: transparent !important;
   color: var(--dv-theme-text) !important;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab {
-  flex: 0 0 auto;
-  min-width: var(--dv-tab-min-width);
-  max-width: 200px;
+  font-weight: 600;
 }
 
 [class*='dockview-theme-ayu']
@@ -1107,14 +1106,12 @@
 
 [class*='dockview-theme-ayu']
   .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-inactive-tab
+  > .dv-tab
   .workspace-tab-surface {
   position: relative;
-  height: 24px;
-  min-height: 24px;
-  min-width: 0;
-  margin: 2px 0 0;
-  padding: 0 8px;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
   overflow: hidden;
   background-color: transparent;
 }
@@ -1123,123 +1120,52 @@
   .dv-tabs-container:not(.dv-vertical)
   > .dv-tab.dv-inactive-tab:hover
   .workspace-tab-surface {
-  background-color: var(--dv-connected-chrome);
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-inactive-tab
-  .workspace-tab-surface
-  .dv-default-tab-action {
-  display: none;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-inactive-tab:hover
-  .workspace-tab-surface
-  .dv-default-tab-action {
-  display: flex;
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 2;
-  background-color: var(--dv-connected-chrome);
+  background-color: var(--surface-control-hover);
 }
 
 [class*='dockview-theme-ayu']
   .dv-tabs-container:not(.dv-vertical)
   > .dv-tab.dv-active-tab
   .workspace-tab-surface {
-  position: relative;
-  z-index: 1;
-  height: 100%;
-  border-radius: var(--radius) var(--radius) 0 0;
   background-color: var(--dv-connected-chrome) !important;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab
-  .workspace-tab-surface::before,
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab
-  .workspace-tab-surface::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  width: var(--dv-tab-curve);
-  height: var(--dv-tab-curve);
-  pointer-events: none;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab
-  .workspace-tab-surface::before {
-  left: calc(-1 * var(--dv-tab-curve));
-  background: radial-gradient(
-    circle at 0 0,
-    transparent var(--dv-tab-curve),
-    var(--dv-connected-chrome) var(--dv-tab-curve)
-  );
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab
-  .workspace-tab-surface::after {
-  right: calc(-1 * var(--dv-tab-curve));
-  background: radial-gradient(
-    circle at 100% 0,
-    transparent var(--dv-tab-curve),
-    var(--dv-connected-chrome) var(--dv-tab-curve)
-  );
 }
 
 [class*='dockview-theme-ayu'] .dv-default-tab-content {
   display: block;
-  max-width: 15ch;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-active-tab
-  .dv-default-tab-content {
-  min-width: 6ch;
-  max-width: 15ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-
-[class*='dockview-theme-ayu']
-  .dv-tabs-container:not(.dv-vertical)
-  > .dv-tab.dv-inactive-tab
-  .dv-default-tab-content {
   flex: 1 1 auto;
+  max-width: none;
   min-width: 0;
-  max-width: 100%;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  text-overflow: clip;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    #000 calc(100% - 14px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    #000 calc(100% - 14px),
-    transparent 100%
-  );
+  font-weight: inherit;
+}
+
+.workspace-tab-drop-gap {
+  flex: 0 0 auto;
+  align-self: stretch;
+  height: 100%;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: hsl(var(--primary) / 0.12);
+  outline: 1px dashed hsl(var(--primary) / 0.64);
+  pointer-events: none;
+}
+
+[class*='dockview-theme-ayu'] .dv-tab.workspace-tab-drag-source {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  border: 0 !important;
+}
+
+[class*='dockview-theme-ayu'] .workspace-tab-strip-settling .dv-tab {
+  transition:
+    width 160ms ease-out,
+    min-width 160ms ease-out,
+    max-width 160ms ease-out;
 }
 
 .dark

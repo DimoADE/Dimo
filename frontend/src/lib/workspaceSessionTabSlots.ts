@@ -61,7 +61,15 @@ export function setWorkspaceOpenSessionIds(nextIds: readonly string[]): void {
 export function syncWorkspaceOpenSessionIdsFromDockview(
   api: Pick<DockviewApi, 'panels'> | null | undefined
 ): void {
-  setWorkspaceOpenSessionIds(collectOpenSessionIdsFromDockview(api));
+  const incoming = collectOpenSessionIdsFromDockview(api);
+  const incomingSet = new Set(incoming);
+  // Color slots follow this list's index. Dockview panel order changes when a
+  // tab is moved, so rebuild from the previous order and only append sessions
+  // that were not already open.
+  const kept = openSessionIdsSnapshot.filter((id) => incomingSet.has(id));
+  const keptSet = new Set(kept);
+  const added = incoming.filter((id) => !keptSet.has(id));
+  setWorkspaceOpenSessionIds([...kept, ...added]);
 }
 
 export function getWorkspaceOpenSessionIds(): string[] {

@@ -368,6 +368,7 @@ export function WorkspaceDockviewTab({
     <div
       {...rest}
       data-testid="dockview-dv-default-tab"
+      data-panel-id={api.id}
       data-session-tab={isSessionTab ? 'true' : undefined}
       title={title}
       aria-label={title}
