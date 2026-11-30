@@ -16,6 +16,7 @@ export const RULE = RULE_I4;
 
 export const FORBIDDEN_DB_DEPS = [
   "automation",
+  "bots",
   "executors",
   "services",
   "conversations",

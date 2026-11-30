@@ -1,0 +1,27 @@
+[package]
+name = "bots"
+version = "0.5.5"
+edition = "2024"
+
+[dependencies]
+api-types = { path = "../api-types" }
+conversations = { path = "../conversations" }
+db = { path = "../db" }
+git = { path = "../git" }
+pulse = { path = "../pulse" }
+services = { path = "../services" }
+utils = { path = "../utils" }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
