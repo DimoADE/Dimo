@@ -725,6 +725,58 @@ impl ServerApplicationDomains {
                 }
             }
 
+            // Prefer Bot v2 Bots first so mailbox turns dispatch directly through the Bot's
+            // durable Coordinator conversation (honoring `home_path`, `default_agent_id`,
+            // `default_model`, and Coordinator session registration) instead of falling back
+            // to legacy `resolve_pulse_bot_session` that synthesizes a fake `codex` member.
+            if let Ok(bot) =
+                bots::BotHomeService::get_bot(self.bots.homes.as_ref(), member_id).await
+            {
+                let ensured = match self.bots.ensure_bot_chat(&bot.id).await {
+                    Ok(ensured) => ensured,
+                    Err(err) => {
+                        if let Ok(Some(claimed)) = self
+                            .pulse_engine
+                            .claim_next_bot_turn(member_id, Utc::now())
+                            .await
+                        {
+                            let _ = store.fail_bot_turn(&claimed.primary.id).await;
+                        }
+                        return Err(err.to_string());
+                    }
+                };
+                if let Ok(conv_uuid) = Uuid::parse_str(&ensured.conversation_id)
+                    && find_active_turn_id(&self.pool, conv_uuid).await.is_some()
+                {
+                    // Keep queued items in `queued` status while the Bot turn is running so
+                    // concurrent arrivals coalesce cleanly under `coalesce_batch` or wait FIFO.
+                    break;
+                }
+                let Some(claimed) = self
+                    .pulse_engine
+                    .claim_next_bot_turn(member_id, Utc::now())
+                    .await
+                    .map_err(|err| err.to_string())?
+                else {
+                    break;
+                };
+                match self
+                    .bots
+                    .send_bot_chat_message(&bot.id, &claimed.combined_prompt, "pulse_bot_mailbox")
+                    .await
+                {
+                    Ok(_) => {
+                        let _ = store.complete_bot_turn(&claimed.primary.id).await;
+                        drained += 1;
+                        continue;
+                    }
+                    Err(err) => {
+                        let _ = store.fail_bot_turn(&claimed.primary.id).await;
+                        return Err(err.to_string());
+                    }
+                }
+            }
+
             let trigger_envelope = if peeked.event_id.is_empty() {
                 None
             } else {

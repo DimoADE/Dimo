@@ -88,17 +88,18 @@ use api_types::{
     UserAgentDistributionKind, UserAgentDistributionView, UserAgentEnvironmentVariableView,
     UserAgentIntegrityKind,
     bot_v2::{
-        BotAutomationRecord, BotConnectorBindingRecord, BotConnectorOffer, BotHomeFileContent,
-        BotHomeFileEntry, BotHostEvent, BotItemPriority, BotItemRecord, BotItemSourceKind,
-        BotItemStatus, BotMemorySnapshot, BotRecord, BotStatus, BotWorkerCompletionWake,
+        BotAutomationRecord, BotChatEnsureResult, BotChatSendResult, BotConnectorBindingRecord,
+        BotConnectorOffer, BotHomeFileContent, BotHomeFileEntry, BotHostEvent, BotItemPriority,
+        BotItemRecord, BotItemSourceKind, BotItemStatus, BotMemorySnapshot,
+        BotMigrationStatusResult, BotRecord, BotStatus, BotWorkerCompletionWake,
         BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorAccountRecord,
         ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind, ConnectorOwnerKind,
-        CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GroupGovernanceMode,
-        GroupMemberRole, GroupMembershipV2Record, GroupSpaceV2Record, MemoryReaddGuardEntry,
-        MemoryTidyDiffSummary, MemoryTidyRunRecord, MemoryTidyRunStatus, ResolveNeedsYouRequest,
-        UpdateBotItemRequest, UpdateBotRequest, WhoCanAskConfig, WhoCanAskPolicy,
-        WorkspaceTopologyAgent, WorkspaceTopologyHost, WorkspaceTopologyProject,
-        WorkspaceTopologySnapshot,
+        CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GroupCharterContent,
+        GroupChatDispatchedTurn, GroupChatSendResult, GroupGovernanceMode, GroupMemberRole,
+        GroupMembershipV2Record, GroupSpaceV2Record, MemoryReaddGuardEntry, MemoryTidyDiffSummary,
+        MemoryTidyRunRecord, MemoryTidyRunStatus, ResolveNeedsYouRequest, UpdateBotItemRequest,
+        UpdateBotRequest, WhoCanAskConfig, WhoCanAskPolicy, WorkspaceTopologyAgent,
+        WorkspaceTopologyHost, WorkspaceTopologyProject, WorkspaceTopologySnapshot,
     },
     pulse::{
         ApprovalOptionSpec, BotConversationScope, BotMailboxPolicy, EventActor, EventEnvelope,
@@ -1087,6 +1088,12 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<WorkspaceTopologyAgent>(&mut decls);
     insert_declaration::<WorkspaceTopologySnapshot>(&mut decls);
     insert_declaration::<BotHostEvent>(&mut decls);
+    insert_declaration::<BotChatEnsureResult>(&mut decls);
+    insert_declaration::<BotChatSendResult>(&mut decls);
+    insert_declaration::<BotMigrationStatusResult>(&mut decls);
+    insert_declaration::<GroupChatDispatchedTurn>(&mut decls);
+    insert_declaration::<GroupChatSendResult>(&mut decls);
+    insert_declaration::<GroupCharterContent>(&mut decls);
     decls
 }
 

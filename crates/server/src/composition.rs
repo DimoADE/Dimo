@@ -132,6 +132,8 @@ pub struct HeadlessServer {
     automation_recovery: Option<StartupRecoveryReport>,
     agent_event_task: Option<JoinHandle<()>>,
     catalog_event_task: Option<JoinHandle<()>>,
+    bot_event_bridge_task: Option<JoinHandle<()>>,
+    bot_worker_bridge_task: Option<JoinHandle<()>>,
     terminal_task: Option<JoinHandle<()>>,
     idle_recycle_task: Option<JoinHandle<()>>,
     local_discovery_task: Option<JoinHandle<()>>,
@@ -553,6 +555,7 @@ impl HeadlessServer {
             let _ = db::models::bot_v2::ensure_bot_v2_schema(&pool).await;
             crate::bot_runtime::BotRuntime::from_parts(
                 pool.clone(),
+                conversation_context.clone(),
                 config.data_dir.join("bots"),
                 config.data_dir.join("groups"),
                 config.data_dir.join("spaces"),
@@ -561,6 +564,7 @@ impl HeadlessServer {
                 adapter,
                 events.clone(),
             )
+            .map_err(|error| ServerBootstrapError::Conversation(error.to_string()))?
         } else {
             crate::bot_runtime::BotRuntime::build(
                 pool.clone(),
@@ -569,6 +573,7 @@ impl HeadlessServer {
                 events.clone(),
             )
             .await
+            .map_err(|error| ServerBootstrapError::Conversation(error.to_string()))?
         };
 
         let host = crate::HostRuntime::build_with_outbox_policy(
@@ -616,6 +621,9 @@ impl HeadlessServer {
         {
             tracing::warn!(%error, "idempotent Bot v2 startup migration skipped with warning");
         }
+        bots.start_watching_all_active_bots().await;
+        let bot_event_bridge_task = bots.take_event_bridge_task();
+        let bot_worker_bridge_task = Some(bots.spawn_worker_event_bridge(host.events.clone()));
         crate::desktop::logging::attach_event_bus(host.events.clone());
         crate::desktop::host_tunnel::attach_event_bus(host.events.clone());
         product_mcp_commands
@@ -829,6 +837,8 @@ impl HeadlessServer {
             automation_recovery,
             agent_event_task: Some(agent_event_task),
             catalog_event_task: Some(catalog_event_task),
+            bot_event_bridge_task,
+            bot_worker_bridge_task,
             terminal_task: Some(terminal_task),
             idle_recycle_task: Some(idle_recycle_task),
             local_discovery_task: Some(local_discovery_task),
@@ -952,7 +962,8 @@ impl HeadlessServer {
             .with_graceful_shutdown(combined_shutdown)
             .await;
 
-        // 1. Stop file watcher before tearing down background tasks & SQLite.
+        // 1. Stop file watchers before tearing down background tasks & SQLite.
+        self.bots.stop_all_watchers();
         if let Some(mut watcher) = self.settings_watcher.take() {
             let _ = tokio::task::spawn_blocking(move || watcher.stop()).await;
         }
@@ -970,6 +981,8 @@ impl HeadlessServer {
             plugin_dev_task,
             self.agent_event_task.take(),
             self.catalog_event_task.take(),
+            self.bot_event_bridge_task.take(),
+            self.bot_worker_bridge_task.take(),
             self.workflow_dispatch_task.take(),
             self.startup_recovery_task.take(),
             self.plugin_startup_task.take(),
@@ -1279,6 +1292,7 @@ async fn shutdown_plugin_control_plane(
 
 impl Drop for HeadlessServer {
     fn drop(&mut self) {
+        self.bots.shutdown();
         self.settings_watcher.take();
         self.plugin_dev_server.take();
         let developer_link_task = self
@@ -1295,6 +1309,9 @@ impl Drop for HeadlessServer {
             self.local_discovery_task.take(),
             self.backfill_task.take(),
             self.agent_event_task.take(),
+            self.catalog_event_task.take(),
+            self.bot_event_bridge_task.take(),
+            self.bot_worker_bridge_task.take(),
             developer_link_task,
             self.web_service_autostart_task.take(),
         ]

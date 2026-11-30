@@ -177,6 +177,7 @@ impl ServerApplicationDomains {
                     };
                     if host.automation_ownership.current() {
                         host.drain_pulse_outbox().await;
+                        host.drain_all_queued_bot_mailboxes().await;
                     }
                     drop(host);
                 }
@@ -363,6 +364,27 @@ impl ServerApplicationDomains {
         .await?;
         self.emit_pulse_deck_changed();
         Ok(rules)
+    }
+
+    /// Removes and disarms a deleted Bot's built-in Pulse rules (`memory-tidy-up`, `look-around`).
+    pub(crate) async fn remove_bot_builtin_automations(
+        &self,
+        bot_id: &str,
+    ) -> Result<(), ApplicationError> {
+        let engine = self.ensure_pulse_ready().await?;
+        for rule_id in [
+            MemoryTidyUpAutomationConfig::rule_id_for_bot(bot_id),
+            LookAroundAutomationConfig::rule_id_for_bot(bot_id),
+        ] {
+            engine
+                .store()
+                .delete_rule(&rule_id)
+                .await
+                .map_err(map_sqlx_error)?;
+            engine.disarm_rule_sla(&rule_id);
+        }
+        self.emit_pulse_deck_changed();
+        Ok(())
     }
 
     /// Registers (or updates) a one-shot Pulse timer rule that wakes a `usage_limit_paused`
