@@ -1,10 +1,22 @@
 //! Persistent `BotItem` lifecycle and observable multi-Worker orchestration traits (ADR-0094).
 
+pub mod item_service;
+pub mod orchestrator;
+pub mod runtime_adapter;
+#[cfg(test)]
+mod tests;
+
 use api_types::bot_v2::{
     BotItemRecord, BotItemStatus, BotWorkerRunRecord, CreateBotItemRequest, DispatchWorkerRequest,
     ResolveNeedsYouRequest, UpdateBotItemRequest, WorkspaceTopologySnapshot,
 };
 use async_trait::async_trait;
+pub use item_service::{SqliteBotItemService, validate_item_status_transition};
+pub use orchestrator::{DefaultBotWorkerOrchestrator, WorkerBatchDispatchOutcome};
+pub use runtime_adapter::{
+    InMemoryWorkerExecutionAdapter, RecordedCancelCall, RecordedPromoteCall, RecordedSteerCall,
+    WorkerExecutionAdapter, WorkerLaunchHandle, WorkerLaunchSpec, WorkerRespondOutcome,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::BotResult;
@@ -52,10 +64,7 @@ pub trait BotItemService: Send + Sync {
 
     async fn update_item(&self, request: UpdateBotItemRequest) -> BotResult<BotItemRecord>;
 
-    async fn resolve_needs_you(
-        &self,
-        request: ResolveNeedsYouRequest,
-    ) -> BotResult<BotItemRecord>;
+    async fn resolve_needs_you(&self, request: ResolveNeedsYouRequest) -> BotResult<BotItemRecord>;
 }
 
 /// Coordinates observable 1:N Worker execution across local worktrees and paired remote hosts.
