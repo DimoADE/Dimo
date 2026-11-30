@@ -1,12 +1,23 @@
 //! Per-Bot & per-Group connector bindings, Host Vault accounts, and loopback MCP relay
 //! authorization contracts (ADR-0095).
 
+mod service;
+pub mod sync;
+pub mod who_can_ask;
+
 use api_types::bot_v2::{
     BotConnectorBindingRecord, ConnectorAccountRecord, ConnectorAccountStatus, ConnectorAuthKind,
     ConnectorBindingKind, ConnectorOwnerKind, WhoCanAskConfig,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+pub use service::DefaultBotConnectorService;
+pub use sync::{
+    CONNECTORS_FILE_SCHEMA_VERSION, ConnectorsFileBinding, ConnectorsFileDocument,
+    read_connectors_file, validate_connectors_raw_secret_free, validate_json_value_secret_free,
+    write_connectors_file_atomic,
+};
+pub use who_can_ask::{WhoCanAskDecision, evaluate_who_can_ask};
 
 use crate::error::BotResult;
 
@@ -84,10 +95,8 @@ pub struct AuthorizedToolCallCheck {
 /// inline `connector_offer` acceptance, and loopback MCP tool authorization.
 #[async_trait]
 pub trait BotConnectorService: Send + Sync {
-    async fn list_accounts(
-        &self,
-        provider: Option<&str>,
-    ) -> BotResult<Vec<ConnectorAccountRecord>>;
+    async fn list_accounts(&self, provider: Option<&str>)
+    -> BotResult<Vec<ConnectorAccountRecord>>;
 
     async fn save_account(
         &self,
@@ -128,3 +137,6 @@ pub trait BotConnectorService: Send + Sync {
         check: AuthorizedToolCallCheck,
     ) -> BotResult<BotConnectorBindingRecord>;
 }
+
+#[cfg(test)]
+mod tests;
