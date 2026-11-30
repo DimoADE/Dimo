@@ -5539,3 +5539,179 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
     inset 0 0 0 1.5px var(--session-status-inreview),
     0 0 0 1.5px var(--workspace-session-row-bg, var(--surface-content));
 }
+
+/* ── Centered Top Floating Glass Capsule (Bot / Group stage header) ── */
+.bot-glass-capsule-anchor {
+  position: absolute;
+  top: 0.75rem;
+  left: 50%;
+  z-index: 25;
+  transform: translateX(-50%);
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  max-width: calc(100% - 1.5rem);
+}
+
+.bot-glass-capsule {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 2.625rem;
+  padding: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 88%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-dialog) 74%, transparent);
+  color: var(--text-strong);
+  box-shadow:
+    0 8px 24px color-mix(in srgb, var(--text-strong) 8%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--surface-content) 70%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  transition:
+    padding 180ms cubic-bezier(0.24, 1, 0.4, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.bot-glass-capsule.is-expanded {
+  padding-right: 0.375rem;
+}
+
+.bot-glass-capsule:hover {
+  border-color: color-mix(in srgb, var(--border-strong, var(--border-subtle)) 92%, transparent);
+  box-shadow:
+    0 10px 28px color-mix(in srgb, var(--text-strong) 11%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--surface-content) 78%, transparent);
+}
+
+.bot-glass-capsule-avatar-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.bot-glass-capsule-avatar-btn:hover {
+  background: color-mix(in srgb, var(--surface-control) 75%, transparent);
+}
+
+.bot-glass-capsule-avatar-btn:active {
+  transform: scale(0.95);
+}
+
+.bot-glass-capsule-avatar-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.bot-glass-capsule-dot {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0 2px var(--surface-dialog);
+}
+
+.bot-glass-capsule-divider {
+  width: 1px;
+  height: 1.125rem;
+  margin: 0 0.125rem;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--border-subtle) 90%, transparent);
+}
+
+.bot-glass-capsule-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.bot-glass-capsule-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.bot-glass-capsule-tab:hover {
+  background: color-mix(in srgb, var(--surface-control) 80%, transparent);
+  color: var(--text-strong);
+}
+
+.bot-glass-capsule-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.bot-glass-capsule-tab.is-active {
+  background: var(--surface-control);
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.bot-glass-capsule-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  border-radius: 9999px;
+  background: hsl(var(--primary) / 0.14);
+  color: hsl(var(--primary));
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.collaboration-thread[data-floating-capsule='true'] .collaboration-thread-log {
+  padding-top: 4rem;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bot-glass-capsule {
+    background: var(--surface-dialog);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+html[data-gpu-mode='software'] .bot-glass-capsule,
+:where(.reduced-transparency) .bot-glass-capsule {
+  background: var(--surface-dialog);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+

@@ -149,7 +149,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(onSelectBot).toHaveBeenCalledWith(createdBot);
   });
 
-  it('switches across all 6 workbench tabs and renders slot overrides', async () => {
+  it('expands the centered glass capsule across sections and renders slot overrides', async () => {
     const call = vi.fn(async (command: string) => {
       if (command === 'bot_v2.chat_ensure') {
         return {
@@ -163,6 +163,12 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       }
       if (command === 'bot_v2.items_list') {
         return { items: [], workers: [] };
+      }
+      if (command === 'bot_v2.workspace_topology') {
+        return TOPOLOGY;
+      }
+      if (command === 'bot_v2.home_read_file') {
+        return { path: 'SOUL.md', content: '# Soul', sha256: 'abc' };
       }
       return [];
     });
@@ -189,28 +195,41 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       />
     );
 
+    const capsule = screen.getByTestId('bot-glass-capsule');
+    expect(capsule).toHaveAttribute('data-expanded', 'false');
     expect(
-      screen.getByRole('heading', { name: 'Release Ops' })
+      screen.getByTestId('bot-glass-capsule-trigger')
+    ).toHaveAttribute('aria-label', 'Open Release Ops menu');
+
+    // Expand glass capsule by clicking avatar
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));
+    expect(capsule).toHaveAttribute('data-expanded', 'true');
+
+    // Tasks -> Automations slot (default)
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-tasks'));
+    expect(
+      screen.getByText('Automations slot for release-ops')
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /home files/i }));
+    // Files -> File Space slot (default), then Memory sub-tab
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-files'));
     expect(screen.getByText('Files slot for release-ops')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /memory/i }));
+    fireEvent.click(screen.getByText('Memory'));
     expect(screen.getByText('Memory slot for release-ops')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /connectors/i }));
+    // Customize -> Connectors slot
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
     expect(
       screen.getByText('Connectors slot for release-ops')
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /automations/i }));
-    expect(
-      screen.getByText('Automations slot for release-ops')
-    ).toBeInTheDocument();
+    // Clicking avatar returns to conversation and collapses capsule
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));
+    expect(capsule).toHaveAttribute('data-expanded', 'false');
   });
 
-  it('wires all 6 real tab modules by default without render override props', async () => {
+  it('wires all real capsule sections by default without render override props', async () => {
     const call = vi.fn(async (command: string) => {
       switch (command) {
         case 'bot_v2.chat_ensure':
@@ -227,6 +246,8 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
           return TOPOLOGY;
         case 'bot_v2.home_list_files':
           return [];
+        case 'bot_v2.home_read_file':
+          return { path: 'SOUL.md', content: '# Release Ops', sha256: 'abc' };
         case 'bot_v2.memory_get':
           return {
             botId: 'bot-alpha',
@@ -261,11 +282,18 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     const { renderWithProviders } = createTestWrapper(transport);
     renderWithProviders(<BotWorkbenchShell bot={BOTS[0]} />);
 
-    expect(
-      screen.getByRole('heading', { name: 'Release Ops' })
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));
 
-    fireEvent.click(screen.getByRole('tab', { name: /items/i }));
+    // Tasks -> Automations (default) + Items & Workers
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-tasks'));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.automations_list',
+        expect.objectContaining({ botId: 'bot-alpha' })
+      );
+    });
+
+    fireEvent.click(screen.getByText('Items & Workers'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.items_list',
@@ -273,7 +301,8 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /home files/i }));
+    // Files -> File Space (default) + Memory
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-files'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.home_list_files',
@@ -281,7 +310,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /memory/i }));
+    fireEvent.click(screen.getByText('Memory'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.memory_get',
@@ -289,24 +318,21 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /connectors/i }));
+    // Details -> Session & Token Usage
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-details'));
+    expect(await screen.findByTestId('bot-details-panel')).toBeInTheDocument();
+
+    // Customize -> Profile + Connectors
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.connector_bindings_list',
         expect.objectContaining({ ownerId: 'bot-alpha' })
       );
     });
-
-    fireEvent.click(screen.getByRole('tab', { name: /automations/i }));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith(
-        'bot_v2.automations_list',
-        expect.objectContaining({ botId: 'bot-alpha' })
-      );
-    });
   });
 
-  it('supports editing and deleting a bot from the header actions menu', async () => {
+  it('supports editing and deleting a bot from the Customize capsule section', async () => {
     const call = vi.fn(async (command: string) => {
       switch (command) {
         case 'bot_v2.chat_ensure':
@@ -321,6 +347,12 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
           return { items: [], workers: [] };
         case 'bot_v2.workspace_topology':
           return TOPOLOGY;
+        case 'bot_v2.home_read_file':
+          return { path: 'SOUL.md', content: '# Release Ops', sha256: 'abc' };
+        case 'bot_v2.connector_accounts_list':
+          return [];
+        case 'bot_v2.connector_bindings_list':
+          return [];
         case 'bot_v2.update':
           return { ...BOTS[0], name: 'Release Captain' };
         case 'bot_v2.delete':
@@ -342,9 +374,9 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       <BotWorkbenchShell bot={BOTS[0]} onBotDeleted={onBotDeleted} />
     );
 
-    // Open Edit bot dialog
-    fireEvent.pointerDown(screen.getByTestId('bot-actions-trigger'));
-    fireEvent.click(await screen.findByText('Edit bot'));
+    // Open Customize section in the glass capsule
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));
+    fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
 
     const editName = await screen.findByLabelText(/^name$/i);
     fireEvent.change(editName, { target: { value: 'Release Captain' } });
@@ -357,13 +389,15 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       });
     });
 
-    // Open Delete bot dialog and opt into deleting home folder
-    fireEvent.pointerDown(screen.getByTestId('bot-actions-trigger'));
-    fireEvent.click(await screen.findByText('Delete bot'));
+    // Click Delete bot button in Lifecycle card and opt into deleting home folder
+    fireEvent.click(screen.getByRole('button', { name: /^delete bot$/i }));
 
     const deleteHomeCheckbox = await screen.findByRole('checkbox');
     fireEvent.click(deleteHomeCheckbox);
-    fireEvent.click(screen.getByRole('button', { name: /^delete bot$/i }));
+    const confirmDeleteButtons = screen.getAllByRole('button', {
+      name: /^delete bot$/i,
+    });
+    fireEvent.click(confirmDeleteButtons[confirmDeleteButtons.length - 1]);
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.delete', {

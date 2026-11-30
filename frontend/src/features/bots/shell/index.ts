@@ -1,4 +1,12 @@
 export {
+  BotCustomizePanel,
+  type BotCustomizePanelProps,
+} from './BotCustomizePanel';
+export {
+  BotDetailsPanel,
+  type BotDetailsPanelProps,
+} from './BotDetailsPanel';
+export {
   DeleteBotDialog,
   EditBotDialog,
   type DeleteBotDialogProps,
@@ -11,12 +19,16 @@ export {
 export {
   BotWorkbenchShell,
   type BotWorkbenchShellProps,
-  type BotWorkbenchTabSlotProps,
 } from './BotWorkbenchShell';
 export {
   CreateBotDialog,
   type CreateBotDialogProps,
 } from './CreateBotDialog';
+export {
+  FloatingGlassCapsule,
+  type FloatingGlassCapsuleProps,
+  type GlassCapsuleSectionId,
+} from './FloatingGlassCapsule';
 export {
   GlobalBotsWorkbench,
   type GlobalBotsWorkbenchProps,

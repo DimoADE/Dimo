@@ -158,7 +158,7 @@ export function GroupChatPanel({
     <section
       aria-label={t('groups.chat.title')}
       className="collaboration-thread flex h-full min-h-0 flex-1 flex-col"
-      data-header-member-bar="external"
+      data-floating-capsule="true"
       data-testid="group-chat-panel"
     >
       <div className="collaboration-thread-body">

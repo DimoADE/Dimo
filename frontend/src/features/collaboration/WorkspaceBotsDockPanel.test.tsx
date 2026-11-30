@@ -56,17 +56,26 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
       switch (command) {
         case 'bot_v2.list':
           return bots;
-        case 'bot_v2.list_items':
+        case 'bot_v2.items_list':
           return [];
-        case 'bot_v2.list_workspace_topology':
-          return { environments: [], projects: [], agents: [] };
+        case 'bot_v2.chat_ensure':
+          return {
+            botId: String(args.botId ?? 'bot-release'),
+            conversationId: 'conv-bot-release',
+            sessionId: null,
+          };
+        case 'conversation_detail':
+          return { timeline: { rows: [] } };
+        case 'bot_v2.workspace_topology':
+          return { generatedAt: '', hosts: [], projects: [], agents: [] };
         case 'bot_v2.migration_status':
           return {
             needsConnectorInheritanceSelection: false,
             migratedBotCount: 0,
             migratedAccountCount: 0,
           };
-        case 'connector.account.list':
+        case 'bot_v2.connector_accounts_list':
+        case 'bot_v2.connector_bindings_list':
           return [];
         case 'group_v2.list':
           return groups;
@@ -74,7 +83,7 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
           const found = groups.find((g) => g.id === args.groupId);
           return found ? { group: found, memberships: [] } : null;
         }
-        case 'group_v2.list_items':
+        case 'group_v2.items_list':
           return [];
         default:
           return null;
@@ -177,7 +186,7 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     );
   });
 
-  it('switches WorkspaceCollaborationStagePanel between full-width Bot and Group workbenches on parameter changes', async () => {
+  it('switches WorkspaceCollaborationStagePanel between frameless Bot and Group stages with glass capsules', async () => {
     const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP]);
     let paramListener: ((next: WorkspaceCollaborationStageParams) => void) | null =
       null;
@@ -205,6 +214,14 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     );
     expect(stage.getAttribute('data-stage-mode')).toBe('bot');
     expect(await screen.findByTestId('global-bots-workbench')).toBeTruthy();
+    expect(await screen.findByTestId('bot-glass-capsule')).toHaveAttribute(
+      'data-expanded',
+      'false'
+    );
+    // Frameless inside Dockview tab: no nested bordered card shell or sidebar
+    expect(
+      screen.getByTestId('bot-workbench-shell').className
+    ).not.toContain('rounded-lg');
     expect(stage.querySelector('aside')).toBeNull();
 
     await act(async () => {
@@ -219,6 +236,10 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       expect(stage.getAttribute('data-stage-mode')).toBe('group');
     });
     expect(await screen.findByTestId('global-group-workbench')).toBeTruthy();
+    expect(await screen.findByTestId('group-glass-capsule')).toHaveAttribute(
+      'data-expanded',
+      'false'
+    );
     expect(stage.querySelector('aside')).toBeNull();
   });
 });

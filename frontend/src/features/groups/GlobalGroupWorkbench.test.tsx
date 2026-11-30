@@ -158,6 +158,9 @@ function createGroupsTransport(
             path: `~/.dimo/groups/${id}/GROUP.md`,
           };
         }
+        case 'bot_v2.connector_accounts_list':
+        case 'bot_v2.connector_bindings_list':
+          return [];
         case 'group_v2.chat_send': {
           const id = String(args.groupId ?? '');
           return {
@@ -287,15 +290,19 @@ describe('GlobalGroupWorkbench', () => {
     },
   ];
 
-  it('edits group governance mode & member roles and renders projected shared items', async () => {
+  it('edits group governance mode & member roles and renders projected shared items via glass capsule', async () => {
     const user = userEvent.setup();
     const { transport, call } = createGroupsTransport(seedDetails, seedItems);
 
     renderWorkbench(transport);
 
-    expect(
-      await screen.findByRole('heading', { name: 'Release Squad' })
-    ).toBeInTheDocument();
+    const trigger = await screen.findByTestId('group-glass-capsule-trigger');
+    expect(trigger).toHaveAttribute('aria-label', 'Open Release Squad menu');
+
+    // Open Tasks tab to inspect and filter shared items
+    await user.click(trigger);
+    await user.click(screen.getByTestId('group-glass-capsule-tab-tasks'));
+
     expect(
       await screen.findByText('Cut v2.4 release candidate')
     ).toBeInTheDocument();
@@ -304,6 +311,28 @@ describe('GlobalGroupWorkbench', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(/External release trigger requires owner confirmation/i)
+    ).toBeInTheDocument();
+
+    // Filter shared items by member bot
+    const sharedPanel = screen.getByRole('region', {
+      name: 'Shared group items',
+    });
+    await user.selectOptions(
+      within(sharedPanel).getByLabelText('Filter items by member bot'),
+      'bot-beta'
+    );
+
+    expect(
+      within(sharedPanel).queryByText('Cut v2.4 release candidate')
+    ).not.toBeInTheDocument();
+    expect(
+      within(sharedPanel).getByText('Approve production signing key')
+    ).toBeInTheDocument();
+
+    // Switch to Customize tab to update governance mode, member roles & view connectors
+    await user.click(screen.getByTestId('group-glass-capsule-tab-customize'));
+    expect(
+      await screen.findByTestId('group-customize-connectors-section')
     ).toBeInTheDocument();
 
     // Update governance mode from lead_coordinated to peer_round_robin
@@ -334,22 +363,6 @@ describe('GlobalGroupWorkbench', () => {
         ],
       });
     });
-
-    // Filter shared items by member bot
-    const sharedPanel = screen.getByRole('region', {
-      name: 'Shared group items',
-    });
-    await user.selectOptions(
-      within(sharedPanel).getByLabelText('Filter items by member bot'),
-      'bot-beta'
-    );
-
-    expect(
-      within(sharedPanel).queryByText('Cut v2.4 release candidate')
-    ).not.toBeInTheDocument();
-    expect(
-      within(sharedPanel).getByText('Approve production signing key')
-    ).toBeInTheDocument();
   });
 
   it('creates a new group with initial member Bot and governance mode', async () => {
@@ -390,22 +403,21 @@ describe('GlobalGroupWorkbench', () => {
       );
     });
 
-    expect(
-      await screen.findByRole('heading', { name: 'Incident Response' })
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('group-glass-capsule-trigger')
+      ).toHaveAttribute('aria-label', 'Open Incident Response menu');
+    });
   });
 
-  it('sends group chat messages with @mention chips and edits GROUP.md charter', async () => {
+  it('sends group chat messages with @mention chips by default and edits GROUP.md charter in Files', async () => {
     const user = userEvent.setup();
     const onNavigateToBot = vi.fn();
     const { transport, call } = createGroupsTransport(seedDetails, seedItems);
 
     renderWorkbench(transport, { onNavigateToBot });
 
-    await screen.findByRole('heading', { name: 'Release Squad' });
-
-    // 1. Switch to Group Chat tab and send message via @mention chip
-    await user.click(screen.getByRole('tab', { name: 'Group Chat' }));
+    // 1. Group Chat is active by default — send message via @mention chip
     await user.click(
       await screen.findByRole('button', { name: 'beta-reviewer' })
     );
@@ -431,8 +443,10 @@ describe('GlobalGroupWorkbench', () => {
     await user.click(openBotBtn);
     expect(onNavigateToBot).toHaveBeenCalledWith('bot-beta');
 
-    // 2. Switch to Charter tab, read and write GROUP.md
-    await user.click(screen.getByRole('tab', { name: 'Charter' }));
+    // 2. Open glass capsule -> Files tab, read and write GROUP.md
+    await user.click(screen.getByTestId('group-glass-capsule-trigger'));
+    await user.click(screen.getByTestId('group-glass-capsule-tab-files'));
+
     const charterBox = await screen.findByDisplayValue(
       /# Release Squad Charter/
     );
@@ -448,7 +462,8 @@ describe('GlobalGroupWorkbench', () => {
     });
   });
 
-  it('renders compact dock switcher and updates labels cleanly on zh-CN switch', async () => {
+  it('renders compact dock switcher and updates capsule labels cleanly on zh-CN switch', async () => {
+    const user = userEvent.setup();
     const { transport } = createGroupsTransport(seedDetails, seedItems);
 
     renderWorkbench(transport, { compact: true });
@@ -456,19 +471,24 @@ describe('GlobalGroupWorkbench', () => {
     expect(
       await screen.findByLabelText('Active group')
     ).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
     expect(
-      await screen.findByRole('tab', { name: 'Overview' })
+      screen.getByRole('tab', { name: /^Tasks/i })
     ).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Group Chat' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Files' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Details' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Customize' })).toBeInTheDocument();
 
     await act(async () => {
       await i18n.changeLanguage('zh-CN');
     });
 
     expect(
-      await screen.findByRole('tab', { name: '概览' })
+      await screen.findByRole('tab', { name: /^任务/ })
     ).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '群聊' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '群组章程' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '文件' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '详情' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '自定义' })).toBeInTheDocument();
   });
 });

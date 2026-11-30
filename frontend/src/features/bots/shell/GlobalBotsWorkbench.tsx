@@ -162,7 +162,7 @@ export function GlobalBotsWorkbench({
       className={cn(
         'flex h-full min-h-0 w-full',
         hideSidebar
-          ? 'flex-col gap-3 p-3'
+          ? 'flex-col overflow-hidden bg-[var(--surface-content)]'
           : compact
             ? 'flex-col gap-2.5 p-2.5'
             : 'gap-4 p-4'
@@ -187,35 +187,42 @@ export function GlobalBotsWorkbench({
           />
         ))}
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <main
+        className={cn(
+          'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+          !hideSidebar && 'gap-3'
+        )}
+      >
         {showConnectorMigrationBanner && (
-          <BotMigrationBanner
-            botCount={migrationStatus?.migratedBotCount ?? bots.length}
-            accountCount={
-              migrationStatus?.migratedAccountCount ?? accounts.length
-            }
-            isResolving={resolveMigrationMutation.isPending}
-            error={migrationError}
-            onSkip={() => void handleMigrationDone()}
-            onReview={() => setMigrationModalOpen(true)}
-          />
+          <div className={hideSidebar ? 'px-4 pt-3' : undefined}>
+            <BotMigrationBanner
+              botCount={migrationStatus?.migratedBotCount ?? bots.length}
+              accountCount={
+                migrationStatus?.migratedAccountCount ?? accounts.length
+              }
+              isResolving={resolveMigrationMutation.isPending}
+              error={migrationError}
+              onSkip={() => void handleMigrationDone()}
+              onReview={() => setMigrationModalOpen(true)}
+            />
+          </div>
         )}
 
         {loadError ? (
           <div
             role="alert"
-            className="settings-surface flex flex-1 items-center justify-center rounded-lg px-4 text-xs text-[var(--status-danger-text)]"
+            className="flex flex-1 items-center justify-center px-4 text-xs text-[var(--status-danger-text)]"
           >
             {loadError instanceof Error
               ? loadError.message
               : t('shell.loadError')}
           </div>
         ) : isLoading ? (
-          <div className="settings-surface flex flex-1 items-center justify-center rounded-lg text-xs text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
             {t('sidebar.loading')}
           </div>
         ) : !selectedBot ? (
-          <div className="settings-surface flex flex-1 items-center justify-center rounded-lg">
+          <div className="flex flex-1 items-center justify-center">
             <EmptyState
               icon={<Bot />}
               title={t('sidebar.emptyTitle')}
@@ -239,6 +246,7 @@ export function GlobalBotsWorkbench({
             defaultTab={initialTab}
             pendingOffers={selectedBotOffers}
             subscribeHostEvents={false}
+            frameless={hideSidebar}
             onImportedBot={handleSelectBot}
             onBotDeleted={handleBotDeleted}
             onOpenWorkerTimeline={handleOpenWorkerTimeline}

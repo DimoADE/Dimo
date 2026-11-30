@@ -150,7 +150,7 @@ export function BotChatTab({
   return (
     <section
       className="collaboration-thread flex h-full min-h-0 flex-1 flex-col"
-      data-header-member-bar="external"
+      data-floating-capsule="true"
       aria-label={t('chat.conversationAria')}
     >
       <div className="collaboration-thread-body">

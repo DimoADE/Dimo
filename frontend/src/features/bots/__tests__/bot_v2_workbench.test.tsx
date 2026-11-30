@@ -500,24 +500,31 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     await i18n.changeLanguage('en');
   });
 
-  it('switches across all 6 workbench tabs and renders real panels without errors', async () => {
+  it('switches across all glass capsule sections and renders real panels without errors', async () => {
     const user = userEvent.setup();
     const { transport } = createWorkbenchTransport();
 
     renderWithProviders(<GlobalBotsWorkbench />, transport);
 
     const shell = await screen.findByTestId('bot-workbench-shell');
-    expect(within(shell).getByText('Release Captain')).toBeInTheDocument();
+    const capsule = within(shell).getByTestId('bot-glass-capsule');
+    expect(capsule).toHaveAttribute('data-expanded', 'false');
 
-    // 1. Chat tab (default)
-    const chatTab = within(shell).getByRole('tab', { name: 'Chat' });
-    expect(chatTab).toHaveAttribute('aria-selected', 'true');
+    // 1. Conversation is shown by default
     expect(
       await screen.findByTestId(`bot-task-plan-card-${INITIAL_ITEM.id}`)
     ).toBeInTheDocument();
 
-    // 2. Items tab
-    await user.click(within(shell).getByRole('tab', { name: /^Items/i }));
+    // Expand centered floating glass capsule
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+    expect(capsule).toHaveAttribute('data-expanded', 'true');
+
+    // 2. Tasks -> Automations (default) + Items & Workers
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-tasks'));
+    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
+    expect(screen.getByText('Look Around')).toBeInTheDocument();
+
+    await user.click(within(shell).getByText(/Items & Workers/i));
     expect(
       await screen.findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
@@ -525,39 +532,54 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       screen.getByText('Frontend Verification Worker')
     ).toBeInTheDocument();
 
-    // 3. Home Files tab
-    await user.click(within(shell).getByRole('tab', { name: 'Home Files' }));
+    // 3. Files -> File Space (default) + Memory
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-files'));
     expect((await screen.findAllByText('SOUL.md')).length).toBeGreaterThan(0);
     expect(screen.getByText('MEMORY.md')).toBeInTheDocument();
     expect(screen.getByText('AGENTS.md')).toBeInTheDocument();
 
-    // 4. Memory tab
-    await user.click(within(shell).getByRole('tab', { name: 'Memory' }));
+    await user.click(within(shell).getByText('Memory'));
     expect(await screen.findByText('Core Memory')).toBeInTheDocument();
 
-    // 5. Connectors tab
-    await user.click(within(shell).getByRole('tab', { name: 'Connectors' }));
+    // 4. Details -> Session & Token Usage
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    expect(await screen.findByTestId('bot-details-panel')).toBeInTheDocument();
+
+    // 5. Customize -> Profile + Connectors
+    await user.click(
+      within(shell).getByTestId('bot-glass-capsule-tab-customize')
+    );
     expect(await screen.findByText('MCP Tools')).toBeInTheDocument();
     expect(screen.getByText('Messaging Channels')).toBeInTheDocument();
 
-    // 6. Automations tab
-    await user.click(within(shell).getByRole('tab', { name: 'Automations' }));
-    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
-    expect(screen.getByText('Look Around')).toBeInTheDocument();
+    // Clicking avatar returns to conversation and collapses capsule
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+    expect(capsule).toHaveAttribute('data-expanded', 'false');
+    expect(
+      await screen.findByTestId(`bot-task-plan-card-${INITIAL_ITEM.id}`)
+    ).toBeInTheDocument();
   });
 
-  it('updates tab and workbench labels immediately when switching between en and zh-CN', async () => {
+  it('updates capsule labels immediately when switching between en and zh-CN', async () => {
+    const user = userEvent.setup();
     const { transport } = createWorkbenchTransport();
 
     renderWithProviders(<GlobalBotsWorkbench />, transport);
 
     const shell = await screen.findByTestId('bot-workbench-shell');
-    expect(within(shell).getByRole('tab', { name: 'Chat' })).toBeInTheDocument();
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+
     expect(
-      within(shell).getByRole('tab', { name: 'Home Files' })
+      within(shell).getByRole('tab', { name: /^Tasks/i })
     ).toBeInTheDocument();
     expect(
-      within(shell).getByRole('tab', { name: 'Automations' })
+      within(shell).getByRole('tab', { name: 'Files' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: 'Details' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: 'Customize' })
     ).toBeInTheDocument();
 
     await act(async () => {
@@ -565,13 +587,12 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     });
 
     expect(
-      await within(shell).findByRole('tab', { name: '对话' })
+      await within(shell).findByRole('tab', { name: /^任务/ })
     ).toBeInTheDocument();
+    expect(within(shell).getByRole('tab', { name: '文件' })).toBeInTheDocument();
+    expect(within(shell).getByRole('tab', { name: '详情' })).toBeInTheDocument();
     expect(
-      within(shell).getByRole('tab', { name: '目录文件' })
-    ).toBeInTheDocument();
-    expect(
-      within(shell).getByRole('tab', { name: '自动化' })
+      within(shell).getByRole('tab', { name: '自定义' })
     ).toBeInTheDocument();
   });
 
@@ -584,7 +605,9 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       renderWithProviders(<GlobalBotsWorkbench />, transport);
 
       const shell = await screen.findByTestId('bot-workbench-shell');
-      await user.click(within(shell).getByRole('tab', { name: /^Items/i }));
+      await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+      await user.click(within(shell).getByTestId('bot-glass-capsule-tab-tasks'));
+      await user.click(within(shell).getByText(/Items & Workers/i));
 
       expect(
         await screen.findByText('Running initial typecheck')
@@ -698,6 +721,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
   });
 
   it('renders GlobalGroupWorkbench backed by group_v2 commands cleanly', async () => {
+    const user = userEvent.setup();
     const { transport } = createWorkbenchTransport();
 
     renderWithProviders(
@@ -706,11 +730,18 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     );
 
     const workbench = await screen.findByTestId('global-group-workbench');
-    expect(
-      await within(workbench).findByRole('heading', {
-        name: 'Platform Release Squad',
-      })
-    ).toBeInTheDocument();
+    const trigger = await within(workbench).findByTestId(
+      'group-glass-capsule-trigger'
+    );
+    expect(trigger).toHaveAttribute(
+      'aria-label',
+      'Open Platform Release Squad menu'
+    );
+
+    await user.click(trigger);
+    await user.click(
+      within(workbench).getByTestId('group-glass-capsule-tab-tasks')
+    );
     expect(
       await within(workbench).findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();

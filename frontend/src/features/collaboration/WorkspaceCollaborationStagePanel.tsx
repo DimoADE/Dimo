@@ -76,7 +76,7 @@ export default function WorkspaceCollaborationStagePanel(
 
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
+      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface-content)]"
       data-testid="workspace-collaboration-stage-panel"
       data-stage-mode={isBotMode ? 'bot' : 'group'}
     >
