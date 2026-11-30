@@ -1,0 +1,407 @@
+//! SQLite persistence models for Dimo Bot v2 (`bots`, `bot_items`, `bot_worker_runs`,
+//! `connector_accounts`, `bot_connector_bindings`, `memory_tidy_runs`,
+//! `group_spaces_v2`, `group_memberships_v2`).
+
+pub mod bot;
+pub mod connector;
+pub mod group;
+pub mod item;
+pub mod memory_tidy;
+pub mod worker_run;
+
+use std::sync::LazyLock;
+
+use chrono::Utc;
+use sqlx::SqlitePool;
+
+pub use bot::{BotDb, NewBotRow, UpdateBotRow};
+pub use connector::{
+    BotConnectorBindingDb, ConnectorAccountDb, UpsertBotConnectorBindingRow,
+    UpsertConnectorAccountRow,
+};
+pub use group::{
+    GroupMembershipV2Db, GroupSpaceV2Db, NewGroupSpaceV2Row, UpdateGroupSpaceV2Row,
+    UpsertGroupMembershipV2Row,
+};
+pub use item::{BotItemDb, BotItemListFilter, NewBotItemRow, UpdateBotItemRow};
+pub use memory_tidy::{CompleteMemoryTidyRunRow, MemoryTidyRunDb, NewMemoryTidyRunRow};
+pub use worker_run::{BotWorkerRunDb, NewBotWorkerRunRow, UpdateBotWorkerRunRow};
+
+const BOT_V2_MIGRATION_SQL: &str =
+    include_str!("../../../migrations/20261201000000_bot_v2_core.sql");
+
+static BOT_V2_SCHEMA_DDL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+#[derive(Debug, thiserror::Error)]
+pub enum BotV2DbError {
+    #[error("database error: {0}")]
+    Sqlx(#[from] sqlx::Error),
+    #[error("invalid stored value in column `{column}`: {reason}")]
+    InvalidRow {
+        column: &'static str,
+        reason: String,
+    },
+    #[error("optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})")]
+    OptimisticLockConflict {
+        item_id: String,
+        expected_version: i64,
+    },
+    #[error("entity not found: {0}")]
+    NotFound(String),
+}
+
+pub(crate) fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Ensures the Bot v2 core tables exist on `pool` (useful for isolated tests or lazy bootstraps).
+pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let initialized: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if initialized.is_some() {
+        return Ok(());
+    }
+    let _guard = BOT_V2_SCHEMA_DDL_LOCK.lock().await;
+    let recheck: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if recheck.is_none() {
+        sqlx::raw_sql(BOT_V2_MIGRATION_SQL).execute(pool).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use api_types::bot_v2::{
+        BotItemPriority, BotItemSourceKind, BotItemStatus, BotStatus, BotWorkerStatus,
+        BotWorktreeStrategy, ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind,
+        ConnectorOwnerKind, GroupGovernanceMode, GroupMemberRole, MemoryTidyDiffSummary,
+        MemoryTidyRunStatus, WhoCanAskConfig, WhoCanAskPolicy,
+    };
+    use serde_json::json;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::*;
+
+    async fn memory_pool() -> SqlitePool {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory sqlite pool");
+        ensure_bot_v2_schema(&pool)
+            .await
+            .expect("bot_v2 migration sql");
+        pool
+    }
+
+    #[tokio::test]
+    async fn bot_v2_migration_and_crud_across_all_eight_tables() {
+        let pool = memory_pool().await;
+
+        // 1. bots
+        let bot = BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-1".into(),
+                slug: "ops-bot".into(),
+                name: "Ops Bot".into(),
+                home_path: "/tmp/dimo/bots/ops-bot".into(),
+                default_agent_id: Some("claude_code".into()),
+                default_model: Some("claude-sonnet-4-5".into()),
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert bot");
+        assert_eq!(bot.slug, "ops-bot");
+        assert_eq!(
+            BotDb::get_by_slug(&pool, "ops-bot")
+                .await
+                .expect("get_by_slug")
+                .expect("some")
+                .id,
+            "bot-1"
+        );
+        let updated_bot = BotDb::update(
+            &pool,
+            "bot-1",
+            UpdateBotRow {
+                name: Some("Ops Bot v2".into()),
+                default_agent_id: None,
+                default_model: None,
+                status: Some(BotStatus::Paused),
+            },
+        )
+        .await
+        .expect("update bot");
+        assert_eq!(updated_bot.name, "Ops Bot v2");
+        assert_eq!(updated_bot.status, BotStatus::Paused);
+
+        // 2. group_spaces_v2 & group_memberships_v2
+        let group = GroupSpaceV2Db::insert(
+            &pool,
+            NewGroupSpaceV2Row {
+                id: "grp-1".into(),
+                slug: "release-squad".into(),
+                name: "Release Squad".into(),
+                home_path: "/tmp/dimo/groups/release-squad".into(),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert group");
+        assert_eq!(group.governance_mode, GroupGovernanceMode::SupervisorLed);
+
+        let membership = GroupMembershipV2Db::upsert(
+            &pool,
+            UpsertGroupMembershipV2Row {
+                id: "mem-1".into(),
+                group_id: "grp-1".into(),
+                bot_id: "bot-1".into(),
+                role: GroupMemberRole::Lead,
+            },
+        )
+        .await
+        .expect("upsert membership");
+        assert_eq!(membership.role, GroupMemberRole::Lead);
+        assert_eq!(
+            GroupMembershipV2Db::list_by_group(&pool, "grp-1")
+                .await
+                .expect("list_by_group")
+                .len(),
+            1
+        );
+
+        // 3. bot_items with optimistic locking
+        let item = BotItemDb::insert(
+            &pool,
+            NewBotItemRow {
+                id: "item-1".into(),
+                bot_id: "bot-1".into(),
+                group_id: Some("grp-1".into()),
+                parent_item_id: None,
+                title: "Investigate flaky CI".into(),
+                summary: "Check failing Rust tests".into(),
+                status: BotItemStatus::Open,
+                priority: BotItemPriority::High,
+                source_kind: BotItemSourceKind::Pulse,
+                source_ref: Some("gh:pr:42".into()),
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            },
+        )
+        .await
+        .expect("insert item");
+        assert_eq!(item.version, 1);
+
+        let updated_item = BotItemDb::update_optimistic(
+            &pool,
+            "item-1",
+            1,
+            UpdateBotItemRow {
+                title: None,
+                summary: Some("Dispatched worker".into()),
+                status: Some(BotItemStatus::Working),
+                priority: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            },
+        )
+        .await
+        .expect("optimistic update v1 -> v2");
+        assert_eq!(updated_item.version, 2);
+        assert_eq!(updated_item.status, BotItemStatus::Working);
+
+        let conflict = BotItemDb::update_optimistic(
+            &pool,
+            "item-1",
+            1, // stale version
+            UpdateBotItemRow {
+                status: Some(BotItemStatus::Done),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("stale version must fail");
+        assert!(matches!(
+            conflict,
+            BotV2DbError::OptimisticLockConflict {
+                expected_version: 1,
+                ..
+            }
+        ));
+
+        let group_items = BotItemDb::list_by_group(&pool, "grp-1", None)
+            .await
+            .expect("list_by_group");
+        assert_eq!(group_items.len(), 1);
+
+        // 4. bot_worker_runs
+        let worker = BotWorkerRunDb::insert(
+            &pool,
+            NewBotWorkerRunRow {
+                id: "wrk-1".into(),
+                item_id: "item-1".into(),
+                bot_id: "bot-1".into(),
+                delegation_run_id: Some("del-1".into()),
+                conversation_id: Some("conv-1".into()),
+                role_label: Some("debugger".into()),
+                target_environment_id: Some("local".into()),
+                target_project_id: Some("proj-1".into()),
+                worktree_strategy: BotWorktreeStrategy::NewWorktree,
+                worktree_path: Some("/tmp/wt/1".into()),
+                git_branch: Some("bot/fix-ci".into()),
+                agent_id: "claude_code".into(),
+                model_id: Some("claude-sonnet-4-5".into()),
+                status: BotWorkerStatus::Preparing,
+                progress_phase: Some("creating worktree".into()),
+            },
+        )
+        .await
+        .expect("insert worker");
+        assert_eq!(worker.status, BotWorkerStatus::Preparing);
+
+        let running_worker = BotWorkerRunDb::update_status(
+            &pool,
+            "wrk-1",
+            UpdateBotWorkerRunRow {
+                status: BotWorkerStatus::Running,
+                progress_phase: Some(Some("running cargo test".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update worker status");
+        assert_eq!(running_worker.status, BotWorkerStatus::Running);
+
+        let handed_over = BotWorkerRunDb::mark_handed_over(&pool, "wrk-1")
+            .await
+            .expect("hand over worker");
+        assert_eq!(handed_over.status, BotWorkerStatus::HandedOver);
+        assert!(handed_over.handed_over_at.is_some());
+
+        // 5. connector_accounts & bot_connector_bindings
+        let account = ConnectorAccountDb::upsert(
+            &pool,
+            UpsertConnectorAccountRow {
+                id: "acc-1".into(),
+                provider: "github".into(),
+                label: "Work GitHub".into(),
+                vault_key: "dimo:connector:acc-1".into(),
+                auth_kind: ConnectorAuthKind::Oauth,
+                status: ConnectorAccountStatus::Active,
+            },
+        )
+        .await
+        .expect("upsert account");
+        assert_eq!(account.provider, "github");
+
+        let binding = BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-1".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-1".into(),
+                binding_id: "github-mcp".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: Some("acc-1".into()),
+                config_json: json!({ "endpoint": "https://api.github.com/mcp" }),
+                allowed_tools: vec!["list_issues".into(), "get_pr".into()],
+                inheritable_by_workers: true,
+                who_can_ask: Some(WhoCanAskConfig {
+                    policy: WhoCanAskPolicy::AllowlistWithApproval,
+                    allowlist: vec!["alice".into()],
+                }),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert binding");
+        assert!(binding.inheritable_by_workers);
+        assert_eq!(binding.allowed_tools.len(), 2);
+
+        // 6. memory_tidy_runs
+        let tidy = MemoryTidyRunDb::insert(
+            &pool,
+            NewMemoryTidyRunRow {
+                id: "tidy-1".into(),
+                bot_id: "bot-1".into(),
+                pre_hash: "sha256:pre".into(),
+                undo_snapshot_path: Some("memory/undo/tidy-1.json".into()),
+            },
+        )
+        .await
+        .expect("insert tidy run");
+        assert_eq!(tidy.status, MemoryTidyRunStatus::Running);
+
+        let committed = MemoryTidyRunDb::complete(
+            &pool,
+            "tidy-1",
+            CompleteMemoryTidyRunRow {
+                status: MemoryTidyRunStatus::Committed,
+                post_hash: Some("sha256:post".into()),
+                loss_ratio: Some(0.12),
+                diff_summary: Some(MemoryTidyDiffSummary {
+                    added_count: 2,
+                    updated_count: 1,
+                    archived_count: 1,
+                    blocked_by_readd_guard_count: 0,
+                    salvaged_decisions_count: 1,
+                    line_count_before: 60,
+                    line_count_after: 58,
+                    notes: vec!["consolidated stale facts".into()],
+                }),
+                error_message: None,
+            },
+        )
+        .await
+        .expect("complete tidy run");
+        assert_eq!(committed.status, MemoryTidyRunStatus::Committed);
+        assert_eq!(committed.diff_summary.as_ref().unwrap().added_count, 2);
+
+        let undone = MemoryTidyRunDb::mark_undone(&pool, "tidy-1")
+            .await
+            .expect("undo tidy run");
+        assert_eq!(undone.status, MemoryTidyRunStatus::Undone);
+
+        // 7. CHECK constraint enforcement sanity check
+        let invalid_status = sqlx::query(
+            "INSERT INTO bot_items (id, bot_id, title, status) VALUES ('bad', 'bot-1', 'x', 'invalid_status')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            invalid_status.is_err(),
+            "CHECK constraint on bot_items.status must reject invalid values"
+        );
+
+        let invalid_worker = sqlx::query(
+            "INSERT INTO bot_worker_runs (id, item_id, bot_id, agent_id, worktree_strategy) \
+             VALUES ('bad-w', 'item-1', 'bot-1', 'claude_code', 'invalid_strategy')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            invalid_worker.is_err(),
+            "CHECK constraint on bot_worker_runs.worktree_strategy must reject invalid values"
+        );
+    }
+}

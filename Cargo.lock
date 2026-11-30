@@ -521,6 +521,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bots"
+version = "0.5.5"
+dependencies = [
+ "anyhow",
+ "api-types",
+ "async-trait",
+ "chrono",
+ "conversations",
+ "db",
+ "git",
+ "pulse",
+ "serde",
+ "serde_json",
+ "services",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "utils",
+ "uuid",
+]
+
+[[package]]
 name = "browser-host"
 version = "0.5.5"
 dependencies = [

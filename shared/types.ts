@@ -2544,3 +2544,87 @@ export type GitWorktreeInfo = { path: string, branch: string | null, head_sha: s
 export type MusePluginSummaryView = { home: string, plugins: Array<MusePluginView>, };
 
 export type MusePluginView = { id: string, name: string, version: string | null, status: string, enabled: boolean, approved: boolean, path: string | null, source: string | null, marketplace: string | null, };
+
+export type BotAutomationRecord = { id: string, botId: string, kind: string, name: string, enabled: boolean, schedule: string | null, modelId: string | null, consecutiveFailures: number, configJson: JsonValue, lastRunAt: string | null, nextRunAt: string | null, };
+
+export type BotConnectorBindingRecord = { id: string, ownerKind: ConnectorOwnerKind, ownerId: string, bindingId: string, connectorKind: ConnectorBindingKind, accountId: string | null, configJson: JsonValue, allowedTools: Array<string>, inheritableByWorkers: boolean, whoCanAsk: WhoCanAskConfig | null, enabled: boolean, createdAt: string, updatedAt: string, };
+
+export type BotConnectorOffer = { offerId: string, botId: string, provider: string, connectorKind: ConnectorBindingKind, suggestedBindingId: string, reason: string, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, };
+
+export type BotHomeFileContent = { relativePath: string, content: string, sha256: string, sizeBytes: number, };
+
+export type BotHomeFileEntry = { relativePath: string, isDir: boolean, sizeBytes: number, modifiedAt: string | null, sha256: string | null, };
+
+export type BotHostEvent = { "kind": "bot_changed", botId: string, } | { "kind": "bot_deleted", botId: string, } | { "kind": "bot_home_file_changed", botId: string, relativePath: string, } | { "kind": "bot_item_changed", botId: string, groupId: string | null, itemId: string, status: BotItemStatus, version: number, } | { "kind": "bot_worker_updated", botId: string, itemId: string, workerRunId: string, status: BotWorkerStatus, progressPhase: string | null, } | { "kind": "bot_connector_offer_emitted", offer: BotConnectorOffer, } | { "kind": "bot_connector_bindings_changed", ownerKind: ConnectorOwnerKind, ownerId: string, } | { "kind": "bot_memory_tidy_updated", botId: string, runId: string, status: MemoryTidyRunStatus, } | { "kind": "group_space_changed", groupId: string, };
+
+export type BotItemPriority = "low" | "normal" | "high" | "urgent";
+
+export type BotItemRecord = { id: string, botId: string, groupId: string | null, parentItemId: string | null, title: string, summary: string, status: BotItemStatus, priority: BotItemPriority, sourceKind: BotItemSourceKind, sourceRef: string | null, needsYouReason: string | null, needsYouPayload: JsonValue | null, waitingUntil: string | null, waitingEventTopic: string | null, version: number, createdAt: string, updatedAt: string, };
+
+export type BotItemSourceKind = "user" | "im" | "pulse" | "look_around" | "group" | "system";
+
+export type BotItemStatus = "open" | "working" | "needs_you" | "waiting" | "done" | "dismissed";
+
+export type BotMemorySnapshot = { botId: string, soulMarkdown: string, memoryMarkdown: string, memorySha256: string, memoryLineCount: number, topicFiles: Array<BotHomeFileEntry>, journalFiles: Array<BotHomeFileEntry>, };
+
+export type BotRecord = { id: string, slug: string, name: string, homePath: string, defaultAgentId: string | null, defaultModel: string | null, status: BotStatus, createdAt: string, updatedAt: string, };
+
+export type BotStatus = "active" | "paused" | "archived";
+
+export type BotWorkerCompletionWake = "always" | "settled_only";
+
+export type BotWorkerRunRecord = { id: string, itemId: string, botId: string, delegationRunId: string | null, conversationId: string | null, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string, modelId: string | null, status: BotWorkerStatus, progressPhase: string | null, resultSummary: string | null, errorMessage: string | null, handedOverAt: string | null, createdAt: string, updatedAt: string, finishedAt: string | null, };
+
+export type BotWorkerStatus = "preparing" | "running" | "waiting_for_input" | "usage_limit_paused" | "completed" | "failed" | "cancelled" | "handed_over";
+
+export type BotWorktreeStrategy = "new_worktree" | "existing_worktree" | "root" | "scratch";
+
+export type ConnectorAccountRecord = { id: string, provider: string, label: string, vaultKey: string, authKind: ConnectorAuthKind, status: ConnectorAccountStatus, createdAt: string, updatedAt: string, };
+
+export type ConnectorAccountStatus = "active" | "expired" | "revoked" | "error";
+
+export type ConnectorAuthKind = "oauth" | "api_key" | "bot_token" | "app_secret" | "none";
+
+export type ConnectorBindingKind = "mcp_server" | "im_channel" | "pulse_source";
+
+export type ConnectorOwnerKind = "bot" | "group";
+
+export type CreateBotItemRequest = { botId: string, groupId: string | null, parentItemId: string | null, title: string, summary: string, status: BotItemStatus, priority: BotItemPriority, sourceKind: BotItemSourceKind, sourceRef: string | null, needsYouReason: string | null, needsYouPayload: JsonValue | null, waitingUntil: string | null, waitingEventTopic: string | null, };
+
+export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, soulMarkdown: string | null, memoryMarkdown: string | null, };
+
+export type DispatchWorkerRequest = { botId: string, itemId: string, prompt: string, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string | null, modelId: string | null, completionWake: BotWorkerCompletionWake, connectorGrants: Array<string>, };
+
+export type GroupGovernanceMode = "supervisor_led" | "lead_coordinated" | "peer_round_robin";
+
+export type GroupMemberRole = "supervisor" | "lead" | "member";
+
+export type GroupMembershipV2Record = { id: string, groupId: string, botId: string, role: GroupMemberRole, createdAt: string, updatedAt: string, };
+
+export type GroupSpaceV2Record = { id: string, slug: string, name: string, homePath: string, governanceMode: GroupGovernanceMode, status: BotStatus, createdAt: string, updatedAt: string, };
+
+export type MemoryReaddGuardEntry = { fingerprint: string, excerpt: string, reason: string, archivedAt: string, expiresAt: string, };
+
+export type MemoryTidyDiffSummary = { addedCount: number, updatedCount: number, archivedCount: number, blockedByReaddGuardCount: number, salvagedDecisionsCount: number, lineCountBefore: number, lineCountAfter: number, notes: Array<string>, };
+
+export type MemoryTidyRunRecord = { id: string, botId: string, status: MemoryTidyRunStatus, preHash: string, postHash: string | null, lossRatio: number | null, diffSummary: MemoryTidyDiffSummary | null, undoSnapshotPath: string | null, errorMessage: string | null, createdAt: string, finishedAt: string | null, };
+
+export type MemoryTidyRunStatus = "running" | "committed" | "rejected" | "undone" | "failed";
+
+export type ResolveNeedsYouRequest = { itemId: string, expectedVersion: number, decision: string, note: string | null, responsePayload: JsonValue | null, };
+
+export type UpdateBotItemRequest = { itemId: string, expectedVersion: number, title: string | null, summary: string | null, status: BotItemStatus | null, priority: BotItemPriority | null, needsYouReason: string | null | null, needsYouPayload: JsonValue | null | null, waitingUntil: string | null | null, waitingEventTopic: string | null | null, };
+
+export type UpdateBotRequest = { name: string | null, defaultAgentId: string | null, defaultModel: string | null, status: BotStatus | null, };
+
+export type WhoCanAskConfig = { policy: WhoCanAskPolicy, allowlist: Array<string>, };
+
+export type WhoCanAskPolicy = "owner_only" | "allowlist" | "allowlist_with_approval" | "open";
+
+export type WorkspaceTopologyAgent = { agentId: string, displayName: string, available: boolean, defaultModel: string | null, };
+
+export type WorkspaceTopologyHost = { environmentId: string, label: string, isLocal: boolean, online: boolean, };
+
+export type WorkspaceTopologyProject = { projectId: string, name: string, environmentId: string, rootPath: string | null, defaultBranch: string | null, };
+
+export type WorkspaceTopologySnapshot = { generatedAt: string, hosts: Array<WorkspaceTopologyHost>, projects: Array<WorkspaceTopologyProject>, agents: Array<WorkspaceTopologyAgent>, };

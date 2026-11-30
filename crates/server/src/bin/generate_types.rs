@@ -87,6 +87,19 @@ use api_types::{
     PiTrustWorkspaceRequest, UserAgentDefinitionRequest, UserAgentDefinitionView,
     UserAgentDistributionKind, UserAgentDistributionView, UserAgentEnvironmentVariableView,
     UserAgentIntegrityKind,
+    bot_v2::{
+        BotAutomationRecord, BotConnectorBindingRecord, BotConnectorOffer, BotHomeFileContent,
+        BotHomeFileEntry, BotHostEvent, BotItemPriority, BotItemRecord, BotItemSourceKind,
+        BotItemStatus, BotMemorySnapshot, BotRecord, BotStatus, BotWorkerCompletionWake,
+        BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorAccountRecord,
+        ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind, ConnectorOwnerKind,
+        CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GroupGovernanceMode,
+        GroupMemberRole, GroupMembershipV2Record, GroupSpaceV2Record, MemoryReaddGuardEntry,
+        MemoryTidyDiffSummary, MemoryTidyRunRecord, MemoryTidyRunStatus, ResolveNeedsYouRequest,
+        UpdateBotItemRequest, UpdateBotRequest, WhoCanAskConfig, WhoCanAskPolicy,
+        WorkspaceTopologyAgent, WorkspaceTopologyHost, WorkspaceTopologyProject,
+        WorkspaceTopologySnapshot,
+    },
     pulse::{
         ApprovalOptionSpec, BotConversationScope, BotMailboxPolicy, EventActor, EventEnvelope,
         EventSourceKind, EventSourceMeta, EventTrace, EventTrustLevel, GateFilterAst,
@@ -1032,6 +1045,48 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<SubscriptionSnapshot>(&mut decls);
     insert_declaration::<EventDurability>(&mut decls);
     insert_declaration::<SubscriptionBootstrap>(&mut decls);
+    insert_declaration::<BotStatus>(&mut decls);
+    insert_declaration::<BotRecord>(&mut decls);
+    insert_declaration::<CreateBotRequest>(&mut decls);
+    insert_declaration::<UpdateBotRequest>(&mut decls);
+    insert_declaration::<BotHomeFileEntry>(&mut decls);
+    insert_declaration::<BotHomeFileContent>(&mut decls);
+    insert_declaration::<BotItemStatus>(&mut decls);
+    insert_declaration::<BotItemPriority>(&mut decls);
+    insert_declaration::<BotItemSourceKind>(&mut decls);
+    insert_declaration::<BotItemRecord>(&mut decls);
+    insert_declaration::<CreateBotItemRequest>(&mut decls);
+    insert_declaration::<UpdateBotItemRequest>(&mut decls);
+    insert_declaration::<ResolveNeedsYouRequest>(&mut decls);
+    insert_declaration::<BotWorkerStatus>(&mut decls);
+    insert_declaration::<BotWorktreeStrategy>(&mut decls);
+    insert_declaration::<BotWorkerCompletionWake>(&mut decls);
+    insert_declaration::<BotWorkerRunRecord>(&mut decls);
+    insert_declaration::<DispatchWorkerRequest>(&mut decls);
+    insert_declaration::<ConnectorAuthKind>(&mut decls);
+    insert_declaration::<ConnectorAccountStatus>(&mut decls);
+    insert_declaration::<ConnectorAccountRecord>(&mut decls);
+    insert_declaration::<ConnectorOwnerKind>(&mut decls);
+    insert_declaration::<ConnectorBindingKind>(&mut decls);
+    insert_declaration::<WhoCanAskPolicy>(&mut decls);
+    insert_declaration::<WhoCanAskConfig>(&mut decls);
+    insert_declaration::<BotConnectorBindingRecord>(&mut decls);
+    insert_declaration::<BotConnectorOffer>(&mut decls);
+    insert_declaration::<MemoryTidyRunStatus>(&mut decls);
+    insert_declaration::<MemoryTidyDiffSummary>(&mut decls);
+    insert_declaration::<MemoryTidyRunRecord>(&mut decls);
+    insert_declaration::<MemoryReaddGuardEntry>(&mut decls);
+    insert_declaration::<BotMemorySnapshot>(&mut decls);
+    insert_declaration::<BotAutomationRecord>(&mut decls);
+    insert_declaration::<GroupGovernanceMode>(&mut decls);
+    insert_declaration::<GroupMemberRole>(&mut decls);
+    insert_declaration::<GroupSpaceV2Record>(&mut decls);
+    insert_declaration::<GroupMembershipV2Record>(&mut decls);
+    insert_declaration::<WorkspaceTopologyHost>(&mut decls);
+    insert_declaration::<WorkspaceTopologyProject>(&mut decls);
+    insert_declaration::<WorkspaceTopologyAgent>(&mut decls);
+    insert_declaration::<WorkspaceTopologySnapshot>(&mut decls);
+    insert_declaration::<BotHostEvent>(&mut decls);
     decls
 }
 

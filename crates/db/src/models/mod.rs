@@ -3,6 +3,7 @@ pub mod agent_management;
 pub mod agent_setting;
 pub mod attention;
 pub mod automation_v2;
+pub mod bot_v2;
 pub mod chat_channel_message_log;
 pub mod collaboration_identity;
 pub mod consumed_host_grant;

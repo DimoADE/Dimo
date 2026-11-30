@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/api-types",
     "crates/agents",
+    "crates/bots",
     "crates/browser-host",
     "crates/delegation-proto",
     "crates/delegation",
