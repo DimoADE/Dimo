@@ -14,6 +14,7 @@ pub mod parent_watch;
 pub mod path;
 pub mod process;
 pub mod proxy;
+pub mod secret_scanner;
 pub mod shell;
 pub mod stream_lines;
 pub mod text;
