@@ -11,7 +11,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
-  Bot,
   FolderOpen,
   Settings,
   BookOpen,
@@ -20,7 +19,6 @@ import {
   Menu,
   Plus,
   ChevronDown,
-  Users,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { SearchBar } from '@/components/SearchBar';
@@ -38,8 +36,6 @@ import { useProjectSwitcher } from '@/hooks/useProjectSwitcher';
 
 const INTERNAL_NAV = [
   { labelKey: 'ui.navbar.projects', icon: FolderOpen, to: paths.projects() },
-  { labelKey: 'ui.navbar.bots', icon: Bot, to: paths.bots() },
-  { labelKey: 'ui.navbar.groups', icon: Users, to: paths.groups() },
 ] as const;
 
 const EXTERNAL_LINKS = [

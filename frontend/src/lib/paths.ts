@@ -11,10 +11,6 @@ export const projectRoutePatterns = {
 
 export const paths = {
   projects: () => '/local-projects',
-  bots: () => '/bots',
-  bot: (botId: string) => `/bots/${botId}`,
-  groups: () => '/groups',
-  group: (groupId: string) => `/groups/${groupId}`,
   projectSessions: (projectId: string) =>
     `/local-projects/${projectId}/sessions`,
   projectWorkspace: (projectId: string, workspaceId: string) =>
@@ -96,10 +92,6 @@ export function normalizeMainWindowRoute(route: string): string | null {
   const patterns = [
     '/',
     paths.projects(),
-    paths.bots(),
-    '/bots/:botId',
-    paths.groups(),
-    '/groups/:groupId',
     ...Object.values(projectRoutePatterns),
     '/workflows/:runId',
   ];

@@ -60,8 +60,7 @@
     "switchBot": "Switch bot",
     "needsAttentionBadge": "{{count}} needs attention",
     "runningBadge": "{{count}} running",
-    "noBots": "No bots",
-    "openFullWorkbench": "Open full workbench"
+    "noBots": "No bots"
   },
   "shell": {
     "statusLabel": "Status",

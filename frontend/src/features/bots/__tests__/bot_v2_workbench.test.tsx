@@ -9,7 +9,6 @@ import {
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type {
   BotAutomationRecord,
   BotConnectorBindingRecord,
@@ -28,12 +27,12 @@ import type {
 } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { GlobalGroupWorkbench } from '@/features/groups';
 import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
-import { GlobalGroupsPage } from '@/pages/GlobalGroupsPage';
 
 import { BOT_V2_HOST_EVENT_CHANNEL } from '../api';
 import { GlobalBotsWorkbench } from '../shell';
@@ -695,24 +694,22 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     });
   });
 
-  it('renders GlobalGroupsPage backed by group_v2 commands cleanly', async () => {
+  it('renders GlobalGroupWorkbench backed by group_v2 commands cleanly', async () => {
     const { transport } = createWorkbenchTransport();
 
     renderWithProviders(
-      <MemoryRouter initialEntries={['/groups/group-platform']}>
-        <Routes>
-          <Route path="/groups/:groupId" element={<GlobalGroupsPage />} />
-        </Routes>
-      </MemoryRouter>,
+      <GlobalGroupWorkbench initialGroupId="group-platform" />,
       transport
     );
 
-    const page = await screen.findByTestId('global-groups-page');
+    const workbench = await screen.findByTestId('global-group-workbench');
     expect(
-      await within(page).findByText('Platform Release Squad')
+      await within(workbench).findByRole('heading', {
+        name: 'Platform Release Squad',
+      })
     ).toBeInTheDocument();
     expect(
-      await within(page).findByText('Ship Bot v2 release gate')
+      await within(workbench).findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
   });
 });

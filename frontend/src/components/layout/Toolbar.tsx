@@ -22,7 +22,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
-  Bot,
   Settings,
   Plus,
   PanelLeft,
@@ -37,7 +36,6 @@ import {
   MessagesSquare,
   Monitor,
   Puzzle,
-  Users,
 } from 'lucide-react';
 import {
   Tooltip,
@@ -896,7 +894,6 @@ export function WorkspaceTabSwitcher() {
 
 export function Toolbar() {
   const { t } = useTranslation(['panels', 'common']);
-  const navigate = useNavigate();
   const { workspaceId, sessionId } = useParams<{
     workspaceId?: string;
     sessionId?: string;
@@ -1108,40 +1105,6 @@ export function Toolbar() {
                 )}
               </>
             )}
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  data-testid="toolbar-nav-bots"
-                  className="workspace-toolbar-button h-7 w-7"
-                  onClick={() => navigate(paths.bots())}
-                  aria-label={t('toolbar.bots')}
-                >
-                  <Bot className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{t('toolbar.bots')}</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  data-testid="toolbar-nav-groups"
-                  className="workspace-toolbar-button h-7 w-7"
-                  onClick={() => navigate(paths.groups())}
-                  aria-label={t('toolbar.groups')}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {t('toolbar.groups')}
-              </TooltipContent>
-            </Tooltip>
 
             <Tooltip>
               <TooltipTrigger asChild>

@@ -1,21 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MutableRefObject,
-} from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useInRouterContext, useNavigate } from 'react-router-dom';
-import {
-  AlertTriangle,
-  Bot,
-  Cpu,
-  ExternalLink,
-  Plus,
-  Users,
-} from 'lucide-react';
+import { AlertTriangle, Bot, Cpu, Plus, Users } from 'lucide-react';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
@@ -28,7 +13,6 @@ import { BOT_STATUS_META } from '@/features/bots/items-workers/statusMeta';
 import { CreateBotDialog } from '@/features/bots/shell/CreateBotDialog';
 import { CreateGroupDialog } from '@/features/groups/CreateGroupDialog';
 import { useGlobalGroups } from '@/features/groups/useGlobalGroups';
-import { paths } from '@/lib/paths';
 import { cn } from '@/lib/utils';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 
@@ -37,43 +21,9 @@ type ActiveDockTarget =
   | { type: 'group'; id: string }
   | null;
 
-function OpenFullWorkbenchButton({ label }: { label: string }) {
-  const navigate = useNavigate();
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      className="h-6 w-6 text-muted-foreground hover:text-foreground"
-      aria-label={label}
-      title={label}
-      onClick={() => navigate(paths.bots())}
-    >
-      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-    </Button>
-  );
-}
-
-function RouterAwareNavigateBridge({
-  navigateRef,
-}: {
-  navigateRef: MutableRefObject<((to: string) => void) | null>;
-}) {
-  const navigate = useNavigate();
-  useEffect(() => {
-    navigateRef.current = navigate;
-    return () => {
-      navigateRef.current = null;
-    };
-  }, [navigate, navigateRef]);
-  return null;
-}
-
 export default function WorkspaceBotsDockPanel() {
   const { t } = useTranslation('bots');
-  const inRouter = useInRouterContext();
   const panelActions = useOptionalPanelActionsContext();
-  const navigateRef = useRef<((to: string) => void) | null>(null);
 
   const { data: bots = [], isLoading: loadingBots } = useBotsQuery();
   const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
@@ -89,15 +39,11 @@ export default function WorkspaceBotsDockPanel() {
   const openBot = useCallback(
     (bot: BotRecord) => {
       setActiveTarget({ type: 'bot', id: bot.id });
-      if (panelActions) {
-        panelActions.openOrFocusPanel(PANEL_IDS.COLLABORATION_SPACE, bot.name, {
-          targetType: 'bot',
-          botId: bot.id,
-          spaceId: null,
-        });
-      } else {
-        navigateRef.current?.(paths.bot(bot.id));
-      }
+      panelActions?.openOrFocusPanel(PANEL_IDS.COLLABORATION_SPACE, bot.name, {
+        targetType: 'bot',
+        botId: bot.id,
+        spaceId: null,
+      });
     },
     [panelActions]
   );
@@ -105,19 +51,15 @@ export default function WorkspaceBotsDockPanel() {
   const openGroup = useCallback(
     (group: GroupSpaceV2Record) => {
       setActiveTarget({ type: 'group', id: group.id });
-      if (panelActions) {
-        panelActions.openOrFocusPanel(
-          PANEL_IDS.COLLABORATION_SPACE,
-          group.name,
-          {
-            targetType: 'group',
-            spaceId: group.id,
-            botId: null,
-          }
-        );
-      } else {
-        navigateRef.current?.(paths.group(group.id));
-      }
+      panelActions?.openOrFocusPanel(
+        PANEL_IDS.COLLABORATION_SPACE,
+        group.name,
+        {
+          targetType: 'group',
+          spaceId: group.id,
+          botId: null,
+        }
+      );
     },
     [panelActions]
   );
@@ -127,10 +69,6 @@ export default function WorkspaceBotsDockPanel() {
       className="flex h-full min-h-0 w-full flex-col overflow-hidden"
       data-testid="workspace-bots-dock-panel"
     >
-      {inRouter && !panelActions && (
-        <RouterAwareNavigateBridge navigateRef={navigateRef} />
-      )}
-
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
           <Bot
@@ -145,22 +83,17 @@ export default function WorkspaceBotsDockPanel() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 text-muted-foreground hover:text-foreground"
-            aria-label={t('sidebar.newBot')}
-            title={t('sidebar.newBot')}
-            onClick={() => setCreateBotOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-          {inRouter && (
-            <OpenFullWorkbenchButton label={t('sidebar.openFullWorkbench')} />
-          )}
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label={t('sidebar.newBot')}
+          title={t('sidebar.newBot')}
+          onClick={() => setCreateBotOpen(true)}
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
