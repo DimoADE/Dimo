@@ -21,6 +21,7 @@ import { createCrashRecorder, installCrashHandlers } from './crashReporter';
 import { DeepLinkManager } from './deeplink';
 import { DesktopToastManager } from './desktopToast';
 import { registerIpcHandlers } from './ipc';
+import { PowerResumeBridge } from './powerBridge';
 import {
   PreviewAssetScope,
   registerPrivilegedSchemes,
@@ -187,6 +188,7 @@ if (!gotLock) {
   let windows: WindowManager | null = null;
   let toast: DesktopToastManager | null = null;
   let chrome: DesktopChromeManager | null = null;
+  let powerBridge: PowerResumeBridge | null = null;
   let isQuitting = false;
   let installingUpdate = false;
   let exitPrepPromise: Promise<void> | null = null;
@@ -259,6 +261,7 @@ if (!gotLock) {
     exitPrepPromise = (async () => {
       try {
         uninstallCrashHandlers();
+        powerBridge?.dispose();
         browserRpc?.stop();
         browser.destroy();
         windows?.setQuitting(true);
@@ -500,17 +503,22 @@ if (!gotLock) {
         onExitRequested: gracefulExit,
       });
 
-      powerMonitor.on('resume', () => {
-        if (isQuitting) {
-          return;
-        }
-        void sidecar
-          .invokeDesktopCommand('reconnect_host_tunnel', {}, 'main')
-          .catch(() => undefined);
-        windows?.broadcastEvent(SYSTEM_POWER_RESUMED_EVENT, {
-          ts: Date.now(),
-        });
+      powerBridge = new PowerResumeBridge({
+        powerMonitor,
+        getConnection: () => sidecar.getConnectionOrNull(),
+        isQuitting: () => isQuitting,
+        onPowerResumed: (payload) => {
+          void sidecar
+            .invokeDesktopCommand('reconnect_host_tunnel', {}, 'main')
+            .catch(() => undefined);
+          windows?.broadcastEvent(SYSTEM_POWER_RESUMED_EVENT, {
+            ts: Date.now(),
+            event: payload.event,
+            sleepDurationMs: payload.sleepDurationMs,
+          });
+        },
       });
+      powerBridge.start();
 
       const mainWin = windows.createMainWindow();
 
@@ -579,6 +587,7 @@ if (!gotLock) {
             maxAttempts: 0,
             exhausted: true,
           });
+          powerBridge?.dispose();
           browserRpc?.stop();
           browser.destroy();
           toast?.destroy();
