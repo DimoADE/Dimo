@@ -200,6 +200,11 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(
       screen.getByTestId('bot-glass-capsule-trigger')
     ).toHaveAttribute('aria-label', 'Open Release Ops menu');
+    const capsuleTitle = screen.getByTestId('bot-glass-capsule-title');
+    expect(capsuleTitle).toHaveTextContent('Release Ops');
+    expect(
+      capsuleTitle.style.getPropertyValue('--bot-capsule-accent')
+    ).not.toBe('');
 
     // Expand glass capsule by clicking avatar
     fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));

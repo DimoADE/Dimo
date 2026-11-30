@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -16,8 +22,10 @@ export type GlassCapsuleSectionId =
   | 'customize';
 
 export interface FloatingGlassCapsuleProps {
-  /** Display name of the Bot or Group (used for tooltip & accessible labels). */
+  /** Display name of the Bot or Group shown beside the avatar and used for accessible labels. */
   title: string;
+  /** Optional CSS color matching the Bot or Group avatar for the capsule title text. */
+  titleColor?: string;
   /** Bot or Group avatar rendered inside the capsule trigger. */
   avatar: ReactNode;
   /** Currently active overlay/view section, or null when viewing the conversation. */
@@ -42,6 +50,7 @@ const CAPSULE_ITEMS: ReadonlyArray<{
 
 export function FloatingGlassCapsule({
   title,
+  titleColor,
   avatar,
   activeSection,
   tasksBadgeCount = 0,
@@ -107,6 +116,10 @@ export function FloatingGlassCapsule({
       ? t('capsule.collapseAria', { name: title })
       : t('capsule.expandAria', { name: title });
 
+  const titleStyle = titleColor
+    ? ({ '--bot-capsule-accent': titleColor } as CSSProperties)
+    : undefined;
+
   return (
     <div className="bot-glass-capsule-anchor">
       <div
@@ -128,14 +141,23 @@ export function FloatingGlassCapsule({
           data-testid={`${testId}-trigger`}
           onClick={handleAvatarClick}
         >
-          {avatar}
-          {!isExpanded && tasksBadgeCount > 0 ? (
-            <span
-              className="bot-glass-capsule-dot"
-              aria-hidden="true"
-              data-testid={`${testId}-dot`}
-            />
-          ) : null}
+          <span className="bot-glass-capsule-avatar-wrap">
+            {avatar}
+            {!isExpanded && tasksBadgeCount > 0 ? (
+              <span
+                className="bot-glass-capsule-dot"
+                aria-hidden="true"
+                data-testid={`${testId}-dot`}
+              />
+            ) : null}
+          </span>
+          <span
+            className="bot-glass-capsule-title"
+            style={titleStyle}
+            data-testid={`${testId}-title`}
+          >
+            {title}
+          </span>
         </button>
 
         {isExpanded ? (

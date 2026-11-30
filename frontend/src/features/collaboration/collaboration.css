@@ -5592,18 +5592,24 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.125rem;
+  gap: 0.4375rem;
   height: 2.125rem;
-  padding: 0;
+  min-width: 0;
+  max-width: 15rem;
+  padding: 0 0.75rem 0 0.25rem;
   border: 0;
   border-radius: 9999px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  flex-shrink: 0;
+  flex-shrink: 1;
   transition:
     background-color 140ms ease,
     transform 140ms ease;
+}
+
+.bot-glass-capsule.is-expanded .bot-glass-capsule-avatar-btn {
+  max-width: 10.5rem;
 }
 
 .bot-glass-capsule-avatar-btn:hover {
@@ -5611,7 +5617,7 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
 }
 
 .bot-glass-capsule-avatar-btn:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 
 .bot-glass-capsule-avatar-btn:focus-visible {
@@ -5619,10 +5625,30 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
+.bot-glass-capsule-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.bot-glass-capsule-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bot-capsule-accent, var(--text-strong));
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
 .bot-glass-capsule-dot {
   position: absolute;
-  top: 0.125rem;
-  right: 0.125rem;
+  top: -0.0625rem;
+  right: -0.0625rem;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;

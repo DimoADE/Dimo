@@ -17,6 +17,7 @@ import {
   type GlassCapsuleSectionId,
 } from '@/features/bots/shell/FloatingGlassCapsule';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import { DEFAULT_MASTER_BOT_AVATAR } from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
 
 import { CreateGroupDialog } from './CreateGroupDialog';
@@ -114,6 +115,20 @@ export function GlobalGroupWorkbench({
           groupDetail.group.name
         );
   }, [availableBots, avatarVersion, groupDetail]);
+
+  const groupTitleColor = useMemo(() => {
+    if (groupTagHue) {
+      return `hsl(${groupTagHue})`;
+    }
+    const primaryColor = groupHeaderAvatars[0]?.color;
+    if (
+      primaryColor &&
+      primaryColor.toLowerCase() !== DEFAULT_MASTER_BOT_AVATAR.color
+    ) {
+      return primaryColor;
+    }
+    return undefined;
+  }, [groupHeaderAvatars, groupTagHue]);
 
   const activeTasksCount = useMemo(
     () =>
@@ -224,6 +239,7 @@ export function GlobalGroupWorkbench({
           <>
             <FloatingGlassCapsule
               title={groupDetail.group.name}
+              titleColor={groupTitleColor}
               avatar={
                 <GroupAvatar
                   avatars={groupHeaderAvatars}

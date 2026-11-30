@@ -298,6 +298,11 @@ describe('GlobalGroupWorkbench', () => {
 
     const trigger = await screen.findByTestId('group-glass-capsule-trigger');
     expect(trigger).toHaveAttribute('aria-label', 'Open Release Squad menu');
+    const groupTitle = screen.getByTestId('group-glass-capsule-title');
+    expect(groupTitle).toHaveTextContent('Release Squad');
+    expect(
+      groupTitle.style.getPropertyValue('--bot-capsule-accent')
+    ).not.toBe('');
 
     // Open Tasks tab to inspect and filter shared items
     await user.click(trigger);

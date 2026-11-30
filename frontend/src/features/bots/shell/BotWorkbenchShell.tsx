@@ -5,7 +5,10 @@ import {
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
 import type { BotConnectorOffer, BotRecord, BotStatus } from 'shared/types';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
+  DEFAULT_MASTER_BOT_AVATAR,
+  MemberBotAvatar,
+} from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 import {
@@ -226,6 +229,11 @@ export function BotWorkbenchShell({
       ? badgeCounts.needsYouItems
       : badgeCounts.runningWorkers;
 
+  const titleColor =
+    avatar.color.toLowerCase() === DEFAULT_MASTER_BOT_AVATAR.color
+      ? undefined
+      : avatar.color;
+
   return (
     <section
       data-testid="bot-workbench-shell"
@@ -238,6 +246,7 @@ export function BotWorkbenchShell({
     >
       <FloatingGlassCapsule
         title={bot.name}
+        titleColor={titleColor}
         avatar={
           <MemberBotAvatar
             config={avatar}
