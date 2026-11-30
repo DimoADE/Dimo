@@ -1,0 +1,716 @@
+//! Concrete filesystem-backed [`BotHomeService`] implementation (`FsBotHomeService`).
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use api_types::bot_v2::{
+    BotAutomationRecord, BotHomeFileContent, BotHomeFileEntry, BotHostEvent, BotRecord, BotStatus,
+    CreateBotRequest, UpdateBotRequest,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
+use db::models::bot_v2::{BotDb, NewBotRow, UpdateBotRow};
+use serde_json::json;
+use sqlx::SqlitePool;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use super::{
+    ARTIFACTS_DIR, AUTOMATIONS_DIR, BOT_MANIFEST_FILE, BOT_MANIFEST_SCHEMA_VERSION,
+    BotBundleExportResult, BotBundleImportRequest, BotHomeService, BotManifest, COLLECTION_DIR,
+    CONNECTORS_FILE, MEMORY_ARCHIVE_FILE, MEMORY_FILE, MEMORY_JOURNAL_DIR, MEMORY_READD_GUARD_FILE,
+    MEMORY_TOPICS_DIR, MEMORY_UNDO_DIR, RUNTIME_STATE_DIR, SKILLS_DIR, SOUL_FILE,
+    bootstrap::{ConnectorSummary, render_bootstrap_files},
+    bundle::{
+        BotConnectorsManifest, connector_summaries_from_manifest, export_bot_bundle,
+        import_bot_bundle, load_connectors_manifest,
+    },
+    path_safety::{
+        atomic_write_str, is_temp_file_name, normalize_relative_posix, resolve_safe_dir,
+        resolve_safe_path, sha256_hex, to_posix_relative,
+    },
+    watcher::BotHomeWatcher,
+};
+use crate::error::{BotError, BotResult};
+
+/// Canonical relative path for the built-in `memory-tidy-up` automation definition.
+pub const MEMORY_TIDY_UP_AUTOMATION_FILE: &str = "automations/memory-tidy-up.json";
+/// Canonical relative path for the built-in `look-around` automation definition.
+pub const LOOK_AROUND_AUTOMATION_FILE: &str = "automations/look-around.json";
+
+const MAX_SLUG_LEN: usize = 64;
+const MAX_HASHED_LIST_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Returns the default global bots root directory (`~/.dimo/bots`).
+pub fn default_bots_root() -> BotResult<PathBuf> {
+    let home = dirs::home_dir().ok_or_else(|| {
+        BotError::Internal(anyhow::anyhow!(
+            "unable to determine user home directory for `~/.dimo/bots`"
+        ))
+    })?;
+    Ok(home.join(".dimo").join("bots"))
+}
+
+/// Validates an explicit Bot slug (`[a-z0-9][a-z0-9_-]*[a-z0-9]` or single `[a-z0-9]`).
+pub fn validate_slug(raw: &str) -> BotResult<String> {
+    let slug = raw.trim();
+    if slug.is_empty() {
+        return Err(BotError::InvalidInput(
+            "bot slug cannot be empty".to_string(),
+        ));
+    }
+    if slug.len() > MAX_SLUG_LEN {
+        return Err(BotError::InvalidInput(format!(
+            "bot slug `{slug}` exceeds maximum length of {MAX_SLUG_LEN} characters"
+        )));
+    }
+    let bytes = slug.as_bytes();
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return Err(BotError::InvalidInput(format!(
+            "bot slug `{slug}` must start with a lowercase ASCII letter or digit"
+        )));
+    }
+    if !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit() {
+        return Err(BotError::InvalidInput(format!(
+            "bot slug `{slug}` must end with a lowercase ASCII letter or digit"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    {
+        return Err(BotError::InvalidInput(format!(
+            "bot slug `{slug}` may only contain lowercase ASCII letters, digits, `-`, and `_`"
+        )));
+    }
+    Ok(slug.to_string())
+}
+
+/// Derives a safe lowercase kebab-case slug from a human-readable Bot name.
+pub fn derive_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+
+    let trimmed = slug.trim_matches('-');
+    let truncated: String = trimmed.chars().take(48).collect();
+    let cleaned = truncated.trim_matches('-');
+    if cleaned.is_empty() {
+        "bot".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+pub(crate) async fn resolve_unique_slug(
+    pool: &SqlitePool,
+    bots_root: &Path,
+    explicit_slug: Option<&str>,
+    fallback_name: &str,
+) -> BotResult<String> {
+    if let Some(raw_slug) = explicit_slug.map(str::trim).filter(|s| !s.is_empty()) {
+        let slug = validate_slug(raw_slug)?;
+        if BotDb::get_by_slug(pool, &slug).await?.is_some() || bots_root.join(&slug).exists() {
+            return Err(BotError::InvalidInput(format!(
+                "bot slug `{slug}` already exists"
+            )));
+        }
+        return Ok(slug);
+    }
+
+    let base = derive_slug(fallback_name);
+    for suffix in 1u32..=10_000 {
+        let candidate = if suffix == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{suffix}")
+        };
+        if BotDb::get_by_slug(pool, &candidate).await?.is_none()
+            && !bots_root.join(&candidate).exists()
+        {
+            return Ok(candidate);
+        }
+    }
+
+    Ok(format!(
+        "{base}-{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    ))
+}
+
+/// Concrete filesystem + SQLite implementation of [`BotHomeService`].
+#[derive(Debug, Clone)]
+pub struct FsBotHomeService {
+    pool: SqlitePool,
+    bots_root: PathBuf,
+    event_tx: Option<broadcast::Sender<BotHostEvent>>,
+}
+
+impl FsBotHomeService {
+    /// Creates a new `FsBotHomeService` rooted at `bots_root`.
+    pub fn new(pool: SqlitePool, bots_root: impl Into<PathBuf>) -> Self {
+        Self {
+            pool,
+            bots_root: bots_root.into(),
+            event_tx: None,
+        }
+    }
+
+    /// Creates a new `FsBotHomeService` rooted at `~/.dimo/bots`.
+    pub fn with_default_root(pool: SqlitePool) -> BotResult<Self> {
+        Ok(Self::new(pool, default_bots_root()?))
+    }
+
+    /// Attaches an optional `HostEventBus` broadcast sender for emitting `BotHostEvent` updates.
+    pub fn with_event_sender(mut self, event_tx: broadcast::Sender<BotHostEvent>) -> Self {
+        self.event_tx = Some(event_tx);
+        self
+    }
+
+    pub fn bots_root(&self) -> &Path {
+        &self.bots_root
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub fn event_sender(&self) -> Option<&broadcast::Sender<BotHostEvent>> {
+        self.event_tx.as_ref()
+    }
+
+    /// Returns the validated `Bot Home` directory path for `slug`.
+    pub fn bot_home_dir(&self, slug: &str) -> BotResult<PathBuf> {
+        let valid = validate_slug(slug)?;
+        Ok(self.bots_root.join(valid))
+    }
+
+    /// Starts a debounced [`BotHomeWatcher`] for `bot_id` using this service's event sender.
+    pub async fn watch_bot_home(&self, bot_id: &str) -> BotResult<BotHomeWatcher> {
+        let event_tx = self.event_tx.clone().ok_or_else(|| {
+            BotError::InvalidInput("no BotHostEvent sender configured on FsBotHomeService".into())
+        })?;
+        let bot = self.get_bot(bot_id).await?;
+        BotHomeWatcher::watch(bot.id, PathBuf::from(bot.home_path), event_tx)
+    }
+
+    fn emit(&self, event: BotHostEvent) {
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(event);
+        }
+    }
+}
+
+#[async_trait]
+impl BotHomeService for FsBotHomeService {
+    async fn list_bots(&self, status: Option<BotStatus>) -> BotResult<Vec<BotRecord>> {
+        BotDb::list(&self.pool, status).await.map_err(Into::into)
+    }
+
+    async fn get_bot(&self, bot_id: &str) -> BotResult<BotRecord> {
+        BotDb::get_by_id(&self.pool, bot_id)
+            .await?
+            .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))
+    }
+
+    async fn get_bot_by_slug(&self, slug: &str) -> BotResult<BotRecord> {
+        BotDb::get_by_slug(&self.pool, slug)
+            .await?
+            .ok_or_else(|| BotError::NotFound(format!("bot slug `{slug}`")))
+    }
+
+    async fn create_bot(&self, request: CreateBotRequest) -> BotResult<BotRecord> {
+        let name = request.name.trim().to_string();
+        if name.is_empty() {
+            return Err(BotError::InvalidInput(
+                "bot name cannot be empty".to_string(),
+            ));
+        }
+
+        fs::create_dir_all(&self.bots_root)?;
+        let slug = resolve_unique_slug(&self.pool, &self.bots_root, request.slug.as_deref(), &name)
+            .await?;
+
+        let bot_id = Uuid::new_v4().to_string();
+        let home_dir = self.bots_root.join(&slug);
+        if home_dir.exists() {
+            return Err(BotError::InvalidInput(format!(
+                "bot home directory `{}` already exists",
+                home_dir.display()
+            )));
+        }
+
+        let default_agent_id = normalize_optional_field(request.default_agent_id);
+        let default_model = normalize_optional_field(request.default_model);
+
+        let manifest = BotManifest {
+            id: bot_id.clone(),
+            slug: slug.clone(),
+            name: name.clone(),
+            default_agent_id: default_agent_id.clone(),
+            default_model: default_model.clone(),
+            schema_version: BOT_MANIFEST_SCHEMA_VERSION,
+        };
+
+        if let Err(err) = ensure_canonical_scaffold(
+            &home_dir,
+            &manifest,
+            request.soul_markdown.as_deref(),
+            request.memory_markdown.as_deref(),
+            &[],
+        ) {
+            let _ = fs::remove_dir_all(&home_dir);
+            return Err(err);
+        }
+
+        let record = match BotDb::insert(
+            &self.pool,
+            NewBotRow {
+                id: bot_id,
+                slug,
+                name,
+                home_path: home_dir.to_string_lossy().to_string(),
+                default_agent_id,
+                default_model,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        {
+            Ok(record) => record,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&home_dir);
+                return Err(err.into());
+            }
+        };
+
+        self.emit(BotHostEvent::BotChanged {
+            bot_id: record.id.clone(),
+        });
+
+        Ok(record)
+    }
+
+    async fn update_bot(&self, bot_id: &str, request: UpdateBotRequest) -> BotResult<BotRecord> {
+        let name = match request.name {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(BotError::InvalidInput(
+                        "bot name cannot be empty".to_string(),
+                    ));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+
+        let patch = UpdateBotRow {
+            name,
+            default_agent_id: request.default_agent_id.map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }),
+            default_model: request.default_model.map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }),
+            status: request.status,
+        };
+
+        let updated = BotDb::update(&self.pool, bot_id, patch).await?;
+
+        let home_dir = PathBuf::from(&updated.home_path);
+        if home_dir.is_dir() {
+            let manifest = BotManifest {
+                id: updated.id.clone(),
+                slug: updated.slug.clone(),
+                name: updated.name.clone(),
+                default_agent_id: updated.default_agent_id.clone(),
+                default_model: updated.default_model.clone(),
+                schema_version: BOT_MANIFEST_SCHEMA_VERSION,
+            };
+            let manifest_path = resolve_safe_path(&home_dir, BOT_MANIFEST_FILE)?;
+            atomic_write_str(&manifest_path, &serde_json::to_string_pretty(&manifest)?)?;
+
+            let connector_summaries = load_connectors_manifest(&home_dir)
+                .map(|m| connector_summaries_from_manifest(&m))
+                .unwrap_or_default();
+            render_bootstrap_files(&home_dir, &manifest, &connector_summaries)?;
+        }
+
+        self.emit(BotHostEvent::BotChanged {
+            bot_id: updated.id.clone(),
+        });
+
+        Ok(updated)
+    }
+
+    async fn delete_bot(&self, bot_id: &str, delete_home_dir: bool) -> BotResult<bool> {
+        let Some(existing) = BotDb::get_by_id(&self.pool, bot_id).await? else {
+            return Ok(false);
+        };
+
+        let deleted = BotDb::delete(&self.pool, bot_id).await?;
+        if deleted && delete_home_dir {
+            let home_path = PathBuf::from(&existing.home_path);
+            if home_path.exists() {
+                let canonical_root = fs::canonicalize(&self.bots_root)?;
+                let canonical_home = fs::canonicalize(&home_path)?;
+                if !canonical_home.starts_with(&canonical_root) || canonical_home == canonical_root
+                {
+                    return Err(BotError::PathTraversal(format!(
+                        "refusing to delete directory `{}` outside bots root",
+                        home_path.display()
+                    )));
+                }
+                fs::remove_dir_all(&canonical_home)?;
+            }
+        }
+
+        if deleted {
+            self.emit(BotHostEvent::BotDeleted {
+                bot_id: bot_id.to_string(),
+            });
+        }
+
+        Ok(deleted)
+    }
+
+    async fn list_home_files(
+        &self,
+        bot_id: &str,
+        subdir: Option<&str>,
+    ) -> BotResult<Vec<BotHomeFileEntry>> {
+        let bot = self.get_bot(bot_id).await?;
+        let home_dir = PathBuf::from(&bot.home_path);
+        let canonical_home = fs::canonicalize(&home_dir).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                BotError::NotFound(format!(
+                    "bot home directory `{}` does not exist",
+                    home_dir.display()
+                ))
+            } else {
+                BotError::Io(err)
+            }
+        })?;
+        let target_dir = resolve_safe_dir(&canonical_home, subdir)?;
+
+        if !target_dir.exists() {
+            return Err(BotError::NotFound(format!(
+                "directory `{}` does not exist in bot home",
+                subdir.unwrap_or(".")
+            )));
+        }
+        if !target_dir.is_dir() {
+            return Err(BotError::InvalidInput(format!(
+                "`{}` is not a directory",
+                subdir.unwrap_or(".")
+            )));
+        }
+
+        let explicit_runtime_subdir = subdir.map(str::trim).is_some_and(|s| {
+            s == RUNTIME_STATE_DIR || s.starts_with(&format!("{RUNTIME_STATE_DIR}/"))
+        });
+
+        let mut entries = Vec::new();
+        for dir_entry in fs::read_dir(&target_dir)? {
+            let dir_entry = dir_entry?;
+            let name = dir_entry.file_name();
+            let name_str = name.to_string_lossy();
+            if is_temp_file_name(&name_str) || name_str == ".git" {
+                continue;
+            }
+            if !explicit_runtime_subdir && name_str == RUNTIME_STATE_DIR {
+                continue;
+            }
+
+            let file_type = dir_entry.file_type()?;
+            if file_type.is_symlink() {
+                continue;
+            }
+
+            let path = dir_entry.path();
+            let Some(relative_path) = to_posix_relative(&canonical_home, &path) else {
+                continue;
+            };
+            let metadata = dir_entry.metadata()?;
+            let is_dir = metadata.is_dir();
+            let size_bytes = if is_dir { 0 } else { metadata.len() };
+            let modified_at = metadata.modified().ok().map(|mtime| {
+                DateTime::<Utc>::from(mtime).to_rfc3339_opts(SecondsFormat::Millis, true)
+            });
+            let sha256 = if !is_dir && size_bytes <= MAX_HASHED_LIST_FILE_BYTES {
+                fs::read(&path).ok().map(|bytes| sha256_hex(&bytes))
+            } else {
+                None
+            };
+
+            entries.push(BotHomeFileEntry {
+                relative_path,
+                is_dir,
+                size_bytes,
+                modified_at,
+                sha256,
+            });
+        }
+
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.relative_path.cmp(&b.relative_path))
+        });
+
+        Ok(entries)
+    }
+
+    async fn read_home_file(
+        &self,
+        bot_id: &str,
+        relative_path: &str,
+    ) -> BotResult<BotHomeFileContent> {
+        let bot = self.get_bot(bot_id).await?;
+        let home_dir = PathBuf::from(&bot.home_path);
+        let canonical_rel = normalize_relative_posix(relative_path)?;
+        let target = resolve_safe_path(&home_dir, relative_path)?;
+
+        let bytes = fs::read(&target).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                BotError::NotFound(format!("bot home file `{canonical_rel}` not found"))
+            } else {
+                BotError::Io(err)
+            }
+        })?;
+
+        let content = String::from_utf8(bytes).map_err(|_| {
+            BotError::InvalidInput(format!(
+                "bot home file `{canonical_rel}` is not valid UTF-8"
+            ))
+        })?;
+        let sha256 = sha256_hex(content.as_bytes());
+        let size_bytes = content.len() as u64;
+
+        Ok(BotHomeFileContent {
+            relative_path: canonical_rel,
+            content,
+            sha256,
+            size_bytes,
+        })
+    }
+
+    async fn write_home_file(
+        &self,
+        bot_id: &str,
+        relative_path: &str,
+        content: &str,
+    ) -> BotResult<BotHomeFileContent> {
+        let bot = self.get_bot(bot_id).await?;
+        let home_dir = PathBuf::from(&bot.home_path);
+        let canonical_rel = normalize_relative_posix(relative_path)?;
+        let target = resolve_safe_path(&home_dir, relative_path)?;
+
+        atomic_write_str(&target, content)?;
+
+        self.emit(BotHostEvent::BotHomeFileChanged {
+            bot_id: bot.id,
+            relative_path: canonical_rel.clone(),
+        });
+
+        Ok(BotHomeFileContent {
+            relative_path: canonical_rel,
+            sha256: sha256_hex(content.as_bytes()),
+            size_bytes: content.len() as u64,
+            content: content.to_string(),
+        })
+    }
+
+    async fn export_bundle(
+        &self,
+        bot_id: &str,
+        dest_zip_path: &Path,
+    ) -> BotResult<BotBundleExportResult> {
+        let bot = self.get_bot(bot_id).await?;
+        let id = bot.id.clone();
+        let home_dir = PathBuf::from(bot.home_path);
+        let dest = dest_zip_path.to_path_buf();
+
+        tokio::task::spawn_blocking(move || export_bot_bundle(&id, &home_dir, &dest))
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!("bundle export join error: {err}")))?
+    }
+
+    async fn import_bundle(&self, request: BotBundleImportRequest) -> BotResult<BotRecord> {
+        import_bot_bundle(&self.pool, &self.bots_root, request, self.event_tx.as_ref()).await
+    }
+}
+
+/// Ensures the complete canonical `Bot Home` directory tree and baseline files exist.
+///
+/// `bot.json`, `AGENTS.md`, and `CLAUDE.md` are always kept in sync with `manifest`;
+/// user-editable files (`SOUL.md`, `MEMORY.md`, `connectors.json`, `memory/archive.md`,
+/// `memory/readd-guard.json`, built-in automations) are written only if missing.
+pub(crate) fn ensure_canonical_scaffold(
+    home_dir: &Path,
+    manifest: &BotManifest,
+    soul_markdown: Option<&str>,
+    memory_markdown: Option<&str>,
+    connector_summaries: &[ConnectorSummary],
+) -> BotResult<()> {
+    for rel_dir in [
+        MEMORY_TOPICS_DIR,
+        MEMORY_JOURNAL_DIR,
+        MEMORY_UNDO_DIR,
+        SKILLS_DIR,
+        AUTOMATIONS_DIR,
+        ARTIFACTS_DIR,
+        COLLECTION_DIR,
+        RUNTIME_STATE_DIR,
+    ] {
+        fs::create_dir_all(home_dir.join(rel_dir))?;
+    }
+
+    atomic_write_str(
+        &resolve_safe_path(home_dir, BOT_MANIFEST_FILE)?,
+        &serde_json::to_string_pretty(manifest)?,
+    )?;
+
+    write_if_missing(
+        &resolve_safe_path(home_dir, SOUL_FILE)?,
+        &soul_markdown
+            .map(str::to_string)
+            .unwrap_or_else(|| default_soul_markdown(&manifest.name)),
+    )?;
+
+    write_if_missing(
+        &resolve_safe_path(home_dir, MEMORY_FILE)?,
+        &memory_markdown
+            .map(str::to_string)
+            .unwrap_or_else(|| default_memory_markdown(&manifest.name)),
+    )?;
+
+    write_if_missing(
+        &resolve_safe_path(home_dir, CONNECTORS_FILE)?,
+        &serde_json::to_string_pretty(&BotConnectorsManifest::default())?,
+    )?;
+
+    write_if_missing(
+        &resolve_safe_path(home_dir, MEMORY_ARCHIVE_FILE)?,
+        "# Memory Archive\n\nConsolidated and expired memory items.\n",
+    )?;
+
+    write_if_missing(
+        &resolve_safe_path(home_dir, MEMORY_READD_GUARD_FILE)?,
+        "[]\n",
+    )?;
+
+    let tidy_up = default_memory_tidy_up_automation(&manifest.id);
+    write_if_missing(
+        &resolve_safe_path(home_dir, MEMORY_TIDY_UP_AUTOMATION_FILE)?,
+        &serde_json::to_string_pretty(&tidy_up)?,
+    )?;
+
+    let look_around = default_look_around_automation(&manifest.id);
+    write_if_missing(
+        &resolve_safe_path(home_dir, LOOK_AROUND_AUTOMATION_FILE)?,
+        &serde_json::to_string_pretty(&look_around)?,
+    )?;
+
+    render_bootstrap_files(home_dir, manifest, connector_summaries)?;
+
+    Ok(())
+}
+
+fn write_if_missing(path: &Path, content: &str) -> BotResult<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    atomic_write_str(path, content)
+}
+
+fn normalize_optional_field(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn default_soul_markdown(name: &str) -> String {
+    format!(
+        "# {name}\n\n\
+         ## Role & Scope\n\
+         Autonomous Dimo Bot operating from its file-first Bot Home.\n\n\
+         ## Communication Style\n\
+         Concise, transparent, and action-oriented.\n\n\
+         ## Never\n\
+         - Never store raw credentials, tokens, or private keys in Bot Home files.\n\
+         - Never bypass user approval ceilings for destructive or external side effects.\n"
+    )
+}
+
+fn default_memory_markdown(name: &str) -> String {
+    format!(
+        "# {name} Memory\n\n\
+         ## Pinned Rules\n\
+         - Keep L1 hot memory concise (soft cap 80 lines, hard cap 120 lines).\n\n\
+         ## Dated Facts\n"
+    )
+}
+
+fn default_memory_tidy_up_automation(bot_id: &str) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: "memory-tidy-up".to_string(),
+        bot_id: bot_id.to_string(),
+        kind: "builtin:memory-tidy-up".to_string(),
+        name: "Memory Tidy-up".to_string(),
+        enabled: true,
+        schedule: Some("0 3 * * *".to_string()),
+        model_id: None,
+        consecutive_failures: 0,
+        config_json: json!({
+            "softLineCap": 80,
+            "hardLineCap": 120,
+            "maxLossRatio": 0.25,
+            "readdGuardTtlDays": 14,
+            "undoRetention": 30
+        }),
+        last_run_at: None,
+        next_run_at: None,
+    }
+}
+
+fn default_look_around_automation(bot_id: &str) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: "look-around".to_string(),
+        bot_id: bot_id.to_string(),
+        kind: "builtin:look-around".to_string(),
+        name: "Look Around".to_string(),
+        enabled: false,
+        schedule: Some("0 */6 * * *".to_string()),
+        model_id: None,
+        consecutive_failures: 0,
+        config_json: json!({
+            "readOnly": true,
+            "maxConsecutiveFailures": 3
+        }),
+        last_run_at: None,
+        next_run_at: None,
+    }
+}
