@@ -128,13 +128,11 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       '1'
     );
 
-    // Open New Bot dialog and submit
+    // Open New Bot dialog and submit (no manual folder name / slug input)
     fireEvent.click(screen.getByRole('button', { name: /new bot/i }));
     const nameInput = await screen.findByLabelText(/^name$/i);
     fireEvent.change(nameInput, { target: { value: 'Docs Keeper' } });
-
-    const slugInput = screen.getByLabelText(/folder name/i) as HTMLInputElement;
-    expect(slugInput.value).toBe('docs-keeper');
+    expect(screen.queryByLabelText(/folder name/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /create bot/i }));
 
@@ -142,7 +140,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       expect(call).toHaveBeenCalledWith('bot_v2.create', {
         request: expect.objectContaining({
           name: 'Docs Keeper',
-          slug: 'docs-keeper',
+          slug: null,
         }),
       });
     });

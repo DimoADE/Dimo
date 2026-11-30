@@ -60,7 +60,9 @@
     "switchBot": "切换助手",
     "needsAttentionBadge": "{{count}} 项待处理",
     "runningBadge": "{{count}} 个执行中",
-    "noBots": "暂无助手"
+    "noBots": "暂无助手",
+    "createMenu": "新建",
+    "searchPlaceholder": "搜索助手或群组…"
   },
   "shell": {
     "statusLabel": "状态",
@@ -906,8 +908,11 @@
       "slugLabel": "目录名称（可选）",
       "slugPlaceholder": "例如：release-eng",
       "slugHint": "支持小写字母、数字和连字符。",
+      "tagLabel": "群组标签",
+      "tagNone": "无",
       "governanceLabel": "协作模式",
       "initialMembers": "初始成员助手（{{count}}）",
+      "noAvailableBots": "暂无可添加的助手，请先新建助手。",
       "selectBotAria": "选择要添加的助手",
       "selectRoleAria": "选择初始助手角色",
       "add": "添加",

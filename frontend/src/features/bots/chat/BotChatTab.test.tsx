@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -227,6 +228,8 @@ describe('BotChatTab', () => {
       defaultOptions: { queries: { retry: false } },
     });
 
+    const user = userEvent.setup();
+
     render(
       <QueryClientProvider client={queryClient}>
         <BackendTransportProvider transport={transport}>
@@ -235,13 +238,15 @@ describe('BotChatTab', () => {
       </QueryClientProvider>
     );
 
-    const composer = screen.getByRole('textbox', {
-      name: /message release ops/i,
-    });
-    expect(composer).toBeEnabled();
+    const surface = screen.getByTestId('session-composer-editor');
+    const editor = surface.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+    expect(editor).toBeTruthy();
 
-    fireEvent.change(composer, { target: { value: 'Check release status' } });
-    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await user.click(editor);
+    await user.type(editor, 'Check release status');
+    await user.keyboard('{Enter}');
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.chat_send', {
@@ -252,8 +257,9 @@ describe('BotChatTab', () => {
     expect(await screen.findByText('Check release status')).toBeInTheDocument();
 
     failSend = true;
-    fireEvent.change(composer, { target: { value: 'Retry deploy' } });
-    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await user.click(editor);
+    await user.type(editor, 'Retry deploy');
+    await user.click(screen.getByRole('button', { name: /^send$/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Coordinator offline'
     );

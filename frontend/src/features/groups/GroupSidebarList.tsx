@@ -1,18 +1,26 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Search, Users } from 'lucide-react';
-import type { GroupSpaceV2Record } from 'shared/types';
+import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import {
-  translateGroupGovernanceShort,
-  translateGroupStatus,
-} from '@/features/bots/api/botFormatters';
+  deriveFallbackGroupAvatars,
+  getBotAvatar,
+  getGroupTagHue,
+  useBotAvatarVersion,
+} from '@/features/bots/api/botAvatarStore';
+import { translateGroupGovernanceShort } from '@/features/bots/api/botFormatters';
+import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
+import '@/features/collaboration/collaboration.css';
+import { cn } from '@/lib/utils';
 
 export interface GroupSidebarListProps {
   groups: GroupSpaceV2Record[];
+  availableBots?: BotRecord[];
   selectedGroupId: string | null;
   isLoading: boolean;
   onSelectGroup: (groupId: string) => void;
@@ -21,12 +29,14 @@ export interface GroupSidebarListProps {
 
 export function GroupSidebarList({
   groups,
+  availableBots = [],
   selectedGroupId,
   isLoading,
   onSelectGroup,
   onOpenCreate,
 }: GroupSidebarListProps) {
   const { t } = useTranslation('bots');
+  useBotAvatarVersion();
   const [query, setQuery] = useState('');
 
   const filteredGroups = useMemo(() => {
@@ -42,7 +52,7 @@ export function GroupSidebarList({
   return (
     <aside
       aria-label={t('groups.sidebarAria')}
-      className="settings-sidebar flex h-full w-64 shrink-0 flex-col gap-2.5 rounded-lg p-3"
+      className="collaboration-bots-dock settings-sidebar flex h-full w-64 shrink-0 flex-col gap-2.5 rounded-lg p-3"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
@@ -78,7 +88,7 @@ export function GroupSidebarList({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+      <div className="collaboration-space-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
         {isLoading ? (
           <p className="py-6 text-center text-xs text-muted-foreground">
             {t('groups.loading')}
@@ -112,44 +122,48 @@ export function GroupSidebarList({
               t,
               group.governanceMode
             );
+            const tagHue = getGroupTagHue(group.id);
+            const avatars =
+              availableBots.length > 0
+                ? availableBots
+                    .slice(0, 3)
+                    .map((b) => getBotAvatar(b.id, b.name))
+                : deriveFallbackGroupAvatars(group.id, group.name);
+
             return (
-              <button
-                key={group.id}
-                type="button"
-                aria-current={isSelected ? 'true' : undefined}
-                onClick={() => onSelectGroup(group.id)}
-                className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
-                  isSelected
-                    ? 'bg-primary text-[var(--primary-control-foreground)]'
-                    : 'text-foreground hover:bg-[var(--surface-control-hover)]'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium leading-tight">
-                    {group.name}
-                  </div>
+              <div key={group.id} className="collaboration-space">
+                <div className="collaboration-space-row-outer">
                   <div
-                    className={`truncate text-2xs ${
-                      isSelected
-                        ? 'text-[var(--primary-control-foreground)] opacity-80'
-                        : 'text-muted-foreground'
-                    }`}
+                    className={cn(
+                      'workspace-session-row collaboration-space-row flex-1 min-w-0',
+                      isSelected && 'is-selected'
+                    )}
                   >
-                    {modeLabel} · /{group.slug}
+                    <button
+                      type="button"
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={() => onSelectGroup(group.id)}
+                      className="workspace-session-row-main collaboration-space-header-main collaboration-contact-row-main"
+                    >
+                      <GroupAvatar
+                        avatars={avatars}
+                        tagHue={tagHue}
+                        size={CONTACT_AVATAR_PX}
+                      />
+                      <span className="collaboration-member-title-group">
+                        <span className="collaboration-contact-name-line">
+                          <span className="workspace-session-title">
+                            {group.name}
+                          </span>
+                        </span>
+                        <span className="collaboration-member-subtitle collaboration-member-last-message">
+                          {modeLabel}
+                        </span>
+                      </span>
+                    </button>
                   </div>
                 </div>
-                {group.status !== 'active' && (
-                  <span
-                    className={`shrink-0 text-2xs font-medium ${
-                      isSelected
-                        ? 'text-[var(--primary-control-foreground)] opacity-90'
-                        : 'text-muted-foreground'
-                    }`}
-                  >
-                    {translateGroupStatus(t, group.status)}
-                  </span>
-                )}
-              </button>
+              </div>
             );
           })
         )}

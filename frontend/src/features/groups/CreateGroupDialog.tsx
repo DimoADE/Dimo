@@ -1,13 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2 } from 'lucide-react';
-import type { BotRecord, GroupGovernanceMode, GroupMemberRole } from 'shared/types';
+import { X } from 'lucide-react';
+import type {
+  BotRecord,
+  GroupGovernanceMode,
+  GroupMemberRole,
+} from 'shared/types';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { GOVERNANCE_MODE_OPTIONS, MEMBER_ROLE_OPTIONS, useCreateGlobalGroup, type GroupMemberAssignment, type GroupSpaceV2Detail } from './useGlobalGroups';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import '@/features/collaboration/collaboration.css';
+import {
+  SPACE_TAG_PRESETS,
+  getBotAvatar,
+  saveGroupTag,
+  useBotAvatarVersion,
+} from '@/features/bots/api/botAvatarStore';
+import { cn } from '@/lib/utils';
+import {
+  GOVERNANCE_MODE_OPTIONS,
+  MEMBER_ROLE_OPTIONS,
+  useCreateGlobalGroup,
+  type GroupMemberAssignment,
+  type GroupSpaceV2Detail,
+} from './useGlobalGroups';
 
 export interface CreateGroupDialogProps {
   open: boolean;
@@ -24,45 +50,35 @@ export function CreateGroupDialog({
 }: CreateGroupDialogProps) {
   const { t } = useTranslation('bots');
   const createGroup = useCreateGlobalGroup();
+  useBotAvatarVersion();
 
   const [name, setName] = useState('');
-  const [slug, setSlug] = useState('');
+  const [tagColorId, setTagColorId] = useState('');
   const [governanceMode, setGovernanceMode] =
     useState<GroupGovernanceMode>('lead_coordinated');
   const [charterMarkdown, setCharterMarkdown] = useState('');
   const [members, setMembers] = useState<GroupMemberAssignment[]>([]);
-  const [selectedBotId, setSelectedBotId] = useState('');
-  const [selectedRole, setSelectedRole] = useState<GroupMemberRole>('member');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setName('');
-    setSlug('');
+    setTagColorId('');
     setGovernanceMode('lead_coordinated');
     setCharterMarkdown('');
     setMembers([]);
-    setSelectedBotId(availableBots[0]?.id ?? '');
-    setSelectedRole('lead');
     setError(null);
-  }, [open, availableBots]);
+  }, [open]);
 
   const unassignedBots = availableBots.filter(
     (bot) => !members.some((m) => m.botId === bot.id)
   );
 
-  const handleAddMember = () => {
-    const candidateId = selectedBotId || unassignedBots[0]?.id;
-    if (!candidateId) return;
-    if (members.some((m) => m.botId === candidateId)) return;
-
-    const nextMembers = [...members, { botId: candidateId, role: selectedRole }];
-    setMembers(nextMembers);
-    const remaining = availableBots.filter(
-      (bot) => !nextMembers.some((m) => m.botId === bot.id)
-    );
-    setSelectedBotId(remaining[0]?.id ?? '');
-    setSelectedRole('member');
+  const handleAddBot = (botId: string) => {
+    if (members.some((m) => m.botId === botId)) return;
+    const defaultRole: GroupMemberRole =
+      members.length === 0 ? 'lead' : 'member';
+    setMembers((prev) => [...prev, { botId, role: defaultRole }]);
   };
 
   const handleUpdateMemberRole = (botId: string, role: GroupMemberRole) => {
@@ -75,7 +91,8 @@ export function CreateGroupDialog({
     setMembers((prev) => prev.filter((m) => m.botId !== botId));
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (event?: FormEvent) => {
+    event?.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError(t('groups.createDialog.errorRequired'));
@@ -86,11 +103,14 @@ export function CreateGroupDialog({
     try {
       const detail = await createGroup.mutateAsync({
         name: trimmedName,
-        slug: slug.trim() || null,
+        slug: null,
         governanceMode,
         charterMarkdown: charterMarkdown.trim() || null,
         members,
       });
+      if (tagColorId) {
+        saveGroupTag(detail.group.id, tagColorId);
+      }
       onCreated?.(detail);
       onOpenChange(false);
     } catch (err) {
@@ -107,17 +127,22 @@ export function CreateGroupDialog({
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} className="max-w-lg">
+    <Dialog open={open} onOpenChange={onOpenChange} className="max-w-[440px]">
       <DialogHeader>
-        <DialogTitle>{t('groups.createDialog.title')}</DialogTitle>
+        <DialogTitle className="text-[14px] font-semibold">
+          {t('groups.createDialog.title')}
+        </DialogTitle>
         <DialogDescription>
           {t('groups.createDialog.description')}
         </DialogDescription>
       </DialogHeader>
 
-      <DialogContent className="gap-3.5">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
+      <DialogContent>
+        <form
+          className="flex flex-col gap-3.5"
+          onSubmit={(e) => void handleSubmit(e)}
+        >
+          <div className="space-y-1.5">
             <Label htmlFor="create-group-name">
               {t('groups.createDialog.nameLabel')}
             </Label>
@@ -126,106 +151,107 @@ export function CreateGroupDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('groups.createDialog.namePlaceholder')}
+              className="h-8 px-2.5 text-[13px]"
+              autoFocus
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="create-group-slug">
-              {t('groups.createDialog.slugLabel')}
-            </Label>
-            <Input
-              id="create-group-slug"
-              className="font-mono"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder={t('groups.createDialog.slugPlaceholder')}
-            />
-          </div>
-        </div>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="create-group-governance">
-            {t('groups.createDialog.governanceLabel')}
-          </Label>
-          <select
-            id="create-group-governance"
-            className="flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
-            value={governanceMode}
-            onChange={(e) =>
-              setGovernanceMode(e.target.value as GroupGovernanceMode)
-            }
-          >
-            {GOVERNANCE_MODE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {t(opt.labelKey as never)}
-              </option>
-            ))}
-          </select>
-          {selectedModeMeta && (
-            <p className="text-xs text-muted-foreground">
-              {t(selectedModeMeta.descriptionKey as never)}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-2.5 rounded-lg bg-[var(--surface-panel-subtle)] p-3">
-          <Label className="text-xs font-semibold text-foreground">
-            {t('groups.createDialog.initialMembers', { count: members.length })}
-          </Label>
-
-          {unassignedBots.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label={t('groups.createDialog.selectBotAria')}
-                className="flex h-8 min-w-[140px] flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
-                value={selectedBotId || unassignedBots[0]?.id || ''}
-                onChange={(e) => setSelectedBotId(e.target.value)}
+          <div className="space-y-1.5">
+            <Label>{t('groups.createDialog.tagLabel')}</Label>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                className={cn(
+                  'collaboration-tag-swatch',
+                  !tagColorId && 'is-selected'
+                )}
+                onClick={() => setTagColorId('')}
               >
-                {unassignedBots.map((bot) => (
-                  <option key={bot.id} value={bot.id}>
-                    {bot.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label={t('groups.createDialog.selectRoleAria')}
-                className="flex h-8 w-28 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
-                value={selectedRole}
-                onChange={(e) =>
-                  setSelectedRole(e.target.value as GroupMemberRole)
-                }
-              >
-                {MEMBER_ROLE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {t(opt.labelKey as never)}
-                  </option>
-                ))}
-              </select>
-              <Button variant="secondary" size="sm" onClick={handleAddMember}>
-                <Plus className="h-3.5 w-3.5" />
-                {t('groups.createDialog.add')}
-              </Button>
-            </div>
-          )}
-
-          {members.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              {members.map((member) => {
-                const bot = availableBots.find((b) => b.id === member.botId);
-                const displayName = bot?.name ?? member.botId;
+                <span>{t('groups.createDialog.tagNone')}</span>
+              </button>
+              {SPACE_TAG_PRESETS.map((preset) => {
+                const active = tagColorId === preset.id;
                 return (
-                  <div
-                    key={member.botId}
-                    className="flex items-center justify-between gap-2 rounded-md bg-[var(--surface-control)] px-2.5 py-1.5"
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={cn(
+                      'collaboration-tag-swatch',
+                      active && 'is-selected'
+                    )}
+                    onClick={() =>
+                      setTagColorId((current) =>
+                        current === preset.id ? '' : preset.id
+                      )
+                    }
                   >
-                    <span className="truncate text-xs font-medium text-foreground">
-                      {displayName}
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                    <span
+                      className="collaboration-space-tag-dot"
+                      style={{ backgroundColor: `hsl(${preset.hue})` }}
+                    />
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="create-group-governance">
+              {t('groups.createDialog.governanceLabel')}
+            </Label>
+            <select
+              id="create-group-governance"
+              className="raised-control flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-[13px] text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
+              value={governanceMode}
+              onChange={(e) =>
+                setGovernanceMode(e.target.value as GroupGovernanceMode)
+              }
+            >
+              {GOVERNANCE_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(opt.labelKey as never)}
+                </option>
+              ))}
+            </select>
+            {selectedModeMeta && (
+              <p className="text-2xs text-muted-foreground">
+                {t(selectedModeMeta.descriptionKey as never)}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>
+              {t('groups.createDialog.initialMembers', {
+                count: members.length,
+              })}
+            </Label>
+
+            {members.length > 0 ? (
+              <div
+                className="collaboration-member-chips"
+                data-testid="collaboration-space-members-list"
+              >
+                {members.map((member) => {
+                  const bot = availableBots.find((b) => b.id === member.botId);
+                  const displayName = bot?.name ?? member.botId;
+                  return (
+                    <span
+                      key={member.botId}
+                      className="collaboration-member-chip"
+                      data-testid={`create-group-member-chip-${member.botId}`}
+                    >
+                      <MemberBotAvatar
+                        config={getBotAvatar(member.botId, displayName)}
+                        animated={false}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span>{displayName}</span>
                       <select
                         aria-label={t('groups.createDialog.roleForAria', {
                           name: displayName,
                         })}
-                        className="raised-control h-7 rounded-md px-2 text-xs text-foreground"
                         value={member.role}
                         onChange={(e) =>
                           handleUpdateMemberRole(
@@ -233,6 +259,7 @@ export function CreateGroupDialog({
                             e.target.value as GroupMemberRole
                           )
                         }
+                        className="raised-control h-5 rounded px-1 text-2xs text-foreground focus:outline-none"
                       >
                         {MEMBER_ROLE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -240,58 +267,97 @@ export function CreateGroupDialog({
                           </option>
                         ))}
                       </select>
-                      <Button
-                        variant="ghost"
-                        size="icon"
+                      <button
+                        type="button"
+                        className="collaboration-member-chip-remove"
                         aria-label={t('groups.createDialog.removeAria', {
                           name: displayName,
                         })}
                         onClick={() => handleRemoveMember(member.botId)}
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger-text)]" />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div
+              className="collaboration-create-member-list"
+              data-testid="collaboration-create-bot-list"
+            >
+              {unassignedBots.length === 0 ? (
+                <p className="collaboration-picker-empty">
+                  {availableBots.length === 0
+                    ? t('groups.createDialog.noAvailableBots')
+                    : t('groups.members.noAvailableBots')}
+                </p>
+              ) : (
+                unassignedBots.map((bot) => (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    className="collaboration-create-bot-row"
+                    aria-label={bot.name}
+                    onClick={() => handleAddBot(bot.id)}
+                  >
+                    <MemberBotAvatar
+                      config={getBotAvatar(bot.id, bot.name)}
+                      animated={false}
+                      className="h-7 w-7 shrink-0"
+                    />
+                    <span className="collaboration-create-bot-name">
+                      {bot.name}
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="create-group-charter">
+              {t('groups.createDialog.charterLabel')}
+            </Label>
+            <Textarea
+              id="create-group-charter"
+              value={charterMarkdown}
+              onChange={(e) => setCharterMarkdown(e.target.value)}
+              placeholder={t('groups.createDialog.charterPlaceholder')}
+              className="min-h-[64px] px-2.5 py-1.5 text-[13px]"
+            />
+          </div>
+
+          {error && (
+            <p className="collaboration-error px-0" role="alert">
+              {error}
+            </p>
           )}
-        </div>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="create-group-charter">
-            {t('groups.createDialog.charterLabel')}
-          </Label>
-          <Textarea
-            id="create-group-charter"
-            className="min-h-[68px] text-xs"
-            value={charterMarkdown}
-            onChange={(e) => setCharterMarkdown(e.target.value)}
-            placeholder={t('groups.createDialog.charterPlaceholder')}
-          />
-        </div>
-
-        {error && (
-          <p role="alert" className="text-xs text-[var(--status-danger-text)]">
-            {error}
-          </p>
-        )}
+          <DialogFooter className="mt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              data-dialog-primary="true"
+              disabled={!name.trim() || createGroup.isPending}
+            >
+              {createGroup.isPending
+                ? t('groups.createDialog.submitting')
+                : t('groups.createDialog.submit')}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
-
-      <DialogFooter>
-        <Button variant="secondary" onClick={() => onOpenChange(false)}>
-          {t('common.cancel')}
-        </Button>
-        <Button
-          variant="primary"
-          disabled={createGroup.isPending}
-          onClick={() => void handleSubmit()}
-        >
-          {createGroup.isPending
-            ? t('groups.createDialog.submitting')
-            : t('groups.createDialog.submit')}
-        </Button>
-      </DialogFooter>
     </Dialog>
   );
 }

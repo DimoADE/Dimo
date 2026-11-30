@@ -1,16 +1,47 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Bot, Cpu, Plus, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bot,
+  Cpu,
+  MessageSquare,
+  Plus,
+  Search,
+  X,
+} from 'lucide-react';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
+import { getAgentName } from '@/components/agents/AgentIcon';
+import {
+  SESSION_LIST_ACTION_BUTTON_CLASS,
+  SESSION_LIST_ACTION_ICON_CLASS,
+} from '@/components/kanban/session-hub/utils';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import {
   useBotHostEvents,
   useBotsBadgeCounts,
   useBotsQuery,
 } from '@/features/bots/api';
-import { BOT_STATUS_META } from '@/features/bots/items-workers/statusMeta';
+import {
+  deriveFallbackGroupAvatars,
+  deriveMemberBotAvatar,
+  getBotAvatar,
+  getGroupTagHue,
+  useBotAvatarVersion,
+} from '@/features/bots/api/botAvatarStore';
+import { translateGroupGovernanceShort } from '@/features/bots/api/botFormatters';
 import { CreateBotDialog } from '@/features/bots/shell/CreateBotDialog';
+import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
+import '@/features/collaboration/collaboration.css';
 import { CreateGroupDialog } from '@/features/groups/CreateGroupDialog';
 import { useGlobalGroups } from '@/features/groups/useGlobalGroups';
 import { cn } from '@/lib/utils';
@@ -21,9 +52,19 @@ type ActiveDockTarget =
   | { type: 'group'; id: string }
   | null;
 
+function botStatusTone(
+  status: BotRecord['status'],
+  runningWorkers: number
+): 'inprogress' | 'done' | 'todo' {
+  if (runningWorkers > 0) return 'inprogress';
+  if (status === 'active') return 'done';
+  return 'todo';
+}
+
 export default function WorkspaceBotsDockPanel() {
   const { t } = useTranslation('bots');
   const panelActions = useOptionalPanelActionsContext();
+  useBotAvatarVersion();
 
   const { data: bots = [], isLoading: loadingBots } = useBotsQuery();
   const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
@@ -35,6 +76,28 @@ export default function WorkspaceBotsDockPanel() {
   const [activeTarget, setActiveTarget] = useState<ActiveDockTarget>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const visibleBots = useMemo(() => {
+    if (!normalizedQuery) return bots;
+    return bots.filter(
+      (bot) =>
+        bot.name.toLowerCase().includes(normalizedQuery) ||
+        bot.slug.toLowerCase().includes(normalizedQuery)
+    );
+  }, [bots, normalizedQuery]);
+
+  const visibleGroups = useMemo(() => {
+    if (!normalizedQuery) return groups;
+    return groups.filter(
+      (group) =>
+        group.name.toLowerCase().includes(normalizedQuery) ||
+        group.slug.toLowerCase().includes(normalizedQuery)
+    );
+  }, [groups, normalizedQuery]);
 
   const openBot = useCallback(
     (bot: BotRecord) => {
@@ -64,226 +127,297 @@ export default function WorkspaceBotsDockPanel() {
     [panelActions]
   );
 
+  const isEmptyAll =
+    !loadingBots && !loadingGroups && bots.length === 0 && groups.length === 0;
+
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden"
+      className="collaboration-bots-dock flex h-full min-h-0 w-full flex-col overflow-hidden"
       data-testid="workspace-bots-dock-panel"
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
-          <Bot
-            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <span className="truncate">{t('sidebar.title')}</span>
-          {bots.length > 0 && (
-            <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-              {bots.length}
-            </span>
-          )}
-        </div>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
-          aria-label={t('sidebar.newBot')}
-          title={t('sidebar.newBot')}
-          onClick={() => setCreateBotOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        <section aria-label={t('sidebar.title')}>
-          {loadingBots ? (
-            <p className="px-2 py-3 text-xs text-muted-foreground">
-              {t('sidebar.loading')}
-            </p>
-          ) : bots.length === 0 ? (
-            <div className="flex flex-col items-center px-3 py-6 text-center">
-              <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--surface-control)] text-muted-foreground">
-                <Bot className="h-4 w-4" aria-hidden="true" />
+      <aside className="collaboration-pane" aria-label={t('sidebar.title')}>
+        <div className="collaboration-pane-body session-hub-list-body collaboration-pane-list-container">
+          <div className="collaboration-top-toolbar flex w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden px-1 py-0.5">
+            {searchOpen ? (
+              <div className="flex w-full min-w-0 items-center gap-1">
+                <Input
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder={t('sidebar.searchPlaceholder')}
+                  aria-label={t('sidebar.searchPlaceholder')}
+                  className="h-7 min-w-0 flex-1 px-2 text-xs"
+                  autoFocus
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className={SESSION_LIST_ACTION_BUTTON_CLASS}
+                  aria-label={t('common.close')}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchOpen(false);
+                  }}
+                >
+                  <X className={SESSION_LIST_ACTION_ICON_CLASS} />
+                </Button>
               </div>
-              <p className="text-xs font-medium text-foreground">
-                {t('sidebar.emptyTitle')}
-              </p>
-              <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-                {t('sidebar.emptyHint')}
-              </p>
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                className="mt-3"
-                onClick={() => setCreateBotOpen(true)}
-              >
-                <Plus className="h-3 w-3" aria-hidden="true" />
-                {t('sidebar.createFirst')}
-              </Button>
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {bots.map((bot) => {
-                const selected =
-                  activeTarget?.type === 'bot' && activeTarget.id === bot.id;
-                const statusMeta = BOT_STATUS_META[bot.status];
-                const statusLabel = t(statusMeta.labelKey as never);
-                const counts = countsByBotId[bot.id] ?? {
-                  runningWorkers: 0,
-                  needsYouItems: 0,
-                };
+            ) : (
+              <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  data-testid="collaboration-global-search-button"
+                  className={SESSION_LIST_ACTION_BUTTON_CLASS}
+                  aria-label={t('common.search')}
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <Search className={SESSION_LIST_ACTION_ICON_CLASS} />
+                </Button>
 
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    data-testid={`dock-bot-row-${bot.id}`}
-                    aria-current={selected ? 'true' : undefined}
-                    onClick={() => openBot(bot)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      selected
-                        ? 'bg-[var(--surface-control)] text-foreground'
-                        : 'text-foreground hover:bg-[var(--surface-control-hover)]'
-                    )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className={SESSION_LIST_ACTION_BUTTON_CLASS}
+                      aria-label={t('sidebar.createMenu')}
+                    >
+                      <Plus className={SESSION_LIST_ACTION_ICON_CLASS} />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    onCloseAutoFocus={(event) => event.preventDefault()}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={cn(
-                          'h-2 w-2 shrink-0 rounded-full',
-                          statusMeta.dotClass
-                        )}
-                        title={`${t('shell.statusLabel')}: ${statusLabel}`}
-                        aria-label={`${t('shell.statusLabel')}: ${statusLabel}`}
+                    <DropdownMenuItem onSelect={() => setCreateBotOpen(true)}>
+                      <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t('sidebar.newBot')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setCreateGroupOpen(true)}>
+                      <MessageSquare
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
                       />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium leading-snug">
-                          {bot.name}
-                        </div>
-                        <div className="truncate font-mono text-2xs leading-tight text-muted-foreground">
-                          @{bot.slug}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      {counts.runningWorkers > 0 && (
-                        <span
-                          title={t('sidebar.runningBadge', {
-                            count: counts.runningWorkers,
-                          })}
-                          aria-label={t('sidebar.runningBadge', {
-                            count: counts.runningWorkers,
-                          })}
-                          className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--info)/0.16)] px-1.5 text-2xs font-medium text-[var(--status-info-text)]"
-                        >
-                          <Cpu className="h-2.5 w-2.5" aria-hidden="true" />
-                          {counts.runningWorkers}
-                        </span>
-                      )}
-
-                      {counts.needsYouItems > 0 && (
-                        <span
-                          title={t('sidebar.needsAttentionBadge', {
-                            count: counts.needsYouItems,
-                          })}
-                          aria-label={t('sidebar.needsAttentionBadge', {
-                            count: counts.needsYouItems,
-                          })}
-                          className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--warning)/0.18)] px-1.5 text-2xs font-medium text-[var(--status-warning-text)]"
-                        >
-                          <AlertTriangle
-                            className="h-2.5 w-2.5"
-                            aria-hidden="true"
-                          />
-                          {counts.needsYouItems}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <section
-          aria-label={t('groups.title')}
-          className="mt-3 border-t border-[var(--border-subtle)] pt-3"
-        >
-          <div className="mb-1 flex items-center justify-between gap-2 px-1.5">
-            <div className="flex min-w-0 items-center gap-1.5 text-2xs font-medium text-muted-foreground">
-              <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{t('groups.title')}</span>
-              {groups.length > 0 && (
-                <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs">
-                  {groups.length}
-                </span>
-              )}
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-5 w-5 text-muted-foreground hover:text-foreground"
-              aria-label={t('groups.newGroup')}
-              title={t('groups.newGroup')}
-              onClick={() => setCreateGroupOpen(true)}
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-            </Button>
+                      <span>{t('groups.newGroup')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            )}
           </div>
 
-          {loadingGroups ? (
-            <p className="px-2 py-2 text-2xs text-muted-foreground">
-              {t('groups.loading')}
-            </p>
-          ) : groups.length === 0 ? (
-            <p className="px-2 py-2 text-2xs text-muted-foreground">
-              {t('groups.emptyTitle')}
-            </p>
-          ) : (
-            <div className="space-y-0.5">
-              {groups.map((group) => {
-                const selected =
-                  activeTarget?.type === 'group' &&
-                  activeTarget.id === group.id;
-                return (
-                  <button
-                    key={group.id}
-                    type="button"
-                    data-testid={`dock-group-row-${group.id}`}
-                    aria-current={selected ? 'true' : undefined}
-                    onClick={() => openGroup(group)}
-                    className={cn(
-                      'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      selected
-                        ? 'bg-[var(--surface-control)] text-foreground'
-                        : 'text-foreground hover:bg-[var(--surface-control-hover)]'
-                    )}
-                  >
-                    <Users
-                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium leading-snug">
-                        {group.name}
-                      </div>
-                      <div className="truncate font-mono text-2xs leading-tight text-muted-foreground">
-                        @{group.slug}
+          <div className="collaboration-space-list">
+            {loadingBots && loadingGroups ? (
+              <p className="px-2 py-3 text-xs text-muted-foreground">
+                {t('sidebar.loading')}
+              </p>
+            ) : isEmptyAll ? (
+              <div className="collaboration-empty-actions px-3 text-center">
+                <MemberBotAvatar
+                  config={deriveMemberBotAvatar('dimo-welcome')}
+                  className="h-12 w-12"
+                />
+                <p className="text-xs font-medium text-foreground">
+                  {t('sidebar.emptyTitle')}
+                </p>
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  {t('sidebar.emptyHint')}
+                </p>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  className="mt-1"
+                  onClick={() => setCreateBotOpen(true)}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  {t('sidebar.createFirst')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {visibleGroups.map((group) => {
+                  const selected =
+                    activeTarget?.type === 'group' &&
+                    activeTarget.id === group.id;
+                  const tagHue = getGroupTagHue(group.id);
+                  const modeLabel = translateGroupGovernanceShort(
+                    t,
+                    group.governanceMode
+                  );
+                  const fallbackAvatars =
+                    bots.length > 0
+                      ? bots
+                          .slice(0, 3)
+                          .map((b) => getBotAvatar(b.id, b.name))
+                      : deriveFallbackGroupAvatars(group.id, group.name);
+
+                  return (
+                    <div
+                      key={group.id}
+                      className="collaboration-space"
+                      data-space-id={group.id}
+                    >
+                      <div className="collaboration-space-row-outer">
+                        <div
+                          className={cn(
+                            'workspace-session-row collaboration-space-row flex-1 min-w-0',
+                            selected && 'is-selected'
+                          )}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`dock-group-row-${group.id}`}
+                            aria-current={selected ? 'true' : undefined}
+                            aria-label={group.name}
+                            onClick={() => openGroup(group)}
+                            className="workspace-session-row-main collaboration-space-header-main collaboration-contact-row-main"
+                          >
+                            <GroupAvatar
+                              avatars={fallbackAvatars}
+                              tagHue={tagHue}
+                              size={CONTACT_AVATAR_PX}
+                            />
+                            <span className="collaboration-member-title-group">
+                              <span className="collaboration-contact-name-line">
+                                <span className="workspace-session-title">
+                                  {group.name}
+                                </span>
+                              </span>
+                              <span className="collaboration-member-subtitle collaboration-member-last-message">
+                                {modeLabel}
+                              </span>
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
+                  );
+                })}
+
+                {visibleBots.map((bot) => {
+                  const selected =
+                    activeTarget?.type === 'bot' && activeTarget.id === bot.id;
+                  const counts = countsByBotId[bot.id] ?? {
+                    runningWorkers: 0,
+                    needsYouItems: 0,
+                  };
+                  const tone = botStatusTone(bot.status, counts.runningWorkers);
+                  const avatar = getBotAvatar(bot.id, bot.name);
+                  const subtitle = bot.defaultModel
+                    ? bot.defaultModel
+                    : bot.defaultAgentId
+                      ? getAgentName(bot.defaultAgentId)
+                      : `@${bot.slug}`;
+
+                  return (
+                    <div
+                      key={bot.id}
+                      className="collaboration-chat-direct"
+                      data-chat-type="direct"
+                    >
+                      <div className="collaboration-member-row-outer">
+                        <div
+                          className={cn(
+                            'workspace-session-row collaboration-member-row flex-1 min-w-0',
+                            selected && 'is-selected'
+                          )}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`dock-bot-row-${bot.id}`}
+                            aria-current={selected ? 'true' : undefined}
+                            aria-label={bot.name}
+                            onClick={() => openBot(bot)}
+                            className="workspace-session-row-main collaboration-contact-row-main"
+                          >
+                            <span
+                              className="workspace-session-icon"
+                              style={{
+                                width: CONTACT_AVATAR_PX,
+                                height: CONTACT_AVATAR_PX,
+                              }}
+                              aria-hidden="true"
+                            >
+                              <MemberBotAvatar
+                                config={avatar}
+                                sessionActive={counts.runningWorkers > 0}
+                                data-testid={`dock-bot-avatar-${bot.id}`}
+                              />
+                              <span
+                                className={cn(
+                                  'workspace-session-status',
+                                  `workspace-session-status--${tone}`
+                                )}
+                                data-status={tone}
+                              />
+                            </span>
+                            <span className="collaboration-member-title-group">
+                              <span className="collaboration-contact-name-line">
+                                <span className="collaboration-member-name">
+                                  {bot.name}
+                                </span>
+                              </span>
+                              <span className="collaboration-member-subtitle collaboration-member-last-message">
+                                {subtitle}
+                              </span>
+                            </span>
+                            {(counts.runningWorkers > 0 ||
+                              counts.needsYouItems > 0) && (
+                              <span className="flex shrink-0 items-center gap-1">
+                                {counts.runningWorkers > 0 && (
+                                  <span
+                                    title={t('sidebar.runningBadge', {
+                                      count: counts.runningWorkers,
+                                    })}
+                                    aria-label={t('sidebar.runningBadge', {
+                                      count: counts.runningWorkers,
+                                    })}
+                                    className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--info)/0.16)] px-1.5 text-2xs font-medium text-[var(--status-info-text)]"
+                                  >
+                                    <Cpu
+                                      className="h-2.5 w-2.5"
+                                      aria-hidden="true"
+                                    />
+                                    {counts.runningWorkers}
+                                  </span>
+                                )}
+                                {counts.needsYouItems > 0 && (
+                                  <span
+                                    title={t('sidebar.needsAttentionBadge', {
+                                      count: counts.needsYouItems,
+                                    })}
+                                    aria-label={t(
+                                      'sidebar.needsAttentionBadge',
+                                      {
+                                        count: counts.needsYouItems,
+                                      }
+                                    )}
+                                    className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--warning)/0.18)] px-1.5 text-2xs font-medium text-[var(--status-warning-text)]"
+                                  >
+                                    <AlertTriangle
+                                      className="h-2.5 w-2.5"
+                                      aria-hidden="true"
+                                    />
+                                    {counts.needsYouItems}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        </div>
+      </aside>
 
       <CreateBotDialog
         open={createBotOpen}

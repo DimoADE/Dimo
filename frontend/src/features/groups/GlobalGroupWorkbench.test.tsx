@@ -371,7 +371,9 @@ describe('GlobalGroupWorkbench', () => {
       within(dialog).getByLabelText('Governance mode'),
       'peer_round_robin'
     );
-    await user.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await user.click(
+      within(dialog).getByRole('button', { name: /Alpha Coordinator/i })
+    );
     await user.click(
       within(dialog).getByRole('button', { name: 'Create group' })
     );
@@ -381,6 +383,7 @@ describe('GlobalGroupWorkbench', () => {
         'group_v2.create',
         expect.objectContaining({
           name: 'Incident Response',
+          slug: null,
           governanceMode: 'peer_round_robin',
           members: [{ botId: 'bot-alpha', role: 'lead' }],
         })
@@ -406,8 +409,12 @@ describe('GlobalGroupWorkbench', () => {
     await user.click(
       await screen.findByRole('button', { name: 'beta-reviewer' })
     );
-    const composer = screen.getByLabelText('Group chat message');
-    await user.type(composer, 'please check signing hashes');
+    const surface = screen.getByTestId('session-composer-editor');
+    const editor = surface.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+    await user.click(editor);
+    await user.type(editor, 'please check signing hashes');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
     await waitFor(() => {

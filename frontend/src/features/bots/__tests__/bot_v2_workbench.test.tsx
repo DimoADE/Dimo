@@ -621,10 +621,13 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       });
       expect(doneFilterTab).toBeInTheDocument();
 
-      // Verify zero application polling intervals (ignoring Testing Library's waitFor timer)
+      // Verify zero application data-polling intervals (ignoring Testing Library's
+      // waitFor timer and MemberBotAvatar's visual emote animation timer)
       const appIntervals = setIntervalSpy.mock.calls.filter(([fn]) => {
         const fnName = typeof fn === 'function' ? fn.name : '';
-        return fnName !== 'checkRealTimersCallback';
+        return (
+          fnName !== 'checkRealTimersCallback' && fnName !== 'triggerNextEmote'
+        );
       });
       expect(appIntervals).toHaveLength(0);
     } finally {

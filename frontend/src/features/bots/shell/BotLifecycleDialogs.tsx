@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BotRecord } from 'shared/types';
+import { AgentIcon } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -14,10 +15,17 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
+  MemberBotAvatarPicker,
+  type MemberBotAvatarConfig,
+} from '@/features/collaboration/MemberBotAvatar';
+import '@/features/collaboration/collaboration.css';
+import {
   useBotTopologyQuery,
   useDeleteBotMutation,
   useUpdateBotMutation,
 } from '../api';
+import { getBotAvatar, saveBotAvatar } from '../api/botAvatarStore';
+import { BotOptionSelect, type BotSelectOption } from './BotOptionSelect';
 
 export interface EditBotDialogProps {
   bot: BotRecord;
@@ -34,22 +42,46 @@ export function EditBotDialog({
 }: EditBotDialogProps) {
   const { t } = useTranslation('bots');
   const [name, setName] = useState(bot.name);
+  const [avatar, setAvatar] = useState<MemberBotAvatarConfig>(() =>
+    getBotAvatar(bot.id, bot.name)
+  );
   const [defaultAgentId, setDefaultAgentId] = useState(bot.defaultAgentId ?? '');
   const [defaultModel, setDefaultModel] = useState(bot.defaultModel ?? '');
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const topologyQuery = useBotTopologyQuery(open);
   const updateMutation = useUpdateBotMutation();
-  const availableAgents = topologyQuery.data?.agents ?? [];
+  const availableAgents = useMemo(
+    () => topologyQuery.data?.agents ?? [],
+    [topologyQuery.data?.agents]
+  );
+
+  const agentSelectOptions = useMemo<BotSelectOption[]>(
+    () => [
+      { value: '', label: t('editDialog.hostDefault') },
+      ...availableAgents.map((agent) => ({
+        value: agent.agentId,
+        label: agent.displayName,
+        icon: (
+          <AgentIcon
+            agent={agent.agentId}
+            className="h-3.5 w-3.5 shrink-0"
+          />
+        ),
+      })),
+    ],
+    [availableAgents, t]
+  );
 
   useEffect(() => {
     if (open) {
       setName(bot.name);
+      setAvatar(getBotAvatar(bot.id, bot.name));
       setDefaultAgentId(bot.defaultAgentId ?? '');
       setDefaultModel(bot.defaultModel ?? '');
       setErrorText(null);
     }
-  }, [bot.defaultAgentId, bot.defaultModel, bot.name, open]);
+  }, [bot.defaultAgentId, bot.defaultModel, bot.id, bot.name, open]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -70,6 +102,7 @@ export function EditBotDialog({
           status: null,
         },
       });
+      saveBotAvatar(bot.id, avatar);
       onUpdated?.(updated);
       onOpenChange(false);
     } catch (error) {
@@ -80,86 +113,75 @@ export function EditBotDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle>{t('editDialog.title')}</DialogTitle>
-          <DialogDescription>{t('editDialog.description')}</DialogDescription>
-        </DialogHeader>
+    <Dialog open={open} onOpenChange={onOpenChange} className="max-w-[440px]">
+      <DialogHeader>
+        <DialogTitle className="text-[14px] font-semibold">
+          {t('editDialog.title')}
+        </DialogTitle>
+        <DialogDescription>{t('editDialog.description')}</DialogDescription>
+      </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+      <DialogContent>
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex flex-col gap-3.5"
+        >
           <div className="space-y-1.5">
-            <Label
-              htmlFor="bot-edit-name"
-              className="block text-xs font-medium"
-            >
-              {t('editDialog.nameLabel')}
-            </Label>
+            <Label htmlFor="bot-edit-name">{t('editDialog.nameLabel')}</Label>
             <Input
               id="bot-edit-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder={t('editDialog.namePlaceholder')}
+              className="h-8 px-2.5 text-[13px]"
               autoFocus
             />
           </div>
 
+          <MemberBotAvatarPicker value={avatar} onChange={setAvatar} compact />
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
-              <Label
-                htmlFor="bot-edit-agent"
-                className="block truncate text-xs font-medium"
-              >
-                {t('editDialog.agentLabel')}
-              </Label>
+              <Label htmlFor="bot-edit-agent">{t('editDialog.agentLabel')}</Label>
               {availableAgents.length > 0 ? (
-                <select
+                <BotOptionSelect
                   id="bot-edit-agent"
+                  ariaLabel={t('editDialog.agentLabel')}
                   value={defaultAgentId}
-                  onChange={(event) => setDefaultAgentId(event.target.value)}
-                  className="flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
-                >
-                  <option value="">{t('editDialog.hostDefault')}</option>
-                  {availableAgents.map((agent) => (
-                    <option key={agent.agentId} value={agent.agentId}>
-                      {agent.displayName}
-                    </option>
-                  ))}
-                </select>
+                  placeholder={t('editDialog.hostDefault')}
+                  options={agentSelectOptions}
+                  onChange={setDefaultAgentId}
+                />
               ) : (
                 <Input
                   id="bot-edit-agent"
                   value={defaultAgentId}
                   onChange={(event) => setDefaultAgentId(event.target.value)}
                   placeholder={t('editDialog.agentPlaceholder')}
+                  className="h-8 px-2.5 text-[13px]"
                 />
               )}
             </div>
 
             <div className="min-w-0 space-y-1.5">
-              <Label
-                htmlFor="bot-edit-model"
-                className="block truncate text-xs font-medium"
-              >
-                {t('editDialog.modelLabel')}
-              </Label>
+              <Label htmlFor="bot-edit-model">{t('editDialog.modelLabel')}</Label>
               <Input
                 id="bot-edit-model"
                 value={defaultModel}
                 onChange={(event) => setDefaultModel(event.target.value)}
                 placeholder={t('editDialog.modelPlaceholder')}
-                className="font-mono text-xs"
+                className="h-8 px-2.5 font-mono text-xs"
               />
             </div>
           </div>
 
           {errorText && (
-            <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+            <p className="collaboration-error px-0" role="alert">
               {errorText}
             </p>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="mt-1">
             <Button
               type="button"
               variant="secondary"
@@ -172,7 +194,8 @@ export function EditBotDialog({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={updateMutation.isPending}
+              data-dialog-primary="true"
+              disabled={!name.trim() || updateMutation.isPending}
             >
               {updateMutation.isPending
                 ? t('editDialog.submitting')

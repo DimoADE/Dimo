@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { BotRecord, BotStatus } from 'shared/types';
+import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,8 +23,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 import type { BotBadgeCounts, BotWorkbenchTabId } from '../api';
+import { useBotAvatar } from '../api/botAvatarStore';
 import { BOT_STATUS_META } from '../items-workers/statusMeta';
 
 const WORKBENCH_TABS: ReadonlyArray<{
@@ -61,43 +65,62 @@ export function BotWorkbenchHeader({
   onStatusChange,
 }: BotWorkbenchHeaderProps) {
   const { t } = useTranslation('bots');
+  const avatar = useBotAvatar(bot.id, bot.name);
   const statusMeta = BOT_STATUS_META[bot.status];
   const statusLabel = t(statusMeta.labelKey as never);
+  const agentDisplay = bot.defaultAgentId
+    ? getAgentName(bot.defaultAgentId)
+    : null;
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-4 py-2.5">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-4 py-2">
       <div className="flex min-w-0 items-center gap-2.5">
         <span
-          className={cn(
-            'h-2.5 w-2.5 shrink-0 rounded-full',
-            statusMeta.dotClass
-          )}
+          className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center"
           title={`${t('shell.statusLabel')}: ${statusLabel}`}
-          aria-label={`${t('shell.statusLabel')}: ${statusLabel}`}
-        />
+        >
+          <MemberBotAvatar
+            config={avatar}
+            sessionActive={badgeCounts.runningWorkers > 0}
+            className="h-9 w-9"
+            data-testid={`bot-header-avatar-${bot.id}`}
+          />
+          <span
+            className={cn(
+              'absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface-panel-subtle)]',
+              statusMeta.dotClass
+            )}
+            aria-label={`${t('shell.statusLabel')}: ${statusLabel}`}
+          />
+        </span>
+
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="truncate text-sm font-semibold text-foreground">
               {bot.name}
             </h1>
-            <span className="font-mono text-xs text-muted-foreground">
-              @{bot.slug}
-            </span>
+            {(agentDisplay || bot.defaultModel) && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                {bot.defaultAgentId ? (
+                  <AgentIcon
+                    agent={bot.defaultAgentId}
+                    className="h-3.5 w-3.5 shrink-0 opacity-85"
+                  />
+                ) : null}
+                <span>
+                  {agentDisplay && bot.defaultModel
+                    ? t('shell.agentModelMeta', {
+                        agent: agentDisplay,
+                        model: bot.defaultModel,
+                      })
+                    : agentDisplay
+                      ? agentDisplay
+                      : bot.defaultModel}
+                </span>
+              </span>
+            )}
           </div>
         </div>
-
-        {(bot.defaultAgentId || bot.defaultModel) && (
-          <span className="hidden sm:inline-flex items-center gap-1 text-xs text-muted-foreground">
-            {bot.defaultAgentId && bot.defaultModel
-              ? t('shell.agentModelMeta', {
-                  agent: bot.defaultAgentId,
-                  model: bot.defaultModel,
-                })
-              : bot.defaultAgentId
-                ? t('shell.agentDefaultModel', { agent: bot.defaultAgentId })
-                : bot.defaultModel}
-          </span>
-        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">

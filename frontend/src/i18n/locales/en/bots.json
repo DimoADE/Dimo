@@ -60,7 +60,9 @@
     "switchBot": "Switch bot",
     "needsAttentionBadge": "{{count}} needs attention",
     "runningBadge": "{{count}} running",
-    "noBots": "No bots"
+    "noBots": "No bots",
+    "createMenu": "Create",
+    "searchPlaceholder": "Search bots or groups…"
   },
   "shell": {
     "statusLabel": "Status",
@@ -906,8 +908,11 @@
       "slugLabel": "Folder name (optional)",
       "slugPlaceholder": "e.g. release-eng",
       "slugHint": "Lowercase letters, numbers, and hyphens.",
+      "tagLabel": "Group tag",
+      "tagNone": "None",
       "governanceLabel": "Governance mode",
       "initialMembers": "Initial member bots ({{count}})",
+      "noAvailableBots": "No available bots yet. Create a bot first.",
       "selectBotAria": "Select bot to add",
       "selectRoleAria": "Select initial bot role",
       "add": "Add",

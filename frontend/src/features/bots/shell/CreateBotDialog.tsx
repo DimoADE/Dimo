@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BotRecord } from 'shared/types';
+import { AgentIcon } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,21 +14,22 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  MemberBotAvatarPicker,
+  type MemberBotAvatarConfig,
+} from '@/features/collaboration/MemberBotAvatar';
+import '@/features/collaboration/collaboration.css';
 import { useBotTopologyQuery, useCreateBotMutation } from '../api';
+import {
+  randomMemberBotAvatar,
+  saveBotAvatar,
+} from '../api/botAvatarStore';
+import { BotOptionSelect, type BotSelectOption } from './BotOptionSelect';
 
 export interface CreateBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (bot: BotRecord) => void;
-}
-
-function slugifyName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
 }
 
 export function CreateBotDialog({
@@ -37,8 +39,9 @@ export function CreateBotDialog({
 }: CreateBotDialogProps) {
   const { t } = useTranslation('bots');
   const [name, setName] = useState('');
-  const [slug, setSlug] = useState('');
-  const [slugEdited, setSlugEdited] = useState(false);
+  const [avatar, setAvatar] = useState<MemberBotAvatarConfig>(() =>
+    randomMemberBotAvatar()
+  );
   const [defaultAgentId, setDefaultAgentId] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
   const [soulMarkdown, setSoulMarkdown] = useState('');
@@ -47,30 +50,40 @@ export function CreateBotDialog({
   const topologyQuery = useBotTopologyQuery(open);
   const createMutation = useCreateBotMutation();
 
-  const availableAgents = topologyQuery.data?.agents ?? [];
+  const availableAgents = useMemo(
+    () => topologyQuery.data?.agents ?? [],
+    [topologyQuery.data?.agents]
+  );
 
-  const resetForm = () => {
+  const agentSelectOptions = useMemo<BotSelectOption[]>(
+    () => [
+      { value: '', label: t('createDialog.hostDefault') },
+      ...availableAgents.map((agent) => ({
+        value: agent.agentId,
+        label: agent.displayName,
+        icon: (
+          <AgentIcon
+            agent={agent.agentId}
+            className="h-3.5 w-3.5 shrink-0"
+          />
+        ),
+      })),
+    ],
+    [availableAgents, t]
+  );
+
+  useEffect(() => {
+    if (!open) return;
     setName('');
-    setSlug('');
-    setSlugEdited(false);
+    setAvatar(randomMemberBotAvatar());
     setDefaultAgentId('');
     setDefaultModel('');
     setSoulMarkdown('');
     setErrorText(null);
-  };
+  }, [open]);
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      resetForm();
-    }
     onOpenChange(nextOpen);
-  };
-
-  const handleNameChange = (value: string) => {
-    setName(value);
-    if (!slugEdited) {
-      setSlug(slugifyName(value));
-    }
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -85,13 +98,13 @@ export function CreateBotDialog({
     try {
       const created = await createMutation.mutateAsync({
         name: trimmedName,
-        slug: slug.trim() || null,
+        slug: null,
         defaultAgentId: defaultAgentId.trim() || null,
         defaultModel: defaultModel.trim() || null,
         soulMarkdown: soulMarkdown.trim() || null,
         memoryMarkdown: null,
       });
-      resetForm();
+      saveBotAvatar(created.id, avatar);
       onCreated?.(created);
       onOpenChange(false);
     } catch (error) {
@@ -102,89 +115,60 @@ export function CreateBotDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle>{t('createDialog.title')}</DialogTitle>
-          <DialogDescription>{t('createDialog.description')}</DialogDescription>
-        </DialogHeader>
+    <Dialog open={open} onOpenChange={handleOpenChange} className="max-w-[440px]">
+      <DialogHeader>
+        <DialogTitle className="text-[14px] font-semibold">
+          {t('createDialog.title')}
+        </DialogTitle>
+        <DialogDescription>{t('createDialog.description')}</DialogDescription>
+      </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+      <DialogContent>
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex flex-col gap-3.5"
+        >
           <div className="space-y-1.5">
-            <Label
-              htmlFor="bot-create-name"
-              className="block text-xs font-medium"
-            >
-              {t('createDialog.nameLabel')}
-            </Label>
+            <Label htmlFor="bot-create-name">{t('createDialog.nameLabel')}</Label>
             <Input
               id="bot-create-name"
               value={name}
-              onChange={(event) => handleNameChange(event.target.value)}
+              onChange={(event) => setName(event.target.value)}
               placeholder={t('createDialog.namePlaceholder')}
+              className="h-8 px-2.5 text-[13px]"
               autoFocus
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label
-              htmlFor="bot-create-slug"
-              className="block text-xs font-medium"
-            >
-              {t('createDialog.slugLabel')}
-            </Label>
-            <Input
-              id="bot-create-slug"
-              value={slug}
-              onChange={(event) => {
-                setSlugEdited(true);
-                setSlug(event.target.value);
-              }}
-              placeholder={t('createDialog.slugPlaceholder')}
-              className="font-mono text-xs"
-            />
-            <p className="text-2xs text-muted-foreground">
-              {t('createDialog.slugHint')}
-            </p>
-          </div>
+          <MemberBotAvatarPicker value={avatar} onChange={setAvatar} />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
-              <Label
-                htmlFor="bot-create-agent"
-                className="block truncate text-xs font-medium"
-              >
+              <Label htmlFor="bot-create-agent">
                 {t('createDialog.agentLabel')}
               </Label>
               {availableAgents.length > 0 ? (
-                <select
+                <BotOptionSelect
                   id="bot-create-agent"
+                  ariaLabel={t('createDialog.agentLabel')}
                   value={defaultAgentId}
-                  onChange={(event) => setDefaultAgentId(event.target.value)}
-                  className="flex h-8 w-full rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground shadow-none transition-[border-color,box-shadow] focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none focus-visible:[box-shadow:inset_0_0_0_2px_var(--color-accent-muted,hsl(var(--primary)/0.22))]"
-                >
-                  <option value="">{t('createDialog.hostDefault')}</option>
-                  {availableAgents.map((agent) => (
-                    <option key={agent.agentId} value={agent.agentId}>
-                      {agent.displayName}
-                    </option>
-                  ))}
-                </select>
+                  placeholder={t('createDialog.hostDefault')}
+                  options={agentSelectOptions}
+                  onChange={setDefaultAgentId}
+                />
               ) : (
                 <Input
                   id="bot-create-agent"
                   value={defaultAgentId}
                   onChange={(event) => setDefaultAgentId(event.target.value)}
                   placeholder={t('createDialog.agentPlaceholder')}
+                  className="h-8 px-2.5 text-[13px]"
                 />
               )}
             </div>
 
             <div className="min-w-0 space-y-1.5">
-              <Label
-                htmlFor="bot-create-model"
-                className="block truncate text-xs font-medium"
-              >
+              <Label htmlFor="bot-create-model">
                 {t('createDialog.modelLabel')}
               </Label>
               <Input
@@ -192,32 +176,29 @@ export function CreateBotDialog({
                 value={defaultModel}
                 onChange={(event) => setDefaultModel(event.target.value)}
                 placeholder={t('createDialog.modelPlaceholder')}
-                className="font-mono text-xs"
+                className="h-8 px-2.5 font-mono text-xs"
               />
             </div>
           </div>
 
-          <div className="space-y-1">
-            <Label htmlFor="bot-create-soul" className="text-xs font-medium">
-              {t('createDialog.soulLabel')}
-            </Label>
+          <div className="space-y-1.5">
+            <Label htmlFor="bot-create-soul">{t('createDialog.soulLabel')}</Label>
             <Textarea
               id="bot-create-soul"
               value={soulMarkdown}
               onChange={(event) => setSoulMarkdown(event.target.value)}
               placeholder={t('createDialog.soulPlaceholder')}
-              rows={3}
-              className="text-xs"
+              className="min-h-[64px] px-2.5 py-1.5 text-[13px]"
             />
           </div>
 
           {errorText && (
-            <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+            <p className="collaboration-error px-0" role="alert">
               {errorText}
             </p>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="mt-1">
             <Button
               type="button"
               variant="secondary"
@@ -230,7 +211,8 @@ export function CreateBotDialog({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={createMutation.isPending}
+              data-dialog-primary="true"
+              disabled={!name.trim() || createMutation.isPending}
             >
               {createMutation.isPending
                 ? t('createDialog.submitting')
