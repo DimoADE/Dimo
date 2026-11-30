@@ -1,0 +1,302 @@
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
+import type {
+  BotItemRecord,
+  BotItemStatus,
+  BotRecord,
+  BotStatus,
+  BotWorkerRunRecord,
+  CreateBotItemRequest,
+  CreateBotRequest,
+  DispatchWorkerRequest,
+  ResolveNeedsYouRequest,
+  UpdateBotItemRequest,
+  UpdateBotRequest,
+} from 'shared/types';
+
+import { useBotV2Api } from './botV2Api';
+import type {
+  AcceptConnectorOfferInput,
+  BotItemWithWorkers,
+  WorkerInspectionSnapshot,
+} from './botV2Types';
+
+export const botV2Keys = {
+  all: ['bot_v2'] as const,
+  bots: (status?: BotStatus | null) =>
+    status ? (['bot_v2', 'bots', status] as const) : (['bot_v2', 'bots'] as const),
+  bot: (botId: string) => ['bot_v2', 'bot', botId] as const,
+  itemsRoot: (botId: string) => ['bot_v2', 'items', botId] as const,
+  items: (botId: string, status?: BotItemStatus | null) =>
+    status
+      ? (['bot_v2', 'items', botId, status] as const)
+      : (['bot_v2', 'items', botId, 'all'] as const),
+  workerInspect: (workerRunId: string) =>
+    ['bot_v2', 'worker_inspect', workerRunId] as const,
+  topology: () => ['bot_v2', 'topology'] as const,
+  connectorBindings: (ownerKind: string, ownerId: string) =>
+    ['bot_v2', 'connector_bindings', ownerKind, ownerId] as const,
+};
+
+export function patchItemInBotCaches(
+  queryClient: QueryClient,
+  botId: string,
+  updatedItem: BotItemRecord
+): void {
+  queryClient.setQueriesData<BotItemWithWorkers[]>(
+    { queryKey: botV2Keys.itemsRoot(botId) },
+    (existing) => {
+      if (!existing) return existing;
+      let found = false;
+      const next = existing.map((entry) => {
+        if (entry.item.id !== updatedItem.id) return entry;
+        found = true;
+        return { ...entry, item: updatedItem };
+      });
+      return found ? next : [{ item: updatedItem, workers: [] }, ...existing];
+    }
+  );
+}
+
+export function patchWorkerInBotCaches(
+  queryClient: QueryClient,
+  worker: BotWorkerRunRecord
+): void {
+  queryClient.setQueriesData<BotItemWithWorkers[]>(
+    { queryKey: botV2Keys.itemsRoot(worker.botId) },
+    (existing) => {
+      if (!existing) return existing;
+      return existing.map((entry) => {
+        if (entry.item.id !== worker.itemId) return entry;
+        const exists = entry.workers.some((item) => item.id === worker.id);
+        const workers = exists
+          ? entry.workers.map((item) => (item.id === worker.id ? worker : item))
+          : [...entry.workers, worker];
+        return { ...entry, workers };
+      });
+    }
+  );
+  queryClient.setQueryData<WorkerInspectionSnapshot>(
+    botV2Keys.workerInspect(worker.id),
+    (existing) => (existing ? { ...existing, worker } : existing)
+  );
+}
+
+export function useBotsQuery(status?: BotStatus | null) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.bots(status),
+    queryFn: () => api.listBots(status ? { status } : {}),
+    staleTime: 30_000,
+  });
+}
+
+export function useBotQuery(botId: string | null | undefined) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.bot(botId ?? ''),
+    queryFn: () => api.getBot(botId!),
+    enabled: Boolean(botId),
+    staleTime: 30_000,
+  });
+}
+
+export function useBotItemsQuery(
+  botId: string | null | undefined,
+  status?: BotItemStatus | null
+) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.items(botId ?? '', status),
+    queryFn: () => api.listBotItems({ botId: botId!, status: status ?? null }),
+    enabled: Boolean(botId),
+    staleTime: 30_000,
+  });
+}
+
+export function useBotTopologyQuery(enabled = true) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.topology(),
+    queryFn: () => api.getWorkspaceTopology(),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useWorkerInspectQuery(workerRunId: string | null | undefined) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.workerInspect(workerRunId ?? ''),
+    queryFn: () => api.inspectWorker(workerRunId!),
+    enabled: Boolean(workerRunId),
+    staleTime: 15_000,
+  });
+}
+
+export function useCreateBotMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: CreateBotRequest) => api.createBot(request),
+    onSuccess: (created) => {
+      queryClient.setQueryData<BotRecord>(botV2Keys.bot(created.id), created);
+      queryClient.setQueriesData<BotRecord[]>(
+        { queryKey: ['bot_v2', 'bots'] },
+        (existing) =>
+          existing ? [created, ...existing.filter((b) => b.id !== created.id)] : [created]
+      );
+    },
+  });
+}
+
+export function useUpdateBotMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ botId, request }: { botId: string; request: UpdateBotRequest }) =>
+      api.updateBot(botId, request),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<BotRecord>(botV2Keys.bot(updated.id), updated);
+      queryClient.setQueriesData<BotRecord[]>(
+        { queryKey: ['bot_v2', 'bots'] },
+        (existing) => existing?.map((b) => (b.id === updated.id ? updated : b))
+      );
+    },
+  });
+}
+
+export function useDeleteBotMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ botId, deleteHomeDir }: { botId: string; deleteHomeDir?: boolean }) =>
+      api.deleteBot(botId, deleteHomeDir),
+    onSuccess: (_deleted, { botId }) => {
+      queryClient.setQueriesData<BotRecord[]>(
+        { queryKey: ['bot_v2', 'bots'] },
+        (existing) => existing?.filter((b) => b.id !== botId)
+      );
+      queryClient.removeQueries({ queryKey: botV2Keys.bot(botId) });
+      queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(botId) });
+    },
+  });
+}
+
+export function useCreateBotItemMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: CreateBotItemRequest) => api.createBotItem(request),
+    onSuccess: (created) => patchItemInBotCaches(queryClient, created.botId, created),
+  });
+}
+
+export function useUpdateBotItemMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: UpdateBotItemRequest) => api.updateBotItem(request),
+    onSuccess: (updated) => patchItemInBotCaches(queryClient, updated.botId, updated),
+  });
+}
+
+export function useResolveNeedsYouMutation(botId: string) {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: ResolveNeedsYouRequest) =>
+      api.resolveNeedsYouItem(request),
+    onMutate: async (request) => {
+      await queryClient.cancelQueries({ queryKey: botV2Keys.itemsRoot(botId) });
+      const previous = queryClient.getQueriesData<BotItemWithWorkers[]>({
+        queryKey: botV2Keys.itemsRoot(botId),
+      });
+      const optimisticStatus: BotItemStatus =
+        request.decision === 'dismiss' ? 'dismissed' : 'working';
+
+      queryClient.setQueriesData<BotItemWithWorkers[]>(
+        { queryKey: botV2Keys.itemsRoot(botId) },
+        (existing) =>
+          existing?.map((entry) =>
+            entry.item.id === request.itemId
+              ? {
+                  ...entry,
+                  item: {
+                    ...entry.item,
+                    status: optimisticStatus,
+                    needsYouReason: null,
+                    version: entry.item.version + 1,
+                  },
+                }
+              : entry
+          )
+      );
+      return { previous };
+    },
+    onError: (_error, _request, context) => {
+      if (!context?.previous) return;
+      for (const [key, data] of context.previous) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+    onSuccess: (updated) => {
+      patchItemInBotCaches(queryClient, updated.botId, updated);
+    },
+  });
+}
+
+export function useDispatchWorkerMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: DispatchWorkerRequest) => api.dispatchWorker(request),
+    onSuccess: (worker) => patchWorkerInBotCaches(queryClient, worker),
+  });
+}
+
+export function useSteerWorkerMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { workerRunId: string; instruction: string }) =>
+      api.steerWorker(p.workerRunId, p.instruction),
+    onSuccess: (worker) => patchWorkerInBotCaches(queryClient, worker),
+  });
+}
+
+export function useCancelWorkerMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { workerRunId: string; reason?: string | null }) =>
+      api.cancelWorker(p.workerRunId, p.reason),
+    onSuccess: (worker) => patchWorkerInBotCaches(queryClient, worker),
+  });
+}
+
+export function useHandOverWorkerMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (workerRunId: string) => api.handOverWorker(workerRunId),
+    onSuccess: (result) => patchWorkerInBotCaches(queryClient, result.worker),
+  });
+}
+
+export function useAcceptConnectorOfferMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AcceptConnectorOfferInput) => api.acceptConnectorOffer(input),
+    onSuccess: (binding) => {
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.connectorBindings(binding.ownerKind, binding.ownerId),
+      });
+    },
+  });
+}
