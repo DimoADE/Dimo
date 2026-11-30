@@ -1,0 +1,1329 @@
+//! HostCommand single-seam handlers for all 39 `bot_v2.*` and `group_v2.*` commands.
+//!
+//! Strict `[I2]` Port Purity: this module delegates 100% of operations through `crates/bots`
+//! service traits held on `domains.bots` and never touches database internals directly.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use api_types::bot_v2::{
+    BotHostEvent, BotItemStatus, BotStatus, ConnectorOwnerKind, CreateBotItemRequest,
+    CreateBotRequest, DispatchWorkerRequest, ResolveNeedsYouRequest, UpdateBotItemRequest,
+    UpdateBotRequest,
+};
+use application::{ApplicationError, DomainCommand};
+use bots::{
+    BotConnectorService, BotError, BotHomeService, BotItemService, BotMemoryService,
+    BotWorkerOrchestrator, GroupSpaceV2Service,
+    connectors::{
+        AcceptConnectorOfferInput, SaveConnectorAccountInput, UpsertConnectorBindingInput,
+    },
+    group::{CreateGroupSpaceV2Input, UpdateGroupSpaceV2Input},
+    home::BotBundleImportRequest,
+    items::BotItemListQuery,
+    memory::{
+        BUILTIN_LOOK_AROUND_ID, BUILTIN_MEMORY_TIDY_UP_ID, MemoryTidyTriggerRequest,
+        UpdateBotAutomationPatch,
+    },
+};
+use chrono::Utc;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::domains::ServerApplicationDomains;
+
+const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
+
+/// Returns `true` for all 39 `bot_v2.*` and `group_v2.*` Host Commands.
+pub const fn handles(command: DomainCommand) -> bool {
+    matches!(
+        command,
+        DomainCommand::BotV2List
+            | DomainCommand::BotV2Get
+            | DomainCommand::BotV2Create
+            | DomainCommand::BotV2Update
+            | DomainCommand::BotV2Delete
+            | DomainCommand::BotV2HomeListFiles
+            | DomainCommand::BotV2HomeReadFile
+            | DomainCommand::BotV2HomeWriteFile
+            | DomainCommand::BotV2ExportBundle
+            | DomainCommand::BotV2ImportBundle
+            | DomainCommand::BotV2ItemsList
+            | DomainCommand::BotV2ItemCreate
+            | DomainCommand::BotV2ItemUpdate
+            | DomainCommand::BotV2ItemResolveNeedsYou
+            | DomainCommand::BotV2WorkerDispatch
+            | DomainCommand::BotV2WorkerInspect
+            | DomainCommand::BotV2WorkerSteer
+            | DomainCommand::BotV2WorkerCancel
+            | DomainCommand::BotV2WorkerHandOver
+            | DomainCommand::BotV2WorkspaceTopology
+            | DomainCommand::BotV2MemoryGet
+            | DomainCommand::BotV2MemoryTidyRun
+            | DomainCommand::BotV2MemoryTidyHistory
+            | DomainCommand::BotV2MemoryTidyUndo
+            | DomainCommand::BotV2MemoryReaddGuardList
+            | DomainCommand::BotV2AutomationsList
+            | DomainCommand::BotV2AutomationUpdate
+            | DomainCommand::BotV2ConnectorAccountsList
+            | DomainCommand::BotV2ConnectorAccountSave
+            | DomainCommand::BotV2ConnectorBindingsList
+            | DomainCommand::BotV2ConnectorBindingUpsert
+            | DomainCommand::BotV2ConnectorBindingDelete
+            | DomainCommand::BotV2ConnectorOfferAccept
+            | DomainCommand::GroupV2List
+            | DomainCommand::GroupV2Get
+            | DomainCommand::GroupV2Create
+            | DomainCommand::GroupV2Update
+            | DomainCommand::GroupV2Delete
+            | DomainCommand::GroupV2ItemsList
+    )
+}
+
+/// Dispatches any `bot_v2.*` or `group_v2.*` [`DomainCommand`] through `domains.bots` traits.
+pub async fn dispatch(
+    domains: &ServerApplicationDomains,
+    command: DomainCommand,
+    args: Value,
+) -> Result<Value, ApplicationError> {
+    let bots = &domains.bots;
+
+    match command {
+        DomainCommand::BotV2List => {
+            let input: BotListArgs = parse_args_or_default(args)?;
+            let list = bots
+                .homes
+                .list_bots(input.status)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(list)
+        }
+        DomainCommand::BotV2Get => {
+            let input: BotIdArgs = parse_args(args)?;
+            let bot = bots
+                .homes
+                .get_bot(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(bot)
+        }
+        DomainCommand::BotV2Create => {
+            let request: CreateBotRequest = parse_wrapped_or_flat(args, "request")?;
+            let created = bots
+                .homes
+                .create_bot(request)
+                .await
+                .map_err(map_bot_error)?;
+            if let Ok(automations) = bots.memory.list_automations(&created.id).await {
+                let tidy = automations
+                    .iter()
+                    .find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
+                let look_around = automations
+                    .iter()
+                    .find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
+                if let Err(err) = domains
+                    .sync_bot_builtin_automations(&created.id, tidy, look_around)
+                    .await
+                {
+                    tracing::warn!(
+                        bot_id = %created.id,
+                        error = %err,
+                        "failed to sync built-in Pulse automations for new bot"
+                    );
+                }
+            }
+            to_json(created)
+        }
+        DomainCommand::BotV2Update => {
+            let (bot_id, request) = parse_bot_update_args(args)?;
+            let updated = bots
+                .homes
+                .update_bot(&bot_id, request)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(updated)
+        }
+        DomainCommand::BotV2Delete => {
+            let input: BotDeleteArgs = parse_args(args)?;
+            let deleted = bots
+                .homes
+                .delete_bot(&input.bot_id, input.delete_home_dir.unwrap_or(false))
+                .await
+                .map_err(map_bot_error)?;
+            to_json(deleted)
+        }
+        DomainCommand::BotV2HomeListFiles => {
+            let input: HomeListFilesArgs = parse_args(args)?;
+            let entries = bots
+                .homes
+                .list_home_files(&input.bot_id, input.subdir.as_deref())
+                .await
+                .map_err(map_bot_error)?;
+            to_json(entries)
+        }
+        DomainCommand::BotV2HomeReadFile => {
+            let input: HomeReadFileArgs = parse_args(args)?;
+            let file = bots
+                .homes
+                .read_home_file(&input.bot_id, &input.relative_path)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(file)
+        }
+        DomainCommand::BotV2HomeWriteFile => {
+            let input: HomeWriteFileArgs = parse_args(args)?;
+            let file = bots
+                .homes
+                .write_home_file(&input.bot_id, &input.relative_path, &input.content)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(file)
+        }
+        DomainCommand::BotV2ExportBundle => {
+            let input: ExportBundleArgs = parse_args(args)?;
+            let dest_path = match input
+                .dest_zip_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+            {
+                Some(explicit) => PathBuf::from(explicit),
+                None => {
+                    let bot = bots
+                        .homes
+                        .get_bot(&input.bot_id)
+                        .await
+                        .map_err(map_bot_error)?;
+                    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+                    bots.exports_dir
+                        .join(format!("{}-{stamp}.dimo-bot.zip", bot.slug))
+                }
+            };
+            let exported = bots
+                .homes
+                .export_bundle(&input.bot_id, &dest_path)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(exported)
+        }
+        DomainCommand::BotV2ImportBundle => {
+            let input: ImportBundleArgs = parse_args(args)?;
+            let imported = bots
+                .homes
+                .import_bundle(BotBundleImportRequest {
+                    archive_path: PathBuf::from(input.archive_path),
+                    override_slug: input.override_slug,
+                    override_name: input.override_name,
+                })
+                .await
+                .map_err(map_bot_error)?;
+            to_json(imported)
+        }
+        DomainCommand::BotV2ItemsList => {
+            let input: ItemsListArgs = parse_args(args)?;
+            let mut items = bots
+                .items
+                .list_items(BotItemListQuery {
+                    bot_id: input.bot_id,
+                    status: input.status,
+                    limit: input.limit,
+                })
+                .await
+                .map_err(map_bot_error)?;
+            if let Some(group_id) = input.group_id.as_deref() {
+                items.retain(|item| item.group_id.as_deref() == Some(group_id));
+            }
+            let mut workers_by_item_id = HashMap::with_capacity(items.len());
+            for item in &items {
+                let workers = bots
+                    .workers
+                    .list_item_workers(&item.id)
+                    .await
+                    .unwrap_or_default();
+                workers_by_item_id.insert(item.id.clone(), workers);
+            }
+            Ok(json!({
+                "items": items,
+                "workersByItemId": workers_by_item_id,
+            }))
+        }
+        DomainCommand::BotV2ItemCreate => {
+            let request: CreateBotItemRequest = parse_wrapped_or_flat(args, "request")?;
+            let item = bots
+                .items
+                .create_item(request)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(item)
+        }
+        DomainCommand::BotV2ItemUpdate => {
+            let request: UpdateBotItemRequest = parse_wrapped_or_flat(args, "request")?;
+            let item = bots
+                .items
+                .update_item(request)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(item)
+        }
+        DomainCommand::BotV2ItemResolveNeedsYou => {
+            let request: ResolveNeedsYouRequest = parse_wrapped_or_flat(args, "request")?;
+            let item = bots
+                .items
+                .resolve_needs_you(request)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(item)
+        }
+        DomainCommand::BotV2WorkerDispatch => {
+            let request: DispatchWorkerRequest = parse_wrapped_or_flat(args, "request")?;
+            let worker = bots
+                .workers
+                .dispatch_worker(request)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(worker)
+        }
+        DomainCommand::BotV2WorkerInspect => {
+            let input: WorkerRunIdArgs = parse_args(args)?;
+            let snapshot = bots
+                .workers
+                .inspect_worker(&input.worker_run_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(snapshot)
+        }
+        DomainCommand::BotV2WorkerSteer => {
+            let input: WorkerSteerArgs = parse_args(args)?;
+            let worker = bots
+                .workers
+                .steer_worker(&input.worker_run_id, &input.instruction)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(worker)
+        }
+        DomainCommand::BotV2WorkerCancel => {
+            let input: WorkerCancelArgs = parse_args(args)?;
+            let worker = bots
+                .workers
+                .cancel_worker(&input.worker_run_id, input.reason.as_deref())
+                .await
+                .map_err(map_bot_error)?;
+            to_json(worker)
+        }
+        DomainCommand::BotV2WorkerHandOver => {
+            let input: WorkerRunIdArgs = parse_args(args)?;
+            let result = bots
+                .workers
+                .hand_over_worker(&input.worker_run_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2WorkspaceTopology => {
+            let snapshot = bots
+                .workers
+                .workspace_topology()
+                .await
+                .map_err(map_bot_error)?;
+            to_json(snapshot)
+        }
+        DomainCommand::BotV2MemoryGet => {
+            let input: BotIdArgs = parse_args(args)?;
+            let snapshot = bots
+                .memory
+                .get_memory_snapshot(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(snapshot)
+        }
+        DomainCommand::BotV2MemoryTidyRun => {
+            let input: MemoryTidyRunArgs = parse_args(args)?;
+            let dry_run = input.dry_run.unwrap_or(false);
+            let run = bots
+                .memory
+                .trigger_tidy_up(MemoryTidyTriggerRequest {
+                    bot_id: input.bot_id.clone(),
+                    dry_run,
+                    model_override: input.model_override,
+                })
+                .await
+                .map_err(map_bot_error)?;
+            if !dry_run {
+                bots.emit_event(BotHostEvent::BotMemoryTidyUpdated {
+                    bot_id: run.bot_id.clone(),
+                    run_id: run.id.clone(),
+                    status: run.status,
+                });
+            }
+            to_json(run)
+        }
+        DomainCommand::BotV2MemoryTidyHistory => {
+            let input: MemoryTidyHistoryArgs = parse_args(args)?;
+            let limit = input.limit.unwrap_or(DEFAULT_TIDY_HISTORY_LIMIT);
+            let history = bots
+                .memory
+                .list_tidy_history(&input.bot_id, limit)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(history)
+        }
+        DomainCommand::BotV2MemoryTidyUndo => {
+            let input: MemoryTidyUndoArgs = parse_args(args)?;
+            let run = bots
+                .memory
+                .undo_tidy_run(&input.bot_id, &input.run_id)
+                .await
+                .map_err(map_bot_error)?;
+            bots.emit_event(BotHostEvent::BotMemoryTidyUpdated {
+                bot_id: run.bot_id.clone(),
+                run_id: run.id.clone(),
+                status: run.status,
+            });
+            to_json(run)
+        }
+        DomainCommand::BotV2MemoryReaddGuardList => {
+            let input: BotIdArgs = parse_args(args)?;
+            let entries = bots
+                .memory
+                .list_readd_guard_entries(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(entries)
+        }
+        DomainCommand::BotV2AutomationsList => {
+            let input: BotIdArgs = parse_args(args)?;
+            let automations = bots
+                .memory
+                .list_automations(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(automations)
+        }
+        DomainCommand::BotV2AutomationUpdate => {
+            let input: AutomationUpdateArgs = parse_args(args)?;
+            let updated = bots
+                .memory
+                .update_automation(
+                    &input.bot_id,
+                    &input.automation_id,
+                    UpdateBotAutomationPatch {
+                        enabled: input.enabled,
+                        schedule: input.schedule,
+                        model_id: input.model_id,
+                        config_json: input.config_json,
+                    },
+                )
+                .await
+                .map_err(map_bot_error)?;
+
+            if let Ok(all) = bots.memory.list_automations(&input.bot_id).await {
+                let tidy = all
+                    .iter()
+                    .find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
+                let look_around = all.iter().find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
+                if let Err(err) = domains
+                    .sync_bot_builtin_automations(&input.bot_id, tidy, look_around)
+                    .await
+                {
+                    tracing::warn!(
+                        bot_id = %input.bot_id,
+                        automation_id = %input.automation_id,
+                        error = %err,
+                        "failed to sync updated built-in bot automation to PulseEngine"
+                    );
+                }
+            }
+            bots.emit_event(BotHostEvent::BotChanged {
+                bot_id: input.bot_id,
+            });
+            to_json(updated)
+        }
+        DomainCommand::BotV2ConnectorAccountsList => {
+            let input: ConnectorAccountsListArgs = parse_args_or_default(args)?;
+            let accounts = bots
+                .connectors
+                .list_accounts(input.provider.as_deref())
+                .await
+                .map_err(map_bot_error)?;
+            to_json(accounts)
+        }
+        DomainCommand::BotV2ConnectorAccountSave => {
+            let input: SaveConnectorAccountInput = parse_wrapped_or_flat(args, "input")?;
+            let saved = bots
+                .connectors
+                .save_account(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(saved)
+        }
+        DomainCommand::BotV2ConnectorBindingsList => {
+            let input: ConnectorBindingsListArgs = parse_args(args)?;
+            let bindings = bots
+                .connectors
+                .list_bindings(input.owner_kind, &input.owner_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(bindings)
+        }
+        DomainCommand::BotV2ConnectorBindingUpsert => {
+            let input: UpsertConnectorBindingInput = parse_wrapped_or_flat(args, "input")?;
+            let saved = bots
+                .connectors
+                .upsert_binding(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(saved)
+        }
+        DomainCommand::BotV2ConnectorBindingDelete => {
+            let input: ConnectorBindingDeleteArgs = parse_args(args)?;
+            let deleted = bots
+                .connectors
+                .delete_binding(input.owner_kind, &input.owner_id, &input.binding_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(deleted)
+        }
+        DomainCommand::BotV2ConnectorOfferAccept => {
+            let input: AcceptConnectorOfferInput = parse_wrapped_or_flat(args, "input")?;
+            let binding = bots
+                .connectors
+                .accept_offer(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(binding)
+        }
+        DomainCommand::GroupV2List => {
+            let input: GroupListArgs = parse_args_or_default(args)?;
+            let groups = bots
+                .groups
+                .list_groups(input.status)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(groups)
+        }
+        DomainCommand::GroupV2Get => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let detail = bots
+                .groups
+                .get_group(&input.group_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(detail)
+        }
+        DomainCommand::GroupV2Create => {
+            let input: CreateGroupSpaceV2Input = parse_wrapped_or_flat(args, "input")?;
+            let created = bots
+                .groups
+                .create_group(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(created)
+        }
+        DomainCommand::GroupV2Update => {
+            let (group_id, input) = parse_group_update_args(args)?;
+            let updated = bots
+                .groups
+                .update_group(&group_id, input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(updated)
+        }
+        DomainCommand::GroupV2Delete => {
+            let input: GroupDeleteArgs = parse_args(args)?;
+            let deleted = bots
+                .groups
+                .delete_group(&input.group_id, input.delete_home_dir.unwrap_or(false))
+                .await
+                .map_err(map_bot_error)?;
+            to_json(deleted)
+        }
+        DomainCommand::GroupV2ItemsList => {
+            let input: GroupItemsListArgs = parse_args(args)?;
+            let items = bots
+                .groups
+                .list_group_items(&input.group_id, input.status)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(items)
+        }
+        other => Err(ApplicationError::bad_request(format!(
+            "unsupported bot_v2/group_v2 command `{}`",
+            other.as_str()
+        ))),
+    }
+}
+
+fn map_bot_error(error: BotError) -> ApplicationError {
+    match error {
+        BotError::InvalidInput(message) | BotError::PathTraversal(message) => {
+            ApplicationError::bad_request(message)
+        }
+        BotError::NotFound(entity) => ApplicationError::not_found(entity),
+        BotError::OptimisticLockConflict {
+            item_id,
+            expected_version,
+        } => ApplicationError::conflict(format!(
+            "optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})"
+        ))
+        .with_detail(json!({
+            "itemId": item_id,
+            "expectedVersion": expected_version,
+        })),
+        BotError::UnauthorizedConnector { bot_id, tool_name } => ApplicationError::forbidden(
+            format!("connector tool `{tool_name}` is not authorized for bot `{bot_id}`"),
+        ),
+        BotError::SecretDetected { path, finding } => {
+            ApplicationError::bad_request(format!("secret detected in `{path}`: {finding}"))
+                .with_detail(json!({ "path": path, "finding": finding }))
+        }
+        BotError::GuardRejected { guard, reason } => {
+            ApplicationError::bad_request(format!("guard `{guard}` rejected operation: {reason}"))
+                .with_detail(json!({ "guard": guard, "reason": reason }))
+        }
+        BotError::Io(io_err) => ApplicationError::internal(io_err.to_string()),
+        BotError::Database(db_err) => ApplicationError::internal(db_err.to_string()),
+        BotError::Serialization(serde_err) => ApplicationError::bad_request(serde_err.to_string()),
+        BotError::Internal(err) => ApplicationError::internal(err.to_string()),
+    }
+}
+
+fn to_json<T: serde::Serialize>(value: T) -> Result<Value, ApplicationError> {
+    serde_json::to_value(value).map_err(|err| ApplicationError::internal(err.to_string()))
+}
+
+fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ApplicationError> {
+    serde_json::from_value(args)
+        .map_err(|err| ApplicationError::bad_request(format!("invalid command arguments: {err}")))
+}
+
+fn parse_args_or_default<T: DeserializeOwned + Default>(
+    args: Value,
+) -> Result<T, ApplicationError> {
+    if args.is_null() {
+        return Ok(T::default());
+    }
+    parse_args(args)
+}
+
+fn parse_wrapped_or_flat<T: DeserializeOwned>(
+    args: Value,
+    wrapper_key: &str,
+) -> Result<T, ApplicationError> {
+    if let Value::Object(mut map) = args {
+        if let Some(inner) = map
+            .remove(wrapper_key)
+            .or_else(|| map.remove("request"))
+            .or_else(|| map.remove("input"))
+        {
+            return parse_args(inner);
+        }
+        return parse_args(Value::Object(map));
+    }
+    parse_args(args)
+}
+
+fn parse_bot_update_args(args: Value) -> Result<(String, UpdateBotRequest), ApplicationError> {
+    let mut map = match args {
+        Value::Object(map) => map,
+        _ => {
+            return Err(ApplicationError::bad_request(
+                "bot_v2.update arguments must be a JSON object",
+            ));
+        }
+    };
+    let bot_id = map
+        .remove("botId")
+        .or_else(|| map.remove("bot_id"))
+        .and_then(|value| value.as_str().map(str::to_string))
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ApplicationError::bad_request("missing required `botId`"))?;
+    let payload = map
+        .remove("request")
+        .or_else(|| map.remove("input"))
+        .unwrap_or(Value::Object(map));
+    let request: UpdateBotRequest = parse_args(payload)?;
+    Ok((bot_id, request))
+}
+
+fn parse_group_update_args(
+    args: Value,
+) -> Result<(String, UpdateGroupSpaceV2Input), ApplicationError> {
+    let mut map = match args {
+        Value::Object(map) => map,
+        _ => {
+            return Err(ApplicationError::bad_request(
+                "group_v2.update arguments must be a JSON object",
+            ));
+        }
+    };
+    let group_id = map
+        .remove("groupId")
+        .or_else(|| map.remove("group_id"))
+        .and_then(|value| value.as_str().map(str::to_string))
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ApplicationError::bad_request("missing required `groupId`"))?;
+    let payload = map
+        .remove("input")
+        .or_else(|| map.remove("request"))
+        .unwrap_or(Value::Object(map));
+    let input: UpdateGroupSpaceV2Input = parse_args(payload)?;
+    Ok((group_id, input))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotListArgs {
+    #[serde(default)]
+    status: Option<BotStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotIdArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotDeleteArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default, alias = "delete_home_dir")]
+    delete_home_dir: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeListFilesArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default)]
+    subdir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeReadFileArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "relative_path")]
+    relative_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeWriteFileArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "relative_path")]
+    relative_path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportBundleArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default, alias = "dest_zip_path")]
+    dest_zip_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportBundleArgs {
+    #[serde(alias = "archive_path")]
+    archive_path: String,
+    #[serde(default, alias = "override_slug")]
+    override_slug: Option<String>,
+    #[serde(default, alias = "override_name")]
+    override_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemsListArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default, alias = "group_id")]
+    group_id: Option<String>,
+    #[serde(default)]
+    status: Option<BotItemStatus>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerRunIdArgs {
+    #[serde(alias = "worker_run_id")]
+    worker_run_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerSteerArgs {
+    #[serde(alias = "worker_run_id")]
+    worker_run_id: String,
+    instruction: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerCancelArgs {
+    #[serde(alias = "worker_run_id")]
+    worker_run_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryTidyRunArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default, alias = "dry_run")]
+    dry_run: Option<bool>,
+    #[serde(default, alias = "model_override")]
+    model_override: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryTidyHistoryArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryTidyUndoArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "run_id")]
+    run_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationUpdateArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "automation_id")]
+    automation_id: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    schedule: Option<Option<String>>,
+    #[serde(default, alias = "model_id")]
+    model_id: Option<Option<String>>,
+    #[serde(default, alias = "config_json")]
+    config_json: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorAccountsListArgs {
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorBindingsListArgs {
+    #[serde(alias = "owner_kind")]
+    owner_kind: ConnectorOwnerKind,
+    #[serde(alias = "owner_id")]
+    owner_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorBindingDeleteArgs {
+    #[serde(alias = "owner_kind")]
+    owner_kind: ConnectorOwnerKind,
+    #[serde(alias = "owner_id")]
+    owner_id: String,
+    #[serde(alias = "binding_id")]
+    binding_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupListArgs {
+    #[serde(default)]
+    status: Option<BotStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupIdArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupDeleteArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(default, alias = "delete_home_dir")]
+    delete_home_dir: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupItemsListArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(default)]
+    status: Option<BotItemStatus>,
+}
+
+#[cfg(test)]
+mod tests {
+    use application::{DomainCommand, Principal};
+    use remote_protocol::OperationId;
+    use serde_json::json;
+
+    use super::handles;
+    use crate::bot_runtime::test_support::build_bot_host_test_harness;
+
+    #[test]
+    fn handles_covers_all_39_bot_v2_and_group_v2_domain_commands() {
+        let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
+            .iter()
+            .copied()
+            .filter(|cmd| {
+                cmd.as_str().starts_with("bot_v2.") || cmd.as_str().starts_with("group_v2.")
+            })
+            .collect();
+
+        assert_eq!(
+            bot_and_group_commands.len(),
+            39,
+            "expected exactly 39 bot_v2.* + group_v2.* DomainCommands"
+        );
+        for cmd in bot_and_group_commands {
+            assert!(
+                handles(cmd),
+                "host::bots::handles must cover command `{}`",
+                cmd.as_str()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn end_to_end_command_registry_dispatch_for_bots_items_workers_files_memory_connectors_and_groups()
+     {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+        let mut event_rx = harness.events.subscribe();
+
+        // 1. Create & list bots
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Ops Captain",
+                        "slug": "ops-captain",
+                        "defaultAgentId": "claude_code",
+                        "defaultModel": "claude-sonnet-4-5"
+                    }
+                }),
+            )
+            .await
+            .expect("bot_v2.create");
+        let bot_id = created.data["id"].as_str().expect("bot id").to_string();
+        assert_eq!(created.data["slug"], "ops-captain");
+
+        let listed = harness
+            .commands
+            .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
+            .await
+            .expect("bot_v2.list");
+        assert_eq!(listed.data.as_array().map(Vec::len), Some(1));
+
+        // 2. Read & write Bot Home files
+        let files = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_list_files",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.home_list_files");
+        assert!(
+            files
+                .data
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|e| e["relativePath"] == "SOUL.md"))
+        );
+
+        let written = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_write_file",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "relativePath": "SOUL.md",
+                    "content": "# Ops Captain\nKeep production healthy.\n"
+                }),
+            )
+            .await
+            .expect("bot_v2.home_write_file");
+        assert!(
+            written.data["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Keep production healthy")
+        );
+
+        let read_back = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_read_file",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "relativePath": "SOUL.md"
+                }),
+            )
+            .await
+            .expect("bot_v2.home_read_file");
+        assert_eq!(read_back.data["content"], written.data["content"]);
+
+        // 3. Create item, list items, dispatch/inspect/steer/hand_over/cancel worker
+        let item = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.item_create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "botId": bot_id,
+                        "title": "Audit deployment logs",
+                        "summary": "Check latest rollout",
+                        "sourceKind": "user",
+                        "priority": "high"
+                    }
+                }),
+            )
+            .await
+            .expect("bot_v2.item_create");
+        let item_id = item.data["id"].as_str().expect("item id").to_string();
+
+        let worker = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.worker_dispatch",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "botId": bot_id,
+                        "itemId": item_id,
+                        "prompt": "Inspect latest rollout status",
+                        "worktreeStrategy": "scratch",
+                        "agentId": "claude_code"
+                    }
+                }),
+            )
+            .await
+            .expect("bot_v2.worker_dispatch");
+        let worker_run_id = worker.data["id"].as_str().expect("worker id").to_string();
+
+        let items_list = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.items_list",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.items_list");
+        assert_eq!(items_list.data["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            items_list.data["workersByItemId"][&item_id]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        let inspected = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.worker_inspect",
+                OperationId::new(),
+                json!({ "workerRunId": worker_run_id }),
+            )
+            .await
+            .expect("bot_v2.worker_inspect");
+        assert_eq!(inspected.data["worker"]["id"], worker_run_id);
+
+        let topology = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.workspace_topology",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("bot_v2.workspace_topology");
+        assert!(topology.data["generatedAt"].is_string());
+
+        // 4. Memory snapshot, tidy dry-run, history, re-add guard, automations
+        let memory = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.memory_get",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.memory_get");
+        assert_eq!(memory.data["botId"], bot_id);
+
+        let tidy = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.memory_tidy_run",
+                OperationId::new(),
+                json!({ "botId": bot_id, "dryRun": true }),
+            )
+            .await
+            .expect("bot_v2.memory_tidy_run");
+        assert_eq!(tidy.data["botId"], bot_id);
+        assert!(tidy.data["id"].is_string());
+
+        let automations = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.automations_list",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.automations_list");
+        assert!(automations.data.as_array().is_some_and(|a| a.len() >= 2));
+
+        // 5. Connector account save + binding upsert/list
+        let account = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_account_save",
+                OperationId::new(),
+                json!({
+                    "provider": "github",
+                    "label": "Ops Token",
+                    "authKind": "api_key",
+                    "secretPayload": { "token": "ghp_test_secret_value" }
+                }),
+            )
+            .await
+            .expect("bot_v2.connector_account_save");
+        let account_id = account.data["id"].as_str().expect("account id").to_string();
+
+        let binding = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_binding_upsert",
+                OperationId::new(),
+                json!({
+                    "ownerKind": "bot",
+                    "ownerId": bot_id,
+                    "bindingId": "github-ops",
+                    "connectorKind": "mcp_server",
+                    "accountId": account_id,
+                    "configJson": { "url": "https://api.github.com/mcp" },
+                    "allowedTools": ["list_issues"],
+                    "inheritableByWorkers": true,
+                    "enabled": true
+                }),
+            )
+            .await
+            .expect("bot_v2.connector_binding_upsert");
+        assert_eq!(binding.data["bindingId"], "github-ops");
+
+        let bindings = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_bindings_list",
+                OperationId::new(),
+                json!({ "ownerKind": "bot", "ownerId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.connector_bindings_list");
+        assert_eq!(bindings.data.as_array().map(Vec::len), Some(1));
+
+        // 6. Group Space v2 create & list
+        let group = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Incident War Room",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_id, "role": "lead" }]
+                }),
+            )
+            .await
+            .expect("group_v2.create");
+        let group_id = group.data["group"]["id"]
+            .as_str()
+            .expect("group id")
+            .to_string();
+
+        let groups = harness
+            .commands
+            .execute_name(&principal, "group_v2.list", OperationId::new(), json!({}))
+            .await
+            .expect("group_v2.list");
+        assert_eq!(groups.data.as_array().map(Vec::len), Some(1));
+
+        let group_items = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.items_list",
+                OperationId::new(),
+                json!({ "groupId": group_id }),
+            )
+            .await
+            .expect("group_v2.items_list");
+        assert!(group_items.data.is_array());
+
+        // Verify BotHostEvent -> HostEventBus bridge emitted canonical `bot-v2-host-event`
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(ev) if ev.channel == crate::host::events::BOT_V2_HOST_EVENT => {
+                        return Some(ev);
+                    }
+                    Ok(_) => continue,
+                    Err(_) => return None,
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        assert!(
+            received.is_some(),
+            "expected BotHostEvent to be bridged onto HostEventBus channel `bot-v2-host-event`"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_router_mounts_bot_mcp_relay_and_power_resume_endpoints() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request, StatusCode, header},
+        };
+        use tower::ServiceExt as _;
+
+        let harness = build_bot_host_test_harness().await;
+        let router = harness.server.runtime().router();
+        let principal = Principal::local_desktop();
+
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Relay Guard",
+                        "slug": "relay-guard"
+                    }
+                }),
+            )
+            .await
+            .expect("create bot for relay test");
+        let bot_id = created.data["id"].as_str().expect("bot id");
+        let relay_token = harness.bots.relay_tokens.issue_coordinator_token(bot_id);
+
+        // 1. POST /mcp/bot/{bot_id} with valid coordinator relay bearer token responds with JSON-RPC tools/list
+        let relay_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/mcp/bot/{bot_id}"))
+            .header(header::AUTHORIZATION, format!("Bearer {relay_token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                    "params": {}
+                })
+                .to_string(),
+            ))
+            .expect("build relay request");
+        let relay_resp = router
+            .clone()
+            .oneshot(relay_req)
+            .await
+            .expect("relay oneshot");
+        assert_eq!(relay_resp.status(), StatusCode::OK);
+        let relay_body = to_bytes(relay_resp.into_body(), 1024 * 64)
+            .await
+            .expect("read relay body");
+        let relay_json: serde_json::Value =
+            serde_json::from_slice(&relay_body).expect("parse relay json");
+        assert!(relay_json["result"]["tools"].is_array());
+
+        // 2. POST /api/pulse/power-resume with valid host bearer token returns PowerResumeCatchupReport
+        let power_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/pulse/power-resume")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", harness.token.as_str()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "event": "resume",
+                    "sleepDurationSecs": 120
+                })
+                .to_string(),
+            ))
+            .expect("build power-resume request");
+        let power_resp = router
+            .oneshot(power_req)
+            .await
+            .expect("power-resume oneshot");
+        assert_eq!(power_resp.status(), StatusCode::OK);
+        let power_body = to_bytes(power_resp.into_body(), 1024 * 64)
+            .await
+            .expect("read power-resume body");
+        let power_json: serde_json::Value =
+            serde_json::from_slice(&power_body).expect("parse power-resume json");
+        assert_eq!(power_json["event"], "resume");
+        assert_eq!(power_json["sleepDurationSecs"], 120);
+    }
+}

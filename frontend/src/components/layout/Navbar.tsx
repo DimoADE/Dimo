@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+  Bot,
   FolderOpen,
   Settings,
   BookOpen,
@@ -19,6 +20,7 @@ import {
   Menu,
   Plus,
   ChevronDown,
+  Users,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { SearchBar } from '@/components/SearchBar';
@@ -35,7 +37,9 @@ import { useProjects } from '@/hooks/useProjects';
 import { useProjectSwitcher } from '@/hooks/useProjectSwitcher';
 
 const INTERNAL_NAV = [
-  { label: 'Projects', icon: FolderOpen, to: '/local-projects' },
+  { label: 'Projects', icon: FolderOpen, to: paths.projects() },
+  { label: 'Bots', icon: Bot, to: paths.bots() },
+  { label: 'Groups', icon: Users, to: paths.groups() },
 ];
 
 const EXTERNAL_LINKS = [
@@ -171,6 +175,35 @@ export function Navbar() {
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
+
+            <nav
+              aria-label="Primary navigation"
+              data-no-drag
+              className="ml-3 hidden md:flex items-center gap-1"
+            >
+              {INTERNAL_NAV.map((item) => {
+                const isActive =
+                  item.to === paths.projects()
+                    ? location.pathname === '/' ||
+                      location.pathname.startsWith(paths.projects())
+                    : location.pathname.startsWith(item.to);
+                const NavIcon = item.icon;
+                return (
+                  <Button
+                    key={item.to}
+                    variant={isActive ? 'secondary' : 'ghost'}
+                    size="sm"
+                    asChild
+                    className="h-8 gap-1.5 px-2.5 text-xs font-medium"
+                  >
+                    <Link to={item.to} aria-current={isActive ? 'page' : undefined}>
+                      <NavIcon className="h-3.5 w-3.5" />
+                      <span>{item.label}</span>
+                    </Link>
+                  </Button>
+                );
+              })}
+            </nav>
           </div>
 
           <div className="hidden sm:flex items-center gap-2">

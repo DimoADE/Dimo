@@ -80,6 +80,7 @@ where
             "/interactions/{id}/resolve",
             post(handle_resolve_interaction::<R>),
         )
+        .route("/power-resume", post(handle_power_resume::<R>))
         .route_layer(middleware::from_fn_with_state(
             state,
             crate::runtime::require_token::<R>,
@@ -408,6 +409,32 @@ where
         json!({ "limit": query.limit.unwrap_or(25) }),
     )
     .await
+}
+
+async fn handle_power_resume<R>(
+    State(state): State<Arc<ServerState<R>>>,
+    Extension(_credential): Extension<AuthenticatedCredential>,
+    Json(request): Json<crate::pulse_runtime::PowerResumeCatchupRequest>,
+) -> Response
+where
+    R: ConversationRepository + Send + Sync + 'static,
+{
+    let Some(handler) = state.power_resume_handler.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorEnvelope::new(
+                ErrorCode::CapabilityUnavailable,
+                "power-resume catch-up handler is not mounted on this server",
+                false,
+                OperationId::new(),
+            )),
+        )
+            .into_response();
+    };
+    match handler(request).await {
+        Ok(report) => Json(report).into_response(),
+        Err(error) => crate::runtime::application_error_response(error.into_envelope()),
+    }
 }
 
 async fn handle_subscribe_thread<R>(

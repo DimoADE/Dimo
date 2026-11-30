@@ -16,9 +16,13 @@ import {
   type BotWorkbenchTabId,
   type WorkerHandOverResult,
 } from '../api';
+import { BotAutomationsTab } from '../automations';
 import { BotChatTab, type BotChatMessage } from '../chat';
+import { BotConnectorsTab } from '../connectors';
+import { BotHomeFilesTab } from '../home-files';
 import { BotItemsWorkersTab } from '../items-workers';
 import { BOT_STATUS_META } from '../items-workers/statusMeta';
+import { BotMemoryTab } from '../memory';
 
 export interface BotWorkbenchTabSlotProps {
   bot: BotRecord;
@@ -39,13 +43,14 @@ export interface BotWorkbenchShellProps {
     targetEnvironmentId: string | null
   ) => void;
   onWorkerHandedOver?: (result: WorkerHandOverResult) => void;
+  onImportedBot?: (bot: BotRecord) => void;
   /** Optional embedded conversation timeline renderers. */
   renderCoordinatorTimeline?: (bot: BotRecord) => ReactNode;
   renderConversationTimeline?: (
     conversationId: string,
     targetEnvironmentId: string | null
   ) => ReactNode;
-  /** Tab slot renderers for W3-E / W3-F / custom overrides. */
+  /** Tab slot renderers for custom overrides. */
   renderChatTab?: (props: BotWorkbenchTabSlotProps) => ReactNode;
   renderItemsTab?: (props: BotWorkbenchTabSlotProps) => ReactNode;
   renderFilesTab?: (props: BotWorkbenchTabSlotProps) => ReactNode;
@@ -68,14 +73,6 @@ const WORKBENCH_TABS: ReadonlyArray<{
   { id: 'automations', label: 'Automations', icon: Zap },
 ];
 
-function EmptyTabSlot({ label }: { label: string }) {
-  return (
-    <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-      {label} panel is not mounted in this view.
-    </div>
-  );
-}
-
 export function BotWorkbenchShell({
   bot,
   activeTab,
@@ -86,6 +83,7 @@ export function BotWorkbenchShell({
   onSendChatMessage,
   onOpenWorkerTimeline,
   onWorkerHandedOver,
+  onImportedBot,
   renderCoordinatorTimeline,
   renderConversationTimeline,
   renderChatTab,
@@ -98,6 +96,9 @@ export function BotWorkbenchShell({
 }: BotWorkbenchShellProps) {
   const [internalTab, setInternalTab] = useState<BotWorkbenchTabId>(defaultTab);
   const [liveOffers, setLiveOffers] = useState<BotConnectorOffer[]>([]);
+  const [selectedHomeFilePath, setSelectedHomeFilePath] = useState<
+    string | null
+  >(null);
 
   const currentTab = activeTab ?? internalTab;
   const statusMeta = BOT_STATUS_META[bot.status];
@@ -134,12 +135,23 @@ export function BotWorkbenchShell({
     return Array.from(map.values());
   }, [bot.id, liveOffers, pendingOffers]);
 
-  const selectTab = (tab: BotWorkbenchTabId) => {
-    if (activeTab === undefined) {
-      setInternalTab(tab);
-    }
-    onTabChange?.(tab);
-  };
+  const selectTab = useCallback(
+    (tab: BotWorkbenchTabId) => {
+      if (activeTab === undefined) {
+        setInternalTab(tab);
+      }
+      onTabChange?.(tab);
+    },
+    [activeTab, onTabChange]
+  );
+
+  const handleOpenHomeFile = useCallback(
+    (relativePath: string) => {
+      setSelectedHomeFilePath(relativePath);
+      selectTab('files');
+    },
+    [selectTab]
+  );
 
   return (
     <section
@@ -153,7 +165,10 @@ export function BotWorkbenchShell({
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-topbar)] px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <span
-            className={cn('h-2.5 w-2.5 shrink-0 rounded-full', statusMeta.dotClass)}
+            className={cn(
+              'h-2.5 w-2.5 shrink-0 rounded-full',
+              statusMeta.dotClass
+            )}
             title={`Status: ${statusMeta.label}`}
             aria-label={`Status: ${statusMeta.label}`}
           />
@@ -253,28 +268,46 @@ export function BotWorkbenchShell({
           (renderFilesTab ? (
             renderFilesTab({ bot })
           ) : (
-            <EmptyTabSlot label="Files" />
+            <div className="h-full overflow-y-auto p-4">
+              <BotHomeFilesTab
+                botId={bot.id}
+                botSlug={bot.slug}
+                homePath={bot.homePath}
+                selectedPath={selectedHomeFilePath ?? undefined}
+                onSelectPath={setSelectedHomeFilePath}
+                onImportedBot={onImportedBot}
+              />
+            </div>
           ))}
 
         {currentTab === 'memory' &&
           (renderMemoryTab ? (
             renderMemoryTab({ bot })
           ) : (
-            <EmptyTabSlot label="Memory" />
+            <div className="h-full overflow-y-auto p-4">
+              <BotMemoryTab
+                botId={bot.id}
+                onOpenHomeFile={handleOpenHomeFile}
+              />
+            </div>
           ))}
 
         {currentTab === 'connectors' &&
           (renderConnectorsTab ? (
             renderConnectorsTab({ bot })
           ) : (
-            <EmptyTabSlot label="Connectors" />
+            <div className="h-full overflow-y-auto p-4">
+              <BotConnectorsTab botId={bot.id} botName={bot.name} />
+            </div>
           ))}
 
         {currentTab === 'automations' &&
           (renderAutomationsTab ? (
             renderAutomationsTab({ bot })
           ) : (
-            <EmptyTabSlot label="Automations" />
+            <div className="h-full overflow-y-auto p-4">
+              <BotAutomationsTab botId={bot.id} botName={bot.name} />
+            </div>
           ))}
       </div>
     </section>

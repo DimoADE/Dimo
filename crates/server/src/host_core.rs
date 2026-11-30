@@ -226,8 +226,10 @@ pub fn host_application_core(
         terminal_bridges,
         agent_management_runtime,
         delegation_broker,
+        None,
         false,
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,8 +252,12 @@ pub(crate) fn host_application_core_with_outbox_policy(
     terminal_bridges: Arc<TerminalBridgeRegistry>,
     agent_management_runtime: Arc<AgentManagementRuntimeState>,
     delegation_broker: Option<Arc<delegation::DelegationBroker>>,
+    bots: Option<crate::bot_runtime::BotRuntime>,
     allow_loopback_outbox: bool,
-) -> ApplicationCore<SqliteConversationRepository> {
+) -> (
+    ApplicationCore<SqliteConversationRepository>,
+    Arc<ServerApplicationDomains>,
+) {
     let events_for_recovery = events.clone();
     let conversations_for_recovery = conversations.clone();
     let pool_for_recovery = pool.clone();
@@ -291,6 +297,19 @@ pub(crate) fn host_application_core_with_outbox_policy(
             events.clone(),
         );
     }
+    let bot_data_dir = runtime_root
+        .parent()
+        .and_then(|p| p.parent())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| runtime_root.clone());
+    let bots = bots.unwrap_or_else(|| {
+        crate::bot_runtime::BotRuntime::build_sync(
+            pool.clone(),
+            conversations.clone(),
+            &bot_data_dir,
+            events.clone(),
+        )
+    });
     let domains = Arc::new(ServerApplicationDomains {
         pool: pool.clone(),
         plugin_updates: Arc::new(crate::host::plugin_updates::PluginUpdates::load(
@@ -320,6 +339,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
         rate_limit_recovery: rate_limit_recovery.clone(),
         side_chats: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         allow_loopback_outbox,
+        bots,
     });
     crate::pulse_connectors::register_pulse_domain_host(&domains);
     domains.spawn_plugin_updates();
@@ -341,12 +361,13 @@ pub(crate) fn host_application_core_with_outbox_policy(
         conversations,
     ));
     let read_pool = domains.deployment.db().reader().as_pool().clone();
-    ApplicationCore::with_all_ports(
+    let core = ApplicationCore::with_all_ports(
         SqliteConversationRepository::new(pool).with_read_pool(read_pool),
         execution,
-        domains,
+        Arc::clone(&domains),
         workflows,
-    )
+    );
+    (core, domains)
 }
 
 async fn dispatch_rate_limit_auto_resume(

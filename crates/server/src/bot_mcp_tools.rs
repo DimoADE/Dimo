@@ -31,7 +31,7 @@ use utils::secret_scanner::SecretScanner;
 use uuid::Uuid;
 
 /// `HostEventBus` channel name for Bot v2 push events (`BotHostEvent`).
-pub const BOT_V2_HOST_EVENT: &str = "bot_v2_event";
+pub use crate::host::events::BOT_V2_HOST_EVENT;
 
 /// Complete list of the 14 Bot v2 MCP tool names.
 pub const BOT_V2_TOOL_NAMES: &[&str] = &[

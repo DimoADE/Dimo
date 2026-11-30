@@ -184,4 +184,85 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       screen.getByText('Automations slot for release-ops')
     ).toBeInTheDocument();
   });
+
+  it('wires all 6 real tab modules by default without render override props', async () => {
+    const call = vi.fn(async (command: string) => {
+      switch (command) {
+        case 'bot_v2.items_list':
+          return { items: [], workersByItemId: {} };
+        case 'bot_v2.workspace_topology':
+          return TOPOLOGY;
+        case 'bot_v2.home_list_files':
+          return [];
+        case 'bot_v2.memory_get':
+          return {
+            botId: 'bot-alpha',
+            dailyNotes: [],
+            curatedSections: [],
+            lastTidyRun: null,
+          };
+        case 'bot_v2.memory_readd_guard_list':
+          return [];
+        case 'bot_v2.connector_accounts_list':
+          return [];
+        case 'bot_v2.connector_bindings_list':
+          return [];
+        case 'bot_v2.automations_list':
+          return [];
+        default:
+          return [];
+      }
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    const { renderWithProviders } = createTestWrapper(transport);
+    renderWithProviders(<BotWorkbenchShell bot={BOTS[0]} />);
+
+    expect(screen.getByText('Release Ops Coordinator')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /items/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.items_list',
+        expect.objectContaining({ botId: 'bot-alpha' })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /files/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.home_list_files',
+        expect.objectContaining({ botId: 'bot-alpha' })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /memory/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.memory_get',
+        expect.objectContaining({ botId: 'bot-alpha' })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /connectors/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.connector_bindings_list',
+        expect.objectContaining({ ownerId: 'bot-alpha' })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /automations/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.automations_list',
+        expect.objectContaining({ botId: 'bot-alpha' })
+      );
+    });
+  });
 });

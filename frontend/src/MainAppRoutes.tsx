@@ -29,6 +29,14 @@ const WorkflowInspector = lazyNamed(
   () => import('@/pages/workflows/WorkflowInspector'),
   'WorkflowInspector'
 );
+const GlobalBotsPage = lazyNamed(
+  () => import('@/pages/GlobalBotsPage'),
+  'GlobalBotsPage'
+);
+const GlobalGroupsPage = lazyNamed(
+  () => import('@/pages/GlobalGroupsPage'),
+  'GlobalGroupsPage'
+);
 
 function UnknownMainRoute() {
   const { pathname, search, hash } = useLocation();
@@ -76,6 +84,10 @@ export function MainAppRoutes() {
           </MainLegacyScope>
         }
       >
+        <Route path="/bots" element={<GlobalBotsPage />} />
+        <Route path="/bots/:botId" element={<GlobalBotsPage />} />
+        <Route path="/groups" element={<GlobalGroupsPage />} />
+        <Route path="/groups/:groupId" element={<GlobalGroupsPage />} />
         <Route path="/workflows/:runId" element={<WorkflowInspector />} />
       </Route>
 
