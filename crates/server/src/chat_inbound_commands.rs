@@ -2,10 +2,17 @@
 //! extracted from `chat_inbound.rs` along the command-dispatch seam.
 
 use agents::conversation::ConversationEvent;
+use api_types::{
+    bot_v2::ResolveNeedsYouRequest,
+    pulse::{BotConversationScope, BotMailboxPolicy},
+};
+use bots::items::{BotItemService, SqliteBotItemService};
+use chrono::Utc;
 use conversations::{ConversationContext, ConversationEventAppender, ConversationSessionService};
 use db::models::{
     conversation::{ConversationRecord, CreateConversationRecord},
     conversation_event::AppendConversationEvent,
+    pulse::{PulseBotMailboxItem, SqlitePulseStore, ensure_pulse_schema},
 };
 use serde_json::{Value, json};
 use services::services::chat_delivery::load_channel_tokens;
@@ -13,12 +20,15 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use super::{
-    agent_bridge, connection_states, folder_bridge, is_sender_authorized, load_store,
-    selected_conversation, session_bridge, value_to_id,
+    InboundImMessage, InboundImRouteOutcome, agent_bridge, connection_states, folder_bridge,
+    is_im_binding_owner, is_sender_authorized, load_store, normalize_sender_base,
+    resolve_im_connector_binding, route_inbound_im_message, selected_conversation, session_bridge,
+    value_to_id,
 };
+use crate::chat_notify::ImPlatform;
 
 pub(super) struct CommandReply {
-    text: String,
+    pub(super) text: String,
     buttons: Vec<(String, String)>,
     thread_id: Option<String>,
 }
@@ -170,6 +180,205 @@ pub(crate) async fn dispatch_command(
     .text
 }
 
+/// First-class Bot v2 inbound IM dispatcher.
+///
+/// Routing precedence:
+/// 1. `cb:ny:approve:<item_id>` / `cb:ny:deny:<item_id>` owner approval callbacks for `BotItem(needs_you)`.
+/// 2. Legacy Host slash commands (`/<cmd>`) and legacy `cb:` callbacks when the sender is authorized
+///    under legacy channel config (preserves full backwards compatibility).
+/// 3. Per-Bot and `GroupSpaceV2` routing via `bot_connector_bindings` + `WhoCanAsk` gate + `👀` ack.
+/// 4. Legacy `session_bridge` fallback when no v2 connector binding matches (`Unmatched`).
+pub(super) async fn dispatch_inbound_im_reply(
+    pool: &SqlitePool,
+    conversations: &ConversationContext,
+    msg: &InboundImMessage,
+) -> CommandReply {
+    let trimmed = msg.text.trim();
+    if trimmed.starts_with("cb:ny:") {
+        return handle_needs_you_callback(pool, msg, trimmed).await;
+    }
+
+    let store = load_store().await.unwrap_or_default();
+    let prefix = if store.command_prefix.trim().is_empty() {
+        "/".to_string()
+    } else {
+        store.command_prefix.clone()
+    };
+
+    let is_legacy_slash = trimmed.starts_with(&prefix);
+    let is_legacy_callback = trimmed.starts_with("cb:");
+    if (is_legacy_slash || is_legacy_callback)
+        && is_sender_authorized(
+            msg.platform.as_str(),
+            &msg.channel_config,
+            &msg.sender_id,
+            &msg.chat_id,
+        )
+    {
+        return dispatch_legacy_command_reply(
+            pool,
+            conversations,
+            trimmed,
+            &msg.sender_id,
+            &msg.chat_id,
+            &msg.channel_id,
+            msg.platform.as_str(),
+            &msg.channel_config,
+            &store,
+            &prefix,
+        )
+        .await;
+    }
+
+    match route_inbound_im_message(pool, msg).await {
+        InboundImRouteOutcome::DeliveredToBot { .. }
+        | InboundImRouteOutcome::DeliveredToGroup { .. } => {
+            // Accepted: `👀` ack reaction was dispatched and the final reply flows via `pulse_outbox`.
+            CommandReply::text(String::new())
+        }
+        InboundImRouteOutcome::ApprovalRequired { holding_notice, .. } => {
+            CommandReply::text(holding_notice.unwrap_or_default())
+        }
+        InboundImRouteOutcome::Denied { .. } => CommandReply::text(String::new()),
+        InboundImRouteOutcome::Unmatched => {
+            if !is_sender_authorized(
+                msg.platform.as_str(),
+                &msg.channel_config,
+                &msg.sender_id,
+                &msg.chat_id,
+            ) {
+                return CommandReply::text(String::new());
+            }
+            dispatch_legacy_command_reply(
+                pool,
+                conversations,
+                trimmed,
+                &msg.sender_id,
+                &msg.chat_id,
+                &msg.channel_id,
+                msg.platform.as_str(),
+                &msg.channel_config,
+                &store,
+                &prefix,
+            )
+            .await
+        }
+    }
+}
+
+pub(super) async fn handle_needs_you_callback(
+    pool: &SqlitePool,
+    msg: &InboundImMessage,
+    callback_data: &str,
+) -> CommandReply {
+    let Some(rest) = callback_data.strip_prefix("cb:ny:") else {
+        return CommandReply::text(String::new());
+    };
+    let Some((action, item_id)) = rest.split_once(':') else {
+        return CommandReply::text(String::new());
+    };
+    let item_id = item_id.trim();
+    if item_id.is_empty() || !matches!(action, "approve" | "deny") {
+        return CommandReply::text(String::new());
+    }
+
+    let binding_owner = resolve_im_connector_binding(pool, msg)
+        .await
+        .is_some_and(|target| is_im_binding_owner(target.binding(), msg));
+    let legacy_owner = is_sender_authorized(
+        msg.platform.as_str(),
+        &msg.channel_config,
+        &msg.sender_id,
+        &msg.chat_id,
+    );
+    if !binding_owner && !legacy_owner {
+        return CommandReply::text(String::new());
+    }
+
+    let item_service = SqliteBotItemService::new(pool.clone());
+    let Ok(item) = item_service.get_item(item_id).await else {
+        return CommandReply::text(format!("Approval item `{item_id}` not found."));
+    };
+    let sender_base = normalize_sender_base(&msg.sender_id);
+    let resolved = match item_service
+        .resolve_needs_you(ResolveNeedsYouRequest {
+            item_id: item.id.clone(),
+            expected_version: item.version,
+            decision: action.to_string(),
+            note: Some(format!(
+                "Resolved via {} by {}",
+                msg.platform.as_str(),
+                sender_base
+            )),
+            response_payload: Some(json!({
+                "resolvedBy": sender_base,
+                "platform": msg.platform.as_str(),
+                "channelId": msg.channel_id,
+                "decision": action,
+            })),
+        })
+        .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            return CommandReply::text(format!("Failed to resolve `{item_id}`: {err}"));
+        }
+    };
+
+    if action == "approve"
+        && let Some(payload) = item.needs_you_payload.as_ref()
+        && payload.get("kind").and_then(Value::as_str) == Some("im_who_can_ask_approval")
+    {
+        let _ = ensure_pulse_schema(pool).await;
+        let store = SqlitePulseStore::new(pool.clone());
+        let original_text = payload
+            .get("originalText")
+            .or_else(|| payload.get("messagePreview"))
+            .and_then(Value::as_str)
+            .unwrap_or(&item.summary);
+        let orig_platform = payload
+            .get("platform")
+            .and_then(Value::as_str)
+            .unwrap_or(msg.platform.as_str());
+        let orig_chat = payload
+            .get("chatId")
+            .and_then(Value::as_str)
+            .unwrap_or(&msg.chat_id);
+        let orig_sender = payload
+            .get("senderId")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let thread_anchor = payload
+            .get("threadId")
+            .or_else(|| payload.get("messageId"))
+            .and_then(Value::as_str)
+            .unwrap_or("main");
+        let mailbox_item = PulseBotMailboxItem {
+            id: Uuid::new_v4().to_string(),
+            member_id: resolved.bot_id.clone(),
+            conversation_scope: BotConversationScope::FixedPrimary,
+            mailbox_policy: BotMailboxPolicy::FifoSerial,
+            thread_key: Some(format!("im:{orig_platform}:{orig_chat}:{thread_anchor}")),
+            event_id: format!("im-approved:{}", resolved.id),
+            rule_id: None,
+            prompt_text: format!(
+                "[IM:{orig_platform} approved_item={} chat={orig_chat} sender={orig_sender}]\n{original_text}",
+                resolved.id
+            ),
+            status: "queued".to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            claimed_at: None,
+        };
+        let _ = store.enqueue_bot_mailbox(&mailbox_item).await;
+    }
+
+    if action == "approve" {
+        CommandReply::text(format!("Approved `{}`.", resolved.id))
+    } else {
+        CommandReply::text(format!("Denied `{}`.", resolved.id))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch_command_reply(
     pool: &SqlitePool,
@@ -181,6 +390,22 @@ pub(super) async fn dispatch_command_reply(
     kind: &str,
     config: &Value,
 ) -> CommandReply {
+    if let Some(platform) = ImPlatform::parse(kind) {
+        let inbound = InboundImMessage {
+            platform,
+            channel_id: channel_id.to_string(),
+            chat_id: chat_id.to_string(),
+            sender_id: sender_id.to_string(),
+            sender_display_name: None,
+            text: text.to_string(),
+            message_id: None,
+            thread_id: None,
+            message_type: None,
+            channel_config: config.clone(),
+        };
+        return dispatch_inbound_im_reply(pool, conversations, &inbound).await;
+    }
+
     if !is_sender_authorized(kind, config, sender_id, chat_id) {
         return CommandReply::text(String::new());
     }
@@ -188,11 +413,39 @@ pub(super) async fn dispatch_command_reply(
     let prefix = if store.command_prefix.trim().is_empty() {
         "/".to_string()
     } else {
-        store.command_prefix
+        store.command_prefix.clone()
     };
-    let Some(rest) = text.strip_prefix(&prefix) else {
+    dispatch_legacy_command_reply(
+        pool,
+        conversations,
+        text,
+        sender_id,
+        chat_id,
+        channel_id,
+        kind,
+        config,
+        &store,
+        &prefix,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_legacy_command_reply(
+    pool: &SqlitePool,
+    conversations: &ConversationContext,
+    text: &str,
+    sender_id: &str,
+    chat_id: &str,
+    channel_id: &str,
+    kind: &str,
+    config: &Value,
+    store: &super::ChatChannelStore,
+    prefix: &str,
+) -> CommandReply {
+    let Some(rest) = text.strip_prefix(prefix) else {
         if text.starts_with("cb:") {
-            return dispatch_callback(pool, conversations, text, sender_id, channel_id, &prefix)
+            return dispatch_callback(pool, conversations, text, sender_id, channel_id, prefix)
                 .await;
         }
         if selected_conversation(channel_id, sender_id).is_some() {
@@ -205,7 +458,7 @@ pub(super) async fn dispatch_command_reply(
                 kind,
                 config,
                 text,
-                &prefix,
+                prefix,
             )
             .await;
         }
@@ -216,7 +469,7 @@ pub(super) async fn dispatch_command_reply(
     let command = parts.next().unwrap_or("").to_lowercase();
     let args = parts.next().unwrap_or("").trim();
     match command.as_str() {
-        "" | "help" | "start" => CommandReply::text(help_text(&prefix)).with_buttons(vec![
+        "" | "help" | "start" => CommandReply::text(help_text(prefix)).with_buttons(vec![
             ("Approve".into(), "cb:p:once".into()),
             ("Deny".into(), "cb:p:deny".into()),
         ]),
@@ -227,12 +480,12 @@ pub(super) async fn dispatch_command_reply(
         }),
         "status" => CommandReply::text(channel_status_text().await),
         "conversations" | "sessions" | "ls" => CommandReply::text(list_conversations(pool).await),
-        "use" | "resume" => CommandReply::text(
-            select_conversation(pool, channel_id, sender_id, args, &prefix).await,
-        ),
-        "folder" => select_folder(pool, channel_id, sender_id, args, &prefix).await,
-        "agent" => select_agent(pool, channel_id, sender_id, args, &prefix).await,
-        "search" => CommandReply::text(search_conversations(pool, args, &prefix).await),
+        "use" | "resume" => {
+            CommandReply::text(select_conversation(pool, channel_id, sender_id, args, prefix).await)
+        }
+        "folder" => select_folder(pool, channel_id, sender_id, args, prefix).await,
+        "agent" => select_agent(pool, channel_id, sender_id, args, prefix).await,
+        "search" => CommandReply::text(search_conversations(pool, args, prefix).await),
         "today" => CommandReply::text(today_conversations(pool).await),
         "task" | "do" | "ask" => {
             send_task(
@@ -244,7 +497,7 @@ pub(super) async fn dispatch_command_reply(
                 kind,
                 config,
                 args,
-                &prefix,
+                prefix,
             )
             .await
         }
@@ -255,7 +508,7 @@ pub(super) async fn dispatch_command_reply(
                 agents::RemotePermissionIntent::ApproveOnce
             };
             CommandReply::text(
-                respond_permission(pool, conversations, channel_id, sender_id, intent, &prefix)
+                respond_permission(pool, conversations, channel_id, sender_id, intent, prefix)
                     .await,
             )
         }
@@ -266,15 +519,15 @@ pub(super) async fn dispatch_command_reply(
                 channel_id,
                 sender_id,
                 agents::RemotePermissionIntent::Deny,
-                &prefix,
+                prefix,
             )
             .await,
         ),
         "cancel" | "stop" => CommandReply::text(
-            cancel_turn(pool, conversations, channel_id, sender_id, &prefix).await,
+            cancel_turn(pool, conversations, channel_id, sender_id, prefix).await,
         ),
         "answer" => CommandReply::text(
-            answer_question(pool, conversations, channel_id, sender_id, args, &prefix).await,
+            answer_question(pool, conversations, channel_id, sender_id, args, prefix).await,
         ),
         _ => CommandReply::text(format!("unknown command; {prefix} help")),
     }
@@ -1323,5 +1576,154 @@ mod tests {
             qq_ws_url(&json!({ "ws_url": "wss://bot.example/ws" })),
             "wss://bot.example/ws"
         );
+    }
+
+    #[tokio::test]
+    async fn needs_you_owner_callback_approves_denies_and_blocks_non_owners() {
+        use std::str::FromStr;
+
+        use api_types::bot_v2::{
+            BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOwnerKind, WhoCanAskConfig,
+            WhoCanAskPolicy,
+        };
+        use db::models::bot_v2::{
+            BotConnectorBindingDb, BotDb, NewBotRow, UpsertBotConnectorBindingRow,
+            ensure_bot_v2_schema,
+        };
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite opts")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("pool");
+        ensure_bot_v2_schema(&pool).await.expect("bot_v2 schema");
+        ensure_pulse_schema(&pool).await.expect("pulse schema");
+
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-ops".into(),
+                slug: "ops".into(),
+                name: "Ops Bot".into(),
+                home_path: "/tmp/bots/ops".into(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create bot");
+
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-tg-ny".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-ops".into(),
+                binding_id: "tg-ops".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "telegram",
+                    "channelId": "ch-tg-ops",
+                    "ownerIds": ["owner-1"],
+                    "ownerChatId": "owner-chat-1"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: Some(WhoCanAskConfig {
+                    policy: WhoCanAskPolicy::AllowlistWithApproval,
+                    allowlist: vec!["friend-1".into()],
+                }),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert binding");
+
+        // External sender triggers ApprovalRequired -> creates BotItem(needs_you)
+        let external_msg = InboundImMessage {
+            platform: ImPlatform::Telegram,
+            channel_id: "ch-tg-ops".into(),
+            chat_id: "-100900".into(),
+            sender_id: "stranger-7".into(),
+            sender_display_name: Some("Stranger".into()),
+            text: "Please check build logs".into(),
+            message_id: Some("42".into()),
+            thread_id: None,
+            message_type: Some("group".into()),
+            channel_config: json!({}),
+        };
+        let outcome =
+            super::super::route_inbound_im_message_with_deps(&pool, None, None, &external_msg)
+                .await;
+        let item_id = match outcome {
+            InboundImRouteOutcome::ApprovalRequired { item_id, .. } => item_id,
+            other => panic!("expected ApprovalRequired, got {other:?}"),
+        };
+
+        // Non-owner trying to click approve is silently ignored
+        let non_owner_cb = InboundImMessage {
+            platform: ImPlatform::Telegram,
+            channel_id: "ch-tg-ops".into(),
+            chat_id: "owner-chat-1".into(),
+            sender_id: "stranger-7".into(),
+            sender_display_name: None,
+            text: format!("cb:ny:approve:{item_id}"),
+            message_id: None,
+            thread_id: None,
+            message_type: None,
+            channel_config: json!({}),
+        };
+        let denied_reply =
+            handle_needs_you_callback(&pool, &non_owner_cb, &non_owner_cb.text).await;
+        assert!(denied_reply.is_empty());
+
+        // Owner approves -> resolves BotItem and enqueues turn to bot mailbox
+        let owner_cb = InboundImMessage {
+            sender_id: "owner-1".into(),
+            ..non_owner_cb
+        };
+        let approve_reply = handle_needs_you_callback(&pool, &owner_cb, &owner_cb.text).await;
+        assert!(approve_reply.text.contains("Approved"));
+
+        let item_service = SqliteBotItemService::new(pool.clone());
+        let resolved = item_service.get_item(&item_id).await.expect("get item");
+        assert_ne!(resolved.status, BotItemStatus::NeedsYou);
+
+        let mailbox_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pulse_bot_mailbox WHERE member_id = 'bot-ops'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("mailbox count");
+        assert_eq!(mailbox_count, 1);
+
+        // Second approval item denied by owner does NOT enqueue to mailbox
+        let outcome2 =
+            super::super::route_inbound_im_message_with_deps(&pool, None, None, &external_msg)
+                .await;
+        let item_id_2 = match outcome2 {
+            InboundImRouteOutcome::ApprovalRequired { item_id, .. } => item_id,
+            other => panic!("expected ApprovalRequired, got {other:?}"),
+        };
+        let deny_cb = InboundImMessage {
+            text: format!("cb:ny:deny:{item_id_2}"),
+            ..owner_cb
+        };
+        let deny_reply = handle_needs_you_callback(&pool, &deny_cb, &deny_cb.text).await;
+        assert!(deny_reply.text.contains("Denied"));
+
+        let mailbox_count_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pulse_bot_mailbox WHERE member_id = 'bot-ops'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("mailbox count after deny");
+        assert_eq!(mailbox_count_after, 1);
     }
 }

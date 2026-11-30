@@ -9,22 +9,53 @@ use std::{
     time::Duration,
 };
 
+use api_types::{
+    bot_v2::{
+        BotItemPriority, BotItemSourceKind, BotItemStatus, BotRecord, BotStatus,
+        ConnectorBindingKind, ConnectorOwnerKind, CreateBotItemRequest, GroupGovernanceMode,
+        GroupSpaceV2Record,
+    },
+    pulse::{BotConversationScope, BotMailboxPolicy},
+};
+use bots::{
+    connectors::{WhoCanAskDecision, evaluate_who_can_ask},
+    group::{
+        DefaultGroupSpaceV2Service, GroupSeatMember, MentionCandidate, parse_markdown_mentions,
+        role_priority,
+    },
+    items::{BotItemService, SqliteBotItemService},
+};
+use chrono::Utc;
 use conversations::ConversationContext;
+use db::models::{
+    bot_v2::{BotConnectorBindingDb, BotDb, GroupSpaceV2Db, ensure_bot_v2_schema},
+    pulse::{PulseBotMailboxItem, SqlitePulseStore, ensure_pulse_schema},
+};
 use futures::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use services::services::chat_delivery::{feishu_tenant_token, http_client, load_channel_tokens};
+use services::{
+    services::chat_delivery::{feishu_tenant_token, http_client, load_channel_tokens},
+    vault::CredentialVault,
+};
 use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite;
 use tokio_util::sync::CancellationToken;
+use utils::secret_scanner::SecretScanner;
 use uuid::Uuid;
+
+use crate::chat_notify::{
+    self, HttpImReactionAdapter, ImAckHandle, ImAckRequest, ImPlatform, ImReactionAdapter,
+    NeedsYouImNotification,
+};
 
 #[path = "chat_inbound_commands.rs"]
 mod commands;
 pub(crate) use commands::dispatch_command;
 use commands::{
-    dispatch_command_reply, handle_telegram_callback, telegram_send_reply, today_conversations,
+    dispatch_inbound_im_reply, handle_telegram_callback, telegram_send_reply, today_conversations,
 };
 
 const RECONCILE_SECS: u64 = 5;
@@ -624,6 +655,12 @@ fn spawn_telegram_loop(
                     .pointer("/message/from/id")
                     .and_then(value_to_id)
                     .unwrap_or_default();
+                let message_id = update.pointer("/message/message_id").and_then(value_to_id);
+                let sender_display_name = update
+                    .pointer("/message/from/username")
+                    .or_else(|| update.pointer("/message/from/first_name"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
                 let thread_id = update
                     .pointer("/message/message_thread_id")
                     .and_then(value_to_id);
@@ -638,17 +675,22 @@ fn spawn_telegram_loop(
                     Some(thread) if topic_mode => format!("{sender_id}:topic:{thread}"),
                     _ => sender_id,
                 };
-                let reply = dispatch_command_reply(
-                    &pool,
-                    &conversations,
-                    text.trim(),
-                    &scoped_sender,
-                    &chat_id,
-                    &channel_id,
-                    "telegram",
-                    &config,
-                )
-                .await;
+                let inbound = InboundImMessage {
+                    platform: ImPlatform::Telegram,
+                    channel_id: channel_id.clone(),
+                    chat_id: chat_id.clone(),
+                    sender_id: scoped_sender,
+                    sender_display_name,
+                    text: text.trim().to_string(),
+                    message_id,
+                    thread_id: thread_id.clone(),
+                    message_type: update
+                        .pointer("/message/chat/type")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    channel_config: config.clone(),
+                };
+                let reply = dispatch_inbound_im_reply(&pool, &conversations, &inbound).await;
                 if reply.is_empty() {
                     continue;
                 }
@@ -786,17 +828,29 @@ async fn handle_qq_event(
         .pointer("/sender/user_id")
         .and_then(value_to_id)
         .unwrap_or_default();
-    let reply = dispatch_command(
-        pool,
-        conversations,
-        &text,
-        &sender_id,
-        &source_id,
-        channel_id,
-        "qq",
-        config,
-    )
-    .await;
+    let sender_display_name = event
+        .pointer("/sender/card")
+        .or_else(|| event.pointer("/sender/nickname"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let message_id = event.get("message_id").and_then(value_to_id);
+    let inbound = InboundImMessage {
+        platform: ImPlatform::Qq,
+        channel_id: channel_id.to_string(),
+        chat_id: source_id.clone(),
+        sender_id,
+        sender_display_name,
+        text,
+        message_id,
+        thread_id: None,
+        message_type: Some(if is_group { "group" } else { "private" }.to_string()),
+        channel_config: config.clone(),
+    };
+    let reply = dispatch_inbound_im_reply(pool, conversations, &inbound)
+        .await
+        .text;
     if reply.is_empty() {
         return;
     }
@@ -1094,17 +1148,34 @@ async fn handle_feishu_event(
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
-    let reply = dispatch_command(
-        pool,
-        conversations,
-        &text,
-        &sender_id,
-        chat_id,
-        channel_id,
-        "feishu",
-        config,
-    )
-    .await;
+    let message_id = event
+        .pointer("/event/message/message_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let thread_id = event
+        .pointer("/event/message/thread_id")
+        .or_else(|| event.pointer("/event/message/root_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let inbound = InboundImMessage {
+        platform: ImPlatform::Feishu,
+        channel_id: channel_id.to_string(),
+        chat_id: chat_id.to_string(),
+        sender_id,
+        sender_display_name: None,
+        text,
+        message_id,
+        thread_id,
+        message_type: Some(chat_type.to_string()),
+        channel_config: config.clone(),
+    };
+    let reply = dispatch_inbound_im_reply(pool, conversations, &inbound)
+        .await
+        .text;
     if reply.is_empty() {
         return;
     }
@@ -1120,6 +1191,728 @@ async fn handle_feishu_event(
             }))
             .send()
             .await;
+    }
+}
+
+/// Normalized inbound IM message across Feishu/Lark, Telegram, QQ, WeCom, and Slack.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboundImMessage {
+    pub platform: ImPlatform,
+    pub channel_id: String,
+    pub chat_id: String,
+    pub sender_id: String,
+    #[serde(default)]
+    pub sender_display_name: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub message_type: Option<String>,
+    #[serde(default)]
+    pub channel_config: Value,
+}
+
+/// Correlation metadata stored for each accepted inbound IM turn so `pulse_outbox` can reply
+/// in-thread and clear the `👀` ack reaction using the originating connector account.
+///
+/// Integration hook for `W4-A` Bot turn runtime -> `pulse_outbox` reply loop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImReplyRouteContext {
+    pub platform: ImPlatform,
+    pub channel_id: String,
+    pub chat_id: String,
+    #[serde(default)]
+    pub reply_to_message_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub message_type: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub owner_kind: ConnectorOwnerKind,
+    pub owner_id: String,
+    #[serde(default)]
+    pub ack_handle: Option<ImAckHandle>,
+}
+
+fn im_reply_routes() -> &'static StdMutex<HashMap<String, ImReplyRouteContext>> {
+    static ROUTES: OnceLock<StdMutex<HashMap<String, ImReplyRouteContext>>> = OnceLock::new();
+    ROUTES.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+/// Registers an inbound IM reply route keyed by `thread_key` or `mailbox_item_id`.
+pub fn register_im_reply_route(key: impl Into<String>, route: ImReplyRouteContext) {
+    if let Ok(mut map) = im_reply_routes().lock() {
+        map.insert(key.into(), route);
+    }
+}
+
+/// Looks up a previously registered inbound IM reply route by `thread_key` or `mailbox_item_id`.
+pub fn get_im_reply_route(key: &str) -> Option<ImReplyRouteContext> {
+    im_reply_routes()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(key.trim()).cloned())
+}
+
+/// Resolved Bot v2 owner target for an inbound IM connector binding.
+#[derive(Debug, Clone)]
+pub enum ResolvedImTarget {
+    Bot {
+        binding: api_types::bot_v2::BotConnectorBindingRecord,
+        bot: BotRecord,
+    },
+    Group {
+        binding: api_types::bot_v2::BotConnectorBindingRecord,
+        group: GroupSpaceV2Record,
+        roster: Vec<GroupSeatMember>,
+    },
+}
+
+impl ResolvedImTarget {
+    pub fn binding(&self) -> &api_types::bot_v2::BotConnectorBindingRecord {
+        match self {
+            Self::Bot { binding, .. } | Self::Group { binding, .. } => binding,
+        }
+    }
+}
+
+/// Outcome of routing an inbound IM message through `bot_connector_bindings` + `WhoCanAsk`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundImRouteOutcome {
+    DeliveredToBot {
+        bot_id: String,
+        bot_name: String,
+        mailbox_item_id: String,
+        thread_key: String,
+        ack_handle: Option<ImAckHandle>,
+    },
+    DeliveredToGroup {
+        group_id: String,
+        group_name: String,
+        target_bot_ids: Vec<String>,
+        mailbox_item_ids: Vec<String>,
+        thread_key: String,
+        ack_handle: Option<ImAckHandle>,
+    },
+    ApprovalRequired {
+        bot_id: String,
+        group_id: Option<String>,
+        item_id: String,
+        reason: String,
+        holding_notice: Option<String>,
+    },
+    Denied {
+        owner_kind: ConnectorOwnerKind,
+        owner_id: String,
+        reason: String,
+    },
+    Unmatched,
+}
+
+fn binding_str<'a>(config: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(val) = config.get(*key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn binding_id_set(config: &Value, keys: &[&str]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for key in keys {
+        match config.get(*key) {
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Some(id) = value_to_id(item) {
+                        out.insert(id);
+                    }
+                }
+            }
+            Some(other) => {
+                if let Some(id) = value_to_id(other) {
+                    out.insert(id);
+                }
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+fn merge_binding_and_channel_config(binding_config: &Value, channel_config: &Value) -> Value {
+    let mut merged = binding_config.as_object().cloned().unwrap_or_default();
+    if let Some(ch_obj) = channel_config.as_object() {
+        for (k, v) in ch_obj {
+            merged.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    Value::Object(merged)
+}
+
+fn score_im_binding_match(
+    binding: &api_types::bot_v2::BotConnectorBindingRecord,
+    msg: &InboundImMessage,
+) -> Option<u32> {
+    let cfg = &binding.config_json;
+    if let Some(raw_platform) = binding_str(cfg, &["platform", "provider", "kind", "channelKind"])
+        && ImPlatform::parse(raw_platform) != Some(msg.platform)
+    {
+        return None;
+    }
+
+    let mut score = 0u32;
+
+    if let Some(bound_channel) = binding_str(cfg, &["channelId", "channel_id"]) {
+        if bound_channel == msg.channel_id {
+            score += 4;
+        } else {
+            return None;
+        }
+    } else if !msg.channel_id.trim().is_empty() && binding.binding_id == msg.channel_id {
+        score += 4;
+    }
+
+    let bound_chats = binding_id_set(
+        cfg,
+        &[
+            "chatId",
+            "chat_id",
+            "chatIds",
+            "chat_ids",
+            "targetId",
+            "target_id",
+            "groupChatId",
+            "group_chat_id",
+        ],
+    );
+    if !bound_chats.is_empty() {
+        if bound_chats.contains(msg.chat_id.trim()) {
+            score += 8;
+        } else {
+            return None;
+        }
+    }
+
+    if let Some(bound_app) = binding_str(cfg, &["appId", "app_id", "corpId", "corp_id"]) {
+        let msg_app = binding_str(
+            &msg.channel_config,
+            &["appId", "app_id", "corpId", "corp_id"],
+        );
+        if msg_app == Some(bound_app) {
+            score += 2;
+        } else {
+            return None;
+        }
+    }
+
+    (score > 0).then_some(score)
+}
+
+/// Resolves an inbound IM message against enabled `bot_connector_bindings` (`connector_kind = 'im_channel'`)
+/// to either a single active `Bot` or an active `GroupSpaceV2` with its hydrated roster.
+pub async fn resolve_im_connector_binding(
+    pool: &SqlitePool,
+    msg: &InboundImMessage,
+) -> Option<ResolvedImTarget> {
+    if ensure_bot_v2_schema(pool).await.is_err() {
+        return None;
+    }
+    let bindings =
+        BotConnectorBindingDb::list_enabled_by_kind(pool, ConnectorBindingKind::ImChannel)
+            .await
+            .ok()?;
+
+    let mut matched: Vec<(u32, api_types::bot_v2::BotConnectorBindingRecord)> = bindings
+        .into_iter()
+        .filter_map(|binding| score_im_binding_match(&binding, msg).map(|score| (score, binding)))
+        .collect();
+    matched.sort_by(|(score_a, a), (score_b, b)| {
+        score_b
+            .cmp(score_a)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    for (_, binding) in matched {
+        match binding.owner_kind {
+            ConnectorOwnerKind::Bot => {
+                if let Ok(Some(bot)) = BotDb::get_by_id(pool, &binding.owner_id).await
+                    && bot.status == BotStatus::Active
+                {
+                    return Some(ResolvedImTarget::Bot { binding, bot });
+                }
+            }
+            ConnectorOwnerKind::Group => {
+                if let Ok(Some(group)) = GroupSpaceV2Db::get_by_id(pool, &binding.owner_id).await
+                    && group.status == BotStatus::Active
+                {
+                    let roster = DefaultGroupSpaceV2Service::new(pool.clone())
+                        .load_group_roster(&group.id)
+                        .await
+                        .unwrap_or_default();
+                    return Some(ResolvedImTarget::Group {
+                        binding,
+                        group,
+                        roster,
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub(crate) fn normalize_sender_base(sender_id: &str) -> &str {
+    let trimmed = sender_id.trim();
+    trimmed
+        .split_once(":topic:")
+        .map(|(base, _)| base.trim())
+        .unwrap_or(trimmed)
+}
+
+/// Evaluates whether an inbound IM sender is considered the Bot/Group owner for `WhoCanAsk`
+/// and `NeedsYou` approval callbacks.
+pub(crate) fn is_im_binding_owner(
+    binding: &api_types::bot_v2::BotConnectorBindingRecord,
+    msg: &InboundImMessage,
+) -> bool {
+    let sender_trimmed = msg.sender_id.trim();
+    let sender_base = normalize_sender_base(sender_trimmed);
+    if sender_base.is_empty() {
+        return false;
+    }
+
+    let owner_keys = [
+        "ownerId",
+        "owner_id",
+        "ownerIds",
+        "owner_ids",
+        "ownerSenderIds",
+        "owner_sender_ids",
+        "authorized_senders",
+    ];
+    let mut owners = binding_id_set(&binding.config_json, &owner_keys);
+    owners.extend(binding_id_set(&msg.channel_config, &owner_keys));
+
+    if !owners.is_empty() {
+        return owners.contains(sender_trimmed) || owners.contains(sender_base);
+    }
+
+    // 1:1 DM fallback when `ownerChatId` explicitly matches both `chat_id` and `sender_base`.
+    let owner_chats = binding_id_set(&binding.config_json, &["ownerChatId", "owner_chat_id"]);
+    owner_chats.contains(msg.chat_id.trim()) && sender_base == msg.chat_id.trim()
+}
+
+fn configured_holding_notice(config: &Value) -> Option<String> {
+    let val = config
+        .get("holdingNotice")
+        .or_else(|| config.get("holding_notice"));
+    match val {
+        Some(Value::Bool(false)) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        _ => Some("Your request has been queued for owner approval.".to_string()),
+    }
+}
+
+fn truncate_preview(input: &str, max_chars: usize) -> String {
+    let redacted = SecretScanner::redact_text(input.trim(), &[]);
+    if redacted.chars().count() <= max_chars {
+        redacted
+    } else {
+        let mut out: String = redacted.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn select_group_target_bots(
+    group: &GroupSpaceV2Record,
+    roster: &[GroupSeatMember],
+    text: &str,
+) -> Vec<String> {
+    let mut active: Vec<&GroupSeatMember> = roster.iter().filter(|m| m.active).collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    active.sort_by(|a, b| {
+        role_priority(a.role)
+            .cmp(&role_priority(b.role))
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
+
+    let candidates: Vec<MentionCandidate> = active
+        .iter()
+        .map(|m| MentionCandidate::new(m.seat.bot_id(), &m.slug, &m.name))
+        .collect();
+    let parsed = parse_markdown_mentions(text, &candidates);
+
+    if parsed.is_broadcast {
+        return active.iter().map(|m| m.seat.bot_id().to_string()).collect();
+    }
+    if !parsed.bot_ids.is_empty() {
+        return parsed.bot_ids;
+    }
+
+    match group.governance_mode {
+        GroupGovernanceMode::SupervisorLed | GroupGovernanceMode::LeadCoordinated => {
+            vec![active[0].seat.bot_id().to_string()]
+        }
+        GroupGovernanceMode::PeerRoundRobin => {
+            active.iter().map(|m| m.seat.bot_id().to_string()).collect()
+        }
+    }
+}
+
+fn format_inbound_im_prompt(msg: &InboundImMessage, group: Option<&GroupSpaceV2Record>) -> String {
+    let sender = match msg.sender_display_name.as_deref() {
+        Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), msg.sender_id),
+        _ => msg.sender_id.clone(),
+    };
+    let mut header = format!(
+        "[IM:{platform} channel={channel} chat={chat} sender={sender}",
+        platform = msg.platform.as_str(),
+        channel = msg.channel_id,
+        chat = msg.chat_id,
+    );
+    if let Some(mid) = msg.message_id.as_deref() {
+        header.push_str(&format!(" message_id={mid}"));
+    }
+    if let Some(tid) = msg.thread_id.as_deref() {
+        header.push_str(&format!(" thread_id={tid}"));
+    }
+    if let Some(g) = group {
+        header.push_str(&format!(" group={}({})", g.slug, g.id));
+    }
+    header.push(']');
+    format!("{header}\n{}", msg.text)
+}
+
+/// Routes an inbound IM message using the default Host [`CredentialVault`] and HTTP reaction adapter.
+///
+/// Integration hook for `W4-A` Slack / WeCom webhook endpoints and desktop IM loops.
+pub async fn route_inbound_im_message(
+    pool: &SqlitePool,
+    msg: &InboundImMessage,
+) -> InboundImRouteOutcome {
+    let adapter = HttpImReactionAdapter::new(false);
+    route_inbound_im_message_with_deps(pool, None, Some(&adapter), msg).await
+}
+
+/// Routes an inbound IM message through `bot_connector_bindings` -> `WhoCanAsk` gate ->
+/// immediate `👀` ack reaction -> Bot mailbox / GroupSpace `@mention` delivery (or `BotItem(needs_you)`).
+pub async fn route_inbound_im_message_with_deps(
+    pool: &SqlitePool,
+    vault: Option<&dyn CredentialVault>,
+    reaction_adapter: Option<&dyn ImReactionAdapter>,
+    msg: &InboundImMessage,
+) -> InboundImRouteOutcome {
+    let Some(target) = resolve_im_connector_binding(pool, msg).await else {
+        return InboundImRouteOutcome::Unmatched;
+    };
+
+    let binding = target.binding().clone();
+    let sender_base = normalize_sender_base(&msg.sender_id);
+    let is_owner = is_im_binding_owner(&binding, msg);
+    let who_can_ask = binding.who_can_ask.clone().unwrap_or_default();
+
+    match evaluate_who_can_ask(&who_can_ask, sender_base, is_owner) {
+        WhoCanAskDecision::Deny { reason } => {
+            tracing::info!(
+                owner_kind = binding.owner_kind.as_str(),
+                owner_id = %binding.owner_id,
+                platform = msg.platform.as_str(),
+                channel_id = %msg.channel_id,
+                sender_id = %sender_base,
+                "inbound IM message denied by WhoCanAsk gate"
+            );
+            InboundImRouteOutcome::Denied {
+                owner_kind: binding.owner_kind,
+                owner_id: binding.owner_id,
+                reason,
+            }
+        }
+        WhoCanAskDecision::RequireApproval { reason } => {
+            let (owner_bot_id, owner_bot_name, group_id) = match &target {
+                ResolvedImTarget::Bot { bot, .. } => (bot.id.clone(), bot.name.clone(), None),
+                ResolvedImTarget::Group { group, roster, .. } => {
+                    let mut sorted: Vec<&GroupSeatMember> =
+                        roster.iter().filter(|m| m.active).collect();
+                    sorted.sort_by(|a, b| {
+                        role_priority(a.role)
+                            .cmp(&role_priority(b.role))
+                            .then_with(|| a.slug.cmp(&b.slug))
+                    });
+                    let Some(lead) = sorted.first().copied().or_else(|| roster.first()) else {
+                        return InboundImRouteOutcome::Denied {
+                            owner_kind: ConnectorOwnerKind::Group,
+                            owner_id: group.id.clone(),
+                            reason: "group has no member bots to own approval item".to_string(),
+                        };
+                    };
+                    (
+                        lead.seat.bot_id().to_string(),
+                        group.name.clone(),
+                        Some(group.id.clone()),
+                    )
+                }
+            };
+
+            let preview = truncate_preview(&msg.text, 240);
+            let source_ref = format!(
+                "im:{}:{}:{}",
+                msg.platform.as_str(),
+                msg.chat_id,
+                msg.message_id.as_deref().unwrap_or("msg")
+            );
+            let item_service = SqliteBotItemService::new(pool.clone());
+            let created = match item_service
+                .create_item(CreateBotItemRequest {
+                    bot_id: owner_bot_id.clone(),
+                    group_id: group_id.clone(),
+                    parent_item_id: None,
+                    title: format!(
+                        "IM request approval from {} ({})",
+                        sender_base,
+                        msg.platform.as_str()
+                    ),
+                    summary: preview.clone(),
+                    status: BotItemStatus::NeedsYou,
+                    priority: BotItemPriority::High,
+                    source_kind: BotItemSourceKind::Im,
+                    source_ref: Some(source_ref),
+                    needs_you_reason: Some(reason.clone()),
+                    needs_you_payload: Some(json!({
+                        "kind": "im_who_can_ask_approval",
+                        "platform": msg.platform.as_str(),
+                        "channelId": msg.channel_id,
+                        "chatId": msg.chat_id,
+                        "senderId": sender_base,
+                        "senderDisplayName": msg.sender_display_name,
+                        "messageId": msg.message_id,
+                        "threadId": msg.thread_id,
+                        "messageType": msg.message_type,
+                        "bindingId": binding.binding_id,
+                        "accountId": binding.account_id,
+                        "ownerKind": binding.owner_kind.as_str(),
+                        "ownerId": binding.owner_id,
+                        "messagePreview": preview,
+                        "originalText": SecretScanner::redact_text(&msg.text, &[]),
+                        "reason": reason,
+                    })),
+                    waiting_until: None,
+                    waiting_event_topic: None,
+                })
+                .await
+            {
+                Ok(item) => item,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        bot_id = %owner_bot_id,
+                        "failed to create BotItem(needs_you) for WhoCanAsk approval gate"
+                    );
+                    return InboundImRouteOutcome::Denied {
+                        owner_kind: binding.owner_kind,
+                        owner_id: binding.owner_id,
+                        reason: "failed to queue approval item".to_string(),
+                    };
+                }
+            };
+
+            let _ = chat_notify::enqueue_needs_you_owner_notifications(
+                pool,
+                &NeedsYouImNotification {
+                    bot_id: owner_bot_id.clone(),
+                    bot_name: owner_bot_name,
+                    item_id: created.id.clone(),
+                    title: created.title.clone(),
+                    reason: reason.clone(),
+                    source_channel: Some(msg.channel_id.clone()),
+                    sender_id: Some(sender_base.to_string()),
+                    message_preview: Some(preview),
+                    group_id: group_id.clone(),
+                },
+            )
+            .await;
+
+            InboundImRouteOutcome::ApprovalRequired {
+                bot_id: owner_bot_id,
+                group_id,
+                item_id: created.id,
+                reason,
+                holding_notice: configured_holding_notice(&binding.config_json),
+            }
+        }
+        WhoCanAskDecision::Allow => {
+            let merged_config =
+                merge_binding_and_channel_config(&binding.config_json, &msg.channel_config);
+            let creds = chat_notify::resolve_im_credentials(
+                pool,
+                vault,
+                binding.account_id.as_deref(),
+                Some(&msg.channel_id),
+                Some(msg.platform),
+                &merged_config,
+            )
+            .await;
+            let known = creds.known_secrets();
+
+            let ack_handle = if let Some(adapter) = reaction_adapter {
+                let req = ImAckRequest::eyes(
+                    msg.platform,
+                    &msg.channel_id,
+                    &msg.chat_id,
+                    msg.message_id.clone(),
+                    msg.thread_id.clone(),
+                );
+                match adapter.add_ack_reaction(&req, &creds).await {
+                    Ok(Some(handle)) => {
+                        chat_notify::register_pending_ack(handle.clone());
+                        Some(handle)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        let redacted = chat_notify::redact_im_error(&err, &known);
+                        tracing::warn!(
+                            platform = msg.platform.as_str(),
+                            channel_id = %msg.channel_id,
+                            error = %redacted,
+                            "failed to dispatch immediate IM ack reaction"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let thread_anchor = msg
+                .thread_id
+                .as_deref()
+                .or(msg.message_id.as_deref())
+                .unwrap_or("main");
+            let thread_key = format!(
+                "im:{}:{}:{}",
+                msg.platform.as_str(),
+                msg.chat_id,
+                thread_anchor
+            );
+            let route_ctx = ImReplyRouteContext {
+                platform: msg.platform,
+                channel_id: msg.channel_id.clone(),
+                chat_id: msg.chat_id.clone(),
+                reply_to_message_id: msg.message_id.clone(),
+                thread_id: msg.thread_id.clone(),
+                message_type: msg.message_type.clone(),
+                account_id: binding.account_id.clone(),
+                binding_id: Some(binding.binding_id.clone()),
+                owner_kind: binding.owner_kind,
+                owner_id: binding.owner_id.clone(),
+                ack_handle: ack_handle.clone(),
+            };
+            register_im_reply_route(&thread_key, route_ctx.clone());
+
+            let _ = ensure_pulse_schema(pool).await;
+            let store = SqlitePulseStore::new(pool.clone());
+            let now_iso = Utc::now().to_rfc3339();
+            let scope = if msg.thread_id.is_some() {
+                BotConversationScope::PerThreadTopic
+            } else {
+                BotConversationScope::FixedPrimary
+            };
+
+            match target {
+                ResolvedImTarget::Bot { bot, .. } => {
+                    let mailbox_item_id = Uuid::new_v4().to_string();
+                    let event_id = format!(
+                        "im:{}:{}:{}",
+                        msg.platform.as_str(),
+                        msg.chat_id,
+                        msg.message_id.as_deref().unwrap_or(&mailbox_item_id)
+                    );
+                    let item = PulseBotMailboxItem {
+                        id: mailbox_item_id.clone(),
+                        member_id: bot.id.clone(),
+                        conversation_scope: scope,
+                        mailbox_policy: BotMailboxPolicy::FifoSerial,
+                        thread_key: Some(thread_key.clone()),
+                        event_id,
+                        rule_id: None,
+                        prompt_text: format_inbound_im_prompt(msg, None),
+                        status: "queued".to_string(),
+                        created_at: now_iso,
+                        claimed_at: None,
+                    };
+                    if let Err(err) = store.enqueue_bot_mailbox(&item).await {
+                        tracing::warn!(error = %err, bot_id = %bot.id, "failed to enqueue IM turn into bot mailbox");
+                    }
+                    register_im_reply_route(&mailbox_item_id, route_ctx);
+                    InboundImRouteOutcome::DeliveredToBot {
+                        bot_id: bot.id,
+                        bot_name: bot.name,
+                        mailbox_item_id,
+                        thread_key,
+                        ack_handle,
+                    }
+                }
+                ResolvedImTarget::Group { group, roster, .. } => {
+                    let target_bot_ids = select_group_target_bots(&group, &roster, &msg.text);
+                    let prompt_text = format_inbound_im_prompt(msg, Some(&group));
+                    let mut mailbox_item_ids = Vec::with_capacity(target_bot_ids.len());
+                    for bot_id in &target_bot_ids {
+                        let mailbox_item_id = Uuid::new_v4().to_string();
+                        let event_id = format!(
+                            "im-group:{}:{}:{}:{}",
+                            group.id,
+                            msg.platform.as_str(),
+                            msg.message_id.as_deref().unwrap_or(&mailbox_item_id),
+                            bot_id
+                        );
+                        let item = PulseBotMailboxItem {
+                            id: mailbox_item_id.clone(),
+                            member_id: bot_id.clone(),
+                            conversation_scope: scope,
+                            mailbox_policy: BotMailboxPolicy::FifoSerial,
+                            thread_key: Some(thread_key.clone()),
+                            event_id,
+                            rule_id: None,
+                            prompt_text: prompt_text.clone(),
+                            status: "queued".to_string(),
+                            created_at: now_iso.clone(),
+                            claimed_at: None,
+                        };
+                        if let Err(err) = store.enqueue_bot_mailbox(&item).await {
+                            tracing::warn!(error = %err, group_id = %group.id, bot_id = %bot_id, "failed to enqueue IM group turn");
+                        }
+                        register_im_reply_route(&mailbox_item_id, route_ctx.clone());
+                        mailbox_item_ids.push(mailbox_item_id);
+                    }
+                    InboundImRouteOutcome::DeliveredToGroup {
+                        group_id: group.id,
+                        group_name: group.name,
+                        target_bot_ids,
+                        mailbox_item_ids,
+                        thread_key,
+                        ack_handle,
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1214,5 +2007,567 @@ mod tests {
             .await
             .expect("server must observe client disconnect promptly")
             .expect("server task clean");
+    }
+
+    struct RecordingReactionAdapter {
+        added: Arc<StdMutex<Vec<ImAckRequest>>>,
+        removed: Arc<StdMutex<Vec<ImAckHandle>>>,
+    }
+
+    impl RecordingReactionAdapter {
+        fn new() -> Self {
+            Self {
+                added: Arc::new(StdMutex::new(Vec::new())),
+                removed: Arc::new(StdMutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ImReactionAdapter for RecordingReactionAdapter {
+        async fn add_ack_reaction(
+            &self,
+            req: &ImAckRequest,
+            _creds: &chat_notify::ImChannelCredentials,
+        ) -> Result<Option<ImAckHandle>, String> {
+            self.added.lock().expect("lock").push(req.clone());
+            Ok(req.message_id.as_ref().map(|mid| ImAckHandle {
+                platform: req.platform,
+                channel_id: req.channel_id.clone(),
+                chat_id: req.chat_id.clone(),
+                message_id: mid.clone(),
+                reaction_id: Some("rx-mock-1".into()),
+                emoji: req.emoji.clone(),
+            }))
+        }
+
+        async fn remove_ack_reaction(
+            &self,
+            handle: &ImAckHandle,
+            _creds: &chat_notify::ImChannelCredentials,
+        ) -> Result<(), String> {
+            self.removed.lock().expect("lock").push(handle.clone());
+            Ok(())
+        }
+    }
+
+    async fn bot_v2_test_pool() -> SqlitePool {
+        use std::str::FromStr;
+
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite opts")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("pool");
+        ensure_bot_v2_schema(&pool).await.expect("bot_v2 schema");
+        ensure_pulse_schema(&pool).await.expect("pulse schema");
+        pool
+    }
+
+    #[tokio::test]
+    async fn inbound_im_resolves_bot_and_group_connector_bindings_with_specificity() {
+        use api_types::bot_v2::{GroupGovernanceMode, GroupMemberRole};
+        use db::models::bot_v2::{
+            GroupMembershipV2Db, NewBotRow, NewGroupSpaceV2Row, UpsertBotConnectorBindingRow,
+            UpsertGroupMembershipV2Row,
+        };
+
+        let pool = bot_v2_test_pool().await;
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-alpha".into(),
+                slug: "alpha".into(),
+                name: "Alpha Bot".into(),
+                home_path: "/tmp/bots/alpha".into(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create alpha");
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-beta".into(),
+                slug: "beta".into(),
+                name: "Beta Bot".into(),
+                home_path: "/tmp/bots/beta".into(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create beta");
+        GroupSpaceV2Db::insert(
+            &pool,
+            NewGroupSpaceV2Row {
+                id: "grp-eng".into(),
+                slug: "eng".into(),
+                name: "Engineering".into(),
+                home_path: "/tmp/groups/eng".into(),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create group");
+        GroupMembershipV2Db::upsert(
+            &pool,
+            UpsertGroupMembershipV2Row {
+                id: "gm-1".into(),
+                group_id: "grp-eng".into(),
+                bot_id: "bot-alpha".into(),
+                role: GroupMemberRole::Supervisor,
+            },
+        )
+        .await
+        .expect("add alpha");
+        GroupMembershipV2Db::upsert(
+            &pool,
+            UpsertGroupMembershipV2Row {
+                id: "gm-2".into(),
+                group_id: "grp-eng".into(),
+                bot_id: "bot-beta".into(),
+                role: GroupMemberRole::Member,
+            },
+        )
+        .await
+        .expect("add beta");
+
+        // Channel-level binding to bot-alpha
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-bot".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-alpha".into(),
+                binding_id: "fs-dm".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({ "platform": "feishu", "channelId": "ch-fs-main" }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("bind bot");
+        // More specific chatId binding to GroupSpace grp-eng on the same channel
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-grp".into(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-eng".into(),
+                binding_id: "fs-group".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "feishu",
+                    "channelId": "ch-fs-main",
+                    "chatId": "oc_eng_room"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("bind group");
+
+        let dm_msg = InboundImMessage {
+            platform: ImPlatform::Feishu,
+            channel_id: "ch-fs-main".into(),
+            chat_id: "oc_dm_1".into(),
+            sender_id: "ou_owner".into(),
+            sender_display_name: None,
+            text: "hi".into(),
+            message_id: Some("om_1".into()),
+            thread_id: None,
+            message_type: Some("p2p".into()),
+            channel_config: json!({}),
+        };
+        let resolved_dm = resolve_im_connector_binding(&pool, &dm_msg)
+            .await
+            .expect("resolve dm");
+        assert!(matches!(
+            resolved_dm,
+            ResolvedImTarget::Bot { ref bot, .. } if bot.id == "bot-alpha"
+        ));
+
+        let group_msg = InboundImMessage {
+            chat_id: "oc_eng_room".into(),
+            message_type: Some("group".into()),
+            ..dm_msg.clone()
+        };
+        let resolved_group = resolve_im_connector_binding(&pool, &group_msg)
+            .await
+            .expect("resolve group");
+        assert!(matches!(
+            resolved_group,
+            ResolvedImTarget::Group { ref group, ref roster, .. }
+                if group.id == "grp-eng" && roster.len() == 2
+        ));
+
+        let other_platform = InboundImMessage {
+            platform: ImPlatform::Slack,
+            channel_id: "ch-other".into(),
+            chat_id: "C999".into(),
+            ..dm_msg
+        };
+        assert!(
+            resolve_im_connector_binding(&pool, &other_platform)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn who_can_ask_enforces_all_four_modes_ack_reactions_and_needs_you_item() {
+        use api_types::bot_v2::{WhoCanAskConfig, WhoCanAskPolicy};
+        use db::models::bot_v2::{NewBotRow, UpsertBotConnectorBindingRow};
+
+        let pool = bot_v2_test_pool().await;
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-sec".into(),
+                slug: "sec".into(),
+                name: "Sec Bot".into(),
+                home_path: "/tmp/bots/sec".into(),
+                default_agent_id: None,
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create bot");
+
+        let upsert_mode = |mode: WhoCanAskPolicy, allowlist: Vec<String>| {
+            let pool = pool.clone();
+            async move {
+                BotConnectorBindingDb::upsert(
+                    &pool,
+                    UpsertBotConnectorBindingRow {
+                        id: "bind-sec".into(),
+                        owner_kind: ConnectorOwnerKind::Bot,
+                        owner_id: "bot-sec".into(),
+                        binding_id: "sl-sec".into(),
+                        connector_kind: ConnectorBindingKind::ImChannel,
+                        account_id: None,
+                        config_json: json!({
+                            "platform": "slack",
+                            "channelId": "ch-sl-sec",
+                            "ownerIds": ["U_OWNER"],
+                            "ownerChatId": "D_OWNER"
+                        }),
+                        allowed_tools: Vec::new(),
+                        inheritable_by_workers: false,
+                        who_can_ask: Some(WhoCanAskConfig {
+                            policy: mode,
+                            allowlist,
+                        }),
+                        enabled: true,
+                    },
+                )
+                .await
+                .expect("upsert binding");
+            }
+        };
+
+        let make_msg = |sender: &str, mid: &str, text: &str| InboundImMessage {
+            platform: ImPlatform::Slack,
+            channel_id: "ch-sl-sec".into(),
+            chat_id: "C_SEC".into(),
+            sender_id: sender.into(),
+            sender_display_name: None,
+            text: text.into(),
+            message_id: Some(mid.into()),
+            thread_id: Some(mid.into()),
+            message_type: Some("channel".into()),
+            channel_config: json!({}),
+        };
+
+        // 1. OwnerOnly: owner allowed (+ ack), non-owner denied (no ack)
+        upsert_mode(WhoCanAskPolicy::OwnerOnly, vec![]).await;
+        let adapter = RecordingReactionAdapter::new();
+        let owner_res = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_OWNER", "1700.1", "status?"),
+        )
+        .await;
+        match &owner_res {
+            InboundImRouteOutcome::DeliveredToBot {
+                bot_id,
+                thread_key,
+                ack_handle,
+                ..
+            } => {
+                assert_eq!(bot_id, "bot-sec");
+                assert!(ack_handle.is_some());
+                assert!(get_im_reply_route(thread_key).is_some());
+            }
+            other => panic!("expected DeliveredToBot, got {other:?}"),
+        }
+        assert_eq!(adapter.added.lock().expect("lock").len(), 1);
+        assert_eq!(adapter.added.lock().expect("lock")[0].emoji, "👀");
+
+        let denied = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_OUTSIDER", "1700.2", "secret?"),
+        )
+        .await;
+        assert!(matches!(denied, InboundImRouteOutcome::Denied { .. }));
+        assert_eq!(adapter.added.lock().expect("lock").len(), 1);
+
+        // 2. Allowlist: allowlisted user allowed (+ ack), outsider denied
+        upsert_mode(WhoCanAskPolicy::Allowlist, vec!["U_FRIEND".into()]).await;
+        let friend_res = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_FRIEND", "1700.3", "help"),
+        )
+        .await;
+        assert!(matches!(
+            friend_res,
+            InboundImRouteOutcome::DeliveredToBot { .. }
+        ));
+        assert_eq!(adapter.added.lock().expect("lock").len(), 2);
+
+        let outsider_res = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_OUTSIDER", "1700.4", "help"),
+        )
+        .await;
+        assert!(matches!(outsider_res, InboundImRouteOutcome::Denied { .. }));
+        assert_eq!(adapter.added.lock().expect("lock").len(), 2);
+
+        // 3. AllowlistWithApproval: outsider blocked (no ack), creates BotItem(needs_you) + owner outbox
+        upsert_mode(
+            WhoCanAskPolicy::AllowlistWithApproval,
+            vec!["U_FRIEND".into()],
+        )
+        .await;
+        let approval_res = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_EXTERNAL", "1700.5", "Can we rotate prod keys?"),
+        )
+        .await;
+        let item_id = match approval_res {
+            InboundImRouteOutcome::ApprovalRequired {
+                bot_id,
+                item_id,
+                holding_notice,
+                ..
+            } => {
+                assert_eq!(bot_id, "bot-sec");
+                assert!(holding_notice.is_some());
+                item_id
+            }
+            other => panic!("expected ApprovalRequired, got {other:?}"),
+        };
+        assert_eq!(adapter.added.lock().expect("lock").len(), 2);
+
+        let item = SqliteBotItemService::new(pool.clone())
+            .get_item(&item_id)
+            .await
+            .expect("needs_you item exists");
+        assert_eq!(item.status, BotItemStatus::NeedsYou);
+        assert_eq!(item.source_kind, BotItemSourceKind::Im);
+        let payload = item.needs_you_payload.expect("needs_you payload");
+        assert_eq!(payload["senderId"], "U_EXTERNAL");
+        assert_eq!(payload["channelId"], "ch-sl-sec");
+
+        let outbox_rows = SqlitePulseStore::new(pool.clone())
+            .claim_due_outbox(&Utc::now().to_rfc3339(), 10)
+            .await
+            .expect("claim outbox");
+        assert_eq!(outbox_rows.len(), 1);
+        assert_eq!(outbox_rows[0].target_kind, "user_interaction_mirror");
+        assert_eq!(outbox_rows[0].payload["destination"], "im:slack:D_OWNER");
+
+        // 4. Open: any sender allowed (+ ack)
+        upsert_mode(WhoCanAskPolicy::Open, vec![]).await;
+        let open_res = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("U_ANYONE", "1700.6", "hello world"),
+        )
+        .await;
+        assert!(matches!(
+            open_res,
+            InboundImRouteOutcome::DeliveredToBot { .. }
+        ));
+        assert_eq!(adapter.added.lock().expect("lock").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn inbound_im_group_space_routes_markdown_mentions_broadcast_and_governance_fallback() {
+        use api_types::bot_v2::{GroupMemberRole, WhoCanAskConfig, WhoCanAskPolicy};
+        use db::models::bot_v2::{
+            GroupMembershipV2Db, NewBotRow, NewGroupSpaceV2Row, UpsertBotConnectorBindingRow,
+            UpsertGroupMembershipV2Row,
+        };
+
+        let pool = bot_v2_test_pool().await;
+        for (id, slug, name) in [
+            ("bot-sup", "lead", "Lead Bot"),
+            ("bot-code", "coder", "Coder Bot"),
+            ("bot-qa", "qa", "QA Bot"),
+        ] {
+            BotDb::insert(
+                &pool,
+                NewBotRow {
+                    id: id.into(),
+                    slug: slug.into(),
+                    name: name.into(),
+                    home_path: format!("/tmp/bots/{slug}"),
+                    default_agent_id: None,
+                    default_model: None,
+                    status: BotStatus::Active,
+                },
+            )
+            .await
+            .expect("create bot");
+        }
+        GroupSpaceV2Db::insert(
+            &pool,
+            NewGroupSpaceV2Row {
+                id: "grp-squad".into(),
+                slug: "squad".into(),
+                name: "Release Squad".into(),
+                home_path: "/tmp/groups/squad".into(),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create group");
+        for (mid, bot_id, role) in [
+            ("gm-sup", "bot-sup", GroupMemberRole::Supervisor),
+            ("gm-code", "bot-code", GroupMemberRole::Member),
+            ("gm-qa", "bot-qa", GroupMemberRole::Member),
+        ] {
+            GroupMembershipV2Db::upsert(
+                &pool,
+                UpsertGroupMembershipV2Row {
+                    id: mid.into(),
+                    group_id: "grp-squad".into(),
+                    bot_id: bot_id.into(),
+                    role,
+                },
+            )
+            .await
+            .expect("upsert member");
+        }
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-squad".into(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-squad".into(),
+                binding_id: "feishu-squad".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "feishu",
+                    "channelId": "ch-squad",
+                    "chatId": "oc_squad"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: Some(WhoCanAskConfig {
+                    policy: WhoCanAskPolicy::Open,
+                    allowlist: vec![],
+                }),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("bind squad");
+
+        let make_msg = |mid: &str, text: &str| InboundImMessage {
+            platform: ImPlatform::Feishu,
+            channel_id: "ch-squad".into(),
+            chat_id: "oc_squad".into(),
+            sender_id: "ou_user".into(),
+            sender_display_name: None,
+            text: text.into(),
+            message_id: Some(mid.into()),
+            thread_id: None,
+            message_type: Some("group".into()),
+            channel_config: json!({}),
+        };
+
+        // Explicit Markdown @mention routes only to mentioned bot (ignoring code spans!)
+        let adapter = RecordingReactionAdapter::new();
+        let explicit = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("om_1", "Hey @coder please fix this (do not ping `@qa`)"),
+        )
+        .await;
+        match explicit {
+            InboundImRouteOutcome::DeliveredToGroup {
+                target_bot_ids,
+                mailbox_item_ids,
+                ..
+            } => {
+                assert_eq!(target_bot_ids, vec!["bot-code".to_string()]);
+                assert_eq!(mailbox_item_ids.len(), 1);
+            }
+            other => panic!("expected DeliveredToGroup, got {other:?}"),
+        }
+
+        // Broadcast @all routes to all 3 active bots ordered by governance role priority
+        let broadcast = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("om_2", "@all standup time"),
+        )
+        .await;
+        match broadcast {
+            InboundImRouteOutcome::DeliveredToGroup { target_bot_ids, .. } => {
+                assert_eq!(target_bot_ids, vec!["bot-sup", "bot-code", "bot-qa"]);
+            }
+            other => panic!("expected broadcast DeliveredToGroup, got {other:?}"),
+        }
+
+        // Unmentioned message in SupervisorLed group routes to Supervisor
+        let fallback = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &make_msg("om_3", "What is the release status?"),
+        )
+        .await;
+        match fallback {
+            InboundImRouteOutcome::DeliveredToGroup { target_bot_ids, .. } => {
+                assert_eq!(target_bot_ids, vec!["bot-sup".to_string()]);
+            }
+            other => panic!("expected fallback DeliveredToGroup, got {other:?}"),
+        }
     }
 }
