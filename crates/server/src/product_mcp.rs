@@ -1,6 +1,10 @@
 //! Loopback HTTP entry for product MCP processes.
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use application::{CommandRegistry, Principal, RegisteredCommand, SqliteConversationRepository};
 use axum::{
@@ -21,6 +25,41 @@ use remote_protocol::CommandRequest;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::RwLock};
 use uuid::Uuid;
+
+use crate::bot_mcp_tools::{
+    BotMcpCallerClaims, BotMcpCallerRole, BotMcpToolsContext, BotMcpToolsHost,
+    BotSessionTokenRegistry, SCOPE_BOT_CONNECTOR_OFFER, SCOPE_BOT_ITEM_READ, SCOPE_BOT_ITEM_WRITE,
+    SCOPE_BOT_MEMORY_READ, SCOPE_BOT_MEMORY_WRITE, SCOPE_BOT_TOPOLOGY_READ,
+    SCOPE_BOT_WORKER_CONTROL, SCOPE_BOT_WORKER_DISPATCH, SCOPE_BOT_WORKER_READ,
+    SCOPE_BOT_WORKER_SELF_INSPECT, bot_v2_tool_schemas_for_caller, call_bot_v2_tool,
+    is_bot_v2_tool,
+};
+
+static GLOBAL_BOT_TOOLS_HOST: OnceLock<BotMcpToolsHost> = OnceLock::new();
+static GLOBAL_BOT_SESSION_TOKENS: OnceLock<Arc<BotSessionTokenRegistry>> = OnceLock::new();
+
+/// Returns the process-wide late-bound [`BotMcpToolsHost`] shared with the product MCP gateway.
+pub fn global_bot_mcp_tools_host() -> BotMcpToolsHost {
+    GLOBAL_BOT_TOOLS_HOST
+        .get_or_init(BotMcpToolsHost::default)
+        .clone()
+}
+
+/// Attaches a concrete [`BotMcpToolsContext`] to the running product MCP gateway.
+///
+/// Designed for `W4-A` composition wiring without changing existing gateway constructors.
+#[allow(dead_code)]
+pub async fn attach_product_mcp_bot_tools(context: Arc<BotMcpToolsContext>) {
+    global_bot_mcp_tools_host().attach(context).await;
+}
+
+/// Returns the process-wide [`BotSessionTokenRegistry`] binding session tokens and
+/// conversation IDs to authenticated [`BotMcpCallerClaims`].
+pub fn global_bot_session_tokens() -> Arc<BotSessionTokenRegistry> {
+    GLOBAL_BOT_SESSION_TOKENS
+        .get_or_init(|| Arc::new(BotSessionTokenRegistry::new()))
+        .clone()
+}
 
 #[async_trait::async_trait]
 pub trait ProductMcpSessionLookup: Send + Sync {
@@ -53,6 +92,8 @@ struct GatewayState {
     sessions: Arc<dyn ProductMcpSessionLookup>,
     command_host: ProductMcpCommandHost,
     orchestration: Option<Arc<OrchestrationService>>,
+    bot_tools: BotMcpToolsHost,
+    bot_sessions: Arc<BotSessionTokenRegistry>,
 }
 
 pub async fn start_product_mcp_gateway(
@@ -81,6 +122,30 @@ pub async fn start_product_mcp_gateway_with_orchestration(
     command_host: ProductMcpCommandHost,
     orchestration: Option<Arc<OrchestrationService>>,
 ) -> Result<String, std::io::Error> {
+    start_product_mcp_gateway_with_bot_tools(
+        listener,
+        tokens,
+        gate,
+        sessions,
+        command_host,
+        orchestration,
+        global_bot_mcp_tools_host(),
+        global_bot_session_tokens(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_product_mcp_gateway_with_bot_tools(
+    listener: Arc<DelegationListener>,
+    tokens: Arc<TokenRegistry>,
+    gate: Arc<OfficialMcpRuntime>,
+    sessions: Arc<dyn ProductMcpSessionLookup>,
+    command_host: ProductMcpCommandHost,
+    orchestration: Option<Arc<OrchestrationService>>,
+    bot_tools: BotMcpToolsHost,
+    bot_sessions: Arc<BotSessionTokenRegistry>,
+) -> Result<String, std::io::Error> {
     let listener_tcp = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener_tcp.local_addr()?;
     let base = format!("http://{addr}");
@@ -92,6 +157,8 @@ pub async fn start_product_mcp_gateway_with_orchestration(
         sessions,
         command_host,
         orchestration,
+        bot_tools,
+        bot_sessions,
     };
     let app = Router::new()
         .route("/mcp", post(mcp_jsonrpc))
@@ -144,6 +211,90 @@ fn superagent_scopes() -> BTreeSet<String> {
     scopes
 }
 
+/// Least-privilege scopes for a Bot v2 Coordinator session (ADR-0095).
+///
+/// Grants the Bot v2 Coordinator tool family plus read-only topology/orchestration
+/// visibility, explicitly excluding unrestricted global admin scopes (`plugin.write`,
+/// `plugin.surface`, `workspace.write`, `delegation.cancel`).
+pub fn bot_coordinator_scopes() -> BTreeSet<String> {
+    [
+        SCOPE_BOT_ITEM_READ,
+        SCOPE_BOT_ITEM_WRITE,
+        SCOPE_BOT_WORKER_DISPATCH,
+        SCOPE_BOT_WORKER_READ,
+        SCOPE_BOT_WORKER_CONTROL,
+        SCOPE_BOT_TOPOLOGY_READ,
+        SCOPE_BOT_CONNECTOR_OFFER,
+        SCOPE_BOT_MEMORY_READ,
+        SCOPE_BOT_MEMORY_WRITE,
+        "workspace.read",
+        "project.read",
+        "delegation.read",
+        "artifact.read",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Minimal least-privilege scopes for a dispatched Bot Worker session (ADR-0095).
+///
+/// Excludes `bot_item_create`/`bot_item_update`, `worker_dispatch`, `worker_steer`,
+/// `worker_cancel`, `worker_respond`, `connector_offer`, `memory_write`, and all
+/// Host admin/plugin/workspace mutation scopes.
+pub fn bot_worker_scopes() -> BTreeSet<String> {
+    [
+        SCOPE_BOT_MEMORY_READ,
+        SCOPE_BOT_TOPOLOGY_READ,
+        SCOPE_BOT_WORKER_SELF_INSPECT,
+        "artifact.read",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Least-privilege [`TokenPermissions`] for a Bot v2 Coordinator session.
+pub fn bot_coordinator_token_permissions() -> TokenPermissions {
+    TokenPermissions {
+        delegation: true,
+        feedback: true,
+        ask: true,
+        session_info: true,
+        session_control: false,
+        workspace_write: false,
+        collaboration: true,
+        space_session: true,
+    }
+}
+
+/// Minimal least-privilege [`TokenPermissions`] for a dispatched Bot Worker session.
+pub fn bot_worker_token_permissions() -> TokenPermissions {
+    TokenPermissions {
+        delegation: false,
+        feedback: true,
+        ask: true,
+        session_info: false,
+        session_control: false,
+        workspace_write: false,
+        collaboration: false,
+        space_session: false,
+    }
+}
+
+fn scopes_for_bot_claims(claims: &BotMcpCallerClaims) -> BTreeSet<String> {
+    match claims.role {
+        BotMcpCallerRole::Coordinator => bot_coordinator_scopes(),
+        BotMcpCallerRole::Worker => {
+            let mut scopes = bot_worker_scopes();
+            if claims.allow_worker_fanout {
+                scopes.insert(SCOPE_BOT_WORKER_DISPATCH.to_owned());
+            }
+            scopes
+        }
+    }
+}
+
 async fn v1_call(
     State(state): State<GatewayState>,
     headers: HeaderMap,
@@ -153,7 +304,9 @@ async fn v1_call(
     let Some(bearer) = extract_bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !state.gate.is_valid_product_token(bearer) {
+    let bot_claims = state.bot_sessions.lookup_token(bearer);
+    let valid_session_token = state.tokens.lookup(bearer).is_some() && bot_claims.is_some();
+    if !state.gate.is_valid_product_token(bearer) && !valid_session_token {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(commands) = state.command_host.commands().await else {
@@ -166,7 +319,29 @@ async fn v1_call(
         )
             .into_response();
     };
-    let principal = Principal::remote("dimo-superagent-mcp", superagent_scopes());
+    let product = headers
+        .get("x-dimo-product")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("superagent");
+    let (principal_name, scopes) = if let Some(claims) = bot_claims {
+        match claims.role {
+            BotMcpCallerRole::Coordinator => (
+                format!("dimo-bot-coordinator:{}", claims.bot_id),
+                bot_coordinator_scopes(),
+            ),
+            BotMcpCallerRole::Worker => (
+                format!("dimo-bot-worker:{}", claims.bot_id),
+                scopes_for_bot_claims(&claims),
+            ),
+        }
+    } else if product == "bot-coordinator" {
+        ("dimo-bot-coordinator".to_string(), bot_coordinator_scopes())
+    } else if product == "bot-worker" {
+        ("dimo-bot-worker".to_string(), bot_worker_scopes())
+    } else {
+        ("dimo-superagent-mcp".to_string(), superagent_scopes())
+    };
+    let principal = Principal::remote(&principal_name, scopes);
     match commands
         .execute_name(&principal, &command, request.operation_id, request.args)
         .await
@@ -199,7 +374,17 @@ async fn companion(
         && let Some((connection_id, working_root)) = state.sessions.resolve(conversation_id).await
     {
         let ephemeral = Uuid::new_v4().to_string();
-        let permissions = if product == "session" {
+        let bot_claims = state.bot_sessions.lookup_conversation(conversation_id);
+        let permissions = if let Some(claims) = bot_claims {
+            match claims.role {
+                BotMcpCallerRole::Coordinator => bot_coordinator_token_permissions(),
+                BotMcpCallerRole::Worker => bot_worker_token_permissions(),
+            }
+        } else if product == "bot-coordinator" {
+            bot_coordinator_token_permissions()
+        } else if product == "bot-worker" {
+            bot_worker_token_permissions()
+        } else if product == "session" {
             let bits = state.gate.session_features();
             TokenPermissions {
                 feedback: bits & plugins::SESSION_FEAT_FEEDBACK != 0,
@@ -293,8 +478,36 @@ fn rewrite_token(message: &mut BrokerMessage, token: &str, connection_id: &str) 
     }
 }
 
-/// Unified Streamable HTTP JSON-RPC 2.0 MCP endpoint for Dimo's 17 agent
-/// orchestration, delegation, and cross-project thread launch tools.
+fn extract_conversation_id(headers: &HeaderMap) -> Option<Uuid> {
+    headers
+        .get("x-dimo-conversation-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        .filter(|id| !id.is_nil())
+}
+
+fn resolve_bot_caller_claims(
+    state: &GatewayState,
+    headers: &HeaderMap,
+    bearer: &str,
+    fallback_conversation_id: Option<Uuid>,
+) -> Option<BotMcpCallerClaims> {
+    if let Some(claims) = state.bot_sessions.lookup_token(bearer) {
+        return Some(claims);
+    }
+    let conversation_id = extract_conversation_id(headers).or(fallback_conversation_id)?;
+    state.bot_sessions.lookup_conversation(conversation_id)
+}
+
+fn default_permissions_for_bot_role(role: BotMcpCallerRole) -> TokenPermissions {
+    match role {
+        BotMcpCallerRole::Coordinator => bot_coordinator_token_permissions(),
+        BotMcpCallerRole::Worker => bot_worker_token_permissions(),
+    }
+}
+
+/// Unified Streamable HTTP JSON-RPC 2.0 MCP endpoint for Dimo's agent
+/// orchestration, delegation, cross-project thread launch, and Bot v2 tools.
 ///
 /// Accepts either:
 /// - Per-session Bearer tokens registered in `TokenRegistry`, or
@@ -338,10 +551,21 @@ async fn mcp_jsonrpc(
             if state.tokens.lookup(bearer).is_none() && !state.gate.is_valid_product_token(bearer) {
                 return StatusCode::UNAUTHORIZED.into_response();
             }
+            let tools =
+                if let Some(claims) = resolve_bot_caller_claims(&state, &headers, bearer, None) {
+                    let permissions = state
+                        .tokens
+                        .permissions(bearer)
+                        .unwrap_or_else(|| default_permissions_for_bot_role(claims.role));
+                    let scopes = scopes_for_bot_claims(&claims);
+                    bot_v2_tool_schemas_for_caller(&claims, &permissions, &scopes)
+                } else {
+                    orchestration_tool_schemas()
+                };
             return jsonrpc_ok(
                 id,
                 json!({
-                    "tools": orchestration_tool_schemas(),
+                    "tools": tools,
                 }),
             );
         }
@@ -350,14 +574,6 @@ async fn mcp_jsonrpc(
             return jsonrpc_err(id, -32601, format!("method '{other}' not found"));
         }
     }
-
-    let Some(orchestration) = state.orchestration.as_ref() else {
-        return jsonrpc_err(
-            id,
-            -32000,
-            "orchestration service is not enabled on this gateway",
-        );
-    };
 
     let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
     let Some(tool_name) = params
@@ -382,6 +598,103 @@ async fn mcp_jsonrpc(
             }
             return jsonrpc_err(id, -32001, message);
         }
+    };
+    let bearer = extract_bearer(&headers).unwrap_or_default();
+    let bot_claims = resolve_bot_caller_claims(
+        &state,
+        &headers,
+        bearer,
+        (!ctx.caller_conversation_id.is_nil()).then_some(ctx.caller_conversation_id),
+    );
+
+    if is_bot_v2_tool(tool_name) {
+        let Some(claims) = bot_claims else {
+            let payload = json!({
+                "error_code": "forbidden",
+                "message": "Bot v2 tools require an authenticated Bot Coordinator or Bot Worker session",
+            });
+            let text =
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            return jsonrpc_ok(
+                id,
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": payload,
+                    "isError": true,
+                }),
+            );
+        };
+        let Some(bot_ctx) = state.bot_tools.context().await else {
+            return jsonrpc_err(
+                id,
+                -32000,
+                "bot v2 MCP tools service is not enabled on this gateway",
+            );
+        };
+        let scopes = scopes_for_bot_claims(&claims);
+        return match call_bot_v2_tool(
+            &bot_ctx,
+            &claims,
+            &ctx.permissions,
+            &scopes,
+            tool_name,
+            arguments,
+        )
+        .await
+        {
+            Ok(value) => {
+                let text =
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": value,
+                        "isError": false,
+                    }),
+                )
+            }
+            Err(error) => {
+                let payload = error.to_json_error();
+                let text =
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.to_string());
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": payload,
+                        "isError": true,
+                    }),
+                )
+            }
+        };
+    }
+
+    if let Some(claims) = bot_claims.as_ref()
+        && claims.role == BotMcpCallerRole::Worker
+        && !ctx.permissions.delegation
+    {
+        let payload = json!({
+            "error_code": "forbidden",
+            "message": format!("Bot Worker session is not permitted to invoke '{tool_name}'"),
+        });
+        let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+        return jsonrpc_ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "structuredContent": payload,
+                "isError": true,
+            }),
+        );
+    }
+
+    let Some(orchestration) = state.orchestration.as_ref() else {
+        return jsonrpc_err(
+            id,
+            -32000,
+            "orchestration service is not enabled on this gateway",
+        );
     };
 
     // Keep OrchestrationConfig limits in sync with live Host settings.
@@ -596,22 +909,42 @@ async fn resolve_mcp_invocation_context(
         (String::new(), PathBuf::from("."))
     };
 
-    let delegation_on = state.gate.allow_delegation_mcp();
-    let bits = state.gate.session_features();
-    let space_session = if delegation_on && !conversation_id.is_nil() {
-        state.sessions.is_space_session(conversation_id).await
+    let bot_claims = if !conversation_id.is_nil() {
+        state.bot_sessions.lookup_conversation(conversation_id)
     } else {
-        false
+        None
     };
-    let permissions = TokenPermissions {
-        delegation: delegation_on,
-        feedback: bits & plugins::SESSION_FEAT_FEEDBACK != 0,
-        ask: bits & plugins::SESSION_FEAT_ASK != 0,
-        session_info: delegation_on || (bits & plugins::SESSION_FEAT_SESSIONS != 0),
-        session_control: bits & plugins::SESSION_FEAT_SESSION_CONTROL != 0,
-        workspace_write: delegation_on,
-        collaboration: delegation_on,
-        space_session,
+
+    let permissions = if product == "bot-worker"
+        || bot_claims
+            .as_ref()
+            .is_some_and(|c| c.role == BotMcpCallerRole::Worker)
+    {
+        bot_worker_token_permissions()
+    } else if product == "bot-coordinator"
+        || bot_claims
+            .as_ref()
+            .is_some_and(|c| c.role == BotMcpCallerRole::Coordinator)
+    {
+        bot_coordinator_token_permissions()
+    } else {
+        let delegation_on = state.gate.allow_delegation_mcp();
+        let bits = state.gate.session_features();
+        let space_session = if delegation_on && !conversation_id.is_nil() {
+            state.sessions.is_space_session(conversation_id).await
+        } else {
+            false
+        };
+        TokenPermissions {
+            delegation: delegation_on,
+            feedback: bits & plugins::SESSION_FEAT_FEEDBACK != 0,
+            ask: bits & plugins::SESSION_FEAT_ASK != 0,
+            session_info: delegation_on || (bits & plugins::SESSION_FEAT_SESSIONS != 0),
+            session_control: bits & plugins::SESSION_FEAT_SESSION_CONTROL != 0,
+            workspace_write: delegation_on,
+            collaboration: delegation_on,
+            space_session,
+        }
     };
 
     let base_limit = header_mode_limit.unwrap_or_default();
@@ -960,6 +1293,349 @@ mod mcp_http_tests {
                 .expect("tools array")
                 .len(),
             18
+        );
+    }
+
+    #[test]
+    fn bot_coordinator_and_worker_scopes_enforce_least_privilege() {
+        let superagent = superagent_scopes();
+        let coord = bot_coordinator_scopes();
+        let worker = bot_worker_scopes();
+
+        // Superagent retains global admin scopes.
+        assert!(superagent.contains("plugin.write"));
+        assert!(superagent.contains("plugin.surface"));
+        assert!(superagent.contains("workspace.write"));
+        assert!(superagent.contains("delegation.cancel"));
+
+        // Coordinator gets full Bot v2 management + read-only topology/orchestration,
+        // NEVER global admin/plugin/workspace mutation scopes.
+        for expected in [
+            SCOPE_BOT_ITEM_READ,
+            SCOPE_BOT_ITEM_WRITE,
+            SCOPE_BOT_WORKER_DISPATCH,
+            SCOPE_BOT_WORKER_READ,
+            SCOPE_BOT_WORKER_CONTROL,
+            SCOPE_BOT_TOPOLOGY_READ,
+            SCOPE_BOT_CONNECTOR_OFFER,
+            SCOPE_BOT_MEMORY_READ,
+            SCOPE_BOT_MEMORY_WRITE,
+            "workspace.read",
+            "project.read",
+            "delegation.read",
+            "artifact.read",
+        ] {
+            assert!(coord.contains(expected), "coordinator missing {expected}");
+        }
+        for forbidden in [
+            "plugin.write",
+            "plugin.surface",
+            "workspace.write",
+            "delegation.cancel",
+        ] {
+            assert!(
+                !coord.contains(forbidden),
+                "coordinator must not have {forbidden}"
+            );
+        }
+
+        // Worker gets minimal read-only scopes and NO Coordinator escalation scopes.
+        for expected in [
+            SCOPE_BOT_MEMORY_READ,
+            SCOPE_BOT_TOPOLOGY_READ,
+            SCOPE_BOT_WORKER_SELF_INSPECT,
+            "artifact.read",
+        ] {
+            assert!(worker.contains(expected), "worker missing {expected}");
+        }
+        for forbidden in [
+            SCOPE_BOT_ITEM_WRITE,
+            SCOPE_BOT_WORKER_DISPATCH,
+            SCOPE_BOT_WORKER_CONTROL,
+            SCOPE_BOT_CONNECTOR_OFFER,
+            SCOPE_BOT_MEMORY_WRITE,
+            "plugin.write",
+            "workspace.write",
+            "delegation.cancel",
+        ] {
+            assert!(
+                !worker.contains(forbidden),
+                "worker must not have {forbidden}"
+            );
+        }
+
+        let coord_perms = bot_coordinator_token_permissions();
+        assert!(coord_perms.delegation);
+        assert!(!coord_perms.workspace_write);
+        assert!(!coord_perms.session_control);
+
+        let worker_perms = bot_worker_token_permissions();
+        assert!(!worker_perms.delegation);
+        assert!(!worker_perms.workspace_write);
+        assert!(!worker_perms.session_control);
+        assert!(!worker_perms.collaboration);
+        assert!(!worker_perms.space_session);
+    }
+
+    #[tokio::test]
+    async fn mcp_endpoint_enforces_coordinator_vs_worker_bot_v2_tools() {
+        let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+        let tokens = Arc::new(TokenRegistry::new());
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        let bot_tools = BotMcpToolsHost::default();
+        bot_tools.attach(Arc::new(fx.ctx.clone())).await;
+        let bot_sessions = Arc::new(BotSessionTokenRegistry::new());
+
+        let coord_conv = Uuid::new_v4();
+        let coord_token = "bot-coord-session-token";
+        tokens.register_with_permissions(
+            coord_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-coord".into(),
+                parent_conversation_id: coord_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_coordinator_token_permissions(),
+        );
+        bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_bot_tools(
+            listener,
+            tokens.clone(),
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            bot_tools,
+            bot_sessions.clone(),
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Coordinator tools/list exposes all 14 Bot v2 tools.
+        let coord_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let coord_tools = coord_list["result"]["tools"].as_array().unwrap();
+        assert_eq!(coord_tools.len(), 14);
+        assert!(coord_tools.iter().any(|t| t["name"] == "bot_item_create"));
+        assert!(coord_tools.iter().any(|t| t["name"] == "worker_dispatch"));
+        assert!(coord_tools.iter().any(|t| t["name"] == "connector_offer"));
+
+        // 2. Coordinator creates an item and dispatches a worker via /mcp.
+        let created: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "bot_item_create",
+                    "arguments": {
+                        "title": "Harden Bot MCP permissions",
+                        "priority": "high"
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["result"]["isError"], false);
+        let item_id = created["result"]["structuredContent"]["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let dispatched: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "worker_dispatch",
+                    "arguments": {
+                        "item_id": item_id,
+                        "prompt": "Verify worker scope isolation",
+                        "connector_grants": ["github"]
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dispatched["result"]["isError"], false);
+        let worker_run_id = dispatched["result"]["structuredContent"]["worker"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. Register a Worker token with least-privilege permissions & claims.
+        let worker_conv = Uuid::new_v4();
+        let worker_token = "bot-worker-session-token";
+        tokens.register_with_permissions(
+            worker_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-worker".into(),
+                parent_conversation_id: worker_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_worker_token_permissions(),
+        );
+        bot_sessions.register_token(
+            worker_token,
+            BotMcpCallerClaims::worker(&fx.bot_a.id, &worker_run_id, vec!["github".into()]),
+        );
+
+        // Worker tools/list only exposes read-only worker tools.
+        let worker_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let worker_tool_names: Vec<&str> = worker_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            worker_tool_names,
+            vec![
+                "worker_inspect",
+                "workspace_topology",
+                "memory_read",
+                "memory_search",
+            ]
+        );
+
+        // Worker is DENIED coordinator-only tools and Host delegation tools.
+        for denied in [
+            "bot_item_create",
+            "worker_dispatch",
+            "connector_offer",
+            "memory_write",
+            "delegate_task",
+        ] {
+            let resp: Value = client
+                .post(format!("{base}/mcp"))
+                .bearer_auth(worker_token)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "tools/call",
+                    "params": {
+                        "name": denied,
+                        "arguments": {}
+                    }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(resp["result"]["isError"], true, "worker denied {denied}");
+            assert_eq!(
+                resp["result"]["structuredContent"]["error_code"], "forbidden",
+                "worker forbidden {denied}"
+            );
+        }
+
+        // Worker CAN self-inspect and read own Bot memory.
+        let self_inspect: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "worker_inspect",
+                    "arguments": { "worker_run_id": worker_run_id }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(self_inspect["result"]["isError"], false);
+        assert_eq!(
+            self_inspect["result"]["structuredContent"]["worker"]["id"],
+            worker_run_id
+        );
+
+        // Worker CANNOT read another Bot's memory (cross-bot isolation).
+        let cross_bot: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_read",
+                    "arguments": { "bot_id": fx.bot_b.id }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cross_bot["result"]["isError"], true);
+        assert_eq!(
+            cross_bot["result"]["structuredContent"]["error_code"],
+            "forbidden"
         );
     }
 }

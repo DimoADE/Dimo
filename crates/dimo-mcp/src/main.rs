@@ -73,6 +73,8 @@ struct CompanionFeatures {
     space: bool,
     pulse: bool,
     workflow: bool,
+    bot_coordinator: bool,
+    bot_worker: bool,
 }
 
 fn is_orchestration_tool(name: &str) -> bool {
@@ -99,6 +101,33 @@ fn is_orchestration_tool(name: &str) -> bool {
     )
 }
 
+fn is_bot_v2_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "bot_item_create"
+            | "bot_item_update"
+            | "bot_item_list"
+            | "worker_dispatch"
+            | "worker_batch_dispatch"
+            | "worker_inspect"
+            | "worker_steer"
+            | "worker_cancel"
+            | "worker_respond"
+            | "workspace_topology"
+            | "connector_offer"
+            | "memory_read"
+            | "memory_write"
+            | "memory_search"
+    )
+}
+
+fn is_bot_v2_worker_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "worker_inspect" | "workspace_topology" | "memory_read" | "memory_search"
+    )
+}
+
 impl CompanionFeatures {
     /// Parse a comma-joined feature list. Absent → delegation only (backward
     /// compatible with parents that don't pass `--features`).
@@ -114,6 +143,8 @@ impl CompanionFeatures {
                 space: false,
                 pulse: false,
                 workflow: false,
+                bot_coordinator: false,
+                bot_worker: false,
             },
             Some(value) => {
                 let has = |name: &str| value.split(',').any(|f| f.trim() == name);
@@ -127,9 +158,15 @@ impl CompanionFeatures {
                     space: has("space"),
                     pulse: has("pulse") || has("automation"),
                     workflow: has("workflow"),
+                    bot_coordinator: has("bot-coordinator") || has("bot-v2"),
+                    bot_worker: has("bot-worker"),
                 }
             }
         }
+    }
+
+    fn is_bot_v2_mode(&self) -> bool {
+        self.bot_coordinator || self.bot_worker
     }
 
     fn allows_tool(&self, name: &str) -> bool {
@@ -143,12 +180,16 @@ impl CompanionFeatures {
             "list_conversations" | "create_conversation" | "list_spaces" | "manage_bot" => {
                 self.collaboration
             }
-            "read_space_messages"
-            | "post_space_message"
-            | "manage_group"
-            | "request_approval"
-            | "memory_search"
-            | "memory_write" => self.collaboration && self.space,
+            "read_space_messages" | "post_space_message" | "manage_group" | "request_approval" => {
+                self.collaboration && self.space
+            }
+            "memory_search" => {
+                (self.collaboration && self.space) || self.bot_coordinator || self.bot_worker
+            }
+            "memory_write" => (self.collaboration && self.space) || self.bot_coordinator,
+            other if is_bot_v2_tool(other) => {
+                self.bot_coordinator || (self.bot_worker && is_bot_v2_worker_tool(other))
+            }
             other if pulse::is_pulse_tool(other) => self.pulse,
             other if workflow::is_workflow_tool(other) => self.workflow,
             _ => false,
@@ -326,6 +367,12 @@ fn parse_args() -> Result<Args, String> {
             parsed_features.pulse = true;
             parsed_features.workflow = true;
         }
+        "bot-coordinator" => {
+            parsed_features.bot_coordinator = true;
+        }
+        "bot-worker" => {
+            parsed_features.bot_worker = true;
+        }
         _ => {}
     }
 
@@ -363,7 +410,228 @@ const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "list_spaces",
     "read_space_messages",
     "memory_search",
+    "bot_item_list",
+    "worker_inspect",
+    "workspace_topology",
+    "memory_read",
 ];
+
+fn bot_v2_tool_schemas() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "bot_item_create",
+            "description": "Create an observable BotItem tracked by this Bot Coordinator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "group_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                    "source_conversation_id": { "type": "string" },
+                    "source_message_id": { "type": "string" }
+                },
+                "required": ["title"]
+            }
+        }),
+        json!({
+            "name": "bot_item_update",
+            "description": "Update an existing BotItem using optimistic locking (expected_version).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string" },
+                    "expected_version": { "type": "integer", "minimum": 1 },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "working", "waiting", "needs_you", "done", "cancelled"] },
+                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                    "waiting_until": { "type": ["string", "null"] }
+                },
+                "required": ["item_id", "expected_version"]
+            }
+        }),
+        json!({
+            "name": "bot_item_list",
+            "description": "List BotItems owned by this Bot Coordinator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "working", "waiting", "needs_you", "done", "cancelled"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+            }
+        }),
+        json!({
+            "name": "worker_dispatch",
+            "description": "Dispatch an observable Worker session on a target host/project with Git worktree isolation and least-privilege connector grants.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "role_label": { "type": "string" },
+                    "host": { "type": "string" },
+                    "project": { "type": "string" },
+                    "worktree": { "type": "string", "enum": ["new_worktree", "existing", "none"] },
+                    "agent_id": { "type": "string" },
+                    "model": { "type": "string" },
+                    "connector_grants": { "type": "array", "items": { "type": "string" } },
+                    "completion_wake": { "type": "string", "enum": ["always", "settled_only"] }
+                },
+                "required": ["item_id", "prompt"]
+            }
+        }),
+        json!({
+            "name": "worker_batch_dispatch",
+            "description": "Fan out multiple observable Workers in one batch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "item_id": { "type": "string" },
+                                "prompt": { "type": "string" },
+                                "role_label": { "type": "string" },
+                                "host": { "type": "string" },
+                                "project": { "type": "string" },
+                                "worktree": { "type": "string", "enum": ["new_worktree", "existing", "none"] },
+                                "agent_id": { "type": "string" },
+                                "model": { "type": "string" },
+                                "connector_grants": { "type": "array", "items": { "type": "string" } },
+                                "completion_wake": { "type": "string", "enum": ["always", "settled_only"] }
+                            },
+                            "required": ["item_id", "prompt"]
+                        }
+                    }
+                },
+                "required": ["workers"]
+            }
+        }),
+        json!({
+            "name": "worker_inspect",
+            "description": "Inspect an observable Worker run's status, worktree, and latest progress.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worker_run_id": { "type": "string" }
+                },
+                "required": ["worker_run_id"]
+            }
+        }),
+        json!({
+            "name": "worker_steer",
+            "description": "Send a mid-flight steering instruction to an active Worker.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worker_run_id": { "type": "string" },
+                    "instruction": { "type": "string" }
+                },
+                "required": ["worker_run_id", "instruction"]
+            }
+        }),
+        json!({
+            "name": "worker_cancel",
+            "description": "Cancel an active Worker run.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worker_run_id": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["worker_run_id"]
+            }
+        }),
+        json!({
+            "name": "worker_respond",
+            "description": "Respond to a Worker's pending approval or needs_you question (subject to OrchestrationModeLimit).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worker_run_id": { "type": "string" },
+                    "response": { "type": "string" }
+                },
+                "required": ["worker_run_id", "response"]
+            }
+        }),
+        json!({
+            "name": "workspace_topology",
+            "description": "Inspect available local/remote hosts, projects, and coding agents before dispatching Workers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "online_only": { "type": "boolean" },
+                    "available_agents_only": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "connector_offer",
+            "description": "Propose a missing connector integration to the user via Host UI without collecting raw secrets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "provider": { "type": "string" },
+                    "connector_kind": { "type": "string", "enum": ["mcp_server", "cli_wrapper", "im_channel", "webhook"] },
+                    "reason": { "type": "string" },
+                    "suggested_tools": { "type": "array", "items": { "type": "string" } },
+                    "suggested_inheritable": { "type": "boolean" }
+                },
+                "required": ["provider", "connector_kind", "reason"]
+            }
+        }),
+        json!({
+            "name": "memory_read",
+            "description": "Read SOUL.md, fenced MEMORY.md, or a Bot Home memory topic.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "target": { "type": "string", "enum": ["soul", "memory", "topic"] },
+                    "topic": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_write",
+            "description": "Guarded write to MEMORY.md or memory/topics/<slug>.md (secret-scanned, 14-day Re-add Guard, 80/120 line cap).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "target": { "type": "string", "enum": ["memory", "topic"] },
+                    "op": { "type": "string", "enum": ["add", "replace", "remove"] },
+                    "content": { "type": "string" },
+                    "match_text": { "type": "string" },
+                    "topic": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["target"]
+            }
+        }),
+        json!({
+            "name": "memory_search",
+            "description": "Search fenced Bot Home MEMORY.md and memory/topics/*.md.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["query"]
+            }
+        }),
+    ]
+}
 
 fn annotate_read_only_tool(mut tool: Value) -> Value {
     let read_only = tool
@@ -389,16 +657,23 @@ fn annotate_read_only_tool(mut tool: Value) -> Value {
 
 /// Tool schemas this companion advertises, filtered by enabled features.
 fn enabled_tools(features: &CompanionFeatures) -> Vec<Value> {
-    let mut all: Vec<Value> =
+    let mut all: Vec<Value> = Vec::new();
+    if features.is_bot_v2_mode() {
+        all.extend(bot_v2_tool_schemas());
+    }
+    let embedded: Vec<Value> =
         serde_json::from_str(TOOL_SCHEMA).expect("embedded tool schema is valid");
+    all.extend(embedded);
     all.extend(pulse::pulse_tool_schemas());
     all.extend(workflow::workflow_tool_schemas());
+
+    let mut seen = std::collections::HashSet::new();
     all.into_iter()
         .filter(|tool| {
-            tool.get("name")
-                .and_then(Value::as_str)
-                .map(|name| features.allows_tool(name))
-                .unwrap_or(false)
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                return false;
+            };
+            features.allows_tool(name) && seen.insert(name.to_string())
         })
         .map(annotate_read_only_tool)
         .collect()
@@ -740,7 +1015,7 @@ impl Companion {
                 .await;
             return;
         }
-        if is_orchestration_tool(&name) {
+        if is_orchestration_tool(&name) || self.should_proxy_to_mcp_http(&name) {
             self.run_orchestration_call(id, &name, arguments, meta, &stdout)
                 .await;
             return;
@@ -1065,7 +1340,19 @@ impl Companion {
         }
     }
 
-    /// Proxy the 17 unified orchestration tools directly to `dimo-server`'s
+    fn should_proxy_to_mcp_http(&self, name: &str) -> bool {
+        if !is_bot_v2_tool(name) {
+            return false;
+        }
+        // In legacy collaboration+space mode (without bot-coordinator/bot-worker),
+        // `memory_search` and `memory_write` continue using the legacy collaboration broker.
+        if matches!(name, "memory_search" | "memory_write") && !self.features.is_bot_v2_mode() {
+            return false;
+        }
+        true
+    }
+
+    /// Proxy orchestration and Bot v2 tools directly to `dimo-server`'s
     /// Streamable HTTP `/mcp` endpoint using the per-session Bearer token.
     async fn run_orchestration_call(
         &self,
@@ -1406,3 +1693,116 @@ mod pulse_tests;
 mod tests;
 #[cfg(test)]
 mod workflow_tests;
+
+#[cfg(test)]
+mod bot_v2_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn bot_coordinator_feature_exposes_all_14_bot_v2_tools_with_read_only_hints() {
+        let features = CompanionFeatures::parse(Some("bot-coordinator"));
+        let tools = enabled_tools(&features);
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|t| t["name"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "bot_item_create",
+                "bot_item_update",
+                "bot_item_list",
+                "worker_dispatch",
+                "worker_batch_dispatch",
+                "worker_inspect",
+                "worker_steer",
+                "worker_cancel",
+                "worker_respond",
+                "workspace_topology",
+                "connector_offer",
+                "memory_read",
+                "memory_write",
+                "memory_search",
+            ]
+        );
+        for ro in [
+            "bot_item_list",
+            "worker_inspect",
+            "workspace_topology",
+            "memory_read",
+            "memory_search",
+        ] {
+            let tool = tools.iter().find(|t| t["name"] == ro).expect("ro tool");
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{ro}");
+        }
+    }
+
+    #[test]
+    fn bot_worker_feature_exposes_only_minimal_read_only_tools() {
+        let features = CompanionFeatures::parse(Some("bot-worker"));
+        let tools = enabled_tools(&features);
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|t| t["name"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "worker_inspect",
+                "workspace_topology",
+                "memory_read",
+                "memory_search",
+            ]
+        );
+    }
+
+    #[test]
+    fn bot_v2_tools_route_to_mcp_http_while_legacy_space_memory_stays_on_broker() {
+        let bot_companion = Companion::new(Args {
+            parent_connection_id: "conn-1".into(),
+            socket_path: String::new(),
+            token: "tok-bot".into(),
+            features: CompanionFeatures::parse(Some("bot-coordinator")),
+            server_url: Some("http://127.0.0.1:41234".into()),
+            server_token: None,
+            conversation_id: None,
+            workspace_root: None,
+            product: "bot-coordinator".into(),
+        });
+        for name in [
+            "bot_item_create",
+            "bot_item_update",
+            "bot_item_list",
+            "worker_dispatch",
+            "worker_batch_dispatch",
+            "worker_inspect",
+            "worker_steer",
+            "worker_cancel",
+            "worker_respond",
+            "workspace_topology",
+            "connector_offer",
+            "memory_read",
+            "memory_write",
+            "memory_search",
+        ] {
+            assert!(
+                bot_companion.should_proxy_to_mcp_http(name),
+                "Bot v2 tool {name} must proxy to /mcp"
+            );
+        }
+
+        let legacy_space_companion = Companion::new(Args {
+            parent_connection_id: "conn-2".into(),
+            socket_path: String::new(),
+            token: "tok-space".into(),
+            features: CompanionFeatures::parse(Some("collaboration,space")),
+            server_url: Some("http://127.0.0.1:41234".into()),
+            server_token: None,
+            conversation_id: None,
+            workspace_root: None,
+            product: "delegation".into(),
+        });
+        assert!(!legacy_space_companion.should_proxy_to_mcp_http("memory_search"));
+        assert!(!legacy_space_companion.should_proxy_to_mcp_http("memory_write"));
+    }
+}
