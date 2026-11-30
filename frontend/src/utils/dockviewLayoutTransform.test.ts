@@ -195,7 +195,7 @@ describe('arrangeSerializedLayout', () => {
     expect(rootChildren(result)[2].size).toBe(434);
   });
 
-  it('flattens multi-group workspace splits when the zone changes slots', () => {
+  it('keeps a left-right workspace split when the zone changes slots', () => {
     const layout = makeLayout(
       {
         type: 'branch',
@@ -229,15 +229,64 @@ describe('arrangeSerializedLayout', () => {
     });
 
     const columns = rootChildren(result);
-    const workspaceColumn = columns[0];
-    expect(workspaceColumn.type).toBe('branch');
-    const workspaceLeaves = workspaceColumn.data as AnyNode[];
-    expect(workspaceLeaves.map(leafId)).toEqual([
+    expect(columns.slice(0, 2).map(leafId)).toEqual([
       'group-editor-1',
       'group-editor-2',
     ]);
-    // Workspace keeps the width it had while in the center column.
-    expect(workspaceColumn.size).toBe(540);
+    expect(columns[0].size).toBe(270);
+    expect(columns[1].size).toBe(270);
+  });
+
+  it('keeps two root-level editor columns side by side', () => {
+    const layout = makeLayout(
+      {
+        type: 'branch',
+        data: [
+          leaf('group-editor-1', ['welcome'], 400),
+          leaf('group-editor-2', ['logs'], 400),
+          leaf('group-right', ['ai-chat'], 480),
+        ],
+      },
+      ['welcome', 'logs', 'ai-chat']
+    );
+
+    const result = arrangeSerializedLayout(layout, DEFAULT_LAYOUT_ARRANGEMENT);
+    const columns = rootChildren(result);
+    expect(columns.map(leafId)).toEqual([
+      'group-editor-1',
+      'group-editor-2',
+      'group-right',
+    ]);
+    expect(result.grid.orientation).toBe(Orientation.HORIZONTAL);
+  });
+
+  it('keeps two stacked editor groups stacked', () => {
+    const layout = makeLayout(
+      {
+        type: 'branch',
+        data: [
+          {
+            type: 'branch',
+            data: [
+              leaf('group-editor-1', ['welcome'], 400),
+              leaf('group-editor-2', ['logs'], 400),
+            ],
+            size: 800,
+          },
+          leaf('group-right', ['ai-chat'], 480),
+        ],
+      },
+      ['welcome', 'logs', 'ai-chat']
+    );
+
+    const result = arrangeSerializedLayout(layout, DEFAULT_LAYOUT_ARRANGEMENT);
+    const columns = rootChildren(result);
+    expect(columns[0].type).toBe('branch');
+    expect((columns[0].data as AnyNode[]).map(leafId)).toEqual([
+      'group-editor-1',
+      'group-editor-2',
+    ]);
+    expect(leafId(columns[1])).toBe('group-right');
   });
 
   it('is stable when applied twice with the same arrangement', () => {

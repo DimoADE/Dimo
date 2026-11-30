@@ -28,6 +28,7 @@ import {
   slotOfZone,
   type LayoutArrangement,
 } from '@/lib/layoutArrangement';
+import { serializedLayoutMatchesArrangement } from '@/utils/dockviewLayoutTransform';
 import {
   EDITOR_GROUP_PREFIX,
   GROUP_IDS,
@@ -217,7 +218,10 @@ function workspaceEdgeMatches(
 }
 
 function isPointerInTabStrip(point: Point): boolean {
-  if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.elementFromPoint !== 'function'
+  ) {
     return false;
   }
   const hit = document.elementFromPoint(point.x, point.y);
@@ -245,8 +249,8 @@ function isWorkspaceEdgeDrop(
     const candidateDepth = edgeDepthRatio(point, workspace, candidate);
     if (candidateDepth < bestDepth) return candidate;
     return candidateDepth === bestDepth &&
-        WORKSPACE_EDGE_ORDER.indexOf(candidate) <
-          WORKSPACE_EDGE_ORDER.indexOf(best)
+      WORKSPACE_EDGE_ORDER.indexOf(candidate) <
+        WORKSPACE_EDGE_ORDER.indexOf(best)
       ? candidate
       : best;
   });
@@ -727,9 +731,21 @@ export function attachDockviewWorkspaceListeners(
 
       // Self-heal: if some code path re-created a zone group in the
       // wrong column, snap the grid back to the configured arrangement.
-      // Cooldown guards against churn if a mismatch were ever persistent.
+      // A grid that already matches is left alone. A resize, including the
+      // workspace width change when the sidebar moves sides, must not rebuild
+      // page-block splits. Cooldown guards against churn if a mismatch persists.
       const currentArrangement = getLayoutArrangement();
+      let serialized: SerializedDockview | null = null;
+      try {
+        serialized = api.toJSON();
+      } catch {
+        serialized = null;
+      }
+      const layoutMatchesArrangement =
+        serialized !== null &&
+        serializedLayoutMatchesArrangement(serialized, currentArrangement);
       if (
+        !layoutMatchesArrangement &&
         !zoneOrderMatchesArrangement(api, currentArrangement) &&
         Date.now() - lastSelfHealAtRef.current > 5000
       ) {

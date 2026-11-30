@@ -4,10 +4,21 @@
  * by the actual deserializer, not just by structural assertions.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { createDockview, type DockviewApi } from 'dockview-core';
+import {
+  createDockview,
+  getLocationOrientation,
+  Orientation,
+  type DockviewApi,
+} from 'dockview-core';
 import { DEFAULT_LAYOUT_ARRANGEMENT } from '@/lib/layoutArrangement';
-import { arrangeSerializedLayout } from './dockviewLayoutTransform';
+import { gridLocationFromElement } from './dockviewEditorSplit';
+import {
+  arrangeSerializedLayout,
+  serializedLayoutMatchesArrangement,
+} from './dockviewLayoutTransform';
 import { syncDockviewGroupRegistry } from './dockviewHelpers';
+import { sanitizeSerializedDockview } from '@/stores/useLayoutStore';
+import { removeSidebarPanels } from '@/lib/workspaceSidebarState';
 
 class ResizeObserverStub {
   observe() {}
@@ -106,7 +117,112 @@ function rootColumns(api: DockviewApi): AnyNode[] {
   return (api.toJSON().grid.root as AnyNode).data as AnyNode[];
 }
 
+function splitAxis(
+  api: DockviewApi,
+  leftId: string,
+  rightId: string
+): 'horizontal' | 'vertical' {
+  const left = api.getGroup(leftId);
+  const right = api.getGroup(rightId);
+  if (!left?.element || !right?.element) return 'vertical';
+  const leftPath = gridLocationFromElement(left.element);
+  const rightPath = gridLocationFromElement(right.element);
+  let index = 0;
+  while (
+    index < leftPath.length &&
+    index < rightPath.length &&
+    leftPath[index] === rightPath[index]
+  ) {
+    index += 1;
+  }
+  const childPath = leftPath.slice(0, index + 1);
+  const orientation = getLocationOrientation(
+    api.toJSON().grid.orientation,
+    childPath
+  );
+  return orientation === Orientation.HORIZONTAL ? 'horizontal' : 'vertical';
+}
+
+function restoreLikeStartup(saved: ReturnType<DockviewApi['toJSON']>) {
+  const workspaceLayout =
+    removeSidebarPanels(sanitizeSerializedDockview(saved) ?? saved) ?? saved;
+  const matches = serializedLayoutMatchesArrangement(
+    workspaceLayout,
+    DEFAULT_LAYOUT_ARRANGEMENT
+  );
+  const restored = createApi();
+  restored.fromJSON(
+    matches
+      ? workspaceLayout
+      : arrangeSerializedLayout(workspaceLayout, DEFAULT_LAYOUT_ARRANGEMENT)
+  );
+  return { matches, restored };
+}
+
+function addSecondEditor(api: DockviewApi, direction: 'right' | 'below'): void {
+  const welcome = api.getPanel('welcome')!;
+  api.addPanel({
+    id: 'notes',
+    component: 'notes',
+    title: 'Notes',
+    position: { referencePanel: welcome, direction },
+  });
+  const notesGroup = api.getPanel('notes')!.group;
+  (notesGroup as { id: string }).id = 'group-editor-2';
+  syncDockviewGroupRegistry(
+    api as unknown as Parameters<typeof syncDockviewGroupRegistry>[0]
+  );
+}
+
 describe('arrangeSerializedLayout against dockview-core', () => {
+  it('keeps a left-right editor split across resize, rebuild, and restore', () => {
+    const api = buildDefaultLayout(createApi());
+    addSecondEditor(api, 'right');
+    api.getGroup('group-bottom')?.api.close();
+    api.getGroup('group-left')?.api.close();
+    api.layout(720, 800, true);
+
+    expect(splitAxis(api, 'group-editor-1', 'group-editor-2')).toBe(
+      'horizontal'
+    );
+
+    const rebuilt = createApi();
+    rebuilt.fromJSON(
+      arrangeSerializedLayout(api.toJSON(), DEFAULT_LAYOUT_ARRANGEMENT)
+    );
+    expect(splitAxis(rebuilt, 'group-editor-1', 'group-editor-2')).toBe(
+      'horizontal'
+    );
+
+    const restored = restoreLikeStartup(api.toJSON());
+    expect(restored.matches).toBe(true);
+    expect(
+      splitAxis(restored.restored, 'group-editor-1', 'group-editor-2')
+    ).toBe('horizontal');
+  });
+
+  it('keeps a top-bottom editor split across rebuild and restore', () => {
+    const api = buildDefaultLayout(createApi());
+    addSecondEditor(api, 'below');
+    api.getGroup('group-bottom')?.api.close();
+    api.getGroup('group-left')?.api.close();
+
+    expect(splitAxis(api, 'group-editor-1', 'group-editor-2')).toBe('vertical');
+
+    const rebuilt = createApi();
+    rebuilt.fromJSON(
+      arrangeSerializedLayout(api.toJSON(), DEFAULT_LAYOUT_ARRANGEMENT)
+    );
+    expect(splitAxis(rebuilt, 'group-editor-1', 'group-editor-2')).toBe(
+      'vertical'
+    );
+
+    const restored = restoreLikeStartup(api.toJSON());
+    expect(
+      splitAxis(restored.restored, 'group-editor-1', 'group-editor-2')
+    ).toBe('vertical');
+  });
+
   it('round-trips the default arrangement through fromJSON', () => {
     const api = buildDefaultLayout(createApi());
     const transformed = arrangeSerializedLayout(
