@@ -1,8 +1,11 @@
 //! Platform-aware [`CredentialVault`] combining OS Keychain master-key custody with an
-//! authenticated encrypted file store and deterministic host-key fallback for headless hosts.
+//! authenticated encrypted file store and a persistent machine-local fallback keyfile
+//! for headless hosts.
 
 use std::{
     fmt,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -26,7 +29,8 @@ pub enum VaultBackendKind {
     /// or Windows DPAPI) and never written in plaintext to disk.
     OsKeychain,
     /// OS Keychain was unavailable (e.g. headless server/CI) or fallback was explicitly
-    /// requested; secrets remain authenticated-encrypted on disk using a host-derived key.
+    /// requested; secrets remain authenticated-encrypted on disk using a persistent
+    /// machine-local keyfile beside the vault.
     EncryptedFileFallback,
 }
 
@@ -37,11 +41,11 @@ pub fn default_vault_path() -> PathBuf {
         .join("credentials.vault")
 }
 
-/// Derives a deterministic 256-bit host-scoped fallback key for headless environments where
-/// an OS Keychain daemon is unavailable.
+/// Derives a deterministic 256-bit host-scoped key from stable machine identity
+/// (never volatile session env vars like `USER` or `HOSTNAME`).
 ///
-/// Never stores plaintext secrets on disk; combines host machine identity, user/home context,
-/// and optional `DIMO_VAULT_KEY_SEED` via SHA-256 + HKDF-SHA256.
+/// Used as a compatibility unlock fallback for vaults created prior to persistent
+/// fallback keyfiles; new headless fallback vaults use [`PlatformCredentialVault::load_or_create_fallback_key`].
 pub fn derive_host_key() -> [u8; 32] {
     let mut material = Sha256::new();
     material.update(b"dimo-host-identity-v1\0");
@@ -64,17 +68,6 @@ pub fn derive_host_key() -> [u8; 32] {
         material.update(b"home:");
         material.update(home.to_string_lossy().as_bytes());
         material.update(b"\0");
-    }
-
-    for env_key in ["USER", "USERNAME", "HOSTNAME", "COMPUTERNAME"] {
-        if let Ok(val) = std::env::var(env_key)
-            && !val.trim().is_empty()
-        {
-            material.update(env_key.as_bytes());
-            material.update(b":");
-            material.update(val.trim().as_bytes());
-            material.update(b"\0");
-        }
     }
 
     material.update(b"asset_dir:");
@@ -139,9 +132,80 @@ fn force_file_fallback_enabled() -> bool {
         })
 }
 
+fn read_fallback_keyfile(key_path: &Path) -> Result<Option<[u8; 32]>> {
+    if !key_path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(key_path).with_context(|| {
+        format!(
+            "failed to read vault fallback keyfile {}",
+            key_path.display()
+        )
+    })?;
+    let key = crypto::hex_decode_32(raw.trim()).with_context(|| {
+        format!(
+            "vault fallback keyfile {} does not contain a valid 32-byte hex key",
+            key_path.display()
+        )
+    })?;
+    Ok(Some(key))
+}
+
+fn write_fallback_keyfile_exclusive(key_path: &Path, key: &[u8; 32]) -> Result<bool> {
+    if let Some(parent) = key_path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!("failed to create vault key directory {}", parent.display())
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    match options.open(key_path) {
+        Ok(mut file) => {
+            let encoded = crypto::hex_encode(key);
+            file.write_all(encoded.as_bytes()).with_context(|| {
+                format!(
+                    "failed to write vault fallback keyfile {}",
+                    key_path.display()
+                )
+            })?;
+            file.sync_all().with_context(|| {
+                format!(
+                    "failed to sync vault fallback keyfile {}",
+                    key_path.display()
+                )
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to create vault fallback keyfile {}",
+                key_path.display()
+            )
+        }),
+    }
+}
+
 /// Production [`CredentialVault`] that protects vault entries with an OS Keychain-custodied
 /// 256-bit master key when available, or cleanly delegates to [`EncryptedFileVault`] with a
-/// host-derived key when running headless or without OS Keychain support.
+/// persistent machine-local keyfile when running headless or without OS Keychain support.
 pub struct PlatformCredentialVault {
     inner: EncryptedFileVault,
     backend_kind: VaultBackendKind,
@@ -157,6 +221,61 @@ impl fmt::Debug for PlatformCredentialVault {
 }
 
 impl PlatformCredentialVault {
+    /// Returns the sibling machine-local fallback keyfile path for `vault_path`.
+    pub fn fallback_key_path(vault_path: &Path) -> PathBuf {
+        let file_name = vault_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("credentials.vault");
+        let key_file_name = format!(".{file_name}.key");
+        match vault_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(key_file_name),
+            _ => PathBuf::from(key_file_name),
+        }
+    }
+
+    /// Loads an existing 256-bit fallback keyfile beside `vault_path`, or atomically
+    /// creates one with `0600` permissions on Unix.
+    pub fn load_or_create_fallback_key(vault_path: &Path) -> Result<[u8; 32]> {
+        let key_path = Self::fallback_key_path(vault_path);
+        if let Some(existing) = read_fallback_keyfile(&key_path)? {
+            return Ok(existing);
+        }
+
+        let mut fresh_key = crypto::random_bytes_32();
+        let created = write_fallback_keyfile_exclusive(&key_path, &fresh_key)?;
+        if created {
+            return Ok(fresh_key);
+        }
+        fresh_key.fill(0);
+
+        read_fallback_keyfile(&key_path)?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "vault fallback keyfile {} disappeared during concurrent creation",
+                key_path.display()
+            )
+        })
+    }
+
+    /// Synchronously opens the encrypted file fallback vault at `vault_path` using the
+    /// persistent sibling fallback keyfile (never splitting onto a different vault path).
+    pub fn open_fallback_sync(vault_path: PathBuf) -> Result<Self> {
+        let key_path = Self::fallback_key_path(&vault_path);
+        let key = if vault_path.exists() {
+            if let Some(file_key) = read_fallback_keyfile(&key_path)? {
+                file_key
+            } else {
+                derive_host_key()
+            }
+        } else {
+            Self::load_or_create_fallback_key(&vault_path)?
+        };
+        Ok(Self {
+            inner: EncryptedFileVault::new(vault_path, key),
+            backend_kind: VaultBackendKind::EncryptedFileFallback,
+        })
+    }
+
     /// Opens the platform vault at [`default_vault_path`] using [`OsSecretBackend`].
     pub async fn open_default() -> Result<Self> {
         Self::open_with_path(default_vault_path()).await
@@ -204,22 +323,19 @@ impl PlatformCredentialVault {
             }
             Err(read_err) => {
                 // If a vault file already exists on disk, check whether it was created in
-                // host-key fallback mode before trying to overwrite or mint a new keychain key.
+                // fallback mode (persistent keyfile or legacy host key) before trying to
+                // mint a new keychain key or overwrite anything.
                 if vault_path.exists() {
-                    let fallback = EncryptedFileVault::new(vault_path.clone(), derive_host_key());
-                    if fallback.verify_readable().await.is_ok() {
+                    if let Some(unlocked) = Self::try_unlock_existing_fallback(&vault_path).await {
                         warn!(
                             key_id = %keychain_key_id,
                             error = %read_err,
-                            "OS keychain master key unavailable; opened existing vault with host-derived fallback key"
+                            "OS keychain master key unavailable; opened existing vault with local fallback key"
                         );
-                        return Ok(Self {
-                            inner: fallback,
-                            backend_kind: VaultBackendKind::EncryptedFileFallback,
-                        });
+                        return Ok(unlocked);
                     }
                     return Err(anyhow::anyhow!(
-                        "existing vault at {} could not be unlocked via OS keychain (`{read_err}`) or host-derived fallback key",
+                        "existing vault at {} could not be unlocked via OS keychain (`{read_err}`), local fallback keyfile, or host-derived fallback key",
                         vault_path.display()
                     ));
                 }
@@ -245,7 +361,7 @@ impl PlatformCredentialVault {
                             key_id = %keychain_key_id,
                             read_error = %read_err,
                             write_error = %write_err,
-                            "OS keychain unavailable; delegating credential vault to encrypted file fallback with host-derived key"
+                            "OS keychain unavailable; delegating credential vault to encrypted file fallback with persistent local keyfile"
                         );
                     }
                 }
@@ -255,8 +371,42 @@ impl PlatformCredentialVault {
         Self::open_fallback(vault_path).await
     }
 
+    async fn try_unlock_existing_fallback(vault_path: &Path) -> Option<Self> {
+        let key_path = Self::fallback_key_path(vault_path);
+        if let Ok(Some(file_key)) = read_fallback_keyfile(&key_path) {
+            let candidate = EncryptedFileVault::new(vault_path.to_path_buf(), file_key);
+            if candidate.verify_readable().await.is_ok() {
+                return Some(Self {
+                    inner: candidate,
+                    backend_kind: VaultBackendKind::EncryptedFileFallback,
+                });
+            }
+        }
+
+        let legacy_candidate = EncryptedFileVault::new(vault_path.to_path_buf(), derive_host_key());
+        if legacy_candidate.verify_readable().await.is_ok() {
+            return Some(Self {
+                inner: legacy_candidate,
+                backend_kind: VaultBackendKind::EncryptedFileFallback,
+            });
+        }
+
+        None
+    }
+
     async fn open_fallback(vault_path: PathBuf) -> Result<Self> {
-        let inner = EncryptedFileVault::new(vault_path, derive_host_key());
+        if vault_path.exists() {
+            if let Some(unlocked) = Self::try_unlock_existing_fallback(&vault_path).await {
+                return Ok(unlocked);
+            }
+            return Err(anyhow::anyhow!(
+                "existing vault at {} could not be unlocked with local fallback keyfile or legacy host key",
+                vault_path.display()
+            ));
+        }
+
+        let key = Self::load_or_create_fallback_key(&vault_path)?;
+        let inner = EncryptedFileVault::new(vault_path, key);
         inner.verify_readable().await?;
         Ok(Self {
             inner,
@@ -264,7 +414,7 @@ impl PlatformCredentialVault {
         })
     }
 
-    /// Returns whether this vault instance is backed by OS Keychain or host-derived file fallback.
+    /// Returns whether this vault instance is backed by OS Keychain or local keyfile fallback.
     pub fn backend_kind(&self) -> VaultBackendKind {
         self.backend_kind
     }
@@ -291,5 +441,75 @@ impl CredentialVault for PlatformCredentialVault {
 
     async fn list_keys(&self) -> Result<Vec<String>> {
         self.inner.list_keys().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fallback_keyfile_persists_beside_vault_and_survives_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault_path = dir.path().join("credentials.vault");
+        let key_path = PlatformCredentialVault::fallback_key_path(&vault_path);
+
+        let vault = PlatformCredentialVault::open_fallback(vault_path.clone())
+            .await
+            .expect("open fresh fallback vault");
+        assert_eq!(
+            vault.backend_kind(),
+            VaultBackendKind::EncryptedFileFallback
+        );
+        assert!(
+            key_path.exists(),
+            "fallback keyfile must be persisted beside vault"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        vault
+            .set_secret(
+                "dimo:connector:github:acc1",
+                "ghp_persistent_keyfile_secret",
+            )
+            .await
+            .expect("store secret");
+
+        let reopened = PlatformCredentialVault::open_fallback(vault_path.clone())
+            .await
+            .expect("reopen fallback vault");
+        assert_eq!(
+            reopened
+                .get_secret("dimo:connector:github:acc1")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("ghp_persistent_keyfile_secret")
+        );
+
+        let sync_reopened =
+            PlatformCredentialVault::open_fallback_sync(vault_path).expect("open_fallback_sync");
+        assert_eq!(
+            sync_reopened
+                .get_secret("dimo:connector:github:acc1")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("ghp_persistent_keyfile_secret")
+        );
+    }
+
+    #[test]
+    fn derive_host_key_is_deterministic_without_volatile_env_dependency() {
+        let k1 = derive_host_key();
+        let k2 = derive_host_key();
+        assert_eq!(k1, k2);
+        assert_ne!(k1, [0u8; 32]);
     }
 }

@@ -41,7 +41,10 @@ use bots::{
         MEMORY_JOURNAL_DIR, MEMORY_READD_GUARD_FILE, MEMORY_TOPICS_DIR, MEMORY_UNDO_DIR,
         SKILLS_DIR, SOUL_FILE,
     },
-    items::InMemoryWorkerExecutionAdapter,
+    items::{
+        InMemoryWorkerExecutionAdapter, WorkerExecutionAdapter, WorkerLaunchHandle,
+        WorkerLaunchSpec, WorkerRespondOutcome,
+    },
     memory::{
         ArchivedMemoryProposal, LiveTurnContextTracker, MemoryTidyTriggerRequest,
         MemoryTidyUpRunner, ReaddGuard, TidyPromptInput, TidyProposal, ToolFreeMemoryTidyModel,
@@ -75,7 +78,7 @@ struct E2eHarness {
 }
 
 impl E2eHarness {
-    async fn boot(adapter: Arc<InMemoryWorkerExecutionAdapter>) -> Self {
+    async fn boot(adapter: Arc<dyn WorkerExecutionAdapter>) -> Self {
         let temp = TempDir::new().expect("create isolated e2e temp dir");
         let token = issue_host_token();
         let mut config = ServerBootstrapConfig::new(temp.path())
@@ -1554,5 +1557,521 @@ async fn scenario_5_bot_home_directory_and_secret_scanned_bundle_roundtrip() {
         SecretScanner::scan_directory(&imported_home)
             .expect("scan imported home")
             .is_empty()
+    );
+}
+
+// =============================================================================
+// Scenario 6 (H2): Live Chat Ensure, Migration Status/Resolve, Group Charter,
+// Worker Completion & Rate-Limit Bridge, BotHomeWatcher, Double-Option Clear,
+// group_id-before-limit Filtering, and Delete Connector/Pulse Cleanup
+// =============================================================================
+
+struct UuidWorkerExecutionAdapter {
+    inner: InMemoryWorkerExecutionAdapter,
+}
+
+impl UuidWorkerExecutionAdapter {
+    fn new() -> Self {
+        Self {
+            inner: InMemoryWorkerExecutionAdapter::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl WorkerExecutionAdapter for UuidWorkerExecutionAdapter {
+    async fn launch_worker(&self, spec: WorkerLaunchSpec) -> BotResult<WorkerLaunchHandle> {
+        let mut handle = self.inner.launch_worker(spec).await?;
+        handle.conversation_id = Uuid::new_v4().to_string();
+        Ok(handle)
+    }
+
+    async fn inspect_conversation(
+        &self,
+        conversation_id: &str,
+        target_env_id: Option<&str>,
+    ) -> BotResult<(Vec<String>, Option<Value>)> {
+        self.inner
+            .inspect_conversation(conversation_id, target_env_id)
+            .await
+    }
+
+    async fn steer_conversation(
+        &self,
+        conversation_id: &str,
+        target_env_id: Option<&str>,
+        instruction: &str,
+    ) -> BotResult<()> {
+        self.inner
+            .steer_conversation(conversation_id, target_env_id, instruction)
+            .await
+    }
+
+    async fn respond_pending_request(
+        &self,
+        conversation_id: &str,
+        target_env_id: Option<&str>,
+        response: Value,
+    ) -> BotResult<WorkerRespondOutcome> {
+        self.inner
+            .respond_pending_request(conversation_id, target_env_id, response)
+            .await
+    }
+
+    async fn cancel_execution(
+        &self,
+        conversation_id: Option<&str>,
+        delegation_run_id: Option<&str>,
+        target_env_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> BotResult<()> {
+        self.inner
+            .cancel_execution(conversation_id, delegation_run_id, target_env_id, reason)
+            .await
+    }
+
+    async fn promote_to_user_thread(
+        &self,
+        conversation_id: &str,
+        worktree_path: Option<&str>,
+    ) -> BotResult<String> {
+        self.inner
+            .promote_to_user_thread(conversation_id, worktree_path)
+            .await
+    }
+
+    async fn query_topology(&self) -> BotResult<WorkspaceTopologySnapshot> {
+        self.inner.query_topology().await
+    }
+}
+
+#[tokio::test]
+async fn scenario_6_h2_live_chat_charter_migration_worker_bridge_watcher_and_cleanup() {
+    let adapter = Arc::new(UuidWorkerExecutionAdapter::new());
+    let harness = E2eHarness::boot(adapter).await;
+
+    // 1. Fresh DB: migration_status reports no selection needed and zero counts.
+    let mig_status = harness
+        .exec("bot_v2.migration_status", json!({}))
+        .await
+        .expect("bot_v2.migration_status");
+    assert_eq!(mig_status["needsConnectorInheritanceSelection"], false);
+    assert_eq!(mig_status["migratedBotCount"], 0);
+    assert_eq!(mig_status["migratedAccountCount"], 0);
+
+    let resolved = harness
+        .exec("bot_v2.migration_resolve", json!({}))
+        .await
+        .expect("bot_v2.migration_resolve");
+    assert_eq!(resolved, json!(true));
+
+    // 2. Create Bot A + verify idempotent bot_v2.chat_ensure rooted at home_path.
+    let bot = harness
+        .exec(
+            "bot_v2.create",
+            json!({
+                "request": {
+                    "name": "H2 Coordinator",
+                    "slug": "h2-coordinator",
+                    "defaultAgentId": "claude_code",
+                    "defaultModel": "claude-sonnet-4-5"
+                }
+            }),
+        )
+        .await
+        .expect("create bot");
+    let bot_id = bot["id"].as_str().expect("bot id").to_string();
+    let bot_home = PathBuf::from(bot["homePath"].as_str().expect("homePath"));
+
+    let chat1 = harness
+        .exec("bot_v2.chat_ensure", json!({ "botId": bot_id }))
+        .await
+        .expect("first bot_v2.chat_ensure");
+    let chat2 = harness
+        .exec("bot_v2.chat_ensure", json!({ "botId": bot_id }))
+        .await
+        .expect("second bot_v2.chat_ensure");
+    assert_eq!(chat1["botId"], bot_id);
+    assert_eq!(chat1["conversationId"], chat2["conversationId"]);
+    assert_eq!(chat1["sessionId"], chat1["conversationId"]);
+    let ensured_conv_uuid =
+        Uuid::parse_str(chat1["conversationId"].as_str().expect("conv id")).expect("valid uuid");
+    assert_ne!(ensured_conv_uuid, Uuid::nil());
+
+    // 3. BotHomeWatcher live event emission on disk edit.
+    let mut watcher_rx = harness.server.runtime().events().subscribe();
+    let soul_path = bot_home.join(SOUL_FILE);
+    fs::write(&soul_path, "# Updated Soul via Watcher\nBe sharp.\n").expect("write SOUL.md");
+    let watched = timeout(Duration::from_secs(4), async {
+        loop {
+            if let Ok(evt) = watcher_rx.recv().await
+                && evt.channel == BOT_V2_HOST_EVENT
+                && let Ok(BotHostEvent::BotHomeFileChanged {
+                    bot_id: ref bid,
+                    ref relative_path,
+                }) = serde_json::from_value::<BotHostEvent>(evt.payload)
+                && bid == &bot_id
+                && relative_path == SOUL_FILE
+            {
+                return true;
+            }
+        }
+    })
+    .await
+    .expect("BotHomeWatcher must emit BotHomeFileChanged for SOUL.md");
+    assert!(watched);
+
+    // 4. GroupSpace charter_read (empty when absent) -> charter_write -> charter_read roundtrip.
+    let group_detail = harness
+        .exec(
+            "group_v2.create",
+            json!({
+                "input": {
+                    "name": "H2 Council",
+                    "slug": "h2-council",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_id, "role": "lead" }]
+                }
+            }),
+        )
+        .await
+        .expect("create group");
+    let group_id = group_detail["group"]["id"]
+        .as_str()
+        .expect("group id")
+        .to_string();
+
+    let empty_charter = harness
+        .exec("group_v2.charter_read", json!({ "groupId": group_id }))
+        .await
+        .expect("charter_read before write");
+    assert!(
+        empty_charter["path"]
+            .as_str()
+            .expect("charter path")
+            .ends_with("GROUP.md")
+    );
+
+    let charter_text = "# H2 Council Charter\nShip zero regressions.\n";
+    let written_charter = harness
+        .exec(
+            "group_v2.charter_write",
+            json!({ "groupId": group_id, "content": charter_text }),
+        )
+        .await
+        .expect("charter_write");
+    assert_eq!(written_charter["content"], charter_text);
+
+    let reread_charter = harness
+        .exec("group_v2.charter_read", json!({ "groupId": group_id }))
+        .await
+        .expect("charter_read after write");
+    assert_eq!(reread_charter["content"], charter_text);
+
+    // 5. Double-option null clearing on bot_v2.item_update and bot_v2.automation_update.
+    let item = harness
+        .exec(
+            "bot_v2.item_create",
+            json!({
+                "request": {
+                    "botId": bot_id,
+                    "groupId": group_id,
+                    "title": "H2 Null Clearing Item",
+                    "summary": "Initial summary",
+                    "sourceKind": "user"
+                }
+            }),
+        )
+        .await
+        .expect("create item");
+    let item_id = item["id"].as_str().expect("item id").to_string();
+    let v1 = item["version"].as_i64().expect("version");
+
+    let set_reason = harness
+        .exec(
+            "bot_v2.item_update",
+            json!({
+                "request": {
+                    "itemId": item_id,
+                    "expectedVersion": v1,
+                    "status": "needs_you",
+                    "needsYouReason": "Approve prod rollout"
+                }
+            }),
+        )
+        .await
+        .expect("set needsYouReason");
+    assert_eq!(set_reason["needsYouReason"], "Approve prod rollout");
+    let v2 = set_reason["version"].as_i64().expect("version 2");
+
+    let cleared_reason = harness
+        .exec(
+            "bot_v2.item_update",
+            json!({
+                "request": {
+                    "itemId": item_id,
+                    "expectedVersion": v2,
+                    "status": "open",
+                    "needsYouReason": null
+                }
+            }),
+        )
+        .await
+        .expect("clear needsYouReason with explicit JSON null");
+    assert!(
+        cleared_reason["needsYouReason"].is_null(),
+        "explicit JSON null must clear needsYouReason; got {:?}",
+        cleared_reason["needsYouReason"]
+    );
+
+    let updated_auto = harness
+        .exec(
+            "bot_v2.automation_update",
+            json!({
+                "botId": bot_id,
+                "automationId": "memory-tidy-up",
+                "schedule": "0 4 * * *",
+                "modelId": "claude-haiku-4-5"
+            }),
+        )
+        .await
+        .expect("set automation schedule/model");
+    assert_eq!(updated_auto["schedule"], "0 4 * * *");
+    assert_eq!(updated_auto["modelId"], "claude-haiku-4-5");
+
+    let cleared_auto = harness
+        .exec(
+            "bot_v2.automation_update",
+            json!({
+                "botId": bot_id,
+                "automationId": "memory-tidy-up",
+                "schedule": null,
+                "modelId": null
+            }),
+        )
+        .await
+        .expect("clear automation schedule/model with null");
+    assert!(cleared_auto["schedule"].is_null());
+    assert!(cleared_auto["modelId"].is_null());
+
+    // 6. bot_v2.items_list applies groupId filter BEFORE limit.
+    for idx in 0..3 {
+        harness
+            .exec(
+                "bot_v2.item_create",
+                json!({
+                    "request": {
+                        "botId": bot_id,
+                        "title": format!("Non-group item {idx}"),
+                        "sourceKind": "user"
+                    }
+                }),
+            )
+            .await
+            .expect("create non-group item");
+    }
+    let filtered_items = harness
+        .exec(
+            "bot_v2.items_list",
+            json!({
+                "botId": bot_id,
+                "groupId": group_id,
+                "limit": 1
+            }),
+        )
+        .await
+        .expect("list items filtered by groupId with limit=1");
+    let listed = filtered_items["items"].as_array().expect("items array");
+    assert_eq!(
+        listed.len(),
+        1,
+        "groupId filtering must happen before limit truncation"
+    );
+    assert_eq!(listed[0]["id"], item_id);
+
+    // 7. Worker completion & rate-limit bridge via HostEventBus.
+    let worker = harness
+        .exec(
+            "bot_v2.worker_dispatch",
+            json!({
+                "request": {
+                    "botId": bot_id,
+                    "itemId": item_id,
+                    "prompt": "Run H2 bridge verification",
+                    "agentId": "claude_code",
+                    "worktreeStrategy": "new_worktree"
+                }
+            }),
+        )
+        .await
+        .expect("dispatch worker");
+    let worker_id = worker["id"].as_str().expect("worker id").to_string();
+    let worker_conv_id = worker["conversationId"]
+        .as_str()
+        .expect("worker conversationId")
+        .to_string();
+    let worker_conv_uuid = Uuid::parse_str(&worker_conv_id).expect("worker conv uuid");
+
+    // 7a. Emit rate-limit event -> worker transitions to usage_limit_paused.
+    let reset_at =
+        (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    harness.server.runtime().events().emit(
+        format!("conversation-rate-limit:{worker_conv_id}"),
+        json!({
+            "conversationId": worker_conv_uuid,
+            "kind": "rate_limited",
+            "rateLimit": {
+                "sessionId": worker_conv_uuid,
+                "engineId": "claude_code",
+                "resetAt": reset_at,
+                "autoResume": true
+            }
+        }),
+    );
+
+    let paused = timeout(Duration::from_secs(3), async {
+        loop {
+            let snap = harness
+                .exec("bot_v2.worker_inspect", json!({ "workerRunId": worker_id }))
+                .await
+                .expect("inspect worker");
+            if snap["worker"]["status"] == "usage_limit_paused" {
+                return snap;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("worker bridge must transition worker to usage_limit_paused");
+    assert_eq!(paused["worker"]["status"], "usage_limit_paused");
+
+    // 7b. Emit conversation-after-turn completed -> worker transitions to completed AND parent item to done!
+    harness.server.runtime().events().emit(
+        "conversation-after-turn",
+        json!({
+            "conversationId": worker_conv_uuid,
+            "turnId": Uuid::new_v4(),
+            "status": "completed",
+            "stopReason": "all checks green"
+        }),
+    );
+
+    let settled_item = timeout(Duration::from_secs(3), async {
+        loop {
+            let snap = harness
+                .exec("bot_v2.worker_inspect", json!({ "workerRunId": worker_id }))
+                .await
+                .expect("inspect settled worker");
+            if snap["worker"]["status"] == "completed" {
+                let item_now = harness
+                    .server
+                    .bots()
+                    .items
+                    .get_item(&item_id)
+                    .await
+                    .expect("get parent item");
+                if item_now.status == api_types::bot_v2::BotItemStatus::Done {
+                    return item_now;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("worker completion bridge must transition worker to completed and parent item to done");
+    assert_eq!(settled_item.status, api_types::bot_v2::BotItemStatus::Done);
+
+    // 8. Delete Bot & Delete Group clean up polymorphic bot_connector_bindings.
+    let acct = harness
+        .exec(
+            "bot_v2.connector_account_save",
+            json!({
+                "input": {
+                    "provider": "github",
+                    "label": "H2 Cleanup Acct",
+                    "authKind": "api_key",
+                    "secretValue": "ghp_cleanup_secret_1234567890"
+                }
+            }),
+        )
+        .await
+        .expect("save connector account");
+    let acct_id = acct["id"].as_str().expect("account id").to_string();
+
+    harness
+        .exec(
+            "bot_v2.connector_binding_upsert",
+            json!({
+                "input": {
+                    "ownerKind": "bot",
+                    "ownerId": bot_id,
+                    "bindingId": "gh_bot",
+                    "connectorKind": "mcp_server",
+                    "accountId": acct_id,
+                    "configJson": { "endpoint": "https://example.invalid/mcp" },
+                    "enabled": true
+                }
+            }),
+        )
+        .await
+        .expect("bind connector to bot");
+    harness
+        .exec(
+            "bot_v2.connector_binding_upsert",
+            json!({
+                "input": {
+                    "ownerKind": "group",
+                    "ownerId": group_id,
+                    "bindingId": "gh_group",
+                    "connectorKind": "mcp_server",
+                    "accountId": acct_id,
+                    "configJson": { "endpoint": "https://example.invalid/mcp" },
+                    "enabled": true
+                }
+            }),
+        )
+        .await
+        .expect("bind connector to group");
+
+    let group_deleted = harness
+        .exec(
+            "group_v2.delete",
+            json!({ "groupId": group_id, "deleteHomeDir": true }),
+        )
+        .await
+        .expect("delete group");
+    assert_eq!(group_deleted, json!(true));
+    let remaining_group_bindings = harness
+        .exec(
+            "bot_v2.connector_bindings_list",
+            json!({ "ownerKind": "group", "ownerId": group_id }),
+        )
+        .await
+        .expect("list group bindings after delete");
+    assert_eq!(
+        remaining_group_bindings.as_array().expect("bindings").len(),
+        0,
+        "group_v2.delete must clean up polymorphic connector bindings"
+    );
+
+    let bot_deleted = harness
+        .exec(
+            "bot_v2.delete",
+            json!({ "botId": bot_id, "deleteHomeDir": true }),
+        )
+        .await
+        .expect("delete bot");
+    assert_eq!(bot_deleted, json!(true));
+    let remaining_bot_bindings = harness
+        .exec(
+            "bot_v2.connector_bindings_list",
+            json!({ "ownerKind": "bot", "ownerId": bot_id }),
+        )
+        .await
+        .expect("list bot bindings after delete");
+    assert_eq!(
+        remaining_bot_bindings.as_array().expect("bindings").len(),
+        0,
+        "bot_v2.delete must clean up polymorphic connector bindings"
     );
 }

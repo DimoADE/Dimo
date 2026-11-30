@@ -708,12 +708,19 @@ domain_commands! {
     BotV2ConnectorBindingUpsert => "bot_v2.connector_binding_upsert" / "application.call",
     BotV2ConnectorBindingDelete => "bot_v2.connector_binding_delete" / "application.call",
     BotV2ConnectorOfferAccept => "bot_v2.connector_offer_accept" / "application.call",
+    BotV2ChatEnsure => "bot_v2.chat_ensure" / "conversation.write",
+    BotV2ChatSend => "bot_v2.chat_send" / "conversation.write",
+    BotV2MigrationStatus => "bot_v2.migration_status" / "application.call",
+    BotV2MigrationResolve => "bot_v2.migration_resolve" / "application.call",
     GroupV2List => "group_v2.list" / "application.call",
     GroupV2Get => "group_v2.get" / "application.call",
     GroupV2Create => "group_v2.create" / "application.call",
     GroupV2Update => "group_v2.update" / "application.call",
     GroupV2Delete => "group_v2.delete" / "application.call",
     GroupV2ItemsList => "group_v2.items_list" / "conversation.read",
+    GroupV2ChatSend => "group_v2.chat_send" / "conversation.write",
+    GroupV2CharterRead => "group_v2.charter_read" / "application.call",
+    GroupV2CharterWrite => "group_v2.charter_write" / "application.call",
 }
 
 #[async_trait]

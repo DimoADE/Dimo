@@ -2628,3 +2628,15 @@ export type WorkspaceTopologyHost = { environmentId: string, label: string, isLo
 export type WorkspaceTopologyProject = { projectId: string, name: string, environmentId: string, rootPath: string | null, defaultBranch: string | null, };
 
 export type WorkspaceTopologySnapshot = { generatedAt: string, hosts: Array<WorkspaceTopologyHost>, projects: Array<WorkspaceTopologyProject>, agents: Array<WorkspaceTopologyAgent>, };
+
+export type BotChatEnsureResult = { botId: string, conversationId: string, sessionId: string | null, };
+
+export type BotChatSendResult = { botId: string, conversationId: string, turnId: string, };
+
+export type BotMigrationStatusResult = { needsConnectorInheritanceSelection: boolean, migratedBotCount: number, migratedAccountCount: number, };
+
+export type GroupCharterContent = { content: string, path: string, };
+
+export type GroupChatDispatchedTurn = { botId: string, conversationId: string, turnId: string, };
+
+export type GroupChatSendResult = { groupId: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, };

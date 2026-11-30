@@ -1,14 +1,17 @@
-//! HostCommand single-seam handlers for all 39 `bot_v2.*` and `group_v2.*` commands.
+//! HostCommand single-seam handlers for all 46 `bot_v2.*` and `group_v2.*` commands.
 //!
 //! Strict `[I2]` Port Purity: this module delegates 100% of operations through `crates/bots`
-//! service traits held on `domains.bots` and never touches database internals directly.
+//! service traits and `BotRuntime` helpers on `domains.bots` and never touches database internals directly.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use api_types::bot_v2::{
     BotHostEvent, BotItemStatus, BotStatus, ConnectorOwnerKind, CreateBotItemRequest,
     CreateBotRequest, DispatchWorkerRequest, ResolveNeedsYouRequest, UpdateBotItemRequest,
-    UpdateBotRequest,
+    UpdateBotRequest, deserialize_double_option,
 };
 use application::{ApplicationError, DomainCommand};
 use bots::{
@@ -33,7 +36,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 39 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 46 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -70,12 +73,19 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ConnectorBindingUpsert
             | DomainCommand::BotV2ConnectorBindingDelete
             | DomainCommand::BotV2ConnectorOfferAccept
+            | DomainCommand::BotV2ChatEnsure
+            | DomainCommand::BotV2ChatSend
+            | DomainCommand::BotV2MigrationStatus
+            | DomainCommand::BotV2MigrationResolve
             | DomainCommand::GroupV2List
             | DomainCommand::GroupV2Get
             | DomainCommand::GroupV2Create
             | DomainCommand::GroupV2Update
             | DomainCommand::GroupV2Delete
             | DomainCommand::GroupV2ItemsList
+            | DomainCommand::GroupV2ChatSend
+            | DomainCommand::GroupV2CharterRead
+            | DomainCommand::GroupV2CharterWrite
     )
 }
 
@@ -113,24 +123,8 @@ pub async fn dispatch(
                 .create_bot(request)
                 .await
                 .map_err(map_bot_error)?;
-            if let Ok(automations) = bots.memory.list_automations(&created.id).await {
-                let tidy = automations
-                    .iter()
-                    .find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
-                let look_around = automations
-                    .iter()
-                    .find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
-                if let Err(err) = domains
-                    .sync_bot_builtin_automations(&created.id, tidy, look_around)
-                    .await
-                {
-                    tracing::warn!(
-                        bot_id = %created.id,
-                        error = %err,
-                        "failed to sync built-in Pulse automations for new bot"
-                    );
-                }
-            }
+            sync_builtin_automations_for_bot(domains, &created.id).await;
+            bots.watch_bot_home(&created.id, Path::new(&created.home_path));
             to_json(created)
         }
         DomainCommand::BotV2Update => {
@@ -144,11 +138,33 @@ pub async fn dispatch(
         }
         DomainCommand::BotV2Delete => {
             let input: BotDeleteArgs = parse_args(args)?;
+            // Stop watching before removing the directory so OS file handles (especially on Windows)
+            // do not block directory removal.
+            bots.unwatch_bot_home(&input.bot_id);
             let deleted = bots
                 .homes
                 .delete_bot(&input.bot_id, input.delete_home_dir.unwrap_or(false))
                 .await
                 .map_err(map_bot_error)?;
+            if deleted {
+                if let Err(err) = bots
+                    .cleanup_owner_connector_bindings(ConnectorOwnerKind::Bot, &input.bot_id)
+                    .await
+                {
+                    tracing::warn!(
+                        bot_id = %input.bot_id,
+                        error = %err,
+                        "failed to clean up polymorphic connector bindings for deleted bot"
+                    );
+                }
+                if let Err(err) = domains.remove_bot_builtin_automations(&input.bot_id).await {
+                    tracing::warn!(
+                        bot_id = %input.bot_id,
+                        error = %err,
+                        "failed to remove built-in Pulse automations for deleted bot"
+                    );
+                }
+            }
             to_json(deleted)
         }
         DomainCommand::BotV2HomeListFiles => {
@@ -216,21 +232,31 @@ pub async fn dispatch(
                 })
                 .await
                 .map_err(map_bot_error)?;
+            sync_builtin_automations_for_bot(domains, &imported.id).await;
+            bots.watch_bot_home(&imported.id, Path::new(&imported.home_path));
             to_json(imported)
         }
         DomainCommand::BotV2ItemsList => {
             let input: ItemsListArgs = parse_args(args)?;
+            let query_limit = if input.group_id.is_some() {
+                None
+            } else {
+                input.limit
+            };
             let mut items = bots
                 .items
                 .list_items(BotItemListQuery {
                     bot_id: input.bot_id,
                     status: input.status,
-                    limit: input.limit,
+                    limit: query_limit,
                 })
                 .await
                 .map_err(map_bot_error)?;
             if let Some(group_id) = input.group_id.as_deref() {
                 items.retain(|item| item.group_id.as_deref() == Some(group_id));
+                if let Some(limit) = input.limit {
+                    items.truncate(limit);
+                }
             }
             let mut workers_by_item_id = HashMap::with_capacity(items.len());
             for item in &items {
@@ -491,6 +517,30 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(binding)
         }
+        DomainCommand::BotV2ChatEnsure => {
+            let input: BotIdArgs = parse_args(args)?;
+            let result = bots
+                .ensure_bot_chat(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ChatSend => {
+            let input: BotChatSendArgs = parse_args(args)?;
+            let result = bots
+                .send_bot_chat_message(&input.bot_id, &input.content, "bot_v2_chat")
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2MigrationStatus => {
+            let status = bots.migration_status().await.map_err(map_bot_error)?;
+            to_json(status)
+        }
+        DomainCommand::BotV2MigrationResolve => {
+            let resolved = bots.migration_resolve().await.map_err(map_bot_error)?;
+            to_json(resolved)
+        }
         DomainCommand::GroupV2List => {
             let input: GroupListArgs = parse_args_or_default(args)?;
             let groups = bots
@@ -534,6 +584,17 @@ pub async fn dispatch(
                 .delete_group(&input.group_id, input.delete_home_dir.unwrap_or(false))
                 .await
                 .map_err(map_bot_error)?;
+            if deleted
+                && let Err(err) = bots
+                    .cleanup_owner_connector_bindings(ConnectorOwnerKind::Group, &input.group_id)
+                    .await
+            {
+                tracing::warn!(
+                    group_id = %input.group_id,
+                    error = %err,
+                    "failed to clean up polymorphic connector bindings for deleted group"
+                );
+            }
             to_json(deleted)
         }
         DomainCommand::GroupV2ItemsList => {
@@ -545,10 +606,59 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(items)
         }
+        DomainCommand::GroupV2ChatSend => {
+            let input: GroupChatSendArgs = parse_args(args)?;
+            let result = bots
+                .send_group_chat_message(
+                    &input.group_id,
+                    &input.content,
+                    input.sender_name.as_deref(),
+                )
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::GroupV2CharterRead => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let result = bots
+                .read_group_charter(&input.group_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::GroupV2CharterWrite => {
+            let input: GroupCharterWriteArgs = parse_args(args)?;
+            let result = bots
+                .write_group_charter(&input.group_id, &input.content)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
         other => Err(ApplicationError::bad_request(format!(
             "unsupported bot_v2/group_v2 command `{}`",
             other.as_str()
         ))),
+    }
+}
+
+async fn sync_builtin_automations_for_bot(domains: &ServerApplicationDomains, bot_id: &str) {
+    if let Ok(automations) = domains.bots.memory.list_automations(bot_id).await {
+        let tidy = automations
+            .iter()
+            .find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
+        let look_around = automations
+            .iter()
+            .find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
+        if let Err(err) = domains
+            .sync_bot_builtin_automations(bot_id, tidy, look_around)
+            .await
+        {
+            tracing::warn!(
+                bot_id = %bot_id,
+                error = %err,
+                "failed to sync built-in Pulse automations for bot"
+            );
+        }
     }
 }
 
@@ -815,12 +925,24 @@ struct AutomationUpdateArgs {
     automation_id: String,
     #[serde(default)]
     enabled: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     schedule: Option<Option<String>>,
-    #[serde(default, alias = "model_id")]
+    #[serde(
+        default,
+        alias = "model_id",
+        deserialize_with = "deserialize_double_option"
+    )]
     model_id: Option<Option<String>>,
     #[serde(default, alias = "config_json")]
     config_json: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotChatSendArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    content: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -882,17 +1004,35 @@ struct GroupItemsListArgs {
     status: Option<BotItemStatus>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupChatSendArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    content: String,
+    #[serde(default, alias = "sender_name")]
+    sender_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupCharterWriteArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    content: String,
+}
+
 #[cfg(test)]
 mod tests {
     use application::{DomainCommand, Principal};
     use remote_protocol::OperationId;
     use serde_json::json;
 
-    use super::handles;
+    use super::{AutomationUpdateArgs, handles};
     use crate::bot_runtime::test_support::build_bot_host_test_harness;
 
     #[test]
-    fn handles_covers_all_39_bot_v2_and_group_v2_domain_commands() {
+    fn handles_covers_all_46_bot_v2_and_group_v2_domain_commands() {
         let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
             .iter()
             .copied()
@@ -903,8 +1043,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            39,
-            "expected exactly 39 bot_v2.* + group_v2.* DomainCommands"
+            46,
+            "expected exactly 46 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -913,6 +1053,29 @@ mod tests {
                 cmd.as_str()
             );
         }
+    }
+
+    #[test]
+    fn automation_update_args_distinguishes_absent_null_and_value() {
+        let parsed: AutomationUpdateArgs = serde_json::from_value(json!({
+            "botId": "bot_1",
+            "automationId": "memory-tidy-up",
+            "schedule": null,
+            "modelId": "claude-sonnet-4-5"
+        }))
+        .expect("parse AutomationUpdateArgs");
+
+        assert_eq!(parsed.schedule, Some(None));
+        assert_eq!(parsed.model_id, Some(Some("claude-sonnet-4-5".to_string())));
+
+        let omitted: AutomationUpdateArgs = serde_json::from_value(json!({
+            "botId": "bot_1",
+            "automationId": "memory-tidy-up",
+            "enabled": false
+        }))
+        .expect("parse omitted AutomationUpdateArgs");
+        assert_eq!(omitted.schedule, None);
+        assert_eq!(omitted.model_id, None);
     }
 
     #[tokio::test]

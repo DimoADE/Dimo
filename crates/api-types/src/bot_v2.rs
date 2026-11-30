@@ -2,8 +2,18 @@
 
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
+
+/// Serde helper for patch structs distinguishing omitted fields (`None`),
+/// explicit JSON `null` (`Some(None)`), and explicit values (`Some(Some(v))`).
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
 
 /// Lifecycle status shared by global Bots and GroupSpaces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -319,13 +329,13 @@ pub struct UpdateBotItemRequest {
     pub status: Option<BotItemStatus>,
     #[serde(default)]
     pub priority: Option<BotItemPriority>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub needs_you_reason: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub needs_you_payload: Option<Option<serde_json::Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub waiting_until: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub waiting_event_topic: Option<Option<String>>,
 }
 
@@ -1062,4 +1072,94 @@ pub enum BotHostEvent {
     },
     #[serde(rename_all = "camelCase")]
     GroupSpaceChanged { group_id: String },
+}
+
+/// Result returned by `bot_v2.chat_ensure`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotChatEnsureResult {
+    pub bot_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Result returned by `bot_v2.chat_send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotChatSendResult {
+    pub bot_id: String,
+    pub conversation_id: String,
+    pub turn_id: String,
+}
+
+/// Result returned by `bot_v2.migration_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotMigrationStatusResult {
+    pub needs_connector_inheritance_selection: bool,
+    #[ts(type = "number")]
+    pub migrated_bot_count: usize,
+    #[ts(type = "number")]
+    pub migrated_account_count: usize,
+}
+
+/// Single Bot Coordinator turn dispatched by `group_v2.chat_send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupChatDispatchedTurn {
+    pub bot_id: String,
+    pub conversation_id: String,
+    pub turn_id: String,
+}
+
+/// Result returned by `group_v2.chat_send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupChatSendResult {
+    pub group_id: String,
+    #[serde(default)]
+    pub routed_bot_ids: Vec<String>,
+    #[serde(default)]
+    pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
+}
+
+/// Result returned by `group_v2.charter_read` and `group_v2.charter_write`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupCharterContent {
+    pub content: String,
+    pub path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_bot_item_request_distinguishes_absent_null_and_value() {
+        let req: UpdateBotItemRequest = serde_json::from_str(
+            r#"{
+                "itemId": "item_1",
+                "expectedVersion": 2,
+                "needsYouReason": null,
+                "waitingUntil": "2026-12-01T00:00:00Z"
+            }"#,
+        )
+        .expect("deserialize UpdateBotItemRequest");
+
+        assert_eq!(req.needs_you_reason, Some(None));
+        assert_eq!(req.needs_you_payload, None);
+        assert_eq!(
+            req.waiting_until,
+            Some(Some("2026-12-01T00:00:00Z".to_string()))
+        );
+        assert_eq!(req.waiting_event_topic, None);
+    }
 }
