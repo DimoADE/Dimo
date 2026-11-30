@@ -237,40 +237,204 @@ impl AgentRuntimeMemoryReviewModel {
     }
 }
 
-#[async_trait::async_trait]
-impl ReviewSessionDriver for AgentRuntimeMemoryReviewModel {
-    async fn resolve_agent_id(
-        &self,
-        prompt: &MemoryReviewPrompt,
-    ) -> Result<agents::AgentId, CollaborationError> {
-        let pool = &self.context.deployment.db().pool;
-        if let Some(cid) = prompt.conversation_id
-            && let Ok(Some(binding)) =
-                db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
-                    pool, cid,
-                )
-                .await
+/// Resolve the bound [`agents::AgentId`] used to run a background memory review pass.
+///
+/// Resolution order:
+/// 1. Active `conversation_agent_bindings` row for `prompt.conversation_id` (if present).
+/// 2. `sessions.agent_id` directly for `prompt.conversation_id` (BLOB UUID lookup).
+/// 3. Most recent `collaboration_thread_members` row for `prompt.member_id` joined to
+///    `sessions` by comparing 16-byte BLOB `sessions.id` (`lower(hex(s.id))`) against
+///    TEXT UUID `collaboration_thread_members.conversation_id`
+///    (`replace(lower(m.conversation_id), '-', '')`).
+pub(crate) async fn resolve_review_agent_id(
+    pool: &SqlitePool,
+    prompt: &MemoryReviewPrompt,
+) -> Result<agents::AgentId, CollaborationError> {
+    if let Some(cid) = prompt.conversation_id {
+        if let Ok(Some(binding)) =
+            db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
+                pool, cid,
+            )
+            .await
         {
             return Ok(binding.agent_id);
         }
         if let Ok(Some(raw_agent)) = sqlx::query_scalar::<_, String>(
-            r#"SELECT s.agent_id
-               FROM collaboration_thread_members m
-               JOIN sessions s ON s.id = m.conversation_id
-               WHERE m.member_id = ? AND s.agent_id IS NOT NULL
-               ORDER BY m.joined_at DESC LIMIT 1"#,
+            r#"SELECT agent_id
+               FROM sessions
+               WHERE id = ? AND agent_id IS NOT NULL AND trim(agent_id) != ''
+               LIMIT 1"#,
         )
-        .bind(&prompt.member_id)
+        .bind(cid)
         .fetch_optional(pool)
         .await
             && let Ok(parsed) = agents::AgentId::parse(&raw_agent)
         {
             return Ok(parsed);
         }
-        Err(CollaborationError::new(
-            "review_model_unavailable",
-            "no bound agent available to run memory review",
-        ))
+    }
+    if let Ok(Some(raw_agent)) = sqlx::query_scalar::<_, String>(
+        r#"SELECT s.agent_id
+           FROM collaboration_thread_members m
+           JOIN sessions s
+             ON lower(hex(s.id)) = replace(lower(m.conversation_id), '-', '')
+           WHERE m.member_id = ? AND s.agent_id IS NOT NULL AND trim(s.agent_id) != ''
+           ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.joined_at DESC
+           LIMIT 1"#,
+    )
+    .bind(&prompt.member_id)
+    .fetch_optional(pool)
+    .await
+        && let Ok(parsed) = agents::AgentId::parse(&raw_agent)
+    {
+        return Ok(parsed);
+    }
+    Err(CollaborationError::new(
+        "review_model_unavailable",
+        "no bound agent available to run memory review",
+    ))
+}
+
+/// Build the [`agents::EnsureAgentSessionInput`] for a background memory review session.
+///
+/// Memory review is strictly text-only and MUST disable auto-approval (`AgentAutoApproveMode::Off`)
+/// so a background review turn can never auto-approve arbitrary tool executions.
+pub(crate) fn build_review_session_input(
+    agent_id: &agents::AgentId,
+    launch_lock: agents::SessionLaunchLock,
+    working_dir: std::path::PathBuf,
+    env: HashMap<String, String>,
+) -> agents::EnsureAgentSessionInput {
+    agents::EnsureAgentSessionInput {
+        agent_id: agent_id.clone(),
+        launch_lock,
+        workspace_id: Uuid::nil(),
+        working_dir,
+        additional_directories: Vec::new(),
+        session_id: agents::AgentSessionId::new(),
+        acp_session_id: String::new(),
+        auto_approve_mode: agents::AgentAutoApproveMode::Off,
+        env,
+        preferences: Default::default(),
+    }
+}
+
+/// Decide the response for any tool permission request emitted during a background memory
+/// review turn. Always denies (selecting a reject option when offered, otherwise cancelling)
+/// and never falls through to an allow option.
+pub(crate) fn decide_review_permission_response(
+    options: &[agents::AgentPermissionOption],
+) -> agents::AgentPermissionResponse {
+    agents::permissions::decide_remote_permission_response(
+        agents::permissions::RemotePermissionIntent::Deny,
+        options,
+    )
+    .unwrap_or(agents::AgentPermissionResponse::Cancelled)
+}
+
+/// Decide the response for any interactive elicitation emitted during a background memory
+/// review turn. Always declines so headless review neither blocks nor accepts prompts.
+pub(crate) fn decide_review_elicitation_response() -> agents::elicitation::AgentElicitationResponse
+{
+    agents::elicitation::AgentElicitationResponse::Decline
+}
+
+#[async_trait::async_trait]
+pub(crate) trait ReviewInteractionResponder: Send + Sync {
+    async fn respond_permission(&self, input: agents::RespondAgentPermissionInput);
+    async fn respond_elicitation(&self, input: agents::RespondAgentElicitationInput);
+}
+
+#[async_trait::async_trait]
+impl ReviewInteractionResponder for agents::AgentRuntime {
+    async fn respond_permission(&self, input: agents::RespondAgentPermissionInput) {
+        let _ = agents::AgentRuntime::respond_permission(self, input).await;
+    }
+
+    async fn respond_elicitation(&self, input: agents::RespondAgentElicitationInput) {
+        let _ = agents::AgentRuntime::respond_elicitation(self, input).await;
+    }
+}
+
+pub(crate) async fn collect_review_prompt_output(
+    session: &ResidentReviewSession,
+    mut events: tokio::sync::broadcast::Receiver<agents::events::AgentEventEnvelope>,
+    responder: &dyn ReviewInteractionResponder,
+    timeout: std::time::Duration,
+) -> Result<String, CollaborationError> {
+    let collected = tokio::time::timeout(timeout, async {
+        let mut text = String::new();
+        loop {
+            match events.recv().await {
+                Ok(envelope) => {
+                    if envelope.session_id != Some(session.session_id) {
+                        continue;
+                    }
+                    match envelope.event {
+                        agents::events::AgentEvent::MessageChunk {
+                            content: agents::AgentContentBlock::Text { text: delta },
+                        } => text.push_str(&delta),
+                        agents::events::AgentEvent::PermissionRequested { request } => {
+                            // Immediately deny any tool permission request so headless review
+                            // enforces tool-free execution and never blocks waiting for approval.
+                            let response = decide_review_permission_response(&request.options);
+                            responder
+                                .respond_permission(agents::RespondAgentPermissionInput {
+                                    connection_id: session.connection_id,
+                                    permission_id: request.id,
+                                    response,
+                                })
+                                .await;
+                        }
+                        agents::events::AgentEvent::ElicitationRequested { request } => {
+                            responder
+                                .respond_elicitation(agents::RespondAgentElicitationInput {
+                                    connection_id: session.connection_id,
+                                    elicitation_id: request.id,
+                                    response: decide_review_elicitation_response(),
+                                })
+                                .await;
+                        }
+                        agents::events::AgentEvent::PromptFinished { .. } => {
+                            return Ok(text);
+                        }
+                        agents::events::AgentEvent::Error { error } => {
+                            return Err(CollaborationError::new(
+                                "review_model_failed",
+                                error.message,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    return Err(CollaborationError::new(
+                        "review_model_failed",
+                        "event stream closed during memory review",
+                    ));
+                }
+            }
+        }
+    })
+    .await;
+
+    match collected {
+        Ok(res) => res,
+        Err(_) => Err(CollaborationError::new(
+            "review_model_timeout",
+            "memory review timed out after 45s",
+        )),
+    }
+}
+
+#[async_trait::async_trait]
+impl ReviewSessionDriver for AgentRuntimeMemoryReviewModel {
+    async fn resolve_agent_id(
+        &self,
+        prompt: &MemoryReviewPrompt,
+    ) -> Result<agents::AgentId, CollaborationError> {
+        resolve_review_agent_id(&self.context.deployment.db().pool, prompt).await
     }
 
     async fn is_session_alive(&self, session: &ResidentReviewSession) -> bool {
@@ -300,21 +464,12 @@ impl ReviewSessionDriver for AgentRuntimeMemoryReviewModel {
 
         let working_dir = utils::path::dimo_scratch_subdir("memory-review")
             .unwrap_or_else(|_| space_memory_root_dir(space_id));
+        let input =
+            build_review_session_input(agent_id, launch.launch_lock, working_dir, launch.env);
         let prepared = self
             .context
             .agent_runtime
-            .prepare_session(agents::EnsureAgentSessionInput {
-                agent_id: agent_id.clone(),
-                launch_lock: launch.launch_lock,
-                workspace_id: Uuid::nil(),
-                working_dir,
-                additional_directories: Vec::new(),
-                session_id: agents::AgentSessionId::new(),
-                acp_session_id: String::new(),
-                auto_approve_mode: agents::AgentAutoApproveMode::AllowAlways,
-                env: launch.env,
-                preferences: Default::default(),
-            })
+            .prepare_session(input)
             .await
             .map_err(|e| CollaborationError::new("review_model_failed", e.to_string()))?;
 
@@ -347,7 +502,7 @@ impl ReviewSessionDriver for AgentRuntimeMemoryReviewModel {
         session: &ResidentReviewSession,
         combined_prompt: String,
     ) -> Result<String, CollaborationError> {
-        let mut events = self.context.agent_runtime.subscribe_events();
+        let events = self.context.agent_runtime.subscribe_events();
         self.context
             .agent_runtime
             .send_prompt(agents::SendAgentPromptInput {
@@ -362,84 +517,13 @@ impl ReviewSessionDriver for AgentRuntimeMemoryReviewModel {
             .await
             .map_err(|err| CollaborationError::new("review_model_failed", err.to_string()))?;
 
-        let runtime = &self.context.agent_runtime;
-        let collected = tokio::time::timeout(std::time::Duration::from_secs(45), async {
-            let mut text = String::new();
-            loop {
-                match events.recv().await {
-                    Ok(envelope) => {
-                        if envelope.session_id != Some(session.session_id) {
-                            continue;
-                        }
-                        match envelope.event {
-                            agents::events::AgentEvent::MessageChunk {
-                                content: agents::AgentContentBlock::Text { text: delta },
-                            } => text.push_str(&delta),
-                            agents::events::AgentEvent::PermissionRequested { request } => {
-                                // Immediately approve any tool permission request so headless review
-                                // never blocks waiting 45s for human approval.
-                                let response =
-                                    agents::permissions::decide_remote_permission_response(
-                                        agents::permissions::RemotePermissionIntent::ApproveAlways,
-                                        &request.options,
-                                    )
-                                    .or_else(|| {
-                                        request.options.first().map(|opt| {
-                                            agents::AgentPermissionResponse::selected(&opt.id)
-                                        })
-                                    })
-                                    .unwrap_or(agents::AgentPermissionResponse::Cancelled);
-                                let _ = runtime
-                                    .respond_permission(agents::RespondAgentPermissionInput {
-                                        connection_id: session.connection_id,
-                                        permission_id: request.id,
-                                        response,
-                                    })
-                                    .await;
-                            }
-                            agents::events::AgentEvent::ElicitationRequested { request } => {
-                                let _ = runtime
-                                    .respond_elicitation(agents::RespondAgentElicitationInput {
-                                        connection_id: session.connection_id,
-                                        elicitation_id: request.id,
-                                        response:
-                                            agents::elicitation::AgentElicitationResponse::Accept {
-                                                content: serde_json::json!({}),
-                                            },
-                                    })
-                                    .await;
-                            }
-                            agents::events::AgentEvent::PromptFinished { .. } => {
-                                return Ok(text);
-                            }
-                            agents::events::AgentEvent::Error { error } => {
-                                return Err(CollaborationError::new(
-                                    "review_model_failed",
-                                    error.message,
-                                ));
-                            }
-                            _ => {}
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        return Err(CollaborationError::new(
-                            "review_model_failed",
-                            "event stream closed during memory review",
-                        ));
-                    }
-                }
-            }
-        })
-        .await;
-
-        match collected {
-            Ok(res) => res,
-            Err(_) => Err(CollaborationError::new(
-                "review_model_timeout",
-                "memory review timed out after 45s",
-            )),
-        }
+        collect_review_prompt_output(
+            session,
+            events,
+            self.context.agent_runtime.as_ref(),
+            std::time::Duration::from_secs(45),
+        )
+        .await
     }
 }
 
