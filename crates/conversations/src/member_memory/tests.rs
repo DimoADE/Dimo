@@ -1056,3 +1056,481 @@ async fn private_chat_facts_and_topics_never_leak_into_group_space() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn resolve_review_agent_id_joins_blob_session_id_against_text_member_conversation_id() {
+    use db::models::session::{CreateSession, Session};
+
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let member_id = format!("member-join-{}", Uuid::new_v4().simple());
+
+    // Confirm real SQLite schema stores sessions.id as BLOB and collaboration_thread_members.conversation_id as TEXT.
+    let older_conv = Uuid::new_v4();
+    let newer_conv = Uuid::new_v4();
+    let unbound_conv = Uuid::new_v4();
+    let left_conv = Uuid::new_v4();
+
+    Session::create(
+        &pool,
+        &CreateSession {
+            executor: None,
+            agent_id: Some(agents::AgentId::parse("codex").unwrap()),
+            provider_instance_id: None,
+            task_id: None,
+            name: Some("OlderSession".to_string()),
+            initial_prompt: None,
+            status: None,
+        },
+        older_conv,
+        workspace,
+    )
+    .await
+    .unwrap();
+    Session::create(
+        &pool,
+        &CreateSession {
+            executor: None,
+            agent_id: Some(agents::AgentId::parse("claude").unwrap()),
+            provider_instance_id: None,
+            task_id: None,
+            name: Some("NewerSession".to_string()),
+            initial_prompt: None,
+            status: None,
+        },
+        newer_conv,
+        workspace,
+    )
+    .await
+    .unwrap();
+    Session::create(
+        &pool,
+        &CreateSession {
+            executor: None,
+            agent_id: None,
+            provider_instance_id: None,
+            task_id: None,
+            name: Some("UnboundSession".to_string()),
+            initial_prompt: None,
+            status: None,
+        },
+        unbound_conv,
+        workspace,
+    )
+    .await
+    .unwrap();
+    Session::create(
+        &pool,
+        &CreateSession {
+            executor: None,
+            agent_id: Some(agents::AgentId::parse("gemini").unwrap()),
+            provider_instance_id: None,
+            task_id: None,
+            name: Some("LeftSession".to_string()),
+            initial_prompt: None,
+            status: None,
+        },
+        left_conv,
+        workspace,
+    )
+    .await
+    .unwrap();
+
+    // Verify the column storage types directly in SQLite (BLOB vs TEXT).
+    let session_id_type: String =
+        sqlx::query_scalar("SELECT typeof(id) FROM sessions WHERE id = ?")
+            .bind(newer_conv)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(session_id_type, "blob");
+
+    for (thread_id, conv_text, status, joined_at) in [
+        (
+            "thread-older",
+            older_conv.to_string(),
+            "active",
+            "2026-10-24T01:00:00Z",
+        ),
+        (
+            "thread-newer",
+            // Intentionally uppercase UUID text to verify case-insensitive hex matching.
+            newer_conv.to_string().to_uppercase(),
+            "active",
+            "2026-10-24T02:00:00Z",
+        ),
+        (
+            "thread-unbound",
+            unbound_conv.to_string(),
+            "active",
+            "2026-10-24T03:00:00Z",
+        ),
+        (
+            "thread-left",
+            left_conv.to_string(),
+            "left",
+            "2026-10-24T04:00:00Z",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, status, joined_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(thread_id)
+        .bind(&member_id)
+        .bind(&conv_text)
+        .bind(status)
+        .bind(joined_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let member_conv_type: String = sqlx::query_scalar(
+        "SELECT typeof(conversation_id) FROM collaboration_thread_members WHERE thread_id = 'thread-newer' AND member_id = ?",
+    )
+    .bind(&member_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(member_conv_type, "text");
+
+    // 1. With conversation_id = None, fallback SQL JOIN must resolve the latest active bound session (`claude`)
+    //    despite sessions.id being BLOB and collaboration_thread_members.conversation_id being TEXT.
+    let prompt_no_conv = MemoryReviewPrompt {
+        space_id: "thread-newer".to_string(),
+        member_id: member_id.clone(),
+        conversation_id: None,
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+    };
+    let resolved = resolve_review_agent_id(&pool, &prompt_no_conv)
+        .await
+        .expect("BLOB-vs-TEXT join must resolve member's bound agent");
+    assert_eq!(resolved.as_str(), "claude");
+
+    // 2. With conversation_id = Some(unbound_conv) (NULL agent_id on that session, no binding),
+    //    it falls back cleanly to the member's active bound session via the JOIN.
+    let prompt_unbound_conv = MemoryReviewPrompt {
+        space_id: "thread-unbound".to_string(),
+        member_id: member_id.clone(),
+        conversation_id: Some(unbound_conv),
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+    };
+    let resolved_fallback = resolve_review_agent_id(&pool, &prompt_unbound_conv)
+        .await
+        .expect("unbound conversation should fall back to member's bound session");
+    assert_eq!(resolved_fallback.as_str(), "claude");
+
+    // 3. With conversation_id = Some(older_conv), direct BLOB lookup resolves that conversation's own agent (`codex`).
+    let prompt_older_conv = MemoryReviewPrompt {
+        space_id: "thread-older".to_string(),
+        member_id: member_id.clone(),
+        conversation_id: Some(older_conv),
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+    };
+    let resolved_direct = resolve_review_agent_id(&pool, &prompt_older_conv)
+        .await
+        .expect("direct session lookup should resolve conversation's bound agent");
+    assert_eq!(resolved_direct.as_str(), "codex");
+
+    // 4. Unknown member without bound sessions returns review_model_unavailable.
+    let prompt_missing = MemoryReviewPrompt {
+        space_id: "thread-missing".to_string(),
+        member_id: "member-does-not-exist".to_string(),
+        conversation_id: None,
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+    };
+    let err = resolve_review_agent_id(&pool, &prompt_missing)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "review_model_unavailable");
+}
+
+#[test]
+fn memory_review_session_disables_auto_approve_and_denies_all_tool_permissions() {
+    use agents::{
+        AgentAutoApproveMode, AgentId, AgentPermissionOption, AgentPermissionOptionKind,
+        AgentPermissionResponse, SessionLaunchLock, elicitation::AgentElicitationResponse,
+    };
+
+    let agent_id = AgentId::parse("codex").unwrap();
+    let launch_lock = SessionLaunchLock {
+        agent_id: agent_id.clone(),
+        absolute_acp_program: std::env::temp_dir().join("review-test-acp"),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        runtime_version: "test".to_string(),
+        acp_version: "test".to_string(),
+    };
+    let input =
+        build_review_session_input(&agent_id, launch_lock, std::env::temp_dir(), HashMap::new());
+    assert_eq!(
+        input.auto_approve_mode,
+        AgentAutoApproveMode::Off,
+        "memory review sessions must never enable AllowAlways or Yolo auto-approval"
+    );
+    assert!(input.additional_directories.is_empty());
+    assert_eq!(input.workspace_id, Uuid::nil());
+
+    // 1. When both allow and reject options are offered, must pick RejectOnce without persisting.
+    let mixed_options = vec![
+        AgentPermissionOption {
+            id: "allow-once".to_string(),
+            label: "Allow once".to_string(),
+            kind: AgentPermissionOptionKind::AllowOnce,
+            description: None,
+        },
+        AgentPermissionOption {
+            id: "allow-always".to_string(),
+            label: "Allow always".to_string(),
+            kind: AgentPermissionOptionKind::AllowAlways,
+            description: None,
+        },
+        AgentPermissionOption {
+            id: "reject-once".to_string(),
+            label: "Reject once".to_string(),
+            kind: AgentPermissionOptionKind::RejectOnce,
+            description: None,
+        },
+        AgentPermissionOption {
+            id: "reject-always".to_string(),
+            label: "Reject always".to_string(),
+            kind: AgentPermissionOptionKind::RejectAlways,
+            description: None,
+        },
+    ];
+    let mixed_resp = decide_review_permission_response(&mixed_options);
+    assert_eq!(
+        mixed_resp,
+        AgentPermissionResponse::Selected {
+            option_id: "reject-once".to_string(),
+            persist: false,
+            persist_for_agent: false,
+            expected_revision: None,
+        }
+    );
+
+    // 2. When only RejectAlways is available alongside allow options, must pick RejectAlways.
+    let reject_always_options = vec![
+        AgentPermissionOption {
+            id: "allow-always".to_string(),
+            label: "Allow always".to_string(),
+            kind: AgentPermissionOptionKind::AllowAlways,
+            description: None,
+        },
+        AgentPermissionOption {
+            id: "reject-always".to_string(),
+            label: "Reject always".to_string(),
+            kind: AgentPermissionOptionKind::RejectAlways,
+            description: None,
+        },
+    ];
+    assert_eq!(
+        decide_review_permission_response(&reject_always_options),
+        AgentPermissionResponse::Selected {
+            option_id: "reject-always".to_string(),
+            persist: false,
+            persist_for_agent: false,
+            expected_revision: None,
+        }
+    );
+
+    // 3. When ONLY allow options are offered (no reject option), must cancel — never fall back to first option.
+    let allow_only_options = vec![
+        AgentPermissionOption {
+            id: "allow-once".to_string(),
+            label: "Allow once".to_string(),
+            kind: AgentPermissionOptionKind::AllowOnce,
+            description: None,
+        },
+        AgentPermissionOption {
+            id: "allow-always".to_string(),
+            label: "Allow always".to_string(),
+            kind: AgentPermissionOptionKind::AllowAlways,
+            description: None,
+        },
+    ];
+    assert_eq!(
+        decide_review_permission_response(&allow_only_options),
+        AgentPermissionResponse::Cancelled,
+        "allow-only permission request must be cancelled, never approved"
+    );
+
+    // 4. Empty options must cancel.
+    assert_eq!(
+        decide_review_permission_response(&[]),
+        AgentPermissionResponse::Cancelled
+    );
+
+    // 5. Elicitations during background review must be declined.
+    assert_eq!(
+        decide_review_elicitation_response(),
+        AgentElicitationResponse::Decline
+    );
+}
+
+#[tokio::test]
+async fn collect_review_prompt_output_denies_permissions_and_declines_elicitations_without_blocking()
+ {
+    use agents::{
+        AgentConnectionId, AgentContentBlock, AgentId, AgentPermissionOption,
+        AgentPermissionOptionKind, AgentPermissionRequest, AgentPermissionResponse,
+        AgentPromptFinished, AgentSessionId,
+        elicitation::{AgentElicitationRequest, AgentElicitationResponse},
+        events::{AgentEvent, AgentEventEnvelope},
+        ids::{AgentElicitationId, AgentPermissionId, AgentPromptId},
+    };
+
+    #[derive(Default)]
+    struct RecordingResponder {
+        permissions: std::sync::Mutex<Vec<agents::RespondAgentPermissionInput>>,
+        elicitations: std::sync::Mutex<Vec<agents::RespondAgentElicitationInput>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ReviewInteractionResponder for RecordingResponder {
+        async fn respond_permission(&self, input: agents::RespondAgentPermissionInput) {
+            self.permissions.lock().unwrap().push(input);
+        }
+
+        async fn respond_elicitation(&self, input: agents::RespondAgentElicitationInput) {
+            self.elicitations.lock().unwrap().push(input);
+        }
+    }
+
+    let session = ResidentReviewSession {
+        agent_id: AgentId::parse("codex").unwrap(),
+        session_id: AgentSessionId::new(),
+        connection_id: AgentConnectionId::new(),
+        review_count: 0,
+    };
+
+    let (tx, rx) = tokio::sync::broadcast::channel::<AgentEventEnvelope>(16);
+    let responder = RecordingResponder::default();
+
+    let perm_rejectable_id = AgentPermissionId::new();
+    let perm_allow_only_id = AgentPermissionId::new();
+    let elicit_id = AgentElicitationId::new();
+
+    let send_ev = |seq: i64, event: AgentEvent| {
+        tx.send(AgentEventEnvelope {
+            sequence: seq,
+            workspace_id: Uuid::nil(),
+            connection_id: session.connection_id,
+            session_id: Some(session.session_id),
+            event,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+    };
+
+    // Emit a tool permission request with reject + allow options, another with allow-only options,
+    // an elicitation request, then text output and PromptFinished.
+    send_ev(
+        1,
+        AgentEvent::PermissionRequested {
+            request: AgentPermissionRequest {
+                id: perm_rejectable_id,
+                session_id: session.session_id,
+                title: "Run shell command".to_string(),
+                details: None,
+                options: vec![
+                    AgentPermissionOption {
+                        id: "allow-always".to_string(),
+                        label: "Allow always".to_string(),
+                        kind: AgentPermissionOptionKind::AllowAlways,
+                        description: None,
+                    },
+                    AgentPermissionOption {
+                        id: "reject-once".to_string(),
+                        label: "Reject".to_string(),
+                        kind: AgentPermissionOptionKind::RejectOnce,
+                        description: None,
+                    },
+                ],
+                revision: 1,
+            },
+        },
+    );
+    send_ev(
+        2,
+        AgentEvent::PermissionRequested {
+            request: AgentPermissionRequest {
+                id: perm_allow_only_id,
+                session_id: session.session_id,
+                title: "Edit file".to_string(),
+                details: None,
+                options: vec![AgentPermissionOption {
+                    id: "allow-once".to_string(),
+                    label: "Allow once".to_string(),
+                    kind: AgentPermissionOptionKind::AllowOnce,
+                    description: None,
+                }],
+                revision: 2,
+            },
+        },
+    );
+    send_ev(
+        3,
+        AgentEvent::ElicitationRequested {
+            request: AgentElicitationRequest {
+                id: elicit_id,
+                session_id: session.session_id,
+                message: "Confirm action".to_string(),
+                requested_schema: serde_json::json!({}),
+            },
+        },
+    );
+    send_ev(
+        4,
+        AgentEvent::MessageChunk {
+            content: AgentContentBlock::Text {
+                text: r#"{"changes": []}"#.to_string(),
+            },
+        },
+    );
+    send_ev(
+        5,
+        AgentEvent::PromptFinished {
+            finished: AgentPromptFinished {
+                prompt_id: AgentPromptId::new(),
+                stop_reason: Some("end_turn".to_string()),
+                usage: None,
+            },
+        },
+    );
+
+    let output =
+        collect_review_prompt_output(&session, rx, &responder, std::time::Duration::from_secs(5))
+            .await
+            .expect("review loop should complete without timing out");
+    assert_eq!(output, r#"{"changes": []}"#);
+
+    let perms = responder.permissions.lock().unwrap();
+    assert_eq!(perms.len(), 2);
+    assert_eq!(perms[0].permission_id, perm_rejectable_id);
+    assert_eq!(
+        perms[0].response,
+        AgentPermissionResponse::Selected {
+            option_id: "reject-once".to_string(),
+            persist: false,
+            persist_for_agent: false,
+            expected_revision: None,
+        },
+        "must select reject option and never persist auto-approval"
+    );
+    assert_eq!(perms[1].permission_id, perm_allow_only_id);
+    assert_eq!(
+        perms[1].response,
+        AgentPermissionResponse::Cancelled,
+        "allow-only tool permission request must be cancelled"
+    );
+
+    let elicits = responder.elicitations.lock().unwrap();
+    assert_eq!(elicits.len(), 1);
+    assert_eq!(elicits[0].elicitation_id, elicit_id);
+    assert_eq!(elicits[0].response, AgentElicitationResponse::Decline);
+}
