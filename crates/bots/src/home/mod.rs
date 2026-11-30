@@ -1,12 +1,35 @@
 //! File-first `Bot Home` (`~/.dimo/bots/<slug>/`) directory contract and service trait (ADR-0093).
 
+pub mod bootstrap;
+pub mod bundle;
+pub mod fs;
+pub mod path_safety;
+pub mod watcher;
+
+#[cfg(test)]
+mod tests;
+
 use std::path::{Path, PathBuf};
 
 use api_types::bot_v2::{
     BotHomeFileContent, BotHomeFileEntry, BotRecord, BotStatus, CreateBotRequest, UpdateBotRequest,
 };
 use async_trait::async_trait;
+pub use bootstrap::{ConnectorSummary, render_bootstrap_files};
+pub use bundle::{
+    BotConnectorsManifest, DeclarativeConnectorBinding, connector_summaries_from_manifest,
+    export_bot_bundle, import_bot_bundle, load_connectors_manifest, parse_connectors_manifest,
+};
+pub use fs::{
+    FsBotHomeService, LOOK_AROUND_AUTOMATION_FILE, MEMORY_TIDY_UP_AUTOMATION_FILE,
+    default_bots_root, derive_slug, validate_slug,
+};
+pub use path_safety::{
+    ATOMIC_TMP_PREFIX, atomic_write_bytes, atomic_write_str, normalize_relative_path,
+    normalize_relative_posix, resolve_safe_dir, resolve_safe_path, sha256_hex,
+};
 use serde::{Deserialize, Serialize};
+pub use watcher::{BotHomeWatcher, DEFAULT_WATCH_DEBOUNCE_MS, is_ignored_watch_path};
 
 use crate::error::BotResult;
 
