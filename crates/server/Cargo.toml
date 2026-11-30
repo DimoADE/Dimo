@@ -14,6 +14,7 @@ async-trait = { workspace = true }
 automation = { path = "../automation" }
 axum = { workspace = true }
 base64 = "0.22"
+bots = { path = "../bots" }
 browser-host = { path = "../browser-host" }
 chrono = { workspace = true }
 conversations = { path = "../conversations" }
