@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   Check,
@@ -28,13 +29,14 @@ export interface HomeFileEditorProps {
   isSaving: boolean;
   saveError: Error | null;
   onSave: (relativePath: string, content: string) => Promise<void> | void;
+  onDirtyChange?: (isDirty: boolean) => void;
   className?: string;
 }
 
-const LANGUAGE_LABELS: Record<'markdown' | 'json' | 'text', string> = {
-  markdown: 'Markdown',
-  json: 'JSON',
-  text: 'Plain Text',
+const LANGUAGE_LABEL_KEYS: Record<'markdown' | 'json' | 'text', string> = {
+  markdown: 'homeFiles.editor.langMarkdown',
+  json: 'homeFiles.editor.langJson',
+  text: 'homeFiles.editor.langText',
 };
 
 export function HomeFileEditor({
@@ -45,15 +47,26 @@ export function HomeFileEditor({
   isSaving,
   saveError,
   onSave,
+  onDirtyChange,
   className,
 }: HomeFileEditorProps) {
-  const [draft, setDraft] = useState('');
+  const { t } = useTranslation('bots');
+  const currentFileKey = file
+    ? `${file.relativePath}::${file.sha256}::${file.content.length}`
+    : null;
+  const [draftState, setDraftState] = useState<{
+    key: string | null;
+    text: string;
+  }>({ key: currentFileKey, text: file?.content ?? '' });
   const [justSavedHash, setJustSavedHash] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(file?.content ?? '');
+    setDraftState({ key: currentFileKey, text: file?.content ?? '' });
     setJustSavedHash(null);
-  }, [file?.relativePath, file?.sha256, file?.content]);
+  }, [currentFileKey, file?.content]);
+
+  const draft =
+    draftState.key === currentFileKey ? draftState.text : (file?.content ?? '');
 
   const language = relativePath ? detectEditorLanguage(relativePath) : 'text';
   const specialMeta = relativePath
@@ -62,7 +75,15 @@ export function HomeFileEditor({
   const isReadOnly = relativePath
     ? isHostManagedFile(relativePath, file?.content)
     : false;
-  const isDirty = file != null && !isReadOnly && draft !== file.content;
+  const isDirty =
+    file != null &&
+    !isReadOnly &&
+    draftState.key === currentFileKey &&
+    draft !== file.content;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const jsonValidationError = useMemo(() => {
     if (language !== 'json' || isReadOnly || !draft.trim()) {
@@ -72,7 +93,7 @@ export function HomeFileEditor({
       JSON.parse(draft);
       return null;
     } catch (err) {
-      return err instanceof Error ? err.message : 'Invalid JSON syntax';
+      return err instanceof Error ? err.message : 'Invalid JSON';
     }
   }, [draft, isReadOnly, language]);
 
@@ -104,8 +125,8 @@ export function HomeFileEditor({
       >
         <EmptyState
           icon={<FileText />}
-          title="Select a Bot Home file"
-          description="Choose SOUL.md, MEMORY.md, connectors.json, or any file from the tree to inspect or edit."
+          title={t('homeFiles.editor.selectTitle')}
+          description={t('homeFiles.selectFilePrompt')}
         />
       </div>
     );
@@ -118,36 +139,36 @@ export function HomeFileEditor({
         className
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-topbar)] px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-xs font-semibold text-foreground">
             {relativePath}
           </span>
-          <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {LANGUAGE_LABELS[language]}
+          <span className="text-2xs text-muted-foreground">
+            {t(LANGUAGE_LABEL_KEYS[language] as never)}
           </span>
           {isReadOnly ? (
             <span
               data-testid="host-managed-readonly-badge"
-              className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--warning)/0.14)] px-2 py-0.5 text-[10px] font-medium text-[var(--status-warning-text)]"
+              className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-warning-text)]"
             >
-              <Lock className="size-2.5" />
-              Host-managed · Read-only
+              <Lock className="size-2.5" aria-hidden="true" />
+              {t('homeFiles.readOnly')}
             </span>
           ) : null}
           {isDirty ? (
             <span
               data-testid="dirty-indicator"
-              className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--warning)/0.16)] px-2 py-0.5 text-[10px] font-medium text-[var(--status-warning-text)]"
+              className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-warning-text)]"
             >
               <span className="size-1.5 rounded-full bg-[hsl(var(--warning))]" />
-              Unsaved changes
+              {t('homeFiles.dirtyBadge')}
             </span>
           ) : null}
           {!isDirty && justSavedHash != null ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-success-text)]">
-              <Check className="size-3" />
-              Saved
+            <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-success-text)]">
+              <Check className="size-3" aria-hidden="true" />
+              {t('homeFiles.saved')}
             </span>
           ) : null}
         </div>
@@ -159,10 +180,15 @@ export function HomeFileEditor({
               variant="secondary"
               size="sm"
               disabled={isSaving}
-              onClick={() => setDraft(file?.content ?? '')}
+              onClick={() =>
+                setDraftState({
+                  key: currentFileKey,
+                  text: file?.content ?? '',
+                })
+              }
             >
-              <RotateCcw className="size-3.5" />
-              Revert
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              {t('homeFiles.revert')}
             </Button>
           ) : null}
           {!isReadOnly ? (
@@ -174,8 +200,8 @@ export function HomeFileEditor({
               isLoading={isSaving}
               onClick={() => void handleSave()}
             >
-              <Save className="size-3.5" />
-              Save
+              <Save className="size-3.5" aria-hidden="true" />
+              {isSaving ? t('homeFiles.saving') : t('homeFiles.save')}
             </Button>
           ) : null}
         </div>
@@ -186,13 +212,8 @@ export function HomeFileEditor({
           role="note"
           className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[hsl(var(--warning)/0.08)] px-3 py-2 text-xs text-[var(--status-warning-text)]"
         >
-          <Lock className="size-3.5 shrink-0" />
-          <span>
-            This file is generated and maintained by Dimo Host (read-only). Edit{' '}
-            <span className="font-mono font-medium">SOUL.md</span> or{' '}
-            <span className="font-mono font-medium">MEMORY.md</span> to
-            customize this Bot.
-          </span>
+          <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('homeFiles.editor.readOnlyBanner')}</span>
         </div>
       ) : null}
 
@@ -201,8 +222,10 @@ export function HomeFileEditor({
           role="alert"
           className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-1.5 text-xs text-[var(--status-danger-text)]"
         >
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span className="truncate">JSON error: {jsonValidationError}</span>
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {t('homeFiles.editor.jsonError', { message: jsonValidationError })}
+          </span>
         </div>
       ) : null}
 
@@ -211,8 +234,10 @@ export function HomeFileEditor({
           role="alert"
           className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-1.5 text-xs text-[var(--status-danger-text)]"
         >
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span className="truncate">Save failed: {saveError.message}</span>
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {t('homeFiles.saveError')}: {saveError.message}
+          </span>
         </div>
       ) : null}
 
@@ -227,19 +252,19 @@ export function HomeFileEditor({
           <EmptyState
             size="compact"
             icon={<AlertCircle />}
-            title="Could not read file"
+            title={t('homeFiles.editor.readErrorTitle')}
             description={error.message}
           />
         ) : (
           <textarea
-            aria-label={`Editor for ${relativePath}`}
+            aria-label={t('homeFiles.editor.editorAria', { path: relativePath })}
             value={draft}
             readOnly={isReadOnly}
             aria-readonly={isReadOnly}
             spellCheck={language === 'markdown'}
             onChange={(event) => {
               if (isReadOnly) return;
-              setDraft(event.target.value);
+              setDraftState({ key: currentFileKey, text: event.target.value });
               setJustSavedHash(null);
             }}
             onKeyDown={handleKeyDown}
@@ -252,10 +277,12 @@ export function HomeFileEditor({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-topbar)] px-3 py-1.5 text-[11px] text-muted-foreground">
-        <span>{specialMeta?.description ?? relativePath}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-3 py-1.5 text-2xs text-muted-foreground">
+        <span>
+          {specialMeta ? t(specialMeta.descriptionKey as never) : relativePath}
+        </span>
         <div className="flex items-center gap-3 font-mono">
-          <span>{lineCount} lines</span>
+          <span>{t('homeFiles.editor.linesCount', { count: lineCount })}</span>
           {file ? <span>{formatBytes(file.sizeBytes)}</span> : null}
           {file?.sha256 ? (
             <span title={`SHA-256: ${file.sha256}`}>

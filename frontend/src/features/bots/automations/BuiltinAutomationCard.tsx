@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Clock,
@@ -13,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 
+import { formatLocaleDateTime } from '../api';
 import {
   BUILTIN_LOOK_AROUND_ID,
   CRON_SCHEDULE_PRESETS,
@@ -24,7 +26,10 @@ export interface BuiltinAutomationCardProps {
   variant: 'memory-tidy-up' | 'look-around';
   isUpdating: boolean;
   onToggleEnabled: (nextEnabled: boolean) => void;
-  onSaveSettings: (patch: { schedule: string | null; modelId: string | null }) => void;
+  onSaveSettings: (patch: {
+    schedule: string | null;
+    modelId: string | null;
+  }) => void;
 }
 
 export function BuiltinAutomationCard({
@@ -34,6 +39,7 @@ export function BuiltinAutomationCard({
   onToggleEnabled,
   onSaveSettings,
 }: BuiltinAutomationCardProps) {
+  const { t, i18n } = useTranslation('bots');
   const [schedule, setSchedule] = useState(automation.schedule ?? '');
   const [modelId, setModelId] = useState(automation.modelId ?? '');
 
@@ -50,14 +56,13 @@ export function BuiltinAutomationCard({
   const failures = automation.consecutiveFailures;
   const isAutoPaused = isLookAround && failures >= 3;
 
-  const modelOptions = LIGHTWEIGHT_MODEL_PRESETS.some(
+  const displayName = isLookAround
+    ? t('automations.builtin.look_around.title')
+    : t('automations.builtin.memory_tidy.title');
+
+  const presetMatchesModel = LIGHTWEIGHT_MODEL_PRESETS.some(
     (preset) => preset.value === modelId
-  )
-    ? LIGHTWEIGHT_MODEL_PRESETS
-    : [
-        ...LIGHTWEIGHT_MODEL_PRESETS,
-        ...(modelId ? [{ value: modelId, label: `${modelId} (custom)` }] : []),
-      ];
+  );
 
   return (
     <article
@@ -68,41 +73,46 @@ export function BuiltinAutomationCard({
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             {isLookAround ? (
-              <Eye className="h-4 w-4 text-muted-foreground" />
+              <Eye
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
             ) : (
-              <Sparkles className="h-4 w-4 text-muted-foreground" />
+              <Sparkles
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
             )}
             <h3 className="text-sm font-semibold text-foreground">
-              {automation.name}
+              {displayName}
             </h3>
-            <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground">
-              {automation.id}
-            </span>
             {isLookAround ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--info)/0.14)] px-2 py-0.5 text-2xs font-medium text-foreground">
-                <ShieldCheck className="h-3 w-3" />
-                Read-only
+              <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                {t('automations.card.readOnlyTag')}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--success)/0.14)] px-2 py-0.5 text-2xs font-medium text-[var(--status-success-text)]">
-                Default ON
+              <span className="text-2xs font-medium text-[var(--status-success-text)]">
+                {t('automations.card.defaultOnTag')}
               </span>
             )}
           </div>
 
           <p className="text-xs text-muted-foreground">
             {isLookAround
-              ? 'Read-only background inspection that emits deduplicated Suggestion items. Auto-pauses after 3 consecutive failures.'
-              : 'Tool-free nightly consolidation of MEMORY.md with Re-add Guard, 25% loss ceiling, and 30-run undo snapshots.'}
+              ? t('automations.builtin.look_around.desc')
+              : t('automations.builtin.memory_tidy.desc')}
           </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {automation.enabled ? 'On' : 'Off'}
+            {automation.enabled
+              ? t('automations.card.enabled')
+              : t('automations.card.disabled')}
           </span>
           <Switch
-            aria-label={`Toggle ${automation.name}`}
+            aria-label={t('automations.toggleAria', { name: displayName })}
             checked={automation.enabled}
             disabled={isUpdating}
             onCheckedChange={onToggleEnabled}
@@ -122,12 +132,12 @@ export function BuiltinAutomationCard({
           }`}
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {isAutoPaused
-              ? `Auto-paused after ${failures} consecutive failures`
+              ? t('automations.card.autoPaused', { count: failures })
               : failures > 0
-                ? `${failures} / 3 consecutive failures before auto-pause`
-                : '0 consecutive failures · Healthy'}
+                ? t('automations.card.failuresProgress', { count: failures })
+                : t('automations.card.healthyFailures')}
           </span>
           <span className="font-mono text-2xs">{failures}/3</span>
         </div>
@@ -135,7 +145,9 @@ export function BuiltinAutomationCard({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`cron-${variant}`}>Cron Schedule</Label>
+          <Label htmlFor={`cron-${variant}`}>
+            {t('automations.card.scheduleCronLabel')}
+          </Label>
           <Input
             id={`cron-${variant}`}
             list={`cron-presets-${variant}`}
@@ -147,25 +159,32 @@ export function BuiltinAutomationCard({
           <datalist id={`cron-presets-${variant}`}>
             {CRON_SCHEDULE_PRESETS.map((preset) => (
               <option key={preset.value} value={preset.value}>
-                {preset.label}
+                {t(preset.labelKey as never)}
               </option>
             ))}
           </datalist>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`model-${variant}`}>Lightweight Model</Label>
+          <Label htmlFor={`model-${variant}`}>
+            {t('automations.card.modelLabel')}
+          </Label>
           <select
             id={`model-${variant}`}
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
             value={modelId}
             onChange={(e) => setModelId(e.target.value)}
           >
-            {modelOptions.map((opt) => (
+            {LIGHTWEIGHT_MODEL_PRESETS.map((opt) => (
               <option key={opt.value || 'default'} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey as never)}
               </option>
             ))}
+            {!presetMatchesModel && modelId && (
+              <option value={modelId}>
+                {t('automations.card.modelCustom', { model: modelId })}
+              </option>
+            )}
           </select>
         </div>
       </div>
@@ -173,11 +192,19 @@ export function BuiltinAutomationCard({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1">
-            <Clock className="h-3 w-3" />
-            Last run: {automation.lastRunAt ?? 'Never'}
+            <Clock className="h-3 w-3" aria-hidden="true" />
+            {t('automations.card.lastRun', {
+              time: automation.lastRunAt
+                ? formatLocaleDateTime(automation.lastRunAt, i18n.language)
+                : t('automations.card.neverRun'),
+            })}
           </span>
           {automation.nextRunAt && (
-            <span>Next: {automation.nextRunAt}</span>
+            <span>
+              {t('automations.card.nextRun', {
+                time: formatLocaleDateTime(automation.nextRunAt, i18n.language),
+              })}
+            </span>
           )}
         </div>
 
@@ -192,7 +219,7 @@ export function BuiltinAutomationCard({
             })
           }
         >
-          Save Schedule & Model
+          {t('automations.card.save')}
         </Button>
       </div>
     </article>

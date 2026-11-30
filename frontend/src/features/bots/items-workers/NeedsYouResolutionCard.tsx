@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, Send, X } from 'lucide-react';
 import type { BotItemRecord, JsonValue } from 'shared/types';
 import { Button } from '@/components/ui/button';
@@ -40,6 +41,7 @@ export function NeedsYouResolutionCard({
   item,
   onResolved,
 }: NeedsYouResolutionCardProps) {
+  const { t } = useTranslation('bots');
   const parsed = parseNeedsYouPayload(item.needsYouPayload);
   const [selectedOption, setSelectedOption] = useState<string>(
     parsed.options[0] ?? ''
@@ -70,9 +72,7 @@ export function NeedsYouResolutionCard({
       onResolved?.(updated);
     } catch (error) {
       setErrorText(
-        error instanceof Error
-          ? error.message
-          : 'Failed to submit resolution. Item may have been updated.'
+        error instanceof Error ? error.message : t('items.needsYou.error')
       );
     }
   };
@@ -90,7 +90,7 @@ export function NeedsYouResolutionCard({
     <form
       onSubmit={handleSubmit}
       className="settings-surface rounded-lg border border-[var(--border-subtle)] p-3 space-y-2.5"
-      aria-label={`Resolve needs you for ${item.title}`}
+      aria-label={t('items.needsYou.resolveAria', { title: item.title })}
     >
       <div className="flex items-start gap-2">
         <AlertTriangle
@@ -99,7 +99,7 @@ export function NeedsYouResolutionCard({
         />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="text-xs font-medium text-[var(--status-warning-text)]">
-            Needs Your Input
+            {t('items.needsYou.title')}
           </div>
           {item.needsYouReason && (
             <p className="text-sm text-foreground">{item.needsYouReason}</p>
@@ -114,7 +114,7 @@ export function NeedsYouResolutionCard({
         <div
           className="flex flex-wrap gap-1.5"
           role="radiogroup"
-          aria-label="Response options"
+          aria-label={t('items.needsYou.optionsAria')}
         >
           {parsed.options.map((option) => {
             const active = selectedOption === option;
@@ -143,12 +143,12 @@ export function NeedsYouResolutionCard({
         onChange={(event) => setNote(event.target.value)}
         placeholder={
           parsed.kind === 'question'
-            ? 'Write your answer or guidance...'
-            : 'Optional note for the Bot Coordinator...'
+            ? t('items.needsYou.replyPlaceholder')
+            : t('items.needsYou.approvalPlaceholder')
         }
         rows={2}
         className="min-h-[56px] text-xs"
-        aria-label="Resolution note"
+        aria-label={t('items.needsYou.noteAria')}
       />
 
       {errorText && (
@@ -168,7 +168,7 @@ export function NeedsYouResolutionCard({
               onClick={() => void submitDecision('reject')}
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
-              Reject
+              {t('items.needsYou.reject')}
             </Button>
             <Button
               type="submit"
@@ -177,7 +177,7 @@ export function NeedsYouResolutionCard({
               disabled={resolveMutation.isPending}
             >
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              Approve
+              {t('items.needsYou.approve')}
             </Button>
           </>
         ) : (
@@ -191,7 +191,7 @@ export function NeedsYouResolutionCard({
             }
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            Send Answer
+            {t('items.needsYou.submitReply')}
           </Button>
         )}
       </div>

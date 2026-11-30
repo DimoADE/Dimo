@@ -1,33 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Crown, Plus, Shield, Trash2, UserCog } from 'lucide-react';
-import type {
-  BotRecord,
-  GroupGovernanceMode,
-  GroupMemberRole,
-} from 'shared/types';
-
+import type { BotRecord, GroupGovernanceMode, GroupMemberRole } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Label } from '@/components/ui/label';
-
-import {
-  GOVERNANCE_MODE_OPTIONS,
-  MEMBER_ROLE_OPTIONS,
-  useDeleteGlobalGroup,
-  useUpdateGlobalGroup,
-  type GroupMemberAssignment,
-  type GroupSpaceV2Detail,
-} from './useGlobalGroups';
+import { GOVERNANCE_MODE_OPTIONS, MEMBER_ROLE_OPTIONS, useDeleteGlobalGroup, useUpdateGlobalGroup, type GroupMemberAssignment, type GroupSpaceV2Detail } from './useGlobalGroups';
 
 function roleIcon(role: GroupMemberRole) {
-  switch (role) {
-    case 'supervisor':
-      return <Shield className="h-3.5 w-3.5 text-muted-foreground" />;
-    case 'lead':
-      return <Crown className="h-3.5 w-3.5 text-[var(--status-warning-text)]" />;
-    case 'member':
-      return <UserCog className="h-3.5 w-3.5 text-muted-foreground" />;
-  }
+  if (role === 'supervisor') return <Shield className="h-3.5 w-3.5 text-muted-foreground" />;
+  if (role === 'lead') return <Crown className="h-3.5 w-3.5 text-[var(--status-warning-text)]" />;
+  return <UserCog className="h-3.5 w-3.5 text-muted-foreground" />;
 }
 
 export interface GroupMembersGovernancePanelProps {
@@ -41,79 +24,79 @@ export function GroupMembersGovernancePanel({
   availableBots,
   onDeleted,
 }: GroupMembersGovernancePanelProps) {
+  const { t } = useTranslation('bots');
   const updateGroup = useUpdateGlobalGroup();
   const deleteGroup = useDeleteGlobalGroup();
 
   const [newBotId, setNewBotId] = useState('');
   const [newRole, setNewRole] = useState<GroupMemberRole>('member');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const botsById = useMemo(() => {
-    const map = new Map<string, BotRecord>();
-    for (const bot of availableBots) {
-      map.set(bot.id, bot);
-    }
-    return map;
-  }, [availableBots]);
+  useEffect(() => {
+    setConfirmDelete(false);
+    setNewBotId('');
+    setNewRole('member');
+    setActionError(null);
+  }, [detail.group.id]);
+
+  const botsById = useMemo(
+    () => new Map(availableBots.map((bot) => [bot.id, bot])),
+    [availableBots]
+  );
 
   const unassignedBots = useMemo(
-    () =>
-      availableBots.filter(
-        (bot) => !detail.memberships.some((m) => m.botId === bot.id)
-      ),
+    () => availableBots.filter((bot) => !detail.memberships.some((m) => m.botId === bot.id)),
     [availableBots, detail.memberships]
   );
 
   const toAssignments = (): GroupMemberAssignment[] =>
     detail.memberships.map((m) => ({ botId: m.botId, role: m.role }));
 
-  const handleGovernanceChange = (nextMode: GroupGovernanceMode) => {
-    updateGroup.mutate({
-      groupId: detail.group.id,
-      governanceMode: nextMode,
-    });
+  const runUpdate = async (payload: Parameters<typeof updateGroup.mutateAsync>[0]) => {
+    setActionError(null);
+    try {
+      await updateGroup.mutateAsync(payload);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('groups.members.saveError'));
+    }
   };
 
-  const handleRoleChange = (botId: string, nextRole: GroupMemberRole) => {
-    const nextMembers = toAssignments().map((m) =>
-      m.botId === botId ? { ...m, role: nextRole } : m
-    );
-    updateGroup.mutate({
-      groupId: detail.group.id,
-      members: nextMembers,
-    });
-  };
+  const handleGovernanceChange = (nextMode: GroupGovernanceMode) =>
+    void runUpdate({ groupId: detail.group.id, governanceMode: nextMode });
 
-  const handleRemoveMember = (botId: string) => {
-    const nextMembers = toAssignments().filter((m) => m.botId !== botId);
-    updateGroup.mutate({
+  const handleRoleChange = (botId: string, nextRole: GroupMemberRole) =>
+    void runUpdate({
       groupId: detail.group.id,
-      members: nextMembers,
+      members: toAssignments().map((m) => (m.botId === botId ? { ...m, role: nextRole } : m)),
     });
-  };
+
+  const handleRemoveMember = (botId: string) =>
+    void runUpdate({
+      groupId: detail.group.id,
+      members: toAssignments().filter((m) => m.botId !== botId),
+    });
 
   const handleAddMember = () => {
     const candidateId = newBotId || unassignedBots[0]?.id;
     if (!candidateId) return;
-    const nextMembers = [
-      ...toAssignments(),
-      { botId: candidateId, role: newRole },
-    ];
-    updateGroup.mutate({
+    void runUpdate({
       groupId: detail.group.id,
-      members: nextMembers,
+      members: [...toAssignments(), { botId: candidateId, role: newRole }],
     });
     setNewBotId('');
     setNewRole('member');
   };
 
   const handleDeleteGroup = async () => {
-    await deleteGroup.mutateAsync({
-      groupId: detail.group.id,
-      deleteHomeDir: false,
-    });
-    setConfirmDelete(false);
-    onDeleted?.(detail.group.id);
+    setActionError(null);
+    try {
+      await deleteGroup.mutateAsync({ groupId: detail.group.id, deleteHomeDir: false });
+      setConfirmDelete(false);
+      onDeleted?.(detail.group.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('groups.members.deleteError'));
+    }
   };
 
   const activeModeMeta = GOVERNANCE_MODE_OPTIONS.find(
@@ -122,7 +105,7 @@ export function GroupMembersGovernancePanel({
 
   return (
     <section
-      aria-label="Members and Governance"
+      aria-label={t('groups.members.sectionAria')}
       className="settings-surface flex flex-col gap-4 rounded-lg p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -131,7 +114,7 @@ export function GroupMembersGovernancePanel({
             htmlFor="group-governance-mode"
             className="text-xs font-semibold text-foreground"
           >
-            Governance Mode
+            {t('groups.governance.modeLabel')}
           </Label>
           <select
             id="group-governance-mode"
@@ -144,13 +127,13 @@ export function GroupMembersGovernancePanel({
           >
             {GOVERNANCE_MODE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey as never)}
               </option>
             ))}
           </select>
           {activeModeMeta && (
             <p className="text-xs text-muted-foreground">
-              {activeModeMeta.description}
+              {t(activeModeMeta.descriptionKey as never)}
             </p>
           )}
         </div>
@@ -163,7 +146,7 @@ export function GroupMembersGovernancePanel({
                 size="xs"
                 onClick={() => setConfirmDelete(false)}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button
                 variant="destructive"
@@ -171,7 +154,9 @@ export function GroupMembersGovernancePanel({
                 disabled={deleteGroup.isPending}
                 onClick={() => void handleDeleteGroup()}
               >
-                Confirm Delete
+                {deleteGroup.isPending
+                  ? t('groups.members.deleting')
+                  : t('groups.members.confirmDeleteShort')}
               </Button>
             </>
           ) : (
@@ -181,22 +166,30 @@ export function GroupMembersGovernancePanel({
               onClick={() => setConfirmDelete(true)}
             >
               <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger-text)]" />
-              Delete Group
+              {t('groups.members.deleteGroup')}
             </Button>
           )}
         </div>
       </div>
 
+      {actionError && (
+        <p role="alert" className="text-xs text-[var(--status-danger-text)]">
+          {actionError}
+        </p>
+      )}
+
       <div className="flex flex-col gap-2">
         <h3 className="text-xs font-semibold text-foreground">
-          Member Bots ({detail.memberships.length})
+          {t('groups.members.titleWithCount', {
+            count: detail.memberships.length,
+          })}
         </h3>
 
         {detail.memberships.length === 0 ? (
           <EmptyState
             size="compact"
-            title="No member Bots assigned"
-            description="Add global Bots below to collaborate inside this Group Space."
+            title={t('groups.members.empty')}
+            description={t('groups.members.emptyHint')}
           />
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -222,7 +215,9 @@ export function GroupMembersGovernancePanel({
 
                   <div className="flex items-center gap-1.5">
                     <select
-                      aria-label={`Role for ${displayName}`}
+                      aria-label={t('groups.members.roleForAria', {
+                        name: displayName,
+                      })}
                       disabled={updateGroup.isPending}
                       className="raised-control h-7 rounded-md px-2 text-xs text-foreground"
                       value={membership.role}
@@ -235,14 +230,16 @@ export function GroupMembersGovernancePanel({
                     >
                       {MEMBER_ROLE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
-                          {opt.label}
+                          {t(opt.labelKey as never)}
                         </option>
                       ))}
                     </select>
                     <Button
                       variant="ghost"
                       size="icon"
-                      aria-label={`Remove ${displayName} from group`}
+                      aria-label={t('groups.members.removeAria', {
+                        name: displayName,
+                      })}
                       disabled={updateGroup.isPending}
                       onClick={() => handleRemoveMember(membership.botId)}
                     >
@@ -258,7 +255,7 @@ export function GroupMembersGovernancePanel({
         {unassignedBots.length > 0 && (
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <select
-              aria-label="Add member Bot"
+              aria-label={t('groups.members.addBotAria')}
               className="raised-control h-8 min-w-[140px] flex-1 rounded-md px-2.5 text-sm text-foreground"
               value={newBotId || unassignedBots[0]?.id || ''}
               onChange={(e) => setNewBotId(e.target.value)}
@@ -270,14 +267,14 @@ export function GroupMembersGovernancePanel({
               ))}
             </select>
             <select
-              aria-label="New member role"
+              aria-label={t('groups.members.newRoleAria')}
               className="raised-control h-8 w-28 rounded-md px-2.5 text-sm text-foreground"
               value={newRole}
               onChange={(e) => setNewRole(e.target.value as GroupMemberRole)}
             >
               {MEMBER_ROLE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {t(opt.labelKey as never)}
                 </option>
               ))}
             </select>
@@ -288,7 +285,7 @@ export function GroupMembersGovernancePanel({
               onClick={handleAddMember}
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Member
+              {t('groups.members.addMember')}
             </Button>
           </div>
         )}

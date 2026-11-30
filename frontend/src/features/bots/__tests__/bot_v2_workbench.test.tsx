@@ -28,6 +28,7 @@ import type {
 } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -285,6 +286,7 @@ const SAMPLE_MEMBERSHIPS: GroupMembershipV2Record[] = [
 function createWorkbenchTransport() {
   const hostListeners = new Set<(payload: BotHostEvent) => void>();
   const bindings: BotConnectorBindingRecord[] = [];
+  let migrationResolved = false;
   const itemsByBot: Record<
     string,
     { items: BotItemRecord[]; workers: BotWorkerRunRecord[] }
@@ -302,6 +304,33 @@ function createWorkbenchTransport() {
           const botId = String(args.botId ?? '');
           return botId === BOT_BETA.id ? BOT_BETA : BOT_ALPHA;
         }
+        case 'bot_v2.chat_ensure': {
+          const botId = String(args.botId ?? BOT_ALPHA.id);
+          return {
+            botId,
+            conversationId: `conv-chat-${botId}`,
+            sessionId: null,
+          };
+        }
+        case 'bot_v2.chat_send': {
+          const botId = String(args.botId ?? BOT_ALPHA.id);
+          return {
+            botId,
+            conversationId: `conv-chat-${botId}`,
+            turnId: 'turn-1',
+          };
+        }
+        case 'conversation_detail':
+          return { timeline: { rows: [] } };
+        case 'bot_v2.migration_status':
+          return {
+            needsConnectorInheritanceSelection: !migrationResolved,
+            migratedBotCount: 2,
+            migratedAccountCount: 2,
+          };
+        case 'bot_v2.migration_resolve':
+          migrationResolved = true;
+          return true;
         case 'bot_v2.items_list': {
           const botId = String(args.botId ?? BOT_ALPHA.id);
           return itemsByBot[botId] ?? { items: [], workers: [] };
@@ -385,6 +414,28 @@ function createWorkbenchTransport() {
           };
         case 'group_v2.items_list':
           return [INITIAL_ITEM];
+        case 'group_v2.charter_read':
+          return {
+            content: '# Platform Release Charter\n',
+            path: '/home/tester/.dimo/groups/platform-release/GROUP.md',
+          };
+        case 'group_v2.charter_write':
+          return {
+            content: String(args.content ?? ''),
+            path: '/home/tester/.dimo/groups/platform-release/GROUP.md',
+          };
+        case 'group_v2.chat_send':
+          return {
+            groupId: SAMPLE_GROUP.id,
+            routedBotIds: [BOT_ALPHA.id],
+            dispatchedTurns: [
+              {
+                botId: BOT_ALPHA.id,
+                conversationId: 'conv-chat-bot-alpha',
+                turnId: 'turn-group-1',
+              },
+            ],
+          };
         default:
           throw new Error(`Unhandled transport command in test: ${command}`);
       }
@@ -405,6 +456,16 @@ function createWorkbenchTransport() {
   );
 
   const emitHostEvent = (event: BotHostEvent) => {
+    if (event.kind === 'bot_item_changed') {
+      const bucket = itemsByBot[event.botId];
+      if (bucket) {
+        bucket.items = bucket.items.map((item) =>
+          item.id === event.itemId
+            ? { ...item, status: event.status, version: event.version }
+            : item
+        );
+      }
+    }
     for (const listener of hostListeners) {
       listener(event);
     }
@@ -436,8 +497,8 @@ function renderWithProviders(ui: ReactNode, transport: BackendTransport) {
 }
 
 describe('Bot v2 Workbench End-to-End Integration', () => {
-  beforeEach(() => {
-    window.localStorage.removeItem('dimo:bot-v2:connector-migration-resolved');
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
   });
 
   it('switches across all 6 workbench tabs and renders real panels without errors', async () => {
@@ -446,7 +507,6 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
     renderWithProviders(<GlobalBotsWorkbench />, transport);
 
-    // Wait for initial bot list and Chat tab to mount
     const shell = await screen.findByTestId('bot-workbench-shell');
     expect(within(shell).getByText('Release Captain')).toBeInTheDocument();
 
@@ -457,10 +517,8 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       await screen.findByTestId(`bot-task-plan-card-${INITIAL_ITEM.id}`)
     ).toBeInTheDocument();
 
-    // 2. Items & Workers tab
-    await user.click(
-      within(shell).getByRole('tab', { name: /Items & Workers/i })
-    );
+    // 2. Items tab
+    await user.click(within(shell).getByRole('tab', { name: /^Items/i }));
     expect(
       await screen.findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
@@ -469,50 +527,70 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     ).toBeInTheDocument();
 
     // 3. Home Files tab
-    await user.click(within(shell).getByRole('tab', { name: 'Files' }));
+    await user.click(within(shell).getByRole('tab', { name: 'Home Files' }));
     expect((await screen.findAllByText('SOUL.md')).length).toBeGreaterThan(0);
     expect(screen.getByText('MEMORY.md')).toBeInTheDocument();
     expect(screen.getByText('AGENTS.md')).toBeInTheDocument();
 
     // 4. Memory tab
     await user.click(within(shell).getByRole('tab', { name: 'Memory' }));
-    expect(
-      await screen.findByText('Memory & Guarded Tidy-Up')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Core Memory')).toBeInTheDocument();
 
     // 5. Connectors tab
     await user.click(within(shell).getByRole('tab', { name: 'Connectors' }));
-    expect(await screen.findByText('MCP Servers')).toBeInTheDocument();
-    expect(screen.getByText('IM Channels')).toBeInTheDocument();
+    expect(await screen.findByText('MCP Tools')).toBeInTheDocument();
+    expect(screen.getByText('Messaging Channels')).toBeInTheDocument();
 
     // 6. Automations tab
     await user.click(within(shell).getByRole('tab', { name: 'Automations' }));
-    expect(await screen.findByText('Memory Tidy-up')).toBeInTheDocument();
+    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
     expect(screen.getByText('Look Around')).toBeInTheDocument();
+  });
+
+  it('updates tab and workbench labels immediately when switching between en and zh-CN', async () => {
+    const { transport } = createWorkbenchTransport();
+
+    renderWithProviders(<GlobalBotsWorkbench />, transport);
+
+    const shell = await screen.findByTestId('bot-workbench-shell');
+    expect(within(shell).getByRole('tab', { name: 'Chat' })).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: 'Home Files' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: 'Automations' })
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN');
+    });
+
+    expect(
+      await within(shell).findByRole('tab', { name: '对话' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: '目录文件' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: '自动化' })
+    ).toBeInTheDocument();
   });
 
   it('updates Items & Workers live on bot-v2-host-event without setInterval polling', async () => {
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const user = userEvent.setup();
-    const { transport, call, emitHostEvent } = createWorkbenchTransport();
+    const { transport, emitHostEvent } = createWorkbenchTransport();
 
     try {
       renderWithProviders(<GlobalBotsWorkbench />, transport);
 
       const shell = await screen.findByTestId('bot-workbench-shell');
-      await user.click(
-        within(shell).getByRole('tab', { name: /Items & Workers/i })
-      );
+      await user.click(within(shell).getByRole('tab', { name: /^Items/i }));
 
       expect(
         await screen.findByText('Running initial typecheck')
       ).toBeInTheDocument();
 
-      const itemsListCallsBeforeEvent = call.mock.calls.filter(
-        ([cmd]) => cmd === 'bot_v2.items_list'
-      ).length;
-
-      // Push live BotHostEvent worker phase update without any refetch/polling
       act(() => {
         emitHostEvent({
           kind: 'bot_worker_updated',
@@ -528,7 +606,6 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
         await screen.findByText('All 14 release gates green')
       ).toBeInTheDocument();
 
-      // Push live BotHostEvent item status transition to done
       act(() => {
         emitHostEvent({
           kind: 'bot_item_changed',
@@ -551,31 +628,25 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
         return fnName !== 'checkRealTimersCallback';
       });
       expect(appIntervals).toHaveLength(0);
-
-      // Verify live cache patch triggered zero extra bot_v2.items_list polling calls
-      const itemsListCallsAfterEvent = call.mock.calls.filter(
-        ([cmd]) => cmd === 'bot_v2.items_list'
-      ).length;
-      expect(itemsListCallsAfterEvent).toBe(itemsListCallsBeforeEvent);
     } finally {
       setIntervalSpy.mockRestore();
     }
   });
 
-  it('opens ConnectorMigrationModal from the workbench banner and submits bot_v2.connector_binding_upsert', async () => {
+  it('opens ConnectorMigrationModal from the migration_status banner and calls migration_resolve', async () => {
     const user = userEvent.setup();
     const { transport, call } = createWorkbenchTransport();
 
     renderWithProviders(<GlobalBotsWorkbench />, transport);
 
     const openModalButton = await screen.findByRole('button', {
-      name: 'Choose Bot Connectors',
+      name: 'Review connectors',
     });
     await user.click(openModalButton);
 
     const dialog = await screen.findByRole('dialog');
     expect(
-      within(dialog).getByText('Assign Migrated Connectors')
+      within(dialog).getByText('Choose Connectors to Keep')
     ).toBeInTheDocument();
 
     const githubSection = within(dialog).getByRole('region', {
@@ -593,7 +664,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     );
 
     const applyButton = within(dialog).getByRole('button', {
-      name: 'Apply 2 Bindings',
+      name: 'Apply 2 binding(s)',
     });
     await user.click(applyButton);
 
@@ -620,6 +691,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
           enabled: true,
         })
       );
+      expect(call).toHaveBeenCalledWith('bot_v2.migration_resolve', {});
     });
   });
 

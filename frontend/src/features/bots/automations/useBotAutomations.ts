@@ -24,18 +24,18 @@ export const botAutomationsQueryKeys = {
 };
 
 export const LIGHTWEIGHT_MODEL_PRESETS = [
-  { value: '', label: 'Bot default model' },
-  { value: 'claude-3-5-haiku', label: 'Claude 3.5 Haiku (lightweight)' },
-  { value: 'gpt-4o-mini', label: 'GPT-4o mini (lightweight)' },
-  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (lightweight)' },
+  { value: '', labelKey: 'automations.presets.models.default' },
+  { value: 'claude-3-5-haiku', labelKey: 'automations.presets.models.haiku' },
+  { value: 'gpt-4o-mini', labelKey: 'automations.presets.models.mini' },
+  { value: 'gemini-2.5-flash', labelKey: 'automations.presets.models.flash' },
 ] as const;
 
 export const CRON_SCHEDULE_PRESETS = [
-  { value: '0 3 * * *', label: 'Daily at 03:00' },
-  { value: '0 2 * * *', label: 'Daily at 02:00' },
-  { value: '0 */6 * * *', label: 'Every 6 hours' },
-  { value: '0 */12 * * *', label: 'Every 12 hours' },
-  { value: '0 3 * * 0', label: 'Weekly (Sun 03:00)' },
+  { value: '0 3 * * *', labelKey: 'automations.presets.schedules.daily03' },
+  { value: '0 2 * * *', labelKey: 'automations.presets.schedules.daily02' },
+  { value: '0 */6 * * *', labelKey: 'automations.presets.schedules.every6h' },
+  { value: '0 */12 * * *', labelKey: 'automations.presets.schedules.every12h' },
+  { value: '0 3 * * 0', labelKey: 'automations.presets.schedules.weeklySun' },
 ] as const;
 
 export function isBuiltinMemoryTidyUp(record: BotAutomationRecord): boolean {

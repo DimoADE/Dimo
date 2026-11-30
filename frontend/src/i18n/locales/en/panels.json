@@ -297,6 +297,8 @@
     "kanban": "Kanban",
     "workspace": "Workspace",
     "collaboration": "Collaboration",
+    "bots": "Bots",
+    "groups": "Groups",
     "toggleSessionList": "Toggle session list",
     "toggleSessionMonitor": "Toggle session monitor",
     "toggleSessionExecution": "Toggle session execution",
@@ -1360,7 +1362,14 @@
     "navbar": {
       "selectProject": "Select project",
       "mainNavigation": "Main navigation",
-      "noProjects": "No projects"
+      "primaryNavigation": "Primary navigation",
+      "noProjects": "No projects",
+      "projects": "Projects",
+      "bots": "Bots",
+      "groups": "Groups",
+      "docs": "Docs",
+      "support": "Support",
+      "discord": "Discord"
     },
     "folderPicker": {
       "filterFoldersAndFiles": "Filter folders and files..."

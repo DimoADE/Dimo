@@ -1,13 +1,16 @@
-import { ChevronDown, ChevronRight, Layers } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { ChevronDown, ChevronRight, Layers, Play } from 'lucide-react';
 import type {
   BotItemRecord,
   BotWorkerRunRecord,
   WorkspaceTopologySnapshot,
 } from 'shared/types';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
+import { translateItemSourceKind } from '../api';
 import { NeedsYouResolutionCard } from './NeedsYouResolutionCard';
-import { ITEM_PRIORITY_LABELS, ITEM_STATUS_META } from './statusMeta';
+import { ITEM_PRIORITY_LABEL_KEYS, ITEM_STATUS_META } from './statusMeta';
 import { WorkerSwimlaneRow } from './WorkerSwimlaneRow';
 
 export interface BotItemRowProps {
@@ -23,6 +26,7 @@ export interface BotItemRowProps {
   onSteerWorker: (worker: BotWorkerRunRecord) => void;
   onCancelWorker: (worker: BotWorkerRunRecord) => void;
   onHandOverWorker: (worker: BotWorkerRunRecord) => void;
+  onDispatchWorker?: (item: BotItemRecord) => void;
   onItemResolved?: (updated: BotItemRecord) => void;
 }
 
@@ -39,8 +43,10 @@ export function BotItemRow({
   onSteerWorker,
   onCancelWorker,
   onHandOverWorker,
+  onDispatchWorker,
   onItemResolved,
 }: BotItemRowProps) {
+  const { t } = useTranslation('bots');
   const statusMeta = ITEM_STATUS_META[item.status];
   const activeWorkerCount = workers.filter(
     (worker) =>
@@ -84,7 +90,7 @@ export function BotItemRow({
               className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClass)}
               aria-hidden="true"
             />
-            {statusMeta.label}
+            {t(statusMeta.labelKey as never)}
           </span>
 
           <span className="truncate text-sm font-semibold text-foreground">
@@ -92,39 +98,58 @@ export function BotItemRow({
           </span>
 
           {item.priority !== 'normal' && (
-            <span className="rounded-sm bg-[var(--surface-control)] px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
-              {ITEM_PRIORITY_LABELS[item.priority]}
+            <span className="text-xs font-medium text-muted-foreground">
+              {t(ITEM_PRIORITY_LABEL_KEYS[item.priority] as never)}
             </span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-          <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5">
-            {item.sourceKind}
-          </span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 py-0.5">
-            <Layers className="h-3 w-3" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground">
+          <span>{translateItemSourceKind(t, item.sourceKind)}</span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-foreground">
+            <Layers className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
             {activeWorkerCount > 0
-              ? `${activeWorkerCount}/${workers.length} active`
-              : `${workers.length} ${workers.length === 1 ? 'worker' : 'workers'}`}
+              ? t('items.activeWorkersCount', {
+                  active: activeWorkerCount,
+                  total: workers.length,
+                })
+              : t('items.workersCount', { count: workers.length })}
           </span>
         </div>
       </button>
 
       {expanded && (
         <div className="px-3.5 pb-3.5 pt-1 space-y-2.5">
-          {item.summary && (
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {item.summary}
-            </p>
-          )}
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            {item.summary ? (
+              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
+                {item.summary}
+              </p>
+            ) : (
+              <span />
+            )}
+            {onDispatchWorker && item.status !== 'done' && item.status !== 'dismissed' && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => onDispatchWorker(item)}
+              >
+                <Play className="h-3 w-3" aria-hidden="true" />
+                {t('items.dispatchWorker')}
+              </Button>
+            )}
+          </div>
 
           {item.status === 'needs_you' && (
             <NeedsYouResolutionCard item={item} onResolved={onItemResolved} />
           )}
 
           {workers.length > 0 ? (
-            <div className="space-y-2" aria-label={`Workers for ${item.title}`}>
+            <div
+              className="space-y-2"
+              aria-label={t('items.workersForItemAria', { title: item.title })}
+            >
               {workers.map((worker) => (
                 <WorkerSwimlaneRow
                   key={worker.id}
@@ -143,7 +168,7 @@ export function BotItemRow({
             </div>
           ) : (
             <div className="rounded-md bg-[var(--surface-control)] px-3 py-2 text-xs text-muted-foreground">
-              No workers dispatched for this item yet.
+              {t('items.noWorkers')}
             </div>
           )}
         </div>

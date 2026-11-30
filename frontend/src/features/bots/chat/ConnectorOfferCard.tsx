@@ -1,11 +1,16 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Check, Plug, ShieldCheck, X } from 'lucide-react';
 import type {
   BotConnectorBindingRecord,
   BotConnectorOffer,
 } from 'shared/types';
 import { Button } from '@/components/ui/button';
-import { useAcceptConnectorOfferMutation } from '../api';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  translateConnectorKind,
+  useAcceptConnectorOfferMutation,
+} from '../api';
 
 export interface ConnectorOfferCardProps {
   offer: BotConnectorOffer;
@@ -13,18 +18,12 @@ export interface ConnectorOfferCardProps {
   onDismiss?: (offerId: string) => void;
 }
 
-const CONNECTOR_KIND_LABELS: Record<BotConnectorOffer['connectorKind'], string> =
-  {
-    mcp_server: 'MCP Server',
-    im_channel: 'IM Channel',
-    pulse_source: 'Pulse Source',
-  };
-
 export function ConnectorOfferCard({
   offer,
   onAccepted,
   onDismiss,
 }: ConnectorOfferCardProps) {
+  const { t } = useTranslation('bots');
   const [inheritableByWorkers, setInheritableByWorkers] = useState(
     offer.inheritableByWorkers
   );
@@ -50,9 +49,7 @@ export function ConnectorOfferCard({
       onAccepted?.(binding);
     } catch (error) {
       setErrorText(
-        error instanceof Error
-          ? error.message
-          : 'Failed to bind connector to this bot.'
+        error instanceof Error ? error.message : t('chat.connectorOffer.error')
       );
     }
   };
@@ -72,8 +69,8 @@ export function ConnectorOfferCard({
               <span className="text-sm font-semibold text-foreground">
                 {offer.provider}
               </span>
-              <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-xs text-muted-foreground">
-                {CONNECTOR_KIND_LABELS[offer.connectorKind]}
+              <span className="text-xs text-muted-foreground">
+                {translateConnectorKind(t, offer.connectorKind)}
               </span>
             </div>
             <div className="font-mono text-xs text-muted-foreground truncate">
@@ -85,7 +82,7 @@ export function ConnectorOfferCard({
         {acceptedBinding && (
           <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--success)/0.14)] px-2 py-0.5 text-xs font-medium text-[var(--status-success-text)]">
             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-            Bound
+            {t('chat.connectorOffer.bound')}
           </span>
         )}
       </div>
@@ -96,7 +93,9 @@ export function ConnectorOfferCard({
 
       {offer.suggestedAllowedTools.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-muted-foreground">Tools:</span>
+          <span className="text-xs text-muted-foreground">
+            {t('chat.connectorOffer.toolsLabel')}
+          </span>
           {offer.suggestedAllowedTools.map((tool) => (
             <span
               key={tool}
@@ -110,13 +109,13 @@ export function ConnectorOfferCard({
 
       {!acceptedBinding && (
         <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={inheritableByWorkers}
-            onChange={(event) => setInheritableByWorkers(event.target.checked)}
-            className="h-3.5 w-3.5 rounded-sm border border-[var(--border-strong)]"
+            onCheckedChange={(checked) =>
+              setInheritableByWorkers(Boolean(checked))
+            }
           />
-          <span>Allow dispatched Workers to inherit this connector</span>
+          <span>{t('chat.connectorOffer.inheritWorkers')}</span>
         </label>
       )}
 
@@ -137,7 +136,7 @@ export function ConnectorOfferCard({
               onClick={() => onDismiss(offer.offerId)}
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
-              Dismiss
+              {t('chat.connectorOffer.dismiss')}
             </Button>
           )}
           <Button
@@ -148,7 +147,7 @@ export function ConnectorOfferCard({
             onClick={() => void handleAccept()}
           >
             <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            Accept
+            {t('chat.connectorOffer.accept')}
           </Button>
         </div>
       )}

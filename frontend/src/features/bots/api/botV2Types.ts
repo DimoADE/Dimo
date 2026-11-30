@@ -63,6 +63,24 @@ export interface BotBadgeCounts {
   needsYouItems: number;
 }
 
+export interface BotChatEnsureResult {
+  botId: string;
+  conversationId: string;
+  sessionId: string | null;
+}
+
+export interface BotChatSendResult {
+  botId: string;
+  conversationId: string;
+  turnId: string;
+}
+
+export interface BotMigrationStatusResult {
+  needsConnectorInheritanceSelection: boolean;
+  migratedBotCount: number;
+  migratedAccountCount: number;
+}
+
 export const ACTIVE_WORKER_STATUSES = new Set([
   'preparing',
   'running',

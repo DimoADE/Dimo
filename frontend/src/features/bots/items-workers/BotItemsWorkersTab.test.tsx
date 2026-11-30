@@ -6,6 +6,8 @@ import type {
   BotWorkerRunRecord,
   WorkspaceTopologySnapshot,
 } from 'shared/types';
+import { HotkeysProvider } from 'react-hotkeys-hook';
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -113,6 +115,7 @@ const PAUSED_WORKER: BotWorkerRunRecord = {
 
 describe('BotItemsWorkersTab', () => {
   it('filters items by status and optimistically resolves Needs You approvals', async () => {
+    await i18n.changeLanguage('en');
     let resolveDeferred!: (value: BotItemRecord) => void;
     const resolvePromise = new Promise<BotItemRecord>((resolve) => {
       resolveDeferred = resolve;
@@ -141,11 +144,13 @@ describe('BotItemsWorkersTab', () => {
     });
 
     render(
-      <QueryClientProvider client={queryClient}>
-        <BackendTransportProvider transport={transport}>
-          <BotItemsWorkersTab botId="bot-1" nowMs={NOW_MS} />
-        </BackendTransportProvider>
-      </QueryClientProvider>
+      <HotkeysProvider>
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotItemsWorkersTab botId="bot-1" nowMs={NOW_MS} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      </HotkeysProvider>
     );
 
     expect(
@@ -194,6 +199,7 @@ describe('BotItemsWorkersTab', () => {
   });
 
   it('supports worker swimlane badges, usage-limit countdown, inspect/steer/cancel/hand-over actions', async () => {
+    await i18n.changeLanguage('en');
     const inspectSnapshot: WorkerInspectionSnapshot = {
       worker: RUNNING_WORKER,
       recentTurnSummaries: ['Checked crates/bots schema', 'Running test suite'],
@@ -245,21 +251,23 @@ describe('BotItemsWorkersTab', () => {
     const onWorkerHandedOver = vi.fn();
 
     render(
-      <QueryClientProvider client={queryClient}>
-        <BackendTransportProvider transport={transport}>
-          <BotItemsWorkersTab
-            botId="bot-1"
-            nowMs={NOW_MS}
-            onOpenConversation={onOpenConversation}
-            onWorkerHandedOver={onWorkerHandedOver}
-            renderConversationTimeline={(convId, envId) => (
-              <div data-testid="embedded-timeline">
-                Timeline {convId}@{envId ?? 'local'}
-              </div>
-            )}
-          />
-        </BackendTransportProvider>
-      </QueryClientProvider>
+      <HotkeysProvider>
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotItemsWorkersTab
+              botId="bot-1"
+              nowMs={NOW_MS}
+              onOpenConversation={onOpenConversation}
+              onWorkerHandedOver={onWorkerHandedOver}
+              renderConversationTimeline={(convId, envId) => (
+                <div data-testid="embedded-timeline">
+                  Timeline {convId}@{envId ?? 'local'}
+                </div>
+              )}
+            />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      </HotkeysProvider>
     );
 
     // Verify Host badge (remote & local), Project, Git branch, Agent/Model, Phase, and Usage-Limit countdown
@@ -327,6 +335,79 @@ describe('BotItemsWorkersTab', () => {
       expect(call).toHaveBeenCalledWith('bot_v2.worker_cancel', {
         workerRunId: 'worker-paused-2',
         reason: null,
+      });
+    });
+  });
+
+  it('creates a new item from the New item dialog via bot_v2.item_create', async () => {
+    await i18n.changeLanguage('en');
+    const createdItem: BotItemRecord = {
+      ...WORKING_ITEM,
+      id: 'item-created-9',
+      title: 'Draft v2.5 release checklist',
+      summary: 'Verify checksums and installers',
+      status: 'open',
+      priority: 'high',
+    };
+    const itemsState = [WORKING_ITEM];
+
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.items_list') {
+        return { items: itemsState, workers: [] };
+      }
+      if (command === 'bot_v2.workspace_topology') return TOPOLOGY;
+      if (command === 'bot_v2.item_create') {
+        itemsState.push(createdItem);
+        return createdItem;
+      }
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <HotkeysProvider>
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotItemsWorkersTab botId="bot-1" botName="Release Ops" nowMs={NOW_MS} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      </HotkeysProvider>
+    );
+
+    expect(
+      await screen.findByText('Build Bot v2 items UI')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /new item/i }));
+    const titleInput = await screen.findByLabelText(/^title$/i);
+    fireEvent.change(titleInput, {
+      target: { value: 'Draft v2.5 release checklist' },
+    });
+    fireEvent.change(screen.getByLabelText(/details/i), {
+      target: { value: 'Verify checksums and installers' },
+    });
+    fireEvent.change(screen.getByLabelText(/^priority$/i), {
+      target: { value: 'high' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /create item/i }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.item_create', {
+        request: expect.objectContaining({
+          botId: 'bot-1',
+          title: 'Draft v2.5 release checklist',
+          summary: 'Verify checksums and installers',
+          priority: 'high',
+        }),
       });
     });
   });

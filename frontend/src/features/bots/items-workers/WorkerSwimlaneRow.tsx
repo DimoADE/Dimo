@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   ArrowUpRight,
   Clock,
@@ -41,7 +42,7 @@ function resolveHostBadge(
   topology?: WorkspaceTopologySnapshot | null
 ): { label: string; isLocal: boolean } {
   if (!worker.targetEnvironmentId) {
-    return { label: 'Local', isLocal: true };
+    return { label: '', isLocal: true };
   }
   const host = topology?.hosts.find(
     (entry) => entry.environmentId === worker.targetEnvironmentId
@@ -75,13 +76,14 @@ export function WorkerSwimlaneRow({
   onCancel,
   onHandOver,
 }: WorkerSwimlaneRowProps) {
+  const { t } = useTranslation('bots');
   const statusMeta = WORKER_STATUS_META[worker.status];
   const terminal = isTerminalWorkerStatus(worker.status);
   const host = resolveHostBadge(worker, topology);
   const projectName = resolveProjectName(worker, topology);
   const countdown =
     worker.status === 'usage_limit_paused'
-      ? formatUsageLimitCountdown(waitingUntil, nowMs)
+      ? formatUsageLimitCountdown(waitingUntil, t, nowMs)
       : null;
 
   const canHandOver =
@@ -111,23 +113,30 @@ export function WorkerSwimlaneRow({
               className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClass)}
               aria-hidden="true"
             />
-            {statusMeta.label}
+            {t(statusMeta.labelKey as never)}
           </span>
 
           <span className="truncate text-sm font-medium text-foreground">
-            {worker.roleLabel ?? `Worker ${worker.id.slice(0, 8)}`}
+            {worker.roleLabel ??
+              t('workers.defaultName', { id: worker.id.slice(0, 8) })}
           </span>
 
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-xs text-muted-foreground"
-            title={host.isLocal ? 'Local host' : `Remote host: ${host.label}`}
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+            title={
+              host.isLocal
+                ? t('workers.hostLocalTitle')
+                : t('workers.hostRemoteTitle', { label: host.label })
+            }
           >
             {host.isLocal ? (
               <Laptop className="h-3 w-3" aria-hidden="true" />
             ) : (
               <Globe className="h-3 w-3" aria-hidden="true" />
             )}
-            {host.isLocal ? 'Local' : `Remote: ${host.label}`}
+            {host.isLocal
+              ? t('workers.hostLocal')
+              : t('workers.hostRemote', { label: host.label })}
           </span>
 
           {projectName && (
@@ -138,13 +147,13 @@ export function WorkerSwimlaneRow({
           )}
 
           {worker.gitBranch && (
-            <span className="inline-flex items-center gap-1 rounded-sm bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground">
               <GitBranch className="h-3 w-3" aria-hidden="true" />
               {worker.gitBranch}
             </span>
           )}
 
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
             <Cpu className="h-3 w-3" aria-hidden="true" />
             <span>{worker.agentId}</span>
             {worker.modelId && (
@@ -161,7 +170,7 @@ export function WorkerSwimlaneRow({
             onClick={() => onInspect(worker)}
           >
             <Eye className="h-3 w-3" aria-hidden="true" />
-            Inspect Timeline
+            {t('workers.inspectTimeline')}
           </Button>
           <Button
             type="button"
@@ -171,7 +180,7 @@ export function WorkerSwimlaneRow({
             onClick={() => onSteer(worker)}
           >
             <Send className="h-3 w-3" aria-hidden="true" />
-            Steer
+            {t('workers.steer')}
           </Button>
           <Button
             type="button"
@@ -181,7 +190,7 @@ export function WorkerSwimlaneRow({
             onClick={() => onCancel(worker)}
           >
             <Square className="h-3 w-3" aria-hidden="true" />
-            Cancel
+            {t('workers.cancel')}
           </Button>
           <Button
             type="button"
@@ -191,7 +200,7 @@ export function WorkerSwimlaneRow({
             onClick={() => onHandOver(worker)}
           >
             <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-            Hand Over
+            {t('workers.handOver')}
           </Button>
         </div>
       </div>

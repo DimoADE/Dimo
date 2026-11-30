@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderGit2, RefreshCw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { FilePlus, FolderGit2, FolderOpen, RefreshCw } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
-
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
-
 import { BundleTransferBar } from './BundleTransferBar';
 import { HomeFileEditor } from './HomeFileEditor';
 import { HomeFileTree } from './HomeFileTree';
 import { findDefaultFilePath, normalizeRelativePath } from './homeFileMeta';
-import {
-  useBotHomeFileContent,
-  useBotHomeFileList,
-  useSaveBotHomeFile,
-} from './useBotHomeFiles';
+import { NewHomeFileDialog } from './NewHomeFileDialog';
+import { useBotHomeFileContent, useBotHomeFileList, useSaveBotHomeFile } from './useBotHomeFiles';
 
 export interface BotHomeFilesTabProps {
   botId: string;
@@ -36,16 +34,25 @@ export function BotHomeFilesTab({
   onImportedBot,
   className,
 }: BotHomeFilesTabProps) {
+  const { t } = useTranslation('bots');
+  const transport = useBackendTransport();
+
   const [uncontrolledPath, setUncontrolledPath] = useState<string | null>(
     initialSelectedPath ? normalizeRelativePath(initialSelectedPath) : null
   );
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [pendingSwitchPath, setPendingSwitchPath] = useState<string | null>(
+    null
+  );
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [openFolderError, setOpenFolderError] = useState<string | null>(null);
 
   const selectedPath =
     controlledSelectedPath !== undefined
       ? controlledSelectedPath
       : uncontrolledPath;
 
-  const setSelectedPath = useCallback(
+  const commitSelectedPath = useCallback(
     (nextPath: string) => {
       const normalized = normalizeRelativePath(nextPath);
       if (controlledSelectedPath === undefined) {
@@ -55,6 +62,25 @@ export function BotHomeFilesTab({
     },
     [controlledSelectedPath, onSelectPath]
   );
+
+  const requestSelectPath = useCallback(
+    (nextPath: string) => {
+      const normalized = normalizeRelativePath(nextPath);
+      if (normalized === selectedPath) return;
+      if (editorDirty) {
+        setPendingSwitchPath(normalized);
+        return;
+      }
+      commitSelectedPath(normalized);
+    },
+    [commitSelectedPath, editorDirty, selectedPath]
+  );
+
+  useEffect(() => {
+    setEditorDirty(false);
+    setPendingSwitchPath(null);
+    setOpenFolderError(null);
+  }, [botId]);
 
   useEffect(() => {
     if (initialSelectedPath && controlledSelectedPath === undefined) {
@@ -76,9 +102,9 @@ export function BotHomeFilesTab({
     }
     const defaultPath = findDefaultFilePath(fileListQuery.data);
     if (defaultPath) {
-      setSelectedPath(defaultPath);
+      commitSelectedPath(defaultPath);
     }
-  }, [fileListQuery.data, selectedPath, setSelectedPath]);
+  }, [commitSelectedPath, fileListQuery.data, selectedPath]);
 
   const displayHomePath =
     homePath ??
@@ -91,34 +117,73 @@ export function BotHomeFilesTab({
     }
   };
 
+  const handleOpenFolder = async () => {
+    setOpenFolderError(null);
+    try {
+      await transport.call('reveal_in_file_manager', {
+        path: homePath ?? displayHomePath,
+      });
+    } catch (error) {
+      setOpenFolderError(
+        error instanceof Error ? error.message : t('homeFiles.openFolderError')
+      );
+    }
+  };
+
   const handleSaveFile = async (relativePath: string, content: string) => {
     await saveMutation.mutateAsync({ relativePath, content });
   };
 
+  const handleDiscardAndSwitch = () => {
+    if (pendingSwitchPath) {
+      setEditorDirty(false);
+      commitSelectedPath(pendingSwitchPath);
+    }
+    setPendingSwitchPath(null);
+  };
+
   return (
     <section
-      aria-label="Bot Home files browser"
+      aria-label={t('homeFiles.title')}
       className={cn(
         'settings-surface flex h-full min-h-[460px] flex-col gap-3 rounded-lg p-3 text-foreground',
         className
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid size-7 shrink-0 place-items-center rounded-md bg-[var(--surface-control)] text-muted-foreground">
-            <FolderGit2 className="size-4" />
+            <FolderGit2 className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-foreground">
-              Bot Home Files
+              {t('homeFiles.title')}
             </h2>
-            <p className="truncate font-mono text-[11px] text-muted-foreground">
+            <p className="truncate font-mono text-2xs text-muted-foreground">
               {displayHomePath}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-start justify-end gap-1.5">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setNewFileOpen(true)}
+          >
+            <FilePlus className="size-3.5" aria-hidden="true" />
+            {t('homeFiles.newFile')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleOpenFolder()}
+          >
+            <FolderOpen className="size-3.5" aria-hidden="true" />
+            {t('homeFiles.openFolder')}
+          </Button>
           <Button
             type="button"
             variant="secondary"
@@ -131,8 +196,9 @@ export function BotHomeFilesTab({
                 'size-3.5',
                 fileListQuery.isFetching && 'animate-spin'
               )}
+              aria-hidden="true"
             />
-            Refresh
+            {t('common.refresh')}
           </Button>
           <BundleTransferBar
             botId={botId}
@@ -142,12 +208,21 @@ export function BotHomeFilesTab({
         </div>
       </div>
 
+      {openFolderError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
+        >
+          {openFolderError}
+        </div>
+      ) : null}
+
       {fileListQuery.error ? (
         <div
           role="alert"
           className="rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
         >
-          Failed to list Bot Home files: {fileListQuery.error.message}
+          {t('homeFiles.loadError')}: {fileListQuery.error.message}
         </div>
       ) : null}
 
@@ -156,7 +231,7 @@ export function BotHomeFilesTab({
           <HomeFileTree
             entries={fileListQuery.data ?? []}
             selectedPath={selectedPath}
-            onSelectFile={setSelectedPath}
+            onSelectFile={requestSelectPath}
             isLoading={fileListQuery.isLoading}
           />
         </aside>
@@ -170,9 +245,44 @@ export function BotHomeFilesTab({
             isSaving={saveMutation.isPending}
             saveError={saveMutation.error}
             onSave={handleSaveFile}
+            onDirtyChange={setEditorDirty}
           />
         </div>
       </div>
+
+      <NewHomeFileDialog
+        botId={botId}
+        open={newFileOpen}
+        onOpenChange={setNewFileOpen}
+        onCreated={(createdPath) => {
+          setEditorDirty(false);
+          commitSelectedPath(createdPath);
+        }}
+      />
+
+      <Dialog
+        open={pendingSwitchPath !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSwitchPath(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t('homeFiles.unsavedTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('homeFiles.unsavedDescription', { path: selectedPath ?? '' })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setPendingSwitchPath(null)}>
+              {t('homeFiles.unsavedStay')}
+            </Button>
+            <Button type="button" variant="destructive" size="sm" onClick={handleDiscardAndSwitch}>
+              {t('homeFiles.unsavedDiscard')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

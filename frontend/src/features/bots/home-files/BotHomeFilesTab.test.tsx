@@ -8,6 +8,8 @@ import type {
 } from 'shared/types';
 import { describe, expect, it, vi } from 'vitest';
 
+import { HotkeysProvider } from 'react-hotkeys-hook';
+import i18n from '@/i18n';
 import {
   type BackendTransport,
   BackendTransportProvider,
@@ -124,6 +126,8 @@ function createMockTransport(initialFiles: Record<string, string>): {
           };
           return result;
         }
+        case 'reveal_in_file_manager':
+          return null;
         case 'bot_v2.export_bundle':
           return {
             botId: String(args?.botId ?? 'bot-1'),
@@ -173,16 +177,19 @@ function renderWithProviders(
   });
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <BackendTransportProvider transport={transport}>
-        {ui}
-      </BackendTransportProvider>
-    </QueryClientProvider>
+    <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          {ui}
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    </HotkeysProvider>
   );
 }
 
 describe('BotHomeFilesTab', () => {
   it('renders canonical Bot Home tree with special file and directory highlights and navigates files', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, callSpy } = createMockTransport({
       'SOUL.md': '# Release Bot\n\n## Never\n- Never force push main.',
@@ -197,7 +204,7 @@ describe('BotHomeFilesTab', () => {
       transport
     );
 
-    const tree = screen.getByRole('tree', { name: 'Bot Home files' });
+    const tree = screen.getByRole('tree', { name: 'Bot files' });
     expect(await within(tree).findByText('SOUL.md')).toBeInTheDocument();
     expect(within(tree).getByText('MEMORY.md')).toBeInTheDocument();
     expect(within(tree).getByText('connectors.json')).toBeInTheDocument();
@@ -229,6 +236,7 @@ describe('BotHomeFilesTab', () => {
   });
 
   it('enforces Host-managed read-only guard on AGENTS.md', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, callSpy } = createMockTransport({
       'SOUL.md': '# Soul',
@@ -240,7 +248,7 @@ describe('BotHomeFilesTab', () => {
       transport
     );
 
-    const tree = screen.getByRole('tree', { name: 'Bot Home files' });
+    const tree = screen.getByRole('tree', { name: 'Bot files' });
     const agentsButton = await within(tree).findByRole('button', {
       name: /AGENTS\.md/i,
     });
@@ -251,7 +259,7 @@ describe('BotHomeFilesTab', () => {
     });
     expect(agentsEditor).toHaveAttribute('readonly');
     expect(screen.getByTestId('host-managed-readonly-badge')).toHaveTextContent(
-      'Host-managed · Read-only'
+      'Read-only'
     );
     expect(
       screen.queryByRole('button', { name: /^save$/i })
@@ -267,14 +275,20 @@ describe('BotHomeFilesTab', () => {
     );
   });
 
-  it('tracks dirty state and atomically saves edits to SOUL.md', async () => {
+  it('tracks dirty state, confirms before switching away while dirty, and saves SOUL.md', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, callSpy } = createMockTransport({
       'SOUL.md': '# Release Bot\nInitial persona.',
+      'MEMORY.md': '# Memory',
     });
 
     renderWithProviders(
-      <BotHomeFilesTab botId="bot-1" botSlug="release-bot" />,
+      <BotHomeFilesTab
+        botId="bot-1"
+        botSlug="release-bot"
+        homePath="/home/tester/.dimo/bots/release-bot"
+      />,
       transport
     );
 
@@ -288,10 +302,19 @@ describe('BotHomeFilesTab', () => {
     await user.clear(soulEditor);
     await user.type(soulEditor, '# Release Bot\nUpdated persona rules.');
 
-    expect(screen.getByTestId('dirty-indicator')).toHaveTextContent(
-      'Unsaved changes'
-    );
+    expect(screen.getByTestId('dirty-indicator')).toHaveTextContent('Unsaved');
     expect(saveButton).toBeEnabled();
+
+    // Switching files while dirty asks for confirmation first
+    const tree = screen.getByRole('tree', { name: 'Bot files' });
+    await user.click(within(tree).getByRole('button', { name: /MEMORY\.md/i }));
+    const confirmDialog = await screen.findByRole('dialog');
+    await user.click(
+      within(confirmDialog).getByRole('button', { name: /keep editing/i })
+    );
+    expect(
+      screen.getByRole('textbox', { name: 'Editor for SOUL.md' })
+    ).toHaveValue('# Release Bot\nUpdated persona rules.');
 
     await user.click(saveButton);
 
@@ -307,9 +330,18 @@ describe('BotHomeFilesTab', () => {
       expect(screen.queryByTestId('dirty-indicator')).not.toBeInTheDocument();
     });
     expect(saveButton).toBeDisabled();
+
+    // Open Folder calls reveal_in_file_manager
+    await user.click(screen.getByRole('button', { name: /open folder/i }));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith('reveal_in_file_manager', {
+        path: '/home/tester/.dimo/bots/release-bot',
+      });
+    });
   });
 
   it('supports exporting and importing .dimo-bot.zip bundles', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const onImportedBot = vi.fn();
     const { transport, callSpy } = createMockTransport({
@@ -327,11 +359,12 @@ describe('BotHomeFilesTab', () => {
 
     await screen.findByRole('textbox', { name: 'Editor for SOUL.md' });
 
-    await user.click(screen.getByRole('button', { name: /export bundle/i }));
-    const exportPathInput = screen.getByLabelText('Export archive path');
+    await user.click(screen.getByRole('button', { name: /^export$/i }));
+    const exportPathInput = screen.getByLabelText(/export destination/i);
     await user.clear(exportPathInput);
     await user.type(exportPathInput, '/tmp/custom.dimo-bot.zip');
-    await user.click(screen.getByRole('button', { name: /^export$/i }));
+    const exportButtons = screen.getAllByRole('button', { name: /^export$/i });
+    await user.click(exportButtons[exportButtons.length - 1]);
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith('bot_v2.export_bundle', {
@@ -341,13 +374,14 @@ describe('BotHomeFilesTab', () => {
     });
     expect(await screen.findByText(/exported 7 files to/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /import bundle/i }));
+    await user.click(screen.getByRole('button', { name: /^import$/i }));
     await user.type(
-      screen.getByLabelText('Import archive path'),
+      screen.getByLabelText(/import archive/i),
       '/tmp/shared.dimo-bot.zip'
     );
-    await user.type(screen.getByLabelText('Override slug'), 'qa-bot');
-    await user.click(screen.getByRole('button', { name: /^import$/i }));
+    await user.type(screen.getByLabelText(/override folder name/i), 'qa-bot');
+    const importButtons = screen.getAllByRole('button', { name: /^import$/i });
+    await user.click(importButtons[importButtons.length - 1]);
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith('bot_v2.import_bundle', {

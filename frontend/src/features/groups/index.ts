@@ -11,6 +11,11 @@ export {
   type CreateGroupDialogProps,
 } from './CreateGroupDialog';
 export {
+  GroupCharterPanel,
+  type GroupCharterPanelProps,
+} from './GroupCharterPanel';
+export { GroupChatPanel, type GroupChatPanelProps } from './GroupChatPanel';
+export {
   GroupMembersGovernancePanel,
   type GroupMembersGovernancePanelProps,
 } from './GroupMembersGovernancePanel';
@@ -27,10 +32,16 @@ export {
   useDeleteGlobalGroup,
   useGlobalGroupDetail,
   useGlobalGroups,
+  useGroupCharter,
   useGroupSharedItems,
+  useSaveGroupCharter,
+  useSendGroupChat,
   useUpdateGlobalGroup,
   type CreateGroupSpaceV2Input,
   type DeleteGroupSpaceV2Input,
+  type GroupCharterSnapshot,
+  type GroupChatSendResult,
+  type GroupDispatchedTurn,
   type GroupMemberAssignment,
   type GroupSpaceV2Detail,
   type UpdateGroupSpaceV2Input,

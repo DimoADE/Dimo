@@ -39,6 +39,12 @@ export function applyBotHostEventToCache(
     case 'bot_changed': {
       void queryClient.invalidateQueries({ queryKey: botV2Keys.bot(event.botId) });
       void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'bots'] });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'automations', event.botId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'list', 'for-groups'],
+      });
       return;
     }
 
@@ -49,18 +55,19 @@ export function applyBotHostEventToCache(
       );
       queryClient.removeQueries({ queryKey: botV2Keys.bot(event.botId) });
       queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(event.botId) });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'list', 'for-groups'],
+      });
       return;
     }
 
     case 'bot_item_changed': {
-      let matched = false;
       queryClient.setQueriesData<BotItemWithWorkers[]>(
         { queryKey: botV2Keys.itemsRoot(event.botId) },
         (existing) => {
           if (!existing) return existing;
           return existing.map((entry) => {
             if (entry.item.id !== event.itemId) return entry;
-            matched = true;
             if (event.version < entry.item.version) {
               return entry;
             }
@@ -75,9 +82,17 @@ export function applyBotHostEventToCache(
           });
         }
       );
-      if (!matched) {
+      // Always refetch full item details (needsYouReason, waitingUntil, summary)
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.itemsRoot(event.botId),
+      });
+      if (event.groupId) {
         void queryClient.invalidateQueries({
-          queryKey: botV2Keys.itemsRoot(event.botId),
+          queryKey: ['group_v2', 'items', event.groupId],
+        });
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'items'],
         });
       }
       return;
@@ -151,8 +166,12 @@ export function applyBotHostEventToCache(
       return;
     }
 
+    case 'group_space_changed': {
+      void queryClient.invalidateQueries({ queryKey: ['group_v2'] });
+      return;
+    }
+
     case 'bot_connector_offer_emitted':
-    case 'group_space_changed':
       return;
   }
 }

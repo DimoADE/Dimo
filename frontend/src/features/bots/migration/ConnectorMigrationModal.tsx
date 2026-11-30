@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { KeyRound, ShieldCheck } from 'lucide-react';
 import type {
   BotRecord,
@@ -7,7 +8,6 @@ import type {
   JsonValue,
 } from 'shared/types';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 
+import { translateConnectorKind } from '../api';
 import { useUpsertConnectorBinding } from '../connectors';
 
 const IM_PROVIDERS = new Set([
@@ -41,7 +42,9 @@ export interface ConnectorMigrationModalProps {
   onSkip?: () => void;
 }
 
-function inferConnectorKind(account: ConnectorAccountRecord): ConnectorBindingKind {
+function inferConnectorKind(
+  account: ConnectorAccountRecord
+): ConnectorBindingKind {
   const provider = account.provider.trim().toLowerCase();
   if (
     IM_PROVIDERS.has(provider) ||
@@ -80,6 +83,7 @@ export function ConnectorMigrationModal({
   onCompleted,
   onSkip,
 }: ConnectorMigrationModalProps) {
+  const { t } = useTranslation('bots');
   const upsertBinding = useUpsertConnectorBinding();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [isApplying, setIsApplying] = useState(false);
@@ -167,9 +171,7 @@ export function ConnectorMigrationModal({
       onCompleted?.(applied);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to apply connector bindings.'
-      );
+      setError(err instanceof Error ? err.message : t('migration.error'));
     } finally {
       setIsApplying(false);
     }
@@ -179,31 +181,38 @@ export function ConnectorMigrationModal({
     <Dialog open={open} onOpenChange={onOpenChange} className="max-w-xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-foreground" />
-          Assign Migrated Connectors
+          <ShieldCheck
+            className="h-4 w-4 text-foreground"
+            aria-hidden="true"
+          />
+          {t('migration.title')}
         </DialogTitle>
-        <DialogDescription>
-          Legacy global credentials were moved to Host Vault. Choose which Bots
-          should inherit each connector.
-        </DialogDescription>
+        <DialogDescription>{t('migration.description')}</DialogDescription>
       </DialogHeader>
 
       <DialogContent className="gap-3">
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>
-            {accounts.length} Vault {accounts.length === 1 ? 'account' : 'accounts'} ·{' '}
-            {bots.length} {bots.length === 1 ? 'Bot' : 'Bots'}
+            {t('migration.summaryCounts', {
+              accounts: accounts.length,
+              bots: bots.length,
+            })}
           </span>
           {totalPairs > 0 && (
-            <Button variant="ghost" size="xs" disabled={isApplying} onClick={toggleAll}>
-              {allSelected ? 'Clear all' : 'Select all'}
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={isApplying}
+              onClick={toggleAll}
+            >
+              {allSelected ? t('migration.clearAll') : t('migration.selectAll')}
             </Button>
           )}
         </div>
 
         {accounts.length === 0 || bots.length === 0 ? (
           <div className="settings-surface rounded-lg p-4 text-sm text-muted-foreground">
-            No migrated connectors or Bots require assignment.
+            {t('migration.empty')}
           </div>
         ) : (
           <div className="flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-0.5">
@@ -215,7 +224,10 @@ export function ConnectorMigrationModal({
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <KeyRound
+                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
                     <span className="truncate text-sm font-medium text-foreground">
                       {account.label}
                     </span>
@@ -223,9 +235,9 @@ export function ConnectorMigrationModal({
                       {account.provider}
                     </span>
                   </div>
-                  <Badge variant="secondary">
-                    {kind === 'im_channel' ? 'IM Channel' : 'MCP Server'}
-                  </Badge>
+                  <span className="text-2xs text-muted-foreground">
+                    {translateConnectorKind(t, kind)}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -243,7 +255,7 @@ export function ConnectorMigrationModal({
                           checked={isChecked}
                           disabled={isApplying}
                           onCheckedChange={(checked) =>
-                            togglePair(account.id, bot.id, checked)
+                            togglePair(account.id, bot.id, checked === true)
                           }
                         />
                         <span className="truncate">{bot.name}</span>
@@ -268,7 +280,7 @@ export function ConnectorMigrationModal({
 
       <DialogFooter>
         <Button variant="secondary" disabled={isApplying} onClick={handleSkip}>
-          Skip for now
+          {t('migration.skip')}
         </Button>
         <Button
           variant="primary"
@@ -276,10 +288,10 @@ export function ConnectorMigrationModal({
           onClick={() => void handleApply()}
         >
           {isApplying
-            ? 'Applying…'
+            ? t('migration.applying')
             : selectedCount > 0
-              ? `Apply ${selectedCount} ${selectedCount === 1 ? 'Binding' : 'Bindings'}`
-              : 'Apply Bindings'}
+              ? t('migration.applyCount', { count: selectedCount })
+              : t('migration.apply')}
         </Button>
       </DialogFooter>
     </Dialog>

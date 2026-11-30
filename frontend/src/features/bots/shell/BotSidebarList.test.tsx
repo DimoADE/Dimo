@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { HotkeysProvider } from 'react-hotkeys-hook';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotRecord, WorkspaceTopologySnapshot } from 'shared/types';
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -56,16 +58,22 @@ function createTestWrapper(transport: BackendTransport) {
     queryClient,
     renderWithProviders: (ui: React.ReactElement) =>
       render(
-        <QueryClientProvider client={queryClient}>
-          <BackendTransportProvider transport={transport}>
-            {ui}
-          </BackendTransportProvider>
-        </QueryClientProvider>
+        <HotkeysProvider>
+          <QueryClientProvider client={queryClient}>
+            <BackendTransportProvider transport={transport}>
+              {ui}
+            </BackendTransportProvider>
+          </QueryClientProvider>
+        </HotkeysProvider>
       ),
   };
 }
 
 describe('BotSidebarList & BotWorkbenchShell', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
   it('renders global bot badges for running workers and Needs You counts, and creates a new bot', async () => {
     const createdBot: BotRecord = {
       id: 'bot-new',
@@ -125,7 +133,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     const nameInput = await screen.findByLabelText(/^name$/i);
     fireEvent.change(nameInput, { target: { value: 'Docs Keeper' } });
 
-    const slugInput = screen.getByLabelText(/^slug$/i) as HTMLInputElement;
+    const slugInput = screen.getByLabelText(/folder name/i) as HTMLInputElement;
     expect(slugInput.value).toBe('docs-keeper');
 
     fireEvent.click(screen.getByRole('button', { name: /create bot/i }));
@@ -143,10 +151,27 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(onSelectBot).toHaveBeenCalledWith(createdBot);
   });
 
-  it('switches across all 6 workbench tabs and renders W3-E/W3-F slots', async () => {
+  it('switches across all 6 workbench tabs and renders slot overrides', async () => {
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-alpha',
+          conversationId: 'conv-alpha',
+          sessionId: null,
+        };
+      }
+      if (command === 'conversation_detail') {
+        return { timeline: { rows: [] } };
+      }
+      if (command === 'bot_v2.items_list') {
+        return { items: [], workers: [] };
+      }
+      return [];
+    });
+
     const transport: BackendTransport = {
       environment: 'desktop',
-      call: vi.fn(async () => []),
+      call,
       listen: vi.fn(async () => () => {}),
     };
 
@@ -166,9 +191,11 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       />
     );
 
-    expect(screen.getByText('Release Ops Coordinator')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Release Ops' })
+    ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /files/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /home files/i }));
     expect(screen.getByText('Files slot for release-ops')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /memory/i }));
@@ -188,8 +215,16 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
   it('wires all 6 real tab modules by default without render override props', async () => {
     const call = vi.fn(async (command: string) => {
       switch (command) {
+        case 'bot_v2.chat_ensure':
+          return {
+            botId: 'bot-alpha',
+            conversationId: 'conv-alpha',
+            sessionId: null,
+          };
+        case 'conversation_detail':
+          return { timeline: { rows: [] } };
         case 'bot_v2.items_list':
-          return { items: [], workersByItemId: {} };
+          return { items: [], workers: [] };
         case 'bot_v2.workspace_topology':
           return TOPOLOGY;
         case 'bot_v2.home_list_files':
@@ -197,10 +232,15 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
         case 'bot_v2.memory_get':
           return {
             botId: 'bot-alpha',
-            dailyNotes: [],
-            curatedSections: [],
-            lastTidyRun: null,
+            soulMarkdown: '',
+            memoryMarkdown: '',
+            memorySha256: '',
+            memoryLineCount: 0,
+            topicFiles: [],
+            journalFiles: [],
           };
+        case 'bot_v2.memory_tidy_history':
+          return [];
         case 'bot_v2.memory_readd_guard_list':
           return [];
         case 'bot_v2.connector_accounts_list':
@@ -223,7 +263,9 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     const { renderWithProviders } = createTestWrapper(transport);
     renderWithProviders(<BotWorkbenchShell bot={BOTS[0]} />);
 
-    expect(screen.getByText('Release Ops Coordinator')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Release Ops' })
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /items/i }));
     await waitFor(() => {
@@ -233,7 +275,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /files/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /home files/i }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.home_list_files',
@@ -264,5 +306,73 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
         expect.objectContaining({ botId: 'bot-alpha' })
       );
     });
+  });
+
+  it('supports editing and deleting a bot from the header actions menu', async () => {
+    const call = vi.fn(async (command: string) => {
+      switch (command) {
+        case 'bot_v2.chat_ensure':
+          return {
+            botId: 'bot-alpha',
+            conversationId: 'conv-alpha',
+            sessionId: null,
+          };
+        case 'conversation_detail':
+          return { timeline: { rows: [] } };
+        case 'bot_v2.items_list':
+          return { items: [], workers: [] };
+        case 'bot_v2.workspace_topology':
+          return TOPOLOGY;
+        case 'bot_v2.update':
+          return { ...BOTS[0], name: 'Release Captain' };
+        case 'bot_v2.delete':
+          return true;
+        default:
+          return [];
+      }
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    const onBotDeleted = vi.fn();
+    const { renderWithProviders } = createTestWrapper(transport);
+    renderWithProviders(
+      <BotWorkbenchShell bot={BOTS[0]} onBotDeleted={onBotDeleted} />
+    );
+
+    // Open Edit bot dialog
+    fireEvent.pointerDown(screen.getByTestId('bot-actions-trigger'));
+    fireEvent.click(await screen.findByText('Edit bot'));
+
+    const editName = await screen.findByLabelText(/^name$/i);
+    fireEvent.change(editName, { target: { value: 'Release Captain' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.update', {
+        botId: 'bot-alpha',
+        request: expect.objectContaining({ name: 'Release Captain' }),
+      });
+    });
+
+    // Open Delete bot dialog and opt into deleting home folder
+    fireEvent.pointerDown(screen.getByTestId('bot-actions-trigger'));
+    fireEvent.click(await screen.findByText('Delete bot'));
+
+    const deleteHomeCheckbox = await screen.findByRole('checkbox');
+    fireEvent.click(deleteHomeCheckbox);
+    fireEvent.click(screen.getByRole('button', { name: /^delete bot$/i }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: 'bot-alpha',
+        deleteHomeDir: true,
+      });
+    });
+    expect(onBotDeleted).toHaveBeenCalledWith('bot-alpha');
   });
 });

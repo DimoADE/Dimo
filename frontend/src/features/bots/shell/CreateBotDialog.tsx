@@ -1,7 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -27,6 +35,7 @@ export function CreateBotDialog({
   onOpenChange,
   onCreated,
 }: CreateBotDialogProps) {
+  const { t } = useTranslation('bots');
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [slugEdited, setSlugEdited] = useState(false);
@@ -40,21 +49,6 @@ export function CreateBotDialog({
 
   const availableAgents = topologyQuery.data?.agents ?? [];
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onOpenChange]);
-
-  if (!open) {
-    return null;
-  }
-
   const resetForm = () => {
     setName('');
     setSlug('');
@@ -65,9 +59,11 @@ export function CreateBotDialog({
     setErrorText(null);
   };
 
-  const handleClose = () => {
-    resetForm();
-    onOpenChange(false);
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      resetForm();
+    }
+    onOpenChange(nextOpen);
   };
 
   const handleNameChange = (value: string) => {
@@ -81,7 +77,7 @@ export function CreateBotDialog({
     event.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setErrorText('Bot name is required.');
+      setErrorText(t('createDialog.errorRequired'));
       return;
     }
 
@@ -100,62 +96,36 @@ export function CreateBotDialog({
       onOpenChange(false);
     } catch (error) {
       setErrorText(
-        error instanceof Error ? error.message : 'Failed to create bot.'
+        error instanceof Error ? error.message : t('createDialog.errorFallback')
       );
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--surface-control-hover)] p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          handleClose();
-        }
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="create-bot-dialog-title"
-        className="dialog-surface w-full max-w-md rounded-lg border border-[var(--border-subtle)] text-popover-foreground"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-          <h2
-            id="create-bot-dialog-title"
-            className="text-sm font-semibold text-foreground"
-          >
-            New Bot
-          </h2>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            isIconOnly
-            label="Close new bot dialog"
-            onClick={handleClose}
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </Button>
-        </div>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t('createDialog.title')}</DialogTitle>
+          <DialogDescription>{t('createDialog.description')}</DialogDescription>
+        </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div className="space-y-1">
             <Label htmlFor="bot-create-name" className="text-xs font-medium">
-              Name
+              {t('createDialog.nameLabel')}
             </Label>
             <Input
               id="bot-create-name"
               value={name}
               onChange={(event) => handleNameChange(event.target.value)}
-              placeholder="Release Coordinator"
+              placeholder={t('createDialog.namePlaceholder')}
               autoFocus
             />
           </div>
 
           <div className="space-y-1">
             <Label htmlFor="bot-create-slug" className="text-xs font-medium">
-              Slug
+              {t('createDialog.slugLabel')}
             </Label>
             <Input
               id="bot-create-slug"
@@ -164,15 +134,18 @@ export function CreateBotDialog({
                 setSlugEdited(true);
                 setSlug(event.target.value);
               }}
-              placeholder="release-coordinator"
+              placeholder={t('createDialog.slugPlaceholder')}
               className="font-mono text-xs"
             />
+            <p className="text-2xs text-muted-foreground">
+              {t('createDialog.slugHint')}
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
               <Label htmlFor="bot-create-agent" className="text-xs font-medium">
-                Default Agent
+                {t('createDialog.agentLabel')}
               </Label>
               {availableAgents.length > 0 ? (
                 <select
@@ -181,7 +154,7 @@ export function CreateBotDialog({
                   onChange={(event) => setDefaultAgentId(event.target.value)}
                   className="raised-control h-8 w-full rounded-md px-2.5 text-xs text-foreground"
                 >
-                  <option value="">Host default</option>
+                  <option value="">{t('createDialog.hostDefault')}</option>
                   {availableAgents.map((agent) => (
                     <option key={agent.agentId} value={agent.agentId}>
                       {agent.displayName}
@@ -193,20 +166,20 @@ export function CreateBotDialog({
                   id="bot-create-agent"
                   value={defaultAgentId}
                   onChange={(event) => setDefaultAgentId(event.target.value)}
-                  placeholder="claude-code"
+                  placeholder={t('createDialog.agentPlaceholder')}
                 />
               )}
             </div>
 
             <div className="space-y-1">
               <Label htmlFor="bot-create-model" className="text-xs font-medium">
-                Default Model
+                {t('createDialog.modelLabel')}
               </Label>
               <Input
                 id="bot-create-model"
                 value={defaultModel}
                 onChange={(event) => setDefaultModel(event.target.value)}
-                placeholder="sonnet-4"
+                placeholder={t('createDialog.modelPlaceholder')}
                 className="font-mono text-xs"
               />
             </div>
@@ -214,13 +187,13 @@ export function CreateBotDialog({
 
           <div className="space-y-1">
             <Label htmlFor="bot-create-soul" className="text-xs font-medium">
-              Initial SOUL.md (optional)
+              {t('createDialog.soulLabel')}
             </Label>
             <Textarea
               id="bot-create-soul"
               value={soulMarkdown}
               onChange={(event) => setSoulMarkdown(event.target.value)}
-              placeholder="Define persona, scope boundaries, and hard constraints..."
+              placeholder={t('createDialog.soulPlaceholder')}
               rows={3}
               className="text-xs"
             />
@@ -232,14 +205,14 @@ export function CreateBotDialog({
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <DialogFooter>
             <Button
               type="button"
               variant="secondary"
               size="sm"
-              onClick={handleClose}
+              onClick={() => handleOpenChange(false)}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -247,11 +220,13 @@ export function CreateBotDialog({
               size="sm"
               disabled={createMutation.isPending}
             >
-              Create Bot
+              {createMutation.isPending
+                ? t('createDialog.submitting')
+                : t('createDialog.submit')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

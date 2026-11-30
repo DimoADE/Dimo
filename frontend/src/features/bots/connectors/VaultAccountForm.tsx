@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type {
   ConnectorAccountStatus,
   ConnectorAuthKind,
@@ -6,19 +7,21 @@ import type {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
-const AUTH_KIND_OPTIONS: Array<{ value: ConnectorAuthKind; label: string }> = [
-  { value: 'api_key', label: 'API Key' },
-  { value: 'oauth', label: 'OAuth Token' },
-  { value: 'bot_token', label: 'Bot Token' },
-  { value: 'app_secret', label: 'App Secret' },
-  { value: 'none', label: 'No Secret' },
+import { translateAccountStatus, translateAuthKind } from '../api';
+
+const AUTH_KIND_VALUES: ConnectorAuthKind[] = [
+  'api_key',
+  'oauth',
+  'bot_token',
+  'app_secret',
+  'none',
 ];
 
-const STATUS_OPTIONS: Array<{ value: ConnectorAccountStatus; label: string }> = [
-  { value: 'active', label: 'Active' },
-  { value: 'expired', label: 'Expired' },
-  { value: 'revoked', label: 'Revoked' },
-  { value: 'error', label: 'Error' },
+const STATUS_VALUES: ConnectorAccountStatus[] = [
+  'active',
+  'expired',
+  'revoked',
+  'error',
 ];
 
 const PROVIDER_SUGGESTIONS = [
@@ -61,21 +64,27 @@ export function VaultAccountForm({
   onSecretInputChange,
   formError,
 }: VaultAccountFormProps) {
+  const { t } = useTranslation('bots');
+
   return (
     <section className="settings-surface flex flex-col gap-3 rounded-lg p-3.5">
       <div className="text-xs font-semibold text-foreground">
-        {isEditing ? 'Update Vault Account' : 'Add Vault Account'}
+        {isEditing
+          ? t('connectors.vault.updateTitle')
+          : t('connectors.vault.addTitle')}
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="vault-provider">Provider</Label>
+          <Label htmlFor="vault-provider">
+            {t('connectors.vault.providerLabel')}
+          </Label>
           <Input
             id="vault-provider"
             list="vault-provider-suggestions"
             value={provider}
             onChange={(e) => onProviderChange(e.target.value)}
-            placeholder="github, feishu, slack…"
+            placeholder={t('connectors.vault.providerPlaceholder')}
           />
           <datalist id="vault-provider-suggestions">
             {PROVIDER_SUGGESTIONS.map((item) => (
@@ -85,17 +94,21 @@ export function VaultAccountForm({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="vault-label">Account Label</Label>
+          <Label htmlFor="vault-label">
+            {t('connectors.vault.displayNameLabel')}
+          </Label>
           <Input
             id="vault-label"
             value={label}
             onChange={(e) => onLabelChange(e.target.value)}
-            placeholder="e.g. Ops GitHub PAT"
+            placeholder={t('connectors.vault.displayNamePlaceholder')}
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="vault-auth-kind">Auth Kind</Label>
+          <Label htmlFor="vault-auth-kind">
+            {t('connectors.vault.authKindLabel')}
+          </Label>
           <select
             id="vault-auth-kind"
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
@@ -104,16 +117,18 @@ export function VaultAccountForm({
               onAuthKindChange(e.target.value as ConnectorAuthKind)
             }
           >
-            {AUTH_KIND_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
+            {AUTH_KIND_VALUES.map((value) => (
+              <option key={value} value={value}>
+                {translateAuthKind(t, value)}
               </option>
             ))}
           </select>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="vault-status">Status</Label>
+          <Label htmlFor="vault-status">
+            {t('connectors.vault.statusLabel')}
+          </Label>
           <select
             id="vault-status"
             className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
@@ -122,9 +137,9 @@ export function VaultAccountForm({
               onStatusChange(e.target.value as ConnectorAccountStatus)
             }
           >
-            {STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
+            {STATUS_VALUES.map((value) => (
+              <option key={value} value={value}>
+                {translateAccountStatus(t, value)}
               </option>
             ))}
           </select>
@@ -135,8 +150,8 @@ export function VaultAccountForm({
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="vault-secret">
             {isEditing
-              ? 'Replace Secret (write-only, leave blank to keep current)'
-              : 'Secret Value (write-only)'}
+              ? t('connectors.vault.secretReplaceLabel')
+              : t('connectors.vault.secretLabel')}
           </Label>
           <Input
             id="vault-secret"
@@ -146,8 +161,8 @@ export function VaultAccountForm({
             onChange={(e) => onSecretInputChange(e.target.value)}
             placeholder={
               isEditing
-                ? '•••••••• (stored safely in Host Vault)'
-                : 'Paste API key, OAuth token, or app secret'
+                ? t('connectors.vault.secretReplacePlaceholder')
+                : t('connectors.vault.secretPlaceholder')
             }
           />
         </div>

@@ -53,34 +53,33 @@ export const botConnectorsQueryKeys = {
 };
 
 export const IM_CHANNEL_PLATFORMS = [
-  { id: 'feishu', label: 'Feishu / Lark' },
-  { id: 'telegram', label: 'Telegram' },
-  { id: 'qq', label: 'QQ' },
-  { id: 'wecom', label: 'WeCom' },
-  { id: 'slack', label: 'Slack' },
+  { id: 'feishu', labelKey: 'connectors.platforms.feishu' },
+  { id: 'telegram', labelKey: 'connectors.platforms.telegram' },
+  { id: 'qq', labelKey: 'connectors.platforms.qq' },
+  { id: 'wecom', labelKey: 'connectors.platforms.wecom' },
+  { id: 'slack', labelKey: 'connectors.platforms.slack' },
 ] as const;
 
 export const WHO_CAN_ASK_POLICY_OPTIONS = [
   {
     value: 'owner_only' as const,
-    label: 'Owner only',
-    description: 'Only the workspace owner may trigger this Bot.',
+    labelKey: 'connectors.whoCanAsk.owner_only.label',
+    descriptionKey: 'connectors.whoCanAsk.owner_only.desc',
   },
   {
     value: 'allowlist' as const,
-    label: 'Allowlist',
-    description: 'Listed senders may ask directly; others are blocked.',
+    labelKey: 'connectors.whoCanAsk.allowlist.label',
+    descriptionKey: 'connectors.whoCanAsk.allowlist.desc',
   },
   {
     value: 'allowlist_with_approval' as const,
-    label: 'Allowlist with approval',
-    description:
-      'Listed senders ask directly; others create a Needs You approval item.',
+    labelKey: 'connectors.whoCanAsk.allowlist_with_approval.label',
+    descriptionKey: 'connectors.whoCanAsk.allowlist_with_approval.desc',
   },
   {
     value: 'open' as const,
-    label: 'Open',
-    description: 'Any sender on the bound IM channel may ask this Bot.',
+    labelKey: 'connectors.whoCanAsk.open.label',
+    descriptionKey: 'connectors.whoCanAsk.open.desc',
   },
 ];
 
@@ -90,7 +89,10 @@ export function useConnectorAccounts(provider?: string) {
     queryKey: botConnectorsQueryKeys.accounts(provider),
     queryFn: async () => {
       const args = provider ? { provider } : {};
-      const result = await transport.call('bot_v2.connector_accounts_list', args);
+      const result = await transport.call(
+        'bot_v2.connector_accounts_list',
+        args
+      );
       return (result ?? []) as ConnectorAccountRecord[];
     },
   });
@@ -110,7 +112,10 @@ export function useSaveConnectorAccount() {
         status: input.status ?? 'active',
         secretPayload: input.secretPayload ?? null,
       };
-      const result = await transport.call('bot_v2.connector_account_save', payload);
+      const result = await transport.call(
+        'bot_v2.connector_account_save',
+        payload
+      );
       return result as ConnectorAccountRecord;
     },
     onSuccess: () => {

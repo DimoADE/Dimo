@@ -1,58 +1,75 @@
-import { useEffect, useState } from 'react';
-import { Bot, KeyRound, Plus } from 'lucide-react';
-import type { BotRecord } from 'shared/types';
-
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Bot, Plus } from 'lucide-react';
+import type { BotConnectorOffer, BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-
-import { useBotHostEvents, useBotsQuery } from '../api';
-import { useBotConnectorBindings, useConnectorAccounts } from '../connectors';
+import { cn } from '@/lib/utils';
+import { useBotHostEvents, useBotMigrationStatusQuery, useBotsBadgeCounts, useBotsQuery, useResolveBotMigrationMutation, type BotWorkbenchTabId, type WorkerHandOverResult } from '../api';
+import { useConnectorAccounts } from '../connectors';
+import { WorkerTimelineDrawer } from '../items-workers';
 import { ConnectorMigrationModal } from '../migration';
 import { BotSidebarList } from './BotSidebarList';
+import { BotCompactSwitcher, BotMigrationBanner } from './BotWorkbenchChrome';
 import { BotWorkbenchShell } from './BotWorkbenchShell';
 import { CreateBotDialog } from './CreateBotDialog';
 
-const CONNECTOR_MIGRATION_RESOLVED_KEY =
-  'dimo:bot-v2:connector-migration-resolved';
-
-function readMigrationResolvedFlag(): boolean {
-  try {
-    return window.localStorage.getItem(CONNECTOR_MIGRATION_RESOLVED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeMigrationResolvedFlag(): void {
-  try {
-    window.localStorage.setItem(CONNECTOR_MIGRATION_RESOLVED_KEY, '1');
-  } catch {
-    // Ignore storage unavailability in sandboxed environments.
-  }
-}
-
 export interface GlobalBotsWorkbenchProps {
   initialBotId?: string | null;
+  initialTab?: BotWorkbenchTabId;
   onSelectBotId?: (botId: string) => void;
+  onOpenWorkspaceConversation?: (
+    projectId: string,
+    workspaceId: string,
+    conversationId: string
+  ) => void;
+  /** Compact mode replaces the 256px sidebar with an inline bot switcher for docked panels. */
+  compact?: boolean;
 }
 
 export function GlobalBotsWorkbench({
   initialBotId = null,
+  initialTab = 'chat',
   onSelectBotId,
+  onOpenWorkspaceConversation,
+  compact = false,
 }: GlobalBotsWorkbenchProps) {
-  const { data: bots = [], isLoading } = useBotsQuery();
+  const { t } = useTranslation('bots');
+  const { data: bots = [], isLoading, error: loadError } = useBotsQuery();
   const { data: accounts = [] } = useConnectorAccounts();
+  const migrationStatusQuery = useBotMigrationStatusQuery();
+  const resolveMigrationMutation = useResolveBotMigrationMutation();
 
   const [selectedBotId, setSelectedBotId] = useState<string | null>(
     initialBotId
   );
   const [createOpen, setCreateOpen] = useState(false);
-  const [migrationResolved, setMigrationResolved] = useState<boolean>(
-    readMigrationResolvedFlag
-  );
+  const [migrationDismissedLocally, setMigrationDismissedLocally] =
+    useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
   const [migrationModalOpen, setMigrationModalOpen] = useState(false);
+  const [liveOffers, setLiveOffers] = useState<BotConnectorOffer[]>([]);
+  const [timelineTarget, setTimelineTarget] = useState<{
+    conversationId: string;
+    targetEnvironmentId: string | null;
+    targetProjectId?: string | null;
+  } | null>(null);
 
-  useBotHostEvents({ botId: selectedBotId });
+  const botIds = useMemo(() => bots.map((bot) => bot.id), [bots]);
+  const countsByBotId = useBotsBadgeCounts(botIds);
+
+  const handleConnectorOffer = useCallback((offer: BotConnectorOffer) => {
+    setLiveOffers((prev) =>
+      prev.some((existing) => existing.offerId === offer.offerId)
+        ? prev
+        : [...prev, offer]
+    );
+  }, []);
+
+  useBotHostEvents({
+    botId: selectedBotId,
+    onConnectorOffer: handleConnectorOffer,
+  });
 
   useEffect(() => {
     if (initialBotId && bots.some((bot) => bot.id === initialBotId)) {
@@ -68,83 +85,131 @@ export function GlobalBotsWorkbench({
   const selectedBot: BotRecord | null =
     bots.find((bot) => bot.id === selectedBotId) ?? null;
 
-  const { data: selectedBindings = [] } = useBotConnectorBindings(
-    selectedBot?.id ?? ''
+  const selectedBotOffers = useMemo(
+    () =>
+      selectedBot
+        ? liveOffers.filter((offer) => offer.botId === selectedBot.id)
+        : [],
+    [liveOffers, selectedBot]
   );
 
+  const migrationStatus = migrationStatusQuery.data;
   const showConnectorMigrationBanner =
-    !migrationResolved &&
-    bots.length > 0 &&
-    accounts.length > 0 &&
-    selectedBindings.length === 0;
+    !migrationDismissedLocally &&
+    Boolean(migrationStatus?.needsConnectorInheritanceSelection);
 
-  const handleSelectBot = (bot: BotRecord) => {
-    setSelectedBotId(bot.id);
-    onSelectBotId?.(bot.id);
-  };
+  const handleSelectBot = useCallback(
+    (bot: BotRecord) => {
+      setSelectedBotId(bot.id);
+      onSelectBotId?.(bot.id);
+    },
+    [onSelectBotId]
+  );
 
-  const handleMigrationDone = () => {
-    writeMigrationResolvedFlag();
-    setMigrationResolved(true);
+  const handleBotDeleted = useCallback(
+    (deletedBotId: string) => {
+      const remaining = bots.filter((bot) => bot.id !== deletedBotId);
+      const nextId = remaining[0]?.id ?? null;
+      setSelectedBotId(nextId);
+      if (nextId) {
+        onSelectBotId?.(nextId);
+      }
+    },
+    [bots, onSelectBotId]
+  );
+
+  const handleMigrationDone = useCallback(async () => {
+    setMigrationError(null);
     setMigrationModalOpen(false);
-  };
+    try {
+      await resolveMigrationMutation.mutateAsync();
+      setMigrationDismissedLocally(true);
+    } catch (error) {
+      setMigrationError(
+        error instanceof Error
+          ? error.message
+          : t('shell.migrationBannerSkipFailed')
+      );
+    }
+  }, [resolveMigrationMutation, t]);
+
+  const handleOpenWorkerTimeline = useCallback(
+    (conversationId: string, targetEnvironmentId: string | null) => {
+      setTimelineTarget({ conversationId, targetEnvironmentId });
+    },
+    []
+  );
+
+  const handleWorkerHandedOver = useCallback(
+    (result: WorkerHandOverResult) => {
+      setTimelineTarget({
+        conversationId: result.promotedConversationId,
+        targetEnvironmentId: result.worker.targetEnvironmentId,
+        targetProjectId: result.worker.targetProjectId,
+      });
+    },
+    []
+  );
 
   return (
     <div
       data-testid="global-bots-workbench"
-      className="flex h-full min-h-0 w-full gap-4 p-4"
+      className={cn(
+        'flex h-full min-h-0 w-full',
+        compact ? 'flex-col gap-2.5 p-2.5' : 'gap-4 p-4'
+      )}
     >
-      <BotSidebarList
-        bots={bots}
-        selectedBotId={selectedBot?.id ?? null}
-        onSelectBot={handleSelectBot}
-        onBotCreated={handleSelectBot}
-      />
+      {compact ? (
+        <BotCompactSwitcher
+          bots={bots}
+          selectedBotId={selectedBot?.id ?? null}
+          onSelectBot={handleSelectBot}
+          onOpenCreate={() => setCreateOpen(true)}
+        />
+      ) : (
+        <BotSidebarList
+          bots={bots}
+          selectedBotId={selectedBot?.id ?? null}
+          countsByBotId={countsByBotId}
+          onSelectBot={handleSelectBot}
+          onBotCreated={handleSelectBot}
+          onOpenCreate={() => setCreateOpen(true)}
+        />
+      )}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {showConnectorMigrationBanner && (
-          <div className="settings-surface flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2 text-foreground">
-              <KeyRound
-                className="h-4 w-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>
-                {accounts.length} Vault connector account
-                {accounts.length === 1 ? '' : 's'} ready to assign to your Bots.
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={handleMigrationDone}
-              >
-                Dismiss
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                onClick={() => setMigrationModalOpen(true)}
-              >
-                Choose Bot Connectors
-              </Button>
-            </div>
-          </div>
+          <BotMigrationBanner
+            botCount={migrationStatus?.migratedBotCount ?? bots.length}
+            accountCount={
+              migrationStatus?.migratedAccountCount ?? accounts.length
+            }
+            isResolving={resolveMigrationMutation.isPending}
+            error={migrationError}
+            onSkip={() => void handleMigrationDone()}
+            onReview={() => setMigrationModalOpen(true)}
+          />
         )}
 
-        {isLoading ? (
+        {loadError ? (
+          <div
+            role="alert"
+            className="settings-surface flex flex-1 items-center justify-center rounded-lg px-4 text-xs text-[var(--status-danger-text)]"
+          >
+            {loadError instanceof Error
+              ? loadError.message
+              : t('shell.loadError')}
+          </div>
+        ) : isLoading ? (
           <div className="settings-surface flex flex-1 items-center justify-center rounded-lg text-xs text-muted-foreground">
-            Loading Bots…
+            {t('sidebar.loading')}
           </div>
         ) : !selectedBot ? (
           <div className="settings-surface flex flex-1 items-center justify-center rounded-lg">
             <EmptyState
               icon={<Bot />}
-              title="Create your first Global Bot"
-              description="Workspace-independent Bots hold durable memory, coordinate parallel coding workers, and manage scoped MCP & IM connectors."
+              title={t('sidebar.emptyTitle')}
+              description={t('sidebar.emptyHint')}
               action={
                 <Button
                   type="button"
@@ -153,7 +218,7 @@ export function GlobalBotsWorkbench({
                   onClick={() => setCreateOpen(true)}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New Bot
+                  {t('sidebar.createFirst')}
                 </Button>
               }
             />
@@ -161,7 +226,13 @@ export function GlobalBotsWorkbench({
         ) : (
           <BotWorkbenchShell
             bot={selectedBot}
+            defaultTab={initialTab}
+            pendingOffers={selectedBotOffers}
+            subscribeHostEvents={false}
             onImportedBot={handleSelectBot}
+            onBotDeleted={handleBotDeleted}
+            onOpenWorkerTimeline={handleOpenWorkerTimeline}
+            onWorkerHandedOver={handleWorkerHandedOver}
           />
         )}
       </main>
@@ -177,8 +248,26 @@ export function GlobalBotsWorkbench({
         onOpenChange={setMigrationModalOpen}
         bots={bots}
         accounts={accounts}
-        onCompleted={handleMigrationDone}
-        onSkip={handleMigrationDone}
+        onCompleted={() => void handleMigrationDone()}
+        onSkip={() => void handleMigrationDone()}
+      />
+
+      <WorkerTimelineDrawer
+        conversationId={timelineTarget?.conversationId ?? null}
+        targetEnvironmentId={timelineTarget?.targetEnvironmentId ?? null}
+        onClose={() => setTimelineTarget(null)}
+        onOpenInWorkspace={
+          onOpenWorkspaceConversation && timelineTarget?.targetProjectId
+            ? (workspaceId, conversationId) => {
+                onOpenWorkspaceConversation(
+                  timelineTarget.targetProjectId!,
+                  workspaceId,
+                  conversationId
+                );
+                setTimelineTarget(null);
+              }
+            : undefined
+        }
       />
     </div>
   );

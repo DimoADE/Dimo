@@ -5,12 +5,20 @@ export {
   type BotItemsWorkersTabProps,
 } from './BotItemsWorkersTab';
 export {
+  CreateItemDialog,
+  type CreateItemDialogProps,
+} from './CreateItemDialog';
+export {
+  DispatchWorkerDialog,
+  type DispatchWorkerDialogProps,
+} from './DispatchWorkerDialog';
+export {
   NeedsYouResolutionCard,
   type NeedsYouResolutionCardProps,
 } from './NeedsYouResolutionCard';
 export {
   BOT_STATUS_META,
-  ITEM_PRIORITY_LABELS,
+  ITEM_PRIORITY_LABEL_KEYS,
   ITEM_STATUS_META,
   WORKER_STATUS_META,
   formatUsageLimitCountdown,
@@ -25,3 +33,7 @@ export {
   WorkerSwimlaneRow,
   type WorkerSwimlaneRowProps,
 } from './WorkerSwimlaneRow';
+export {
+  WorkerTimelineDrawer,
+  type WorkerTimelineDrawerProps,
+} from './WorkerTimelineDrawer';

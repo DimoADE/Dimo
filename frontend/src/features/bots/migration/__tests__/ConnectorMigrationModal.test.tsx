@@ -7,8 +7,9 @@ import type {
   BotRecord,
   ConnectorAccountRecord,
 } from 'shared/types';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -121,7 +122,11 @@ function renderWithProviders(
 }
 
 describe('ConnectorMigrationModal', () => {
-  it('renders migrated Vault accounts and existing Bots with checkboxes unchecked by default', async () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
+  it('renders migrated accounts and existing Bots with checkboxes unchecked by default', async () => {
     const { transport } = createMockTransport();
 
     renderWithProviders(
@@ -136,12 +141,12 @@ describe('ConnectorMigrationModal', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(
-      within(dialog).getByText('Assign Migrated Connectors')
+      within(dialog).getByText('Choose Connectors to Keep')
     ).toBeInTheDocument();
     expect(within(dialog).getByText('Work GitHub')).toBeInTheDocument();
     expect(within(dialog).getByText('On-Call Feishu')).toBeInTheDocument();
-    expect(within(dialog).getByText('MCP Server')).toBeInTheDocument();
-    expect(within(dialog).getByText('IM Channel')).toBeInTheDocument();
+    expect(within(dialog).getByText('MCP Tool')).toBeInTheDocument();
+    expect(within(dialog).getByText('Messaging Channel')).toBeInTheDocument();
 
     const checkboxes = within(dialog).getAllByRole('checkbox');
     expect(checkboxes).toHaveLength(4);
@@ -150,7 +155,7 @@ describe('ConnectorMigrationModal', () => {
     }
 
     expect(
-      within(dialog).getByRole('button', { name: 'Apply Bindings' })
+      within(dialog).getByRole('button', { name: 'Confirm selection' })
     ).toBeDisabled();
   });
 
@@ -187,7 +192,7 @@ describe('ConnectorMigrationModal', () => {
     );
 
     const applyButton = within(dialog).getByRole('button', {
-      name: 'Apply 2 Bindings',
+      name: 'Apply 2 binding(s)',
     });
     expect(applyButton).toBeEnabled();
     await user.click(applyButton);
@@ -275,7 +280,7 @@ describe('ConnectorMigrationModal', () => {
       within(dialog).getByRole('button', { name: 'Select all' })
     );
     await user.click(
-      within(dialog).getByRole('button', { name: 'Apply 4 Bindings' })
+      within(dialog).getByRole('button', { name: 'Apply 4 binding(s)' })
     );
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(

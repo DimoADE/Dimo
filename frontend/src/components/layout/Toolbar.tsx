@@ -1117,12 +1117,12 @@ export function Toolbar() {
                   data-testid="toolbar-nav-bots"
                   className="workspace-toolbar-button h-7 w-7"
                   onClick={() => navigate(paths.bots())}
-                  aria-label="Bots"
+                  aria-label={t('toolbar.bots')}
                 >
                   <Bot className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Bots</TooltipContent>
+              <TooltipContent side="bottom">{t('toolbar.bots')}</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1133,12 +1133,14 @@ export function Toolbar() {
                   data-testid="toolbar-nav-groups"
                   className="workspace-toolbar-button h-7 w-7"
                   onClick={() => navigate(paths.groups())}
-                  aria-label="Groups"
+                  aria-label={t('toolbar.groups')}
                 >
                   <Users className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Groups</TooltipContent>
+              <TooltipContent side="bottom">
+                {t('toolbar.groups')}
+              </TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1154,7 +1156,9 @@ export function Toolbar() {
                   <Settings className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Settings</TooltipContent>
+              <TooltipContent side="bottom">
+                {t('shellA11y.settings', 'Settings')}
+              </TooltipContent>
             </Tooltip>
 
             {logoLeads ? null : <HomeLogoMenu align="end" />}

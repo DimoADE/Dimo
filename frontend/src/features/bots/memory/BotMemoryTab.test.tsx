@@ -8,12 +8,14 @@ import type {
 } from 'shared/types';
 import { describe, expect, it, vi } from 'vitest';
 
+import i18n from '@/i18n';
 import {
   type BackendTransport,
   BackendTransportProvider,
 } from '@/lib/transport';
 
 import { BotMemoryTab } from './BotMemoryTab';
+import { formatIsoTimestamp } from './memoryMetrics';
 
 const SAMPLE_SNAPSHOT: BotMemorySnapshot = {
   botId: 'bot-1',
@@ -199,6 +201,7 @@ function renderWithProviders(
 
 describe('BotMemoryTab', () => {
   it('renders L1 pinned rules vs dated facts, 80/120 line cap gauge, edit jump, and L2 topic files', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const onOpenHomeFile = vi.fn();
     const { transport } = createMemoryMockTransport();
@@ -214,8 +217,8 @@ describe('BotMemoryTab', () => {
     expect(screen.getByTestId('dated-facts-count')).toHaveTextContent('3');
 
     const gauge = screen.getByTestId('memory-line-cap-gauge');
-    expect(gauge).toHaveTextContent('86 / 80 soft · 120 hard lines');
-    expect(gauge).toHaveTextContent('Above soft cap');
+    expect(gauge).toHaveTextContent('86 / 80 recommended · 120 max lines');
+    expect(gauge).toHaveTextContent('Near limit');
 
     await user.click(screen.getByRole('button', { name: /edit memory\.md/i }));
     expect(onOpenHomeFile).toHaveBeenCalledWith('MEMORY.md');
@@ -228,7 +231,8 @@ describe('BotMemoryTab', () => {
     );
   });
 
-  it('triggers dry-run preview and live memory tidy-up runs', async () => {
+  it('triggers dry-run preview and live memory tidy runs', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, callSpy } = createMemoryMockTransport();
 
@@ -236,7 +240,7 @@ describe('BotMemoryTab', () => {
 
     await screen.findByTestId('pinned-rules-count');
 
-    await user.click(screen.getByRole('button', { name: /dry-run preview/i }));
+    await user.click(screen.getByRole('button', { name: /preview tidy/i }));
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith('bot_v2.memory_tidy_run', {
@@ -246,12 +250,12 @@ describe('BotMemoryTab', () => {
     });
 
     const previewCard = await screen.findByTestId('dry-run-preview-card');
-    expect(previewCard).toHaveTextContent('Estimated Loss 8.0%');
+    expect(previewCard).toHaveTextContent('Estimated loss 8.0%');
     expect(previewCard).toHaveTextContent(
       'Dry-run: would compact 3 stale facts.'
     );
 
-    await user.click(screen.getByRole('button', { name: /run tidy-up now/i }));
+    await user.click(screen.getByRole('button', { name: /tidy memory/i }));
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith('bot_v2.memory_tidy_run', {
@@ -265,14 +269,15 @@ describe('BotMemoryTab', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders tidy-up diff summary, lossRatio badges, and executes one-click Undo', async () => {
+  it('renders tidy diff summary, lossRatio labels, and executes one-click Undo', async () => {
+    await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const { transport, callSpy } = createMemoryMockTransport();
 
     renderWithProviders(<BotMemoryTab botId="bot-1" />, transport);
 
     const committedRun = await screen.findByTestId('tidy-run-run-committed-1');
-    expect(within(committedRun).getByText('Committed')).toBeInTheDocument();
+    expect(within(committedRun).getByText('Applied')).toBeInTheDocument();
     expect(
       within(committedRun).getByTestId('loss-ratio-run-committed-1')
     ).toHaveTextContent('Loss 12.5%');
@@ -281,8 +286,8 @@ describe('BotMemoryTab', () => {
     expect(diffCard).toHaveTextContent('Added 2');
     expect(diffCard).toHaveTextContent('Merged 3');
     expect(diffCard).toHaveTextContent('Archived 4');
-    expect(diffCard).toHaveTextContent('Salvaged 1');
-    expect(diffCard).toHaveTextContent('Re-add blocked 1');
+    expect(diffCard).toHaveTextContent('Preserved 1');
+    expect(diffCard).toHaveTextContent('Blocked 1');
     expect(diffCard).toHaveTextContent('(-12 lines)');
 
     const rejectedRun = screen.getByTestId('tidy-run-run-rejected-2');
@@ -310,13 +315,14 @@ describe('BotMemoryTab', () => {
     });
   });
 
-  it('renders the 14-day Re-Add Guard table with fingerprints and expiration timestamps', async () => {
+  it('renders the Blocked Re-adds table with fingerprints and locale-formatted expiration timestamps', async () => {
+    await i18n.changeLanguage('en');
     const { transport } = createMemoryMockTransport();
 
     renderWithProviders(<BotMemoryTab botId="bot-1" />, transport);
 
     const guardSection = await screen.findByRole('region', {
-      name: '14-day Re-Add Guard list',
+      name: 'Blocked Re-adds',
     });
 
     expect(
@@ -329,7 +335,9 @@ describe('BotMemoryTab', () => {
     ).toBeInTheDocument();
     expect(within(guardSection).getByText('fp9a8b7c6d5e')).toBeInTheDocument();
     expect(
-      within(guardSection).getByText('2026-12-09 03:00 UTC')
+      within(guardSection).getByText(
+        formatIsoTimestamp('2026-12-09T03:00:00Z', 'en')
+      )
     ).toBeInTheDocument();
     expect(
       within(guardSection).getByText(
@@ -337,7 +345,9 @@ describe('BotMemoryTab', () => {
       )
     ).toBeInTheDocument();
     expect(
-      within(guardSection).getByText('2026-12-11 14:30 UTC')
+      within(guardSection).getByText(
+        formatIsoTimestamp('2026-12-11T14:30:00Z', 'en')
+      )
     ).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
   Calendar,
@@ -38,6 +39,7 @@ export function MemoryL1SummaryCard({
   isLoading,
   onOpenHomeFile,
 }: MemoryL1SummaryCardProps) {
+  const { t } = useTranslation('bots');
   const analysis = useMemo(
     () => analyzeMemoryMarkdown(snapshot?.memoryMarkdown ?? ''),
     [snapshot?.memoryMarkdown]
@@ -52,17 +54,17 @@ export function MemoryL1SummaryCard({
 
   const severityLabel =
     severity === 'hard_exceeded'
-      ? 'Over hard cap'
+      ? t('memory.l1.statusOverLimit')
       : severity === 'soft_exceeded'
-        ? 'Above soft cap'
-        : 'Within soft cap';
+        ? t('memory.l1.statusNearLimit')
+        : t('memory.l1.statusOk');
 
-  const severityBadgeClass =
+  const severityTextClass =
     severity === 'hard_exceeded'
-      ? 'bg-[hsl(var(--destructive)/0.14)] text-[var(--status-danger-text)]'
+      ? 'text-[var(--status-danger-text)]'
       : severity === 'soft_exceeded'
-        ? 'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]'
-        : 'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]';
+        ? 'text-[var(--status-warning-text)]'
+        : 'text-[var(--status-success-text)]';
 
   const gaugeFillClass =
     severity === 'hard_exceeded'
@@ -73,18 +75,18 @@ export function MemoryL1SummaryCard({
 
   return (
     <section
-      aria-label="L1 memory summary"
+      aria-label={t('memory.l1.title')}
       className="settings-surface flex flex-col gap-3 rounded-lg p-3.5 text-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold text-foreground">
-            L1 Hot Memory Summary
+            {t('memory.l1.title')}
           </h3>
           {snapshot?.memorySha256 ? (
             <span
               title={`MEMORY.md SHA-256: ${snapshot.memorySha256}`}
-              className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+              className="font-mono text-2xs text-muted-foreground"
             >
               #{snapshot.memorySha256.slice(0, 8)}
             </span>
@@ -99,8 +101,8 @@ export function MemoryL1SummaryCard({
             onClick={() => onOpenHomeFile?.('SOUL.md')}
             disabled={!onOpenHomeFile}
           >
-            <Sparkles className="size-3.5" />
-            Edit SOUL.md
+            <Sparkles className="size-3.5" aria-hidden="true" />
+            {t('memory.l1.editSoul')}
           </Button>
           <Button
             type="button"
@@ -109,8 +111,8 @@ export function MemoryL1SummaryCard({
             onClick={() => onOpenHomeFile?.('MEMORY.md')}
             disabled={!onOpenHomeFile}
           >
-            <FileEdit className="size-3.5" />
-            Edit MEMORY.md
+            <FileEdit className="size-3.5" aria-hidden="true" />
+            {t('memory.l1.editMemory')}
           </Button>
         </div>
       </div>
@@ -124,10 +126,10 @@ export function MemoryL1SummaryCard({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <Pin className="size-3.5" />
-                <span>Pinned Undated Rules</span>
+            <div className="rounded-md bg-[var(--surface-panel-subtle)] px-3 py-2">
+              <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                <Pin className="size-3.5" aria-hidden="true" />
+                <span>{t('memory.l1.pinnedRulesLabel')}</span>
               </div>
               <p
                 data-testid="pinned-rules-count"
@@ -135,15 +137,15 @@ export function MemoryL1SummaryCard({
               >
                 {analysis.pinnedUndatedCount}
               </p>
-              <p className="text-[11px] text-muted-foreground">
-                Protected from auto-archival
+              <p className="text-2xs text-muted-foreground">
+                {t('memory.l1.pinnedRulesHint')}
               </p>
             </div>
 
-            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <Calendar className="size-3.5" />
-                <span>Dated Facts</span>
+            <div className="rounded-md bg-[var(--surface-panel-subtle)] px-3 py-2">
+              <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                <Calendar className="size-3.5" aria-hidden="true" />
+                <span>{t('memory.l1.datedFactsLabel')}</span>
               </div>
               <p
                 data-testid="dated-facts-count"
@@ -151,55 +153,53 @@ export function MemoryL1SummaryCard({
               >
                 {analysis.datedFactsCount}
               </p>
-              <p className="text-[11px] text-muted-foreground">
-                Tagged with [YYYY-MM-DD]
+              <p className="text-2xs text-muted-foreground">
+                {t('memory.l1.datedFactsHint')}
               </p>
             </div>
 
-            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <BookOpen className="size-3.5" />
-                <span>L2 Topics &amp; L3 Journals</span>
+            <div className="rounded-md bg-[var(--surface-panel-subtle)] px-3 py-2">
+              <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                <BookOpen className="size-3.5" aria-hidden="true" />
+                <span>{t('memory.l1.topicsJournalsLabel')}</span>
               </div>
-              <p className="mt-1 font-mono text-lg font-semibold text-foreground">
-                {snapshot?.topicFiles.length ?? 0}{' '}
-                <span className="text-xs font-normal text-muted-foreground">
-                  topics · {snapshot?.journalFiles.length ?? 0} journals
-                </span>
+              <p className="mt-1 text-sm font-semibold text-foreground">
+                {t('memory.l1.topicsJournalsValue', {
+                  topics: snapshot?.topicFiles.length ?? 0,
+                  journals: snapshot?.journalFiles.length ?? 0,
+                })}
               </p>
-              <p className="text-[11px] text-muted-foreground">
-                Loaded on demand from Bot Home
+              <p className="text-2xs text-muted-foreground">
+                {t('memory.l1.topicsJournalsHint')}
               </p>
             </div>
           </div>
 
           <div
             data-testid="memory-line-cap-gauge"
-            className="flex flex-col gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2.5"
+            className="flex flex-col gap-1.5 rounded-md bg-[var(--surface-panel-subtle)] px-3 py-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-foreground">
-                  MEMORY.md Line Cap Gauge
+                  {t('memory.l1.lineCapTitle')}
                 </span>
-                <span
-                  className={cn(
-                    'rounded-full px-2 py-0.5 text-[10px] font-medium',
-                    severityBadgeClass
-                  )}
-                >
+                <span className={cn('text-2xs font-medium', severityTextClass)}>
                   {severityLabel}
                 </span>
               </div>
               <span className="font-mono text-xs text-muted-foreground">
-                <strong className="text-foreground">{lineCount}</strong> /{' '}
-                {MEMORY_SOFT_LINE_CAP} soft · {MEMORY_HARD_LINE_CAP} hard lines
+                {t('memory.l1.lineCapSummary', {
+                  count: lineCount,
+                  soft: MEMORY_SOFT_LINE_CAP,
+                  hard: MEMORY_HARD_LINE_CAP,
+                })}
               </span>
             </div>
 
             <div
               role="progressbar"
-              aria-label="MEMORY.md line cap usage"
+              aria-label={t('memory.l1.lineCapProgressAria')}
               aria-valuenow={lineCount}
               aria-valuemin={0}
               aria-valuemax={MEMORY_HARD_LINE_CAP}
@@ -214,7 +214,9 @@ export function MemoryL1SummaryCard({
               />
               <span
                 aria-hidden="true"
-                title={`Soft cap: ${MEMORY_SOFT_LINE_CAP} lines`}
+                title={t('memory.l1.lineCapSoftTitle', {
+                  soft: MEMORY_SOFT_LINE_CAP,
+                })}
                 className="absolute bottom-0 top-0 w-px bg-foreground/45"
                 style={{ left: `${softMarkerPercent}%` }}
               />
@@ -224,30 +226,33 @@ export function MemoryL1SummaryCard({
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-muted-foreground">
-                L2 Topic Files (memory/topics/)
+                {t('memory.l1.topicFilesTitle')}
               </span>
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                 {snapshot?.topicFiles.length ?? 0}
               </span>
             </div>
 
             {snapshot && snapshot.topicFiles.length > 0 ? (
-              <div className="divide-y divide-[var(--border-subtle)] rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)]">
+              <div className="space-y-1">
                 {snapshot.topicFiles.map((topic) => (
                   <button
                     key={topic.relativePath}
                     type="button"
                     disabled={!onOpenHomeFile}
                     onClick={() => onOpenHomeFile?.(topic.relativePath)}
-                    className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--surface-control-hover)] disabled:cursor-default disabled:hover:bg-transparent"
+                    className="flex w-full items-center justify-between gap-2 rounded-md bg-[var(--surface-panel-subtle)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--surface-control-hover)] disabled:cursor-default disabled:hover:bg-[var(--surface-panel-subtle)]"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                      <FileText
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                       <span className="truncate font-mono text-foreground">
                         {getFileDisplayName(topic.relativePath)}
                       </span>
                     </span>
-                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
                       {topic.relativePath}
                     </span>
                   </button>
@@ -256,9 +261,9 @@ export function MemoryL1SummaryCard({
             ) : (
               <EmptyState
                 size="compact"
-                title="No topic files yet"
-                description="Deep L2 notes under memory/topics/ will appear here."
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)]"
+                title={t('memory.l1.noTopicFiles')}
+                description={t('memory.l1.noTopicFilesHint')}
+                className="rounded-md bg-[var(--surface-panel-subtle)]"
               />
             )}
           </div>

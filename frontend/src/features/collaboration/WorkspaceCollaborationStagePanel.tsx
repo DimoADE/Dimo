@@ -22,7 +22,7 @@ export default function WorkspaceCollaborationStagePanel(
       className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
       data-testid="workspace-collaboration-stage-panel"
     >
-      <GlobalGroupWorkbench initialGroupId={initialGroupId} />
+      <GlobalGroupWorkbench initialGroupId={initialGroupId} compact />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Folder, Search } from 'lucide-react';
 import type { BotHomeFileEntry } from 'shared/types';
 
@@ -71,6 +72,7 @@ export function HomeFileTree({
   isLoading = false,
   className,
 }: HomeFileTreeProps) {
+  const { t } = useTranslation('bots');
   const [filterQuery, setFilterQuery] = useState('');
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(
     () => new Set(DEFAULT_EXPANDED_DIRS)
@@ -113,20 +115,23 @@ export function HomeFileTree({
   return (
     <div className={cn('flex h-full flex-col gap-2', className)}>
       <div className="flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised-control)] px-2.5 focus-within:ring-2 focus-within:ring-[var(--focus-ring)]">
-        <Search className="size-3.5 shrink-0 text-muted-foreground" />
+        <Search
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
         <input
           type="search"
           value={filterQuery}
           onChange={(event) => setFilterQuery(event.target.value)}
-          placeholder="Filter home files..."
-          aria-label="Filter home files"
+          placeholder={t('homeFiles.searchPlaceholder')}
+          aria-label={t('homeFiles.tree.filterAria')}
           className="w-full border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
         />
       </div>
 
       <div
         role="tree"
-        aria-label="Bot Home files"
+        aria-label={t('homeFiles.tree.ariaLabel')}
         className="min-h-0 flex-1 overflow-y-auto pr-1"
       >
         {isLoading && entries.length === 0 ? (
@@ -139,11 +144,15 @@ export function HomeFileTree({
           <EmptyState
             size="compact"
             icon={<Folder />}
-            title={filterQuery ? 'No matching files' : 'No home files yet'}
+            title={
+              filterQuery
+                ? t('homeFiles.noMatchingFiles')
+                : t('homeFiles.empty')
+            }
             description={
               filterQuery
-                ? 'Try a different filename or clear the filter.'
-                : 'Files inside this Bot Home directory will appear here.'
+                ? t('homeFiles.tree.noMatchingHint')
+                : t('homeFiles.tree.emptyHint')
             }
           />
         ) : (

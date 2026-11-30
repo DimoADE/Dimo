@@ -6,7 +6,7 @@ export default function WorkspaceBotsDockPanel() {
       className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
       data-testid="workspace-bots-dock-panel"
     >
-      <GlobalBotsWorkbench />
+      <GlobalBotsWorkbench compact />
     </div>
   );
 }

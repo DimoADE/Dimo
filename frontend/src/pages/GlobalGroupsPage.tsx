@@ -9,9 +9,25 @@ export function GlobalGroupsPage() {
   const { groupId } = useParams<{ groupId?: string }>();
   const navigate = useNavigate();
 
+  const handleSelectGroupId = useCallback(
+    (nextGroupId: string) => {
+      if (nextGroupId !== groupId) {
+        navigate(paths.group(nextGroupId), { replace: true });
+      }
+    },
+    [groupId, navigate]
+  );
+
   const handleSelectItem = useCallback(
     (item: BotItemRecord) => {
-      navigate(paths.bot(item.botId));
+      navigate(`${paths.bot(item.botId)}?tab=items`);
+    },
+    [navigate]
+  );
+
+  const handleNavigateToBot = useCallback(
+    (botId: string) => {
+      navigate(paths.bot(botId));
     },
     [navigate]
   );
@@ -23,7 +39,9 @@ export function GlobalGroupsPage() {
     >
       <GlobalGroupWorkbench
         initialGroupId={groupId ?? null}
+        onSelectGroupId={handleSelectGroupId}
         onSelectItem={handleSelectItem}
+        onNavigateToBot={handleNavigateToBot}
       />
     </div>
   );
