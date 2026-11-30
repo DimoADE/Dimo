@@ -1,11 +1,40 @@
 //! Guarded four-tier memory, `builtin:memory-tidy-up`, built-in automations,
 //! and live turn-context diff injection contracts (ADR-0096).
 
+pub mod context_diff;
+pub mod readd_guard;
+pub mod salvage;
+pub mod service;
+pub mod store;
+pub mod tidy;
+
 use api_types::bot_v2::{
     BotAutomationRecord, BotMemorySnapshot, MemoryReaddGuardEntry, MemoryTidyRunRecord,
 };
 use async_trait::async_trait;
+pub use context_diff::{
+    CONTEXT_STATE_FILE, ContextState, LiveTurnContextTracker, TOPOLOGY_STATE_FILE,
+};
+pub use readd_guard::{ReaddGuard, memory_fingerprint, normalize_memory_text};
+pub use salvage::{
+    ConversationTurnSnippet, DEFAULT_MAX_SALVAGED_DECISIONS, MAX_SALVAGED_DECISION_CHARS,
+    SalvagePriority, SalvagedDecision, TurnRole, salvage_owner_decisions,
+};
 use serde::{Deserialize, Serialize};
+pub use service::{
+    BUILTIN_LOOK_AROUND_ID, BUILTIN_MEMORY_TIDY_UP_ID, DEFAULT_LOOK_AROUND_SCHEDULE,
+    DEFAULT_MEMORY_TIDY_SCHEDULE, DefaultBotMemoryService, LOOK_AROUND_AUTOMATION_FILE,
+    MEMORY_TIDY_UP_AUTOMATION_FILE, default_look_around_automation, default_memory_tidy_automation,
+};
+pub use store::{
+    BotMemoryStore, MemoryEntry, MemoryEntryKind, MemorySearchHit, ParsedMemoryDocument,
+    fence_memory_for_prompt, parse_memory_markdown, sha256_hex, validate_safe_slug,
+};
+pub use tidy::{
+    ArchivedMemoryProposal, MemoryTidyUndoSnapshot, MemoryTidyUpRunner, NoopMemoryTidyModel,
+    TidyGuardInput, TidyPromptInput, TidyProposal, ToolFreeMemoryTidyModel, TopicUndoSnapshot,
+    TopicWriteProposal, ValidatedTidyCommit, prune_undo_snapshots, validate_tidy_proposal,
+};
 
 use crate::error::BotResult;
 
@@ -73,7 +102,8 @@ pub trait BotMemoryService: Send + Sync {
 
     async fn undo_tidy_run(&self, bot_id: &str, run_id: &str) -> BotResult<MemoryTidyRunRecord>;
 
-    async fn list_readd_guard_entries(&self, bot_id: &str) -> BotResult<Vec<MemoryReaddGuardEntry>>;
+    async fn list_readd_guard_entries(&self, bot_id: &str)
+    -> BotResult<Vec<MemoryReaddGuardEntry>>;
 
     async fn list_automations(&self, bot_id: &str) -> BotResult<Vec<BotAutomationRecord>>;
 
@@ -84,8 +114,6 @@ pub trait BotMemoryService: Send + Sync {
         patch: UpdateBotAutomationPatch,
     ) -> BotResult<BotAutomationRecord>;
 
-    async fn compute_turn_context_delta(
-        &self,
-        bot_id: &str,
-    ) -> BotResult<Option<TurnContextDelta>>;
+    async fn compute_turn_context_delta(&self, bot_id: &str)
+    -> BotResult<Option<TurnContextDelta>>;
 }
