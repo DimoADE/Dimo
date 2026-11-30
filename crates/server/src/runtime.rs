@@ -35,6 +35,22 @@ use crate::{
 /// envelope overhead).
 pub(crate) const MAX_COMMAND_BODY_BYTES: usize = 140 * 1024 * 1024;
 
+pub(crate) type PowerResumeHandler = Arc<
+    dyn Fn(
+            crate::pulse_runtime::PowerResumeCatchupRequest,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            crate::pulse_runtime::PowerResumeCatchupReport,
+                            application::ApplicationError,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 pub(crate) struct ServerState<R> {
     pub(crate) auth: Arc<dyn ServerAuth>,
     pub(crate) capabilities: ServerCapabilities,
@@ -48,6 +64,8 @@ pub(crate) struct ServerState<R> {
     pub(crate) plugin_control_plane: Option<Arc<plugins::PluginControlPlane>>,
     pub(crate) idempotency_ledger: Option<crate::SqliteIdempotencyLedger>,
     pub(crate) desktop: Option<crate::desktop::DesktopRuntimeState>,
+    pub(crate) bot_mcp_relay: Option<crate::bot_mcp_relay::BotMcpRelayState>,
+    pub(crate) power_resume_handler: Option<PowerResumeHandler>,
 }
 
 impl<R> ServerState<R> {
@@ -211,6 +229,8 @@ where
                 plugin_control_plane: None,
                 idempotency_ledger: None,
                 desktop: None,
+                bot_mcp_relay: None,
+                power_resume_handler: None,
             }),
         }
     }
@@ -236,6 +256,11 @@ impl ServerRuntime<application::SqliteConversationRepository> {
                 .map(CapabilityId::new)
                 .collect(),
         };
+        let domains = host.domains.clone();
+        let power_resume_handler: PowerResumeHandler = Arc::new(move |request| {
+            let domains = Arc::clone(&domains);
+            Box::pin(async move { domains.handle_power_resume_catchup(request).await })
+        });
         Self {
             config: config.clone(),
             state: Arc::new(ServerState {
@@ -252,6 +277,8 @@ impl ServerRuntime<application::SqliteConversationRepository> {
                 plugin_control_plane: Some(host.plugin_control_plane.clone()),
                 idempotency_ledger: None,
                 desktop: None,
+                bot_mcp_relay: Some(host.bots.relay_state.clone()),
+                power_resume_handler: Some(power_resume_handler),
             }),
         }
     }
@@ -374,6 +401,9 @@ where
                 crate::desktop::routes::desktop_router(desktop),
             );
         }
+        if let Some(relay_state) = self.state.bot_mcp_relay.clone() {
+            app = app.merge(crate::bot_mcp_relay::bot_mcp_relay_router(relay_state));
+        }
         app.layer(middleware::from_fn(crate::e2ee::e2ee_middleware))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&self.state),
@@ -383,6 +413,14 @@ where
 
     pub fn preview_proxy_registry(&self) -> crate::PreviewProxyRegistry {
         self.state.preview_proxy.clone()
+    }
+
+    pub fn commands(&self) -> &CommandRegistry<R> {
+        &self.state.commands
+    }
+
+    pub fn events(&self) -> &Arc<crate::HostEventBus> {
+        &self.state.events
     }
 }
 

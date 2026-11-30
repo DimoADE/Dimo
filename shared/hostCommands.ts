@@ -1363,6 +1363,7 @@ export const HOST_COMMAND_DESCRIPTORS = [
 ] as const;
 
 export const HOST_EVENT_CHANNELS = [
+  { prefix: 'bot-v2-host-event', durability: 'best_effort', scope: 'application.call' },
   { prefix: 'conversation-events', durability: 'best_effort', scope: 'conversation.read' },
   { prefix: 'conversation-rate-limit', durability: 'best_effort', scope: 'conversation.read' },
   { prefix: 'workspace-sessions-changed', durability: 'invalidation', scope: 'conversation.read' },

@@ -1,4 +1,5 @@
 pub mod account_flow;
+pub mod bots;
 pub mod catalog;
 pub mod collaboration;
 pub mod connectivity;

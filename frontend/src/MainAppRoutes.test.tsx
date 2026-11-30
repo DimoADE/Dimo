@@ -122,6 +122,14 @@ vi.mock('@/pages/workflows/WorkflowInspector', () => ({
   WorkflowInspector: () => <div data-testid="workflow-inspector-page" />,
 }));
 
+vi.mock('@/pages/GlobalBotsPage', () => ({
+  GlobalBotsPage: () => <div data-testid="global-bots-page" />,
+}));
+
+vi.mock('@/pages/GlobalGroupsPage', () => ({
+  GlobalGroupsPage: () => <div data-testid="global-groups-page" />,
+}));
+
 vi.mock('@/pages/Plugins', () => ({
   PluginsPage: () => <div data-testid="plugins-page" />,
 }));
@@ -204,6 +212,30 @@ describe('MainAppRoutes', () => {
       await screen.findByTestId('workflow-inspector-page')
     ).toBeInTheDocument();
   });
+
+  it.each(['/bots', '/bots/bot-1'])(
+    'mounts %s inside NormalLayout with GlobalBotsPage',
+    async (pathname) => {
+      renderAt(pathname);
+
+      expect(await screen.findByTestId('normal-layout')).toBeInTheDocument();
+      expect(await screen.findByTestId('global-bots-page')).toBeInTheDocument();
+      expect(screen.getByTestId('route-location').textContent).toBe(pathname);
+    }
+  );
+
+  it.each(['/groups', '/groups/group-1'])(
+    'mounts %s inside NormalLayout with GlobalGroupsPage',
+    async (pathname) => {
+      renderAt(pathname);
+
+      expect(await screen.findByTestId('normal-layout')).toBeInTheDocument();
+      expect(
+        await screen.findByTestId('global-groups-page')
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('route-location').textContent).toBe(pathname);
+    }
+  );
 
   it('keeps full attempt logs outside the standard and IDE layout groups', async () => {
     renderAt('/local-projects/project-1/workspaces/workspace-1/full');

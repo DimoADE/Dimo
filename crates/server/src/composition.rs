@@ -62,6 +62,8 @@ pub struct ServerBootstrapConfig {
     pub resources_dir: Option<PathBuf>,
     pub shutdown_notify: Option<Arc<Notify>>,
     pub autostart_web_service: bool,
+    #[cfg(test)]
+    pub(crate) bot_worker_adapter_override: Option<Arc<dyn bots::items::WorkerExecutionAdapter>>,
 }
 
 impl ServerBootstrapConfig {
@@ -76,6 +78,8 @@ impl ServerBootstrapConfig {
             resources_dir: None,
             shutdown_notify: None,
             autostart_web_service: true,
+            #[cfg(test)]
+            bot_worker_adapter_override: None,
         }
     }
 
@@ -110,6 +114,7 @@ pub struct HeadlessServer {
     pool: SqlitePool,
     data_dir: PathBuf,
     runtime: ServerRuntime<SqliteConversationRepository>,
+    bots: crate::bot_runtime::BotRuntime,
     pty: local_deployment::pty::PtyService,
     issued_token: Option<ServerToken>,
     _agent_runtime: Arc<AgentRuntime>,
@@ -537,6 +542,37 @@ impl HeadlessServer {
                 });
             });
         }
+        #[cfg(test)]
+        let bots = if let Some(adapter) = config.bot_worker_adapter_override.take() {
+            let _ = db::models::bot_v2::ensure_bot_v2_schema(&pool).await;
+            crate::bot_runtime::BotRuntime::from_parts(
+                pool.clone(),
+                config.data_dir.join("bots"),
+                config.data_dir.join("groups"),
+                config.data_dir.join("spaces"),
+                config.data_dir.join("exports"),
+                Arc::new(services::vault::MemoryVault::new()),
+                adapter,
+                events.clone(),
+            )
+        } else {
+            crate::bot_runtime::BotRuntime::build(
+                pool.clone(),
+                conversation_context.clone(),
+                &config.data_dir,
+                events.clone(),
+            )
+            .await
+        };
+        #[cfg(not(test))]
+        let bots = crate::bot_runtime::BotRuntime::build(
+            pool.clone(),
+            conversation_context.clone(),
+            &config.data_dir,
+            events.clone(),
+        )
+        .await;
+
         let host = crate::HostRuntime::build_with_outbox_policy(
             crate::HostRuntimeParts {
                 pool: pool.clone(),
@@ -563,9 +599,25 @@ impl HeadlessServer {
                 agent_management_runtime: None,
                 conversation_host: Some(conversation_host),
                 delegation_broker: Some(delegation_broker.clone()),
+                bots: Some(bots.clone()),
             },
             config.allow_loopback_outbox_for_tests,
         );
+        let initial_relay_url = if config.server.listen_addr.port() != 0 {
+            Some(format!(
+                "http://127.0.0.1:{}",
+                config.server.listen_addr.port()
+            ))
+        } else {
+            None
+        };
+        bots.attach_wave3_hooks(host.events.clone(), initial_relay_url)
+            .await;
+        if let Err(error) =
+            bots::BotV2Migrator::migrate_legacy_bots_and_groups(bots.migrator.as_ref()).await
+        {
+            tracing::warn!(%error, "idempotent Bot v2 startup migration skipped with warning");
+        }
         crate::desktop::logging::attach_event_bus(host.events.clone());
         crate::desktop::host_tunnel::attach_event_bus(host.events.clone());
         product_mcp_commands
@@ -768,6 +820,7 @@ impl HeadlessServer {
             pool,
             data_dir: config.data_dir,
             runtime,
+            bots,
             pty,
             issued_token: provisioned.issued_token,
             _agent_runtime: agent_runtime,
@@ -797,6 +850,10 @@ impl HeadlessServer {
 
     pub const fn runtime(&self) -> &ServerRuntime<SqliteConversationRepository> {
         &self.runtime
+    }
+
+    pub const fn bots(&self) -> &crate::bot_runtime::BotRuntime {
+        &self.bots
     }
 
     pub const fn pool(&self) -> &SqlitePool {
@@ -840,6 +897,8 @@ impl HeadlessServer {
         let listen_addr = self.runtime.config().listen_addr;
         let listener = tokio::net::TcpListener::bind(listen_addr).await?;
         let bound_addr = listener.local_addr()?;
+        self.bots
+            .attach_relay_base_url(format!("http://127.0.0.1:{}", bound_addr.port()));
         let connectivity_daemon_task = if cfg!(test) {
             None
         } else {

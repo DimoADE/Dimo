@@ -72,6 +72,7 @@ pub struct ServerApplicationDomains {
     pub(crate) side_chats:
         Arc<Mutex<std::collections::HashMap<String, crate::host::side_chat::SideChatRun>>>,
     pub(crate) allow_loopback_outbox: bool,
+    pub(crate) bots: crate::bot_runtime::BotRuntime,
 }
 
 pub(crate) struct PromptEnhancementRun {
@@ -486,6 +487,9 @@ impl ServerApplicationDomains {
             }
             other if crate::pulse_runtime::is_pulse_domain_command(other) => {
                 Box::pin(self.execute_pulse_command(principal, other, args))
+            }
+            other if crate::host::bots::handles(other) => {
+                Box::pin(crate::host::bots::dispatch(self, other, args))
             }
             other if crate::host::catalog::handles(other) => {
                 Box::pin(crate::host::catalog::dispatch(self, other, args))

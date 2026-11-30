@@ -4,6 +4,7 @@ mod account_link;
 mod agent_install;
 mod auth;
 mod automation_runtime;
+pub mod bot_runtime;
 mod chat_inbound;
 mod chat_notify;
 mod cli;
@@ -80,6 +81,7 @@ pub async fn run_connectivity_command(command: ConnectivityCommand) -> std::proc
         }
     }
 }
+pub use bot_runtime::BotRuntime;
 pub use companion_session::CompanionSessionAdapter;
 pub use composition::{HeadlessServer, ServerBootstrapConfig, ServerBootstrapError};
 pub use config::{EmbeddedAsset, ListenPolicyError, ServerConfig, StaticAssetResolver};
@@ -95,8 +97,8 @@ pub use host::{
     catalog::system::init_system_proxy,
     collaboration::HostCollaborationHost,
     events::{
-        COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS, TerminalBridgeRegistry,
-        current_host_events,
+        BOT_V2_HOST_EVENT, COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS,
+        TerminalBridgeRegistry, current_host_events,
     },
     local_history::assemble_local_history_scan_page,
     native, patch_stream_channel, patch_stream_subscribe_command, patch_stream_task_key,

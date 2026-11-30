@@ -52,6 +52,8 @@ pub struct HostRuntime {
     pub automation_ownership: AutomationOwnership,
     pub agent_management_runtime: Arc<AgentManagementRuntimeState>,
     pub plugin_control_plane: Arc<PluginControlPlane>,
+    pub bots: crate::bot_runtime::BotRuntime,
+    pub(crate) domains: Arc<crate::ServerApplicationDomains>,
 }
 
 pub struct HostRuntimeParts {
@@ -75,6 +77,7 @@ pub struct HostRuntimeParts {
     pub agent_management_runtime: Option<Arc<AgentManagementRuntimeState>>,
     pub conversation_host: Option<Arc<crate::HostPluginConversationHost>>,
     pub delegation_broker: Option<Arc<delegation::DelegationBroker>>,
+    pub bots: Option<crate::bot_runtime::BotRuntime>,
 }
 
 impl HostRuntime {
@@ -112,7 +115,7 @@ impl HostRuntime {
                 ));
             }
         }
-        let core = host_application_core_with_outbox_policy(
+        let (core, domains) = host_application_core_with_outbox_policy(
             parts.pool,
             parts.conversations,
             parts.plugin_control_plane,
@@ -131,8 +134,10 @@ impl HostRuntime {
             terminal_bridges.clone(),
             agent_management_runtime.clone(),
             parts.delegation_broker,
+            parts.bots,
             allow_loopback_outbox,
         );
+        let bots = domains.bots.clone();
         let core = Arc::new(core);
         if let Some(conversation_host) = parts.conversation_host {
             conversation_host.attach_core(core.clone());
@@ -148,6 +153,8 @@ impl HostRuntime {
             automation_ownership: parts.automation_ownership,
             agent_management_runtime,
             plugin_control_plane,
+            bots,
+            domains,
         }
     }
 

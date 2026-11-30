@@ -11,3 +11,7 @@ export {
   CreateBotDialog,
   type CreateBotDialogProps,
 } from './CreateBotDialog';
+export {
+  GlobalBotsWorkbench,
+  type GlobalBotsWorkbenchProps,
+} from './GlobalBotsWorkbench';

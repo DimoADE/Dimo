@@ -63,9 +63,8 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 use workflows::{WorkflowCore, WorkflowStore, notify_workflow_work};
 
+pub(crate) use crate::host::events::BOT_V2_HOST_EVENT;
 use crate::{COLLABORATION_SPACE_CHANGED_EVENT, domains::ServerApplicationDomains};
-
-pub(crate) const BOT_V2_HOST_EVENT: &str = "vibex://bot-v2-event";
 
 impl ServerApplicationDomains {
     pub(crate) async fn resume_waiting_workflows(&self, envelope: &EventEnvelope) {
@@ -1123,7 +1122,7 @@ pub(crate) enum LookAroundDispatchOutcome {
     },
     AutoPausedNeedsYou {
         consecutive_failures: u32,
-        alert_item: BotItemRecord,
+        alert_item: Box<BotItemRecord>,
         error: String,
     },
 }
@@ -1339,7 +1338,15 @@ impl ServerApplicationDomains {
                 )
                 .await?;
                 match outcome {
-                    LookAroundDispatchOutcome::Completed { created_items, .. } => {
+                    LookAroundDispatchOutcome::Completed {
+                        created_items,
+                        deduplicated_count,
+                    } => {
+                        tracing::debug!(
+                            created_count = created_items.len(),
+                            deduplicated_count,
+                            "look-around dispatch pass completed"
+                        );
                         for item in created_items {
                             self.emit_bot_v2_event(&BotHostEvent::BotItemChanged {
                                 bot_id: item.bot_id,
@@ -1352,13 +1359,32 @@ impl ServerApplicationDomains {
                         self.emit_pulse_deck_changed();
                         Ok(())
                     }
-                    LookAroundDispatchOutcome::Failed { error, .. } => {
+                    LookAroundDispatchOutcome::Failed {
+                        consecutive_failures,
+                        remaining_before_pause,
+                        error,
+                    } => {
+                        tracing::warn!(
+                            consecutive_failures,
+                            remaining_before_pause,
+                            error = %error,
+                            "look-around dispatch pass failed"
+                        );
                         self.emit_pulse_deck_changed();
                         Err(error)
                     }
                     LookAroundDispatchOutcome::AutoPausedNeedsYou {
-                        alert_item, error, ..
+                        consecutive_failures,
+                        alert_item,
+                        error,
                     } => {
+                        let alert_item = *alert_item;
+                        tracing::warn!(
+                            consecutive_failures,
+                            alert_item_id = %alert_item.id,
+                            error = %error,
+                            "look-around automation auto-paused into Needs You"
+                        );
                         self.emit_bot_v2_event(&BotHostEvent::BotItemChanged {
                             bot_id: alert_item.bot_id,
                             group_id: alert_item.group_id,
@@ -1614,7 +1640,7 @@ pub(crate) async fn dispatch_builtin_look_around_with(
 
                     Ok(LookAroundDispatchOutcome::AutoPausedNeedsYou {
                         consecutive_failures,
-                        alert_item,
+                        alert_item: Box::new(alert_item),
                         error,
                     })
                 }
