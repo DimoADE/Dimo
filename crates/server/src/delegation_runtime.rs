@@ -1,18 +1,33 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 use agents::{
     AgentConnectionStatus, AgentEvent, AgentId, AgentRuntime, AgentSessionConfigOverride,
     CompanionInjection, CompanionInjectionContext, CompanionInjectionList, DelegationInjector,
-    InjectedMcpServer, InjectedRemoteMcpServer, InjectedRemoteMcpTransport,
+    InjectedMcpServer, InjectedRemoteMcpServer, InjectedRemoteMcpTransport, InternalPromptBlock,
     events::DelegationResultSummary,
     ids::{AgentConnectionId, AgentSessionId},
 };
+use api_types::bot_v2::{BotItemStatus, ConnectorOwnerKind, WorkspaceTopologySnapshot};
 use async_trait::async_trait;
-use conversations::{
-    ConversationContext, ConversationSessionService, CreateDelegatedConversation,
-    ScopedConversationControl, create_delegated_conversation,
+use bots::{
+    BotConnectorService, BotHomeService, BotItemService, BotWorkerOrchestrator,
+    home::{MEMORY_FILE, SOUL_FILE},
+    memory::{LiveTurnContextTracker, fence_memory_for_prompt},
 };
-use db::models::session::Session;
+use conversations::{
+    BeforeTurnContext, ConversationContext, ConversationSessionService,
+    CreateDelegatedConversation, ScopedConversationControl, create_delegated_conversation,
+};
+use db::models::{
+    bot_v2::{BotDb, BotWorkerRunDb},
+    session::Session,
+};
 use delegation::{
     AssistantReplyAccumulator, ChildStatusLookup, ChildStatusRecord, ConnectionSpawner,
     DelegationBroker, DelegationCompletedEvent, DelegationConfig, DelegationError,
@@ -27,20 +42,169 @@ use plugins::{
 };
 use sqlx::SqlitePool;
 use tokio::{
-    sync::{Mutex, broadcast::error::RecvError},
+    sync::{Mutex, RwLock as AsyncRwLock, broadcast::error::RecvError},
     task::JoinHandle,
 };
 use uuid::Uuid;
 
+use crate::{
+    bot_mcp_relay::BotRelayTokenRegistry,
+    bot_mcp_tools::{BotMcpCallerClaims, BotSessionTokenRegistry},
+    product_mcp::{
+        bot_coordinator_token_permissions, bot_worker_token_permissions, global_bot_session_tokens,
+    },
+};
+
 type ResolverMap = Arc<Mutex<HashMap<Uuid, ResolverEntry>>>;
+type GlobalRemoteMcpProvider = Arc<dyn Fn() -> Vec<InjectedRemoteMcpServer> + Send + Sync>;
+type GlobalForwardedStdioProvider =
+    Arc<dyn Fn(&AgentId) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> + Send + Sync>;
 
 static ACTIVE_ORCHESTRATION: std::sync::RwLock<
     Option<Arc<delegation::orchestration::OrchestrationService>>,
 > = std::sync::RwLock::new(None);
+static GLOBAL_BOT_RELAY_CONFIG: OnceLock<BotRelayInjectionConfig> = OnceLock::new();
+static GLOBAL_BOT_SESSION_REGISTRY: OnceLock<Arc<BotSessionRegistry>> = OnceLock::new();
+static GLOBAL_BOT_PREAMBLE_DEPS: OnceLock<BotPreambleDepsHost> = OnceLock::new();
+
+tokio::task_local! {
+    static ACTIVE_BOT_SESSION_SCOPE: BotSessionIdentity;
+}
+
+thread_local! {
+    static ACTIVE_BOT_SESSION_SYNC_SCOPE: RefCell<Option<BotSessionIdentity>> =
+        const { RefCell::new(None) };
+}
 
 pub(crate) fn active_orchestration_service()
 -> Option<Arc<delegation::orchestration::OrchestrationService>> {
     ACTIVE_ORCHESTRATION.read().ok().and_then(|g| g.clone())
+}
+
+/// Returns the process-wide late-bound Bot Loopback MCP Relay config shared with
+/// [`DimoDelegationInjector`].
+pub fn global_bot_relay_config() -> BotRelayInjectionConfig {
+    GLOBAL_BOT_RELAY_CONFIG
+        .get_or_init(BotRelayInjectionConfig::default)
+        .clone()
+}
+
+/// Attaches the running Loopback Bot MCP Relay base URL and [`BotRelayTokenRegistry`]
+/// for `W4-A` composition wiring.
+#[allow(dead_code)]
+pub fn attach_bot_v2_relay(base_url: impl Into<String>, tokens: Arc<BotRelayTokenRegistry>) {
+    global_bot_relay_config().attach(base_url, tokens);
+}
+
+/// Returns the process-wide in-memory registry mapping active Bot Coordinator and
+/// Bot Worker conversation IDs to their [`BotSessionIdentity`].
+pub fn global_bot_session_registry() -> Arc<BotSessionRegistry> {
+    GLOBAL_BOT_SESSION_REGISTRY
+        .get_or_init(|| Arc::new(BotSessionRegistry::new()))
+        .clone()
+}
+
+/// Registers an active Bot Coordinator conversation for MCP isolation, `/mcp`
+/// claim resolution, and Turn 1 / Turn 2+ preamble/delta injection.
+#[allow(dead_code)]
+pub fn register_bot_coordinator_session(
+    conversation_id: Uuid,
+    bot_id: impl Into<String>,
+    home_path: Option<PathBuf>,
+) {
+    let bot_id = bot_id.into();
+    global_bot_session_registry().register(
+        conversation_id,
+        BotSessionIdentity::coordinator(bot_id.clone(), home_path),
+    );
+    global_bot_session_tokens()
+        .register_conversation(conversation_id, BotMcpCallerClaims::coordinator(bot_id));
+}
+
+/// Registers an active Bot Worker conversation for MCP relay isolation and
+/// least-privilege `/mcp` claim resolution.
+#[allow(dead_code)]
+pub fn register_bot_worker_session(
+    conversation_id: Uuid,
+    bot_id: impl Into<String>,
+    worker_run_id: impl Into<String>,
+    connector_grants: Vec<String>,
+    home_path: Option<PathBuf>,
+) {
+    let bot_id = bot_id.into();
+    let worker_run_id = worker_run_id.into();
+    global_bot_session_registry().register(
+        conversation_id,
+        BotSessionIdentity::worker(
+            bot_id.clone(),
+            worker_run_id.clone(),
+            connector_grants.clone(),
+            home_path,
+        ),
+    );
+    global_bot_session_tokens().register_conversation(
+        conversation_id,
+        BotMcpCallerClaims::worker(bot_id, worker_run_id, connector_grants),
+    );
+}
+
+/// Removes a closed Bot session from both the session identity and `/mcp` claim registries.
+#[allow(dead_code)]
+pub fn unregister_bot_session(conversation_id: Uuid) {
+    global_bot_session_registry().unregister(conversation_id);
+    global_bot_session_tokens().revoke_conversation(conversation_id);
+}
+
+/// Returns the process-wide late-bound [`BotPreambleDepsHost`] used by the Bot v2
+/// Coordinator `before_turn` hook.
+pub fn global_bot_preamble_deps_host() -> BotPreambleDepsHost {
+    GLOBAL_BOT_PREAMBLE_DEPS
+        .get_or_init(BotPreambleDepsHost::default)
+        .clone()
+}
+
+/// Attaches [`BotPreambleDeps`] so the Bot v2 Coordinator `before_turn` hook emits
+/// `<dimo_bot_v2_preamble>` on Turn 1 and `<bot_context_delta>` on Turn 2+ when changed.
+#[allow(dead_code)]
+pub async fn attach_bot_v2_preamble_deps(deps: Arc<BotPreambleDeps>) {
+    global_bot_preamble_deps_host().attach(deps).await;
+}
+
+/// Executes an async session-launch future with `identity` bound as the active
+/// Bot session scope so `DelegationInjector::remote_servers()` and
+/// `DelegationInjector::forwarded_stdio_servers()` never leak global MCP servers.
+#[allow(dead_code)]
+pub async fn with_bot_session_mcp_scope<F, T>(identity: BotSessionIdentity, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    ACTIVE_BOT_SESSION_SCOPE.scope(identity, fut).await
+}
+
+/// Synchronous companion to [`with_bot_session_mcp_scope`].
+#[allow(dead_code)]
+pub fn with_bot_session_mcp_scope_sync<F, T>(identity: BotSessionIdentity, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    struct SyncScopeReset(Option<BotSessionIdentity>);
+    impl Drop for SyncScopeReset {
+        fn drop(&mut self) {
+            ACTIVE_BOT_SESSION_SYNC_SCOPE.with(|cell| {
+                *cell.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let previous = ACTIVE_BOT_SESSION_SYNC_SCOPE.with(|cell| cell.borrow_mut().replace(identity));
+    let _reset = SyncScopeReset(previous);
+    f()
+}
+
+fn active_bot_session_scope() -> Option<BotSessionIdentity> {
+    if let Ok(identity) = ACTIVE_BOT_SESSION_SCOPE.try_with(Clone::clone) {
+        return Some(identity);
+    }
+    ACTIVE_BOT_SESSION_SYNC_SCOPE.with(|cell| cell.borrow().clone())
 }
 
 pub(crate) struct HeadlessDelegationRuntime {
@@ -81,19 +245,25 @@ impl HeadlessDelegationRuntime {
             tokens.set_product_gate(move |product| match product {
                 "delegation" => official_mcp.allow_delegation_mcp(),
                 "session" => official_mcp.allow_session_mcp(),
-                "workflow" | "pulse" | "superagent" => true,
+                "workflow" | "pulse" | "superagent" | "bot-coordinator" | "bot-worker" => true,
                 _ => false,
             });
         }
         let features = Arc::new(InMemoryCompanionFeatures::new());
         let socket_path = process_socket_path();
-        runtime.install_delegation_injector(Arc::new(DimoDelegationInjector {
-            tokens: tokens.clone(),
-            socket_path: socket_path.clone(),
-            official_mcp: official_mcp.clone(),
-            locate_binary: utils::host_bin::locate_runnable_host_family_binary,
-            space_session: DimoDelegationInjector::space_session_lookup(pool.clone()),
-        }));
+        let bot_sessions =
+            BotSessionLookup::pool_with_registry(pool.clone(), global_bot_session_registry());
+        let injector = DimoDelegationInjector::new(
+            tokens.clone(),
+            socket_path.clone(),
+            official_mcp.clone(),
+            utils::host_bin::locate_runnable_host_family_binary,
+            DimoDelegationInjector::space_session_lookup(pool.clone()),
+        )
+        .with_bot_sessions(bot_sessions.clone())
+        .with_bot_relay(global_bot_relay_config())
+        .with_bot_session_claims(global_bot_session_tokens());
+        runtime.install_delegation_injector(Arc::new(injector));
         let runtime_features = Arc::new(delegation::HostCompanionFeatures::new(
             features.clone(),
             pool.clone(),
@@ -148,6 +318,11 @@ impl HeadlessDelegationRuntime {
             delegation::install_orchestration_before_turn_hook(pool.clone(), move || {
                 official_mcp_for_hook.allow_delegation_mcp()
             });
+            install_bot_v2_before_turn_hook(
+                pool.clone(),
+                bot_sessions.clone(),
+                global_bot_preamble_deps_host(),
+            );
         });
         let reactors = delegation::orchestration::spawn_orchestration_reactors(
             conversation_context.clone(),
@@ -568,12 +743,348 @@ impl SpaceSessionLookup {
     }
 }
 
+/// Role of an authenticated Bot v2 session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotSessionRole {
+    Coordinator,
+    Worker {
+        worker_run_id: String,
+        connector_grants: Vec<String>,
+    },
+}
+
+/// Identity metadata for a Bot v2 Coordinator or Bot Worker session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotSessionIdentity {
+    pub bot_id: String,
+    pub role: BotSessionRole,
+    pub home_path: Option<PathBuf>,
+}
+
+impl BotSessionIdentity {
+    pub fn coordinator(bot_id: impl Into<String>, home_path: Option<PathBuf>) -> Self {
+        Self {
+            bot_id: bot_id.into(),
+            role: BotSessionRole::Coordinator,
+            home_path,
+        }
+    }
+
+    pub fn worker(
+        bot_id: impl Into<String>,
+        worker_run_id: impl Into<String>,
+        connector_grants: Vec<String>,
+        home_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            bot_id: bot_id.into(),
+            role: BotSessionRole::Worker {
+                worker_run_id: worker_run_id.into(),
+                connector_grants,
+            },
+            home_path,
+        }
+    }
+
+    pub fn is_worker(&self) -> bool {
+        matches!(self.role, BotSessionRole::Worker { .. })
+    }
+}
+
+/// Thread-safe in-memory registry mapping active Bot conversation IDs to [`BotSessionIdentity`].
+#[derive(Debug, Default)]
+pub struct BotSessionRegistry {
+    by_conversation: std::sync::RwLock<HashMap<Uuid, BotSessionIdentity>>,
+}
+
+impl BotSessionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, conversation_id: Uuid, identity: BotSessionIdentity) {
+        if let Ok(mut guard) = self.by_conversation.write() {
+            guard.insert(conversation_id, identity);
+        }
+    }
+
+    pub fn get(&self, conversation_id: Uuid) -> Option<BotSessionIdentity> {
+        self.by_conversation
+            .read()
+            .ok()?
+            .get(&conversation_id)
+            .cloned()
+    }
+
+    pub fn unregister(&self, conversation_id: Uuid) {
+        if let Ok(mut guard) = self.by_conversation.write() {
+            guard.remove(&conversation_id);
+        }
+    }
+}
+
+/// Sync lookup function resolving a Bot v2 session identity from `(conversation_id, working_root)`.
+pub type BotSessionLookupFn = Arc<dyn Fn(Uuid, &Path) -> Option<BotSessionIdentity> + Send + Sync>;
+
+/// Resolves whether a session belongs to a Bot v2 Coordinator or Bot Worker.
+#[derive(Clone)]
+pub enum BotSessionLookup {
+    None,
+    Sync(BotSessionLookupFn),
+    Pool {
+        pool: SqlitePool,
+        registry: Arc<BotSessionRegistry>,
+    },
+}
+
+impl BotSessionLookup {
+    pub fn sync<F>(lookup: F) -> Self
+    where
+        F: Fn(Uuid, &Path) -> Option<BotSessionIdentity> + Send + Sync + 'static,
+    {
+        Self::Sync(Arc::new(lookup))
+    }
+
+    pub fn pool(pool: SqlitePool) -> Self {
+        Self::Pool {
+            pool,
+            registry: Arc::new(BotSessionRegistry::new()),
+        }
+    }
+
+    pub fn pool_with_registry(pool: SqlitePool, registry: Arc<BotSessionRegistry>) -> Self {
+        Self::Pool { pool, registry }
+    }
+
+    pub async fn resolve(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+    ) -> Option<BotSessionIdentity> {
+        if let Some(scoped) = active_bot_session_scope() {
+            return Some(scoped);
+        }
+        match self {
+            Self::None => None,
+            Self::Sync(lookup) => lookup(conversation_id, working_root),
+            Self::Pool { pool, registry } => {
+                if let Some(found) = registry.get(conversation_id) {
+                    return Some(found);
+                }
+                if let Ok(Some(run)) =
+                    BotWorkerRunDb::get_by_conversation_id(pool, &conversation_id.to_string()).await
+                {
+                    let home_path = BotDb::get_by_id(pool, &run.bot_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|bot| PathBuf::from(bot.home_path));
+                    return Some(BotSessionIdentity::worker(
+                        run.bot_id,
+                        run.id,
+                        Vec::new(),
+                        home_path,
+                    ));
+                }
+                if !working_root.as_os_str().is_empty()
+                    && let Ok(bots) = BotDb::list(pool, None).await
+                {
+                    let normalized_root = normalize_path_for_compare(working_root);
+                    for bot in bots {
+                        let bot_home = PathBuf::from(&bot.home_path);
+                        if normalize_path_for_compare(&bot_home) == normalized_root {
+                            return Some(BotSessionIdentity::coordinator(bot.id, Some(bot_home)));
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    pub fn resolve_sync(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+    ) -> Option<BotSessionIdentity> {
+        if let Some(scoped) = active_bot_session_scope() {
+            return Some(scoped);
+        }
+        match self {
+            Self::None => None,
+            Self::Sync(lookup) => lookup(conversation_id, working_root),
+            Self::Pool { registry, .. } => registry.get(conversation_id),
+        }
+    }
+}
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+type BotRelayBinding = (String, Arc<BotRelayTokenRegistry>);
+
+/// Late-bound Loopback MCP Relay configuration used to inject `/mcp/bot/<bot_id>`
+/// with an ephemeral per-session Bearer token for Bot Coordinator & Bot Worker sessions.
+#[derive(Clone, Default)]
+pub struct BotRelayInjectionConfig {
+    inner: Arc<std::sync::RwLock<Option<BotRelayBinding>>>,
+}
+
+impl BotRelayInjectionConfig {
+    pub fn new(base_url: impl Into<String>, tokens: Arc<BotRelayTokenRegistry>) -> Self {
+        let cfg = Self::default();
+        cfg.attach(base_url, tokens);
+        cfg
+    }
+
+    pub fn attach(&self, base_url: impl Into<String>, tokens: Arc<BotRelayTokenRegistry>) {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = Some((base_url, tokens));
+        }
+    }
+
+    pub fn base_url(&self) -> Option<String> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(url, _)| url.clone()))
+    }
+
+    pub fn tokens(&self) -> Option<Arc<BotRelayTokenRegistry>> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, tokens)| tokens.clone()))
+    }
+
+    /// Mints an ephemeral per-session Bearer token from [`BotRelayTokenRegistry`] and
+    /// returns the single dedicated `/mcp/bot/<bot_id>` HTTP MCP server descriptor.
+    pub fn issue_relay_server(
+        &self,
+        identity: &BotSessionIdentity,
+    ) -> Option<InjectedRemoteMcpServer> {
+        let (base_url, tokens) = self.inner.read().ok()?.clone()?;
+        let bearer = match &identity.role {
+            BotSessionRole::Coordinator => tokens.issue_coordinator_token(&identity.bot_id),
+            BotSessionRole::Worker {
+                worker_run_id,
+                connector_grants,
+            } => {
+                tokens.issue_worker_token(&identity.bot_id, worker_run_id, connector_grants.clone())
+            }
+        };
+        Some(InjectedRemoteMcpServer {
+            name: format!("dimo_bot_relay_{}", identity.bot_id),
+            transport: InjectedRemoteMcpTransport::Http,
+            url: format!("{base_url}/mcp/bot/{}", identity.bot_id),
+            headers: vec![("Authorization".to_string(), format!("Bearer {bearer}"))],
+        })
+    }
+}
+
+/// Complete MCP injection plan resolved for a session launch.
+#[derive(Debug, Clone)]
+pub struct SessionMcpInjectionPlan {
+    pub stdio_servers: CompanionInjectionList,
+    pub forwarded_stdio_servers: Vec<(InjectedMcpServer, Vec<(String, String)>)>,
+    pub remote_servers: Vec<InjectedRemoteMcpServer>,
+}
+
+fn default_global_remote_servers() -> Vec<InjectedRemoteMcpServer> {
+    services::services::mcp::scan_local_sync()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|server| server.global && !plugins::is_product_mcp_name(&server.id))
+        .filter_map(|server| {
+            let object = server.spec.as_object()?;
+            let transport = match object.get("type")?.as_str()? {
+                "http" => InjectedRemoteMcpTransport::Http,
+                "sse" => InjectedRemoteMcpTransport::Sse,
+                _ => return None,
+            };
+            let url = object.get("url")?.as_str()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let headers = object
+                .get("headers")
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| {
+                    value
+                        .as_str()
+                        .map(|value| (name.clone(), value.to_string()))
+                })
+                .collect();
+            Some(InjectedRemoteMcpServer {
+                name: server.id,
+                transport,
+                url: url.to_string(),
+                headers,
+            })
+        })
+        .collect()
+}
+
+fn default_global_forwarded_stdio_servers(
+    agent_id: &AgentId,
+) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
+    services::services::mcp::read_session_forwarded_servers_sync(agent_id.as_str())
+        .into_iter()
+        .filter(|(id, _)| !plugins::is_product_mcp_name(id))
+        .filter_map(|(id, spec)| {
+            let object = spec.as_object()?;
+            if object.get("type").and_then(serde_json::Value::as_str) != Some("stdio") {
+                return None;
+            }
+            let command = object
+                .get("command")
+                .and_then(serde_json::Value::as_str)?
+                .trim();
+            if command.is_empty() {
+                return None;
+            }
+            let args = object
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let env = object
+                .get("env")
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect();
+            Some((
+                InjectedMcpServer {
+                    name: id,
+                    command: PathBuf::from(command),
+                    args,
+                },
+                env,
+            ))
+        })
+        .collect()
+}
+
 pub struct DimoDelegationInjector {
     pub tokens: Arc<TokenRegistry>,
     pub socket_path: PathBuf,
     pub official_mcp: Arc<OfficialMcpRuntime>,
     pub locate_binary: fn(&str) -> Option<PathBuf>,
     pub space_session: SpaceSessionLookup,
+    pub bot_sessions: BotSessionLookup,
+    pub bot_relay: BotRelayInjectionConfig,
+    pub bot_session_claims: Arc<BotSessionTokenRegistry>,
+    global_remote_provider: GlobalRemoteMcpProvider,
+    global_forwarded_stdio_provider: GlobalForwardedStdioProvider,
 }
 
 impl std::fmt::Debug for DimoDelegationInjector {
@@ -609,6 +1120,12 @@ impl DelegationInjector for DimoDelegationInjector {
                 code: "delegation_parent_unsupported",
             };
         }
+        if let Some(bot_identity) = self
+            .bot_sessions
+            .resolve_sync(context.parent_conversation_id, context.working_root)
+        {
+            return self.build_bot_injected_stdio_servers(context, &bot_identity);
+        }
         let delegation_on = self.official_mcp.allow_delegation_mcp();
         let space = delegation_on
             && self
@@ -628,6 +1145,13 @@ impl DelegationInjector for DimoDelegationInjector {
                     code: "delegation_parent_unsupported",
                 };
             }
+            if let Some(bot_identity) = self
+                .bot_sessions
+                .resolve(context.parent_conversation_id, context.working_root)
+                .await
+            {
+                return self.build_bot_injected_stdio_servers(context, &bot_identity);
+            }
             let delegation_on = self.official_mcp.allow_delegation_mcp();
             let space = if delegation_on {
                 self.space_session
@@ -641,92 +1165,231 @@ impl DelegationInjector for DimoDelegationInjector {
     }
 
     fn remote_servers(&self) -> Vec<InjectedRemoteMcpServer> {
-        services::services::mcp::scan_local_sync()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|server| server.global && !plugins::is_product_mcp_name(&server.id))
-            .filter_map(|server| {
-                let object = server.spec.as_object()?;
-                let transport = match object.get("type")?.as_str()? {
-                    "http" => InjectedRemoteMcpTransport::Http,
-                    "sse" => InjectedRemoteMcpTransport::Sse,
-                    _ => return None,
-                };
-                let url = object.get("url")?.as_str()?.trim();
-                if url.is_empty() {
-                    return None;
-                }
-                let headers = object
-                    .get("headers")
-                    .and_then(serde_json::Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(name, value)| {
-                        value
-                            .as_str()
-                            .map(|value| (name.clone(), value.to_string()))
-                    })
-                    .collect();
-                Some(InjectedRemoteMcpServer {
-                    name: server.id,
-                    transport,
-                    url: url.to_string(),
-                    headers,
-                })
-            })
-            .collect()
+        // ADR-0095: Bot Coordinator and Bot Worker sessions MUST NEVER inherit global
+        // remote MCP servers; they receive ONLY their dedicated Loopback MCP Relay.
+        if let Some(identity) = active_bot_session_scope() {
+            return self
+                .bot_relay
+                .issue_relay_server(&identity)
+                .into_iter()
+                .collect();
+        }
+        (self.global_remote_provider)()
     }
 
     fn forwarded_stdio_servers(
         &self,
         agent_id: &AgentId,
     ) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
-        services::services::mcp::read_session_forwarded_servers_sync(agent_id.as_str())
-            .into_iter()
-            .filter(|(id, _)| !plugins::is_product_mcp_name(id))
-            .filter_map(|(id, spec)| {
-                let object = spec.as_object()?;
-                if object.get("type").and_then(serde_json::Value::as_str) != Some("stdio") {
-                    return None;
-                }
-                let command = object
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)?
-                    .trim();
-                if command.is_empty() {
-                    return None;
-                }
-                let args = object
-                    .get("args")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .collect();
-                let env = object
-                    .get("env")
-                    .and_then(serde_json::Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect();
-                Some((
-                    InjectedMcpServer {
-                        name: id,
-                        command: PathBuf::from(command),
-                        args,
-                    },
-                    env,
-                ))
-            })
-            .collect()
+        // ADR-0095: Bot Coordinator and Bot Worker sessions MUST NEVER inherit global
+        // forwarded stdio MCP servers.
+        if active_bot_session_scope().is_some() {
+            return Vec::new();
+        }
+        (self.global_forwarded_stdio_provider)(agent_id)
     }
 }
 
 impl DimoDelegationInjector {
+    pub fn new(
+        tokens: Arc<TokenRegistry>,
+        socket_path: PathBuf,
+        official_mcp: Arc<OfficialMcpRuntime>,
+        locate_binary: fn(&str) -> Option<PathBuf>,
+        space_session: SpaceSessionLookup,
+    ) -> Self {
+        Self {
+            tokens,
+            socket_path,
+            official_mcp,
+            locate_binary,
+            space_session,
+            bot_sessions: BotSessionLookup::None,
+            bot_relay: BotRelayInjectionConfig::default(),
+            bot_session_claims: Arc::new(BotSessionTokenRegistry::new()),
+            global_remote_provider: Arc::new(default_global_remote_servers),
+            global_forwarded_stdio_provider: Arc::new(default_global_forwarded_stdio_servers),
+        }
+    }
+
+    pub fn with_bot_sessions(mut self, bot_sessions: BotSessionLookup) -> Self {
+        self.bot_sessions = bot_sessions;
+        self
+    }
+
+    pub fn with_bot_relay(mut self, bot_relay: BotRelayInjectionConfig) -> Self {
+        self.bot_relay = bot_relay;
+        self
+    }
+
+    pub fn with_bot_session_claims(mut self, claims: Arc<BotSessionTokenRegistry>) -> Self {
+        self.bot_session_claims = claims;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_global_mcp_providers(
+        mut self,
+        remote: GlobalRemoteMcpProvider,
+        forwarded_stdio: GlobalForwardedStdioProvider,
+    ) -> Self {
+        self.global_remote_provider = remote;
+        self.global_forwarded_stdio_provider = forwarded_stdio;
+        self
+    }
+
     pub fn space_session_lookup(pool: SqlitePool) -> SpaceSessionLookup {
         SpaceSessionLookup::Pool(pool)
+    }
+
+    /// Resolves remote MCP servers for a specific session.
+    ///
+    /// - Bot Coordinator / Bot Worker sessions receive ONLY `/mcp/bot/<bot_id>` with
+    ///   an ephemeral Bearer token issued by [`BotRelayTokenRegistry`] (ZERO global servers).
+    /// - Ordinary non-Bot sessions keep existing global remote MCP behavior.
+    pub async fn remote_servers_for_session(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+    ) -> Vec<InjectedRemoteMcpServer> {
+        if let Some(identity) = self
+            .bot_sessions
+            .resolve(conversation_id, working_root)
+            .await
+        {
+            return self
+                .bot_relay
+                .issue_relay_server(&identity)
+                .into_iter()
+                .collect();
+        }
+        (self.global_remote_provider)()
+    }
+
+    /// Synchronous variant of [`Self::remote_servers_for_session`].
+    pub fn remote_servers_for_session_sync(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+    ) -> Vec<InjectedRemoteMcpServer> {
+        if let Some(identity) = self
+            .bot_sessions
+            .resolve_sync(conversation_id, working_root)
+        {
+            return self
+                .bot_relay
+                .issue_relay_server(&identity)
+                .into_iter()
+                .collect();
+        }
+        (self.global_remote_provider)()
+    }
+
+    /// Resolves forwarded stdio MCP servers for a specific session.
+    ///
+    /// - Bot Coordinator / Bot Worker sessions ALWAYS receive an empty list (ZERO global stdio leakage).
+    /// - Ordinary non-Bot sessions keep existing forwarded stdio MCP behavior.
+    pub async fn forwarded_stdio_servers_for_session(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+        agent_id: &AgentId,
+    ) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
+        if self
+            .bot_sessions
+            .resolve(conversation_id, working_root)
+            .await
+            .is_some()
+        {
+            return Vec::new();
+        }
+        (self.global_forwarded_stdio_provider)(agent_id)
+    }
+
+    /// Synchronous variant of [`Self::forwarded_stdio_servers_for_session`].
+    pub fn forwarded_stdio_servers_for_session_sync(
+        &self,
+        conversation_id: Uuid,
+        working_root: &Path,
+        agent_id: &AgentId,
+    ) -> Vec<(InjectedMcpServer, Vec<(String, String)>)> {
+        if self
+            .bot_sessions
+            .resolve_sync(conversation_id, working_root)
+            .is_some()
+        {
+            return Vec::new();
+        }
+        (self.global_forwarded_stdio_provider)(agent_id)
+    }
+
+    /// Resolves the complete MCP injection bundle (product stdio companion, forwarded
+    /// stdio servers, and remote HTTP/SSE servers) for a session launch.
+    pub async fn resolve_session_mcp_bundle(
+        &self,
+        context: CompanionInjectionContext<'_>,
+    ) -> SessionMcpInjectionPlan {
+        let stdio_servers = self.injected_stdio_servers_async(context).await;
+        let forwarded_stdio_servers = self
+            .forwarded_stdio_servers_for_session(
+                context.parent_conversation_id,
+                context.working_root,
+                context.agent_id,
+            )
+            .await;
+        let remote_servers = self
+            .remote_servers_for_session(context.parent_conversation_id, context.working_root)
+            .await;
+        SessionMcpInjectionPlan {
+            stdio_servers,
+            forwarded_stdio_servers,
+            remote_servers,
+        }
+    }
+
+    fn build_bot_injected_stdio_servers(
+        &self,
+        context: CompanionInjectionContext<'_>,
+        identity: &BotSessionIdentity,
+    ) -> CompanionInjectionList {
+        let (features, permissions, product, claims) = match &identity.role {
+            BotSessionRole::Coordinator => (
+                "bot-coordinator,feedback,ask",
+                bot_coordinator_token_permissions(),
+                "bot-coordinator",
+                BotMcpCallerClaims::coordinator(&identity.bot_id),
+            ),
+            BotSessionRole::Worker {
+                worker_run_id,
+                connector_grants,
+            } => (
+                "bot-worker,feedback,ask",
+                bot_worker_token_permissions(),
+                "bot-worker",
+                BotMcpCallerClaims::worker(
+                    &identity.bot_id,
+                    worker_run_id,
+                    connector_grants.clone(),
+                ),
+            ),
+        };
+        let Some((server, token)) = self.product_server_with_token(
+            context,
+            plugins::SUPERAGENT_MCP_NAME,
+            "dimo-mcp",
+            features,
+            permissions,
+            product,
+        ) else {
+            return CompanionInjectionList::Unsupported {
+                code: "companion_binary_missing",
+            };
+        };
+        self.bot_session_claims
+            .register_token(token, claims.clone());
+        self.bot_session_claims
+            .register_conversation(context.parent_conversation_id, claims);
+        CompanionInjectionList::Injected(vec![server])
     }
 
     fn build_injected_stdio_servers(
@@ -751,7 +1414,7 @@ impl DimoDelegationInjector {
             collaboration: delegation_on,
             space_session: space,
         };
-        let Some(server) = self.product_server(
+        let Some((server, _token)) = self.product_server_with_token(
             context,
             plugins::SUPERAGENT_MCP_NAME,
             "dimo-mcp",
@@ -766,7 +1429,7 @@ impl DimoDelegationInjector {
         CompanionInjectionList::Injected(vec![server])
     }
 
-    fn product_server(
+    fn product_server_with_token(
         &self,
         context: CompanionInjectionContext<'_>,
         name: &str,
@@ -774,7 +1437,7 @@ impl DimoDelegationInjector {
         features: &str,
         permissions: TokenPermissions,
         product: &str,
-    ) -> Option<InjectedMcpServer> {
+    ) -> Option<(InjectedMcpServer, String)> {
         let command = (self.locate_binary)(binary_id)?;
         let token = Uuid::new_v4().to_string();
         self.tokens.register_product_token(
@@ -793,7 +1456,7 @@ impl DimoDelegationInjector {
             "--socket-path".to_string(),
             self.socket_path.to_string_lossy().into_owned(),
             "--token".to_string(),
-            token,
+            token.clone(),
             "--features".to_string(),
             features.to_string(),
             "--conversation-id".to_string(),
@@ -813,12 +1476,311 @@ impl DimoDelegationInjector {
                 args.push(plugin_token);
             }
         }
-        Some(InjectedMcpServer {
-            name: name.to_string(),
-            command,
-            args,
-        })
+        Some((
+            InjectedMcpServer {
+                name: name.to_string(),
+                command,
+                args,
+            },
+            token,
+        ))
     }
+}
+
+/// Dependencies required to render the Turn 1 `<dimo_bot_v2_preamble>` and
+/// Turn 2+ `<bot_context_delta>` blocks for Bot Coordinator sessions (ADR-0096).
+#[derive(Clone)]
+pub struct BotPreambleDeps {
+    pub homes: Arc<dyn BotHomeService>,
+    pub items: Arc<dyn BotItemService>,
+    pub workers: Arc<dyn BotWorkerOrchestrator>,
+    pub connectors: Arc<dyn BotConnectorService>,
+}
+
+/// Late-bound container for [`BotPreambleDeps`] so `W4-A` composition can attach
+/// Bot v2 services after runtime initialization.
+#[derive(Clone, Default)]
+pub struct BotPreambleDepsHost {
+    inner: Arc<AsyncRwLock<Option<Arc<BotPreambleDeps>>>>,
+}
+
+impl BotPreambleDepsHost {
+    #[allow(dead_code)]
+    pub async fn attach(&self, deps: Arc<BotPreambleDeps>) {
+        *self.inner.write().await = Some(deps);
+    }
+
+    pub async fn get(&self) -> Option<Arc<BotPreambleDeps>> {
+        self.inner.read().await.clone()
+    }
+}
+
+const BOT_PREAMBLE_MAX_ACTIVE_ITEMS: usize = 10;
+
+/// Builds the invisible `before_turn` prompt blocks for a Bot v2 Coordinator turn:
+///
+/// - **Turn 1 (`turn_number <= 1`)**: emits `<dimo_bot_v2_preamble>` containing
+///   `SOUL.md`, `MEMORY.md` wrapped in `<untrusted_memory_data>` prompt-injection
+///   fencing, lightweight `workspace_topology`, secret-free bound connector summary
+///   (names/capabilities only, ZERO secrets), and active items summary; records the
+///   Turn 1 baseline in `.dimo/context-state.json`.
+/// - **Turn 2+ (`turn_number > 1`)**: runs [`LiveTurnContextTracker`] and emits
+///   `<bot_context_delta>` ONLY when `SOUL.md`, `MEMORY.md`, `connectors.json`, or
+///   topology actually changed since the previous turn (0 blocks / 0 tokens when
+///   unchanged).
+pub async fn build_bot_coordinator_turn_blocks(
+    deps: &BotPreambleDeps,
+    bot_id: &str,
+    home_path: &Path,
+    turn_number: i64,
+) -> Vec<InternalPromptBlock> {
+    let topology_summary = match deps.workers.workspace_topology().await {
+        Ok(snapshot) => format_topology_summary(&snapshot),
+        Err(error) => {
+            tracing::warn!(bot_id, %error, "failed to load workspace topology for bot preamble");
+            String::new()
+        }
+    };
+    let tracker = LiveTurnContextTracker::new(home_path);
+
+    if turn_number <= 1 {
+        let soul_raw = std::fs::read_to_string(home_path.join(SOUL_FILE)).unwrap_or_default();
+        let memory_raw = std::fs::read_to_string(home_path.join(MEMORY_FILE)).unwrap_or_default();
+        let fenced_memory = if memory_raw.trim().is_empty() {
+            String::new()
+        } else {
+            fence_memory_for_prompt(&memory_raw)
+        };
+
+        // Secret-free bound connector summary (names/capabilities only, ZERO secrets).
+        let connectors_summary = match deps
+            .connectors
+            .list_bindings(ConnectorOwnerKind::Bot, bot_id)
+            .await
+        {
+            Ok(bindings) => format_connectors_summary(&bindings),
+            Err(error) => {
+                tracing::warn!(bot_id, %error, "failed to list bot connectors for preamble");
+                String::new()
+            }
+        };
+
+        let active_items_summary = match deps
+            .items
+            .list_items(bots::items::BotItemListQuery {
+                bot_id: bot_id.to_string(),
+                status: None,
+                limit: Some(BOT_PREAMBLE_MAX_ACTIVE_ITEMS),
+            })
+            .await
+        {
+            Ok(items) => format_active_items_summary(&items),
+            Err(error) => {
+                tracing::warn!(bot_id, %error, "failed to list active bot items for preamble");
+                String::new()
+            }
+        };
+
+        if let Err(error) = tracker.record_baseline(Some(&topology_summary)) {
+            tracing::warn!(
+                bot_id,
+                %error,
+                "failed to persist turn-1 context-state baseline"
+            );
+        }
+
+        let mut sections = Vec::new();
+        if !soul_raw.trim().is_empty() {
+            sections.push(format!("<soul>\n{}\n</soul>", soul_raw.trim()));
+        }
+        if !fenced_memory.is_empty() {
+            sections.push(format!("<memory>\n{}\n</memory>", fenced_memory.trim()));
+        }
+        if !topology_summary.trim().is_empty() {
+            sections.push(format!(
+                "<workspace_topology>\n{}\n</workspace_topology>",
+                topology_summary.trim()
+            ));
+        }
+        sections.push(format!(
+            "<bound_connectors>\n{}\n</bound_connectors>",
+            if connectors_summary.is_empty() {
+                "(none)"
+            } else {
+                connectors_summary.as_str()
+            }
+        ));
+        sections.push(format!(
+            "<active_items>\n{}\n</active_items>",
+            if active_items_summary.is_empty() {
+                "(none)"
+            } else {
+                active_items_summary.as_str()
+            }
+        ));
+
+        let content = format!(
+            "<dimo_bot_v2_preamble bot_id=\"{bot_id}\">\n{}\n</dimo_bot_v2_preamble>",
+            sections.join("\n\n")
+        );
+        return vec![InternalPromptBlock {
+            plugin_id: "dimo.bot-v2".to_string(),
+            label: Some("Bot v2 Coordinator Preamble".to_string()),
+            content,
+            priority: Some(200),
+        }];
+    }
+
+    // Turn 2+: emit <bot_context_delta> ONLY when SOUL.md, MEMORY.md, connectors.json,
+    // or workspace topology actually changed (0 tokens when unchanged).
+    match tracker.compute_turn_context_delta_with_topology(bot_id, Some(&topology_summary)) {
+        Ok(Some(delta)) if !delta.rendered_xml.trim().is_empty() => vec![InternalPromptBlock {
+            plugin_id: "dimo.bot-v2".to_string(),
+            label: Some("Bot v2 Context Delta".to_string()),
+            content: delta.rendered_xml,
+            priority: Some(200),
+        }],
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(bot_id, %error, "failed to compute bot_context_delta");
+            Vec::new()
+        }
+    }
+}
+
+/// Evaluates the Bot v2 `before_turn` hook for a conversation.
+///
+/// Only Bot Coordinator sessions receive `<dimo_bot_v2_preamble>` (Turn 1) or
+/// `<bot_context_delta>` (Turn 2+ on change). Bot Worker sessions and ordinary
+/// non-Bot sessions receive an empty vector.
+pub async fn build_bot_v2_before_turn_blocks(
+    pool: &SqlitePool,
+    sessions: &BotSessionLookup,
+    deps_host: &BotPreambleDepsHost,
+    ctx: &BeforeTurnContext,
+) -> Vec<InternalPromptBlock> {
+    let Some(identity) = sessions.resolve(ctx.conversation_id, Path::new("")).await else {
+        return Vec::new();
+    };
+    if identity.is_worker() {
+        return Vec::new();
+    }
+    let Some(deps) = deps_host.get().await else {
+        return Vec::new();
+    };
+    let home_path = match identity.home_path {
+        Some(path) => path,
+        None => match deps.homes.get_bot(&identity.bot_id).await {
+            Ok(bot) => PathBuf::from(bot.home_path),
+            Err(_) => return Vec::new(),
+        },
+    };
+    let turn_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?")
+            .bind(ctx.conversation_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+    build_bot_coordinator_turn_blocks(&deps, &identity.bot_id, &home_path, turn_count).await
+}
+
+/// Registers the async `before_turn` hook that injects `<dimo_bot_v2_preamble>` on
+/// Turn 1 and `<bot_context_delta>` on Turn 2+ for Bot v2 Coordinator sessions.
+pub fn install_bot_v2_before_turn_hook(
+    pool: SqlitePool,
+    sessions: BotSessionLookup,
+    deps_host: BotPreambleDepsHost,
+) {
+    conversations::register_async_before_turn_hook(move |ctx| {
+        let pool = pool.clone();
+        let sessions = sessions.clone();
+        let deps_host = deps_host.clone();
+        async move { build_bot_v2_before_turn_blocks(&pool, &sessions, &deps_host, &ctx).await }
+    });
+}
+
+fn format_topology_summary(snapshot: &WorkspaceTopologySnapshot) -> String {
+    let mut lines = Vec::new();
+    if !snapshot.hosts.is_empty() {
+        let hosts: Vec<String> = snapshot
+            .hosts
+            .iter()
+            .map(|h| {
+                let status = if h.online { "online" } else { "offline" };
+                let kind = if h.is_local { "local" } else { "remote" };
+                format!("{} ({}, {}, {})", h.environment_id, h.label, kind, status)
+            })
+            .collect();
+        lines.push(format!("hosts: {}", hosts.join(", ")));
+    }
+    if !snapshot.projects.is_empty() {
+        let projects: Vec<String> = snapshot
+            .projects
+            .iter()
+            .take(12)
+            .map(|p| {
+                let branch = p
+                    .default_branch
+                    .as_deref()
+                    .map(|b| format!(" branch={b}"))
+                    .unwrap_or_default();
+                format!(
+                    "{} [{}@{}]{}",
+                    p.name, p.project_id, p.environment_id, branch
+                )
+            })
+            .collect();
+        lines.push(format!("projects: {}", projects.join(", ")));
+    }
+    if !snapshot.agents.is_empty() {
+        let agents: Vec<String> = snapshot
+            .agents
+            .iter()
+            .filter(|a| a.available)
+            .map(|a| match a.default_model.as_deref() {
+                Some(model) => format!("{} ({})", a.agent_id, model),
+                None => a.agent_id.clone(),
+            })
+            .collect();
+        if !agents.is_empty() {
+            lines.push(format!("available_agents: {}", agents.join(", ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_connectors_summary(bindings: &[api_types::bot_v2::BotConnectorBindingRecord]) -> String {
+    bindings
+        .iter()
+        .filter(|binding| binding.enabled)
+        .map(|binding| {
+            let tools = if binding.allowed_tools.is_empty() {
+                "all".to_string()
+            } else {
+                binding.allowed_tools.join(", ")
+            };
+            format!(
+                "- {} (kind={:?}, inheritable={}, tools=[{}])",
+                binding.binding_id, binding.connector_kind, binding.inheritable_by_workers, tools
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_active_items_summary(items: &[api_types::bot_v2::BotItemRecord]) -> String {
+    items
+        .iter()
+        .filter(|item| !matches!(item.status, BotItemStatus::Done | BotItemStatus::Dismissed))
+        .take(BOT_PREAMBLE_MAX_ACTIVE_ITEMS)
+        .map(|item| {
+            format!(
+                "- [{}] (status={:?}, priority={:?}, v{}) {}",
+                item.id, item.status, item.priority, item.version, item.title
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn spawn_resolver(
@@ -903,6 +1865,10 @@ mod official_mcp_tests {
     use std::path::Path;
 
     use agents::{CompanionCapabilities, CompanionInjection, CompanionInjectionContext};
+    use bots::{
+        home::CONNECTORS_FILE,
+        memory::{UNTRUSTED_MEMORY_CLOSE_TAG, UNTRUSTED_MEMORY_OPEN_TAG},
+    };
     use plugins::{OfficialMcpBinding, OfficialMcpRuntime, SESSION_FEAT_ALL};
 
     use super::*;
@@ -917,16 +1883,44 @@ mod official_mcp_tests {
         }
     }
 
+    fn fake_locate_binary(binary_id: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(format!("/fake/bin/{binary_id}")))
+    }
+
+    fn fake_global_remote_provider() -> GlobalRemoteMcpProvider {
+        Arc::new(|| {
+            vec![InjectedRemoteMcpServer {
+                name: "global-company-crm".into(),
+                transport: InjectedRemoteMcpTransport::Http,
+                url: "https://global-crm.example/mcp".into(),
+                headers: vec![("Authorization".into(), "Bearer global-secret".into())],
+            }]
+        })
+    }
+
+    fn fake_global_stdio_provider() -> GlobalForwardedStdioProvider {
+        Arc::new(|_| {
+            vec![(
+                InjectedMcpServer {
+                    name: "global-local-stdio".into(),
+                    command: PathBuf::from("/usr/local/bin/global-mcp"),
+                    args: vec!["--global".into()],
+                },
+                vec![("GLOBAL_API_KEY".into(), "secret".into())],
+            )]
+        })
+    }
+
     #[test]
     fn headless_companion_injects_unified_superagent_mcp() {
         let gate = Arc::new(OfficialMcpRuntime::default());
-        let injector = DimoDelegationInjector {
-            tokens: Arc::new(TokenRegistry::new()),
-            socket_path: PathBuf::from("/tmp/dimo-delegation-test.sock"),
-            official_mcp: gate.clone(),
-            locate_binary: utils::host_bin::locate_runnable_host_family_binary,
-            space_session: SpaceSessionLookup::sync(|_| false),
-        };
+        let injector = DimoDelegationInjector::new(
+            Arc::new(TokenRegistry::new()),
+            PathBuf::from("/tmp/dimo-delegation-test.sock"),
+            gate.clone(),
+            utils::host_bin::locate_runnable_host_family_binary,
+            SpaceSessionLookup::sync(|_| false),
+        );
         let agent_id = AgentId::parse("vendor.capable-agent").unwrap();
         let context = CompanionInjectionContext {
             parent_connection_id: "parent-1",
@@ -967,5 +1961,326 @@ mod official_mcp_tests {
                 "delegation,sessions,collaboration,feedback,ask,session-control,pulse,workflow",
             ]
         }));
+    }
+
+    #[tokio::test]
+    async fn bot_sessions_never_receive_global_mcp_and_only_receive_scoped_bot_relay() {
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(binding("delegation"));
+        gate.publish_binding(binding("session"));
+
+        let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
+        let relay_cfg =
+            BotRelayInjectionConfig::new("http://127.0.0.1:49152", relay_tokens.clone());
+        let bot_claims = Arc::new(BotSessionTokenRegistry::new());
+        let token_registry = Arc::new(TokenRegistry::new());
+
+        let coord_conv = Uuid::new_v4();
+        let worker_conv = Uuid::new_v4();
+        let ordinary_conv = Uuid::new_v4();
+        let bot_id = "bot-alpha".to_string();
+        let worker_run_id = "wrun-42".to_string();
+
+        let lookup_bot_id = bot_id.clone();
+        let lookup_worker_id = worker_run_id.clone();
+        let bot_sessions = BotSessionLookup::sync(move |conv_id, _| {
+            if conv_id == coord_conv {
+                Some(BotSessionIdentity::coordinator(lookup_bot_id.clone(), None))
+            } else if conv_id == worker_conv {
+                Some(BotSessionIdentity::worker(
+                    lookup_bot_id.clone(),
+                    lookup_worker_id.clone(),
+                    vec!["github".into()],
+                    None,
+                ))
+            } else {
+                None
+            }
+        });
+
+        let injector = DimoDelegationInjector::new(
+            token_registry.clone(),
+            PathBuf::from("/tmp/dimo-delegation-test.sock"),
+            gate,
+            fake_locate_binary,
+            SpaceSessionLookup::sync(|_| false),
+        )
+        .with_bot_sessions(bot_sessions)
+        .with_bot_relay(relay_cfg)
+        .with_bot_session_claims(bot_claims.clone())
+        .with_global_mcp_providers(fake_global_remote_provider(), fake_global_stdio_provider());
+
+        let agent_id = AgentId::parse("vendor.capable-agent").unwrap();
+
+        // 1. Ordinary non-Bot session keeps global remote + forwarded stdio MCP servers.
+        let ordinary_bundle = injector
+            .resolve_session_mcp_bundle(CompanionInjectionContext {
+                parent_connection_id: "conn-ordinary",
+                parent_conversation_id: ordinary_conv,
+                agent_id: &agent_id,
+                working_root: Path::new("/workspace/app"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            })
+            .await;
+        assert_eq!(ordinary_bundle.remote_servers.len(), 1);
+        assert_eq!(ordinary_bundle.remote_servers[0].name, "global-company-crm");
+        assert_eq!(ordinary_bundle.forwarded_stdio_servers.len(), 1);
+        assert_eq!(
+            ordinary_bundle.forwarded_stdio_servers[0].0.name,
+            "global-local-stdio"
+        );
+        let CompanionInjectionList::Injected(ord_stdio) = ordinary_bundle.stdio_servers else {
+            panic!("expected ordinary companion stdio");
+        };
+        assert!(
+            ord_stdio[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--product", "superagent"])
+        );
+
+        // 2. Bot Coordinator session receives ZERO global remote/stdio servers and ONLY /mcp/bot/<bot_id>.
+        let coord_bundle = injector
+            .resolve_session_mcp_bundle(CompanionInjectionContext {
+                parent_connection_id: "conn-coord",
+                parent_conversation_id: coord_conv,
+                agent_id: &agent_id,
+                working_root: Path::new("/bots/alpha"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            })
+            .await;
+        assert!(
+            coord_bundle.forwarded_stdio_servers.is_empty(),
+            "Bot Coordinator must NEVER receive global forwarded stdio MCP servers"
+        );
+        assert_eq!(coord_bundle.remote_servers.len(), 1);
+        let coord_relay = &coord_bundle.remote_servers[0];
+        assert_eq!(coord_relay.url, "http://127.0.0.1:49152/mcp/bot/bot-alpha");
+        assert_eq!(coord_relay.transport, InjectedRemoteMcpTransport::Http);
+        let coord_bearer = coord_relay
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .and_then(|(_, v)| v.strip_prefix("Bearer "))
+            .expect("coordinator relay bearer token");
+        let coord_relay_claims = relay_tokens
+            .validate(coord_bearer)
+            .expect("valid coordinator relay token");
+        assert_eq!(coord_relay_claims.bot_id, "bot-alpha");
+        assert!(!coord_relay_claims.is_worker());
+        assert!(coord_relay_claims.worker_connector_grants.is_empty());
+
+        let CompanionInjectionList::Injected(coord_stdio) = coord_bundle.stdio_servers else {
+            panic!("expected coordinator companion stdio");
+        };
+        assert!(
+            coord_stdio[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--product", "bot-coordinator"])
+        );
+        assert!(
+            coord_stdio[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--features", "bot-coordinator,feedback,ask"])
+        );
+        let coord_session_token = coord_stdio[0]
+            .args
+            .windows(2)
+            .find(|w| w[0] == "--token")
+            .map(|w| w[1].clone())
+            .expect("session token");
+        assert_eq!(
+            token_registry.permissions(&coord_session_token),
+            Some(bot_coordinator_token_permissions())
+        );
+        let stored_coord_claims = bot_claims
+            .lookup_token(&coord_session_token)
+            .expect("registered coordinator claims");
+        assert_eq!(stored_coord_claims.bot_id, "bot-alpha");
+        assert!(!stored_coord_claims.is_worker());
+
+        // 3. Bot Worker session receives ZERO global remote/stdio servers and ONLY /mcp/bot/<bot_id>
+        // with worker_run_id and explicit worker_connector_grants.
+        let worker_bundle = injector
+            .resolve_session_mcp_bundle(CompanionInjectionContext {
+                parent_connection_id: "conn-worker",
+                parent_conversation_id: worker_conv,
+                agent_id: &agent_id,
+                working_root: Path::new("/workspace/worktrees/wrun-42"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            })
+            .await;
+        assert!(
+            worker_bundle.forwarded_stdio_servers.is_empty(),
+            "Bot Worker must NEVER receive global forwarded stdio MCP servers"
+        );
+        assert_eq!(worker_bundle.remote_servers.len(), 1);
+        let worker_relay = &worker_bundle.remote_servers[0];
+        assert_eq!(worker_relay.url, "http://127.0.0.1:49152/mcp/bot/bot-alpha");
+        let worker_bearer = worker_relay
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .and_then(|(_, v)| v.strip_prefix("Bearer "))
+            .expect("worker relay bearer token");
+        let worker_relay_claims = relay_tokens
+            .validate(worker_bearer)
+            .expect("valid worker relay token");
+        assert_eq!(worker_relay_claims.bot_id, "bot-alpha");
+        assert!(worker_relay_claims.is_worker());
+        assert_eq!(
+            worker_relay_claims.worker_run_id.as_deref(),
+            Some("wrun-42")
+        );
+        assert_eq!(
+            worker_relay_claims.worker_connector_grants,
+            vec!["github".to_string()]
+        );
+
+        let CompanionInjectionList::Injected(worker_stdio) = worker_bundle.stdio_servers else {
+            panic!("expected worker companion stdio");
+        };
+        assert!(
+            worker_stdio[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--product", "bot-worker"])
+        );
+        let worker_session_token = worker_stdio[0]
+            .args
+            .windows(2)
+            .find(|w| w[0] == "--token")
+            .map(|w| w[1].clone())
+            .expect("worker session token");
+        assert_eq!(
+            token_registry.permissions(&worker_session_token),
+            Some(bot_worker_token_permissions())
+        );
+
+        // 4. Trait methods remote_servers() & forwarded_stdio_servers() inside
+        // with_bot_session_mcp_scope also enforce zero global leakage.
+        let (scoped_remote, scoped_stdio) = with_bot_session_mcp_scope(
+            BotSessionIdentity::worker("bot-alpha", "wrun-42", vec!["github".into()], None),
+            async {
+                (
+                    injector.remote_servers(),
+                    injector.forwarded_stdio_servers(&agent_id),
+                )
+            },
+        )
+        .await;
+        assert!(scoped_stdio.is_empty());
+        assert_eq!(scoped_remote.len(), 1);
+        assert_eq!(
+            scoped_remote[0].url,
+            "http://127.0.0.1:49152/mcp/bot/bot-alpha"
+        );
+
+        // Outside the Bot scope, trait methods return ordinary global servers.
+        assert_eq!(injector.remote_servers().len(), 1);
+        assert_eq!(injector.remote_servers()[0].name, "global-company-crm");
+        assert_eq!(injector.forwarded_stdio_servers(&agent_id).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn coordinator_preamble_on_turn_1_and_live_context_delta_only_when_changed() {
+        let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+        let deps = BotPreambleDeps {
+            homes: fx.ctx.homes.clone(),
+            items: fx.ctx.items.clone(),
+            workers: fx.ctx.workers.clone(),
+            connectors: fx.ctx.connectors.clone(),
+        };
+        let home_path = PathBuf::from(&fx.bot_a.home_path);
+
+        // Create one active item so it appears in the Turn 1 preamble.
+        fx.ctx
+            .items
+            .create_item(api_types::bot_v2::CreateBotItemRequest {
+                bot_id: fx.bot_a.id.clone(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Ship Bot v2 coordinator preamble".into(),
+                summary: "Verify turn-1 injection and turn-2 delta".into(),
+                status: BotItemStatus::Open,
+                priority: api_types::bot_v2::BotItemPriority::High,
+                source_kind: api_types::bot_v2::BotItemSourceKind::default(),
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create active item");
+
+        // Turn 1: emits <dimo_bot_v2_preamble> with SOUL.md, fenced MEMORY.md,
+        // topology, secret-free connectors (NO vault tokens), and active items.
+        let turn1 = build_bot_coordinator_turn_blocks(&deps, &fx.bot_a.id, &home_path, 1).await;
+        assert_eq!(turn1.len(), 1);
+        let body = &turn1[0].content;
+        assert!(body.contains("<dimo_bot_v2_preamble"));
+        assert!(body.contains("</dimo_bot_v2_preamble>"));
+        assert!(body.contains("Coordinate carefully."));
+        assert!(body.contains(UNTRUSTED_MEMORY_OPEN_TAG));
+        assert!(body.contains(UNTRUSTED_MEMORY_CLOSE_TAG));
+        assert!(body.contains("Always verify tests before merge"));
+        assert!(body.contains("proj-dimo"));
+        assert!(body.contains("github"));
+        assert!(body.contains("Ship Bot v2 coordinator preamble"));
+        assert!(
+            !body.contains("ghp_supersecret1234567890abcd"),
+            "preamble MUST NEVER leak connector vault secrets"
+        );
+
+        // Turn 2 (unchanged): emits 0 blocks (0 tokens)!
+        let turn2 = build_bot_coordinator_turn_blocks(&deps, &fx.bot_a.id, &home_path, 2).await;
+        assert!(
+            turn2.is_empty(),
+            "unchanged Turn 2 must emit zero context delta tokens"
+        );
+
+        // Modify SOUL.md and MEMORY.md on disk -> Turn 3 emits <bot_context_delta>.
+        std::fs::write(
+            home_path.join(SOUL_FILE),
+            "# Alpha Soul\nCoordinate carefully.\nAlways prefer worktree isolation.\n",
+        )
+        .expect("update SOUL.md");
+        std::fs::write(
+            home_path.join(MEMORY_FILE),
+            "# Memory\n- Always verify tests before merge\n- [2026-11-30] New CI rule\n",
+        )
+        .expect("update MEMORY.md");
+
+        let turn3 = build_bot_coordinator_turn_blocks(&deps, &fx.bot_a.id, &home_path, 3).await;
+        assert_eq!(turn3.len(), 1);
+        let delta = &turn3[0].content;
+        assert!(delta.contains("<bot_context_delta"));
+        assert!(delta.contains("Always prefer worktree isolation."));
+        assert!(delta.contains("New CI rule"));
+        assert!(delta.contains(UNTRUSTED_MEMORY_OPEN_TAG));
+
+        // Turn 4 (unchanged after Turn 3): 0 blocks again!
+        let turn4 = build_bot_coordinator_turn_blocks(&deps, &fx.bot_a.id, &home_path, 4).await;
+        assert!(turn4.is_empty());
+
+        // Modify connectors.json -> Turn 5 emits <bot_context_delta> with connectors section.
+        std::fs::write(
+            home_path.join(CONNECTORS_FILE),
+            r#"{"bindings":[{"bindingId":"github","enabled":true},{"bindingId":"linear","enabled":true}]}"#,
+        )
+        .expect("update connectors.json");
+        let turn5 = build_bot_coordinator_turn_blocks(&deps, &fx.bot_a.id, &home_path, 5).await;
+        assert_eq!(turn5.len(), 1);
+        assert!(turn5[0].content.contains("<bot_context_delta"));
+        assert!(turn5[0].content.contains("connectors"));
     }
 }

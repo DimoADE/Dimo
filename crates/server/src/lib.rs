@@ -166,3 +166,4 @@ pub use weixin_ilink::{
     WeixinQrcodeInfo, WeixinQrcodeStatus, weixin_check_qrcode, weixin_get_qrcode,
 };
 pub mod bot_mcp_relay;
+pub mod bot_mcp_tools;
