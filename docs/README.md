@@ -30,7 +30,7 @@ Welcome to the Dimo documentation hub. Every document describes **current `v0.5.
 | [`docs/plugins/README.md`](plugins/README.md) | Entry point for plugin users, authors, and platform contributors. |
 | [`docs/plugins/user-guide.md`](plugins/user-guide.md) | Installing, enabling, configuring, updating, and removing plugins via UI or `dimo plugin` CLI. |
 | [`docs/plugins/developer-guide.md`](plugins/developer-guide.md) | Authoring full-trust v4 packages with `@dimoai/plugin-sdk` (`v2.0.0`), Python/Rust Worker SDKs, `dimo-plugin` CLI, and live `--dev` linking. |
-| [`docs/plugins/official-plugins.md`](plugins/official-plugins.md) | Reference catalog of Dimo's 15 official plugins (`plugins/*`). |
+| [`docs/plugins/official-plugins.md`](plugins/official-plugins.md) | Reference catalog of Dimo's 14 official plugins (`plugins/*`). |
 | [`docs/plugins/package-v4.md`](plugins/package-v4.md) | Normative `.dimo-plugin/plugin.json` v4 package layout, `README.md` summary frontmatter, `contents/`, and root `config.json`. |
 | [`docs/plugins/sdk-and-cli.md`](plugins/sdk-and-cli.md) | `@dimoai/plugin-sdk` API exports and `dimo-plugin` author CLI reference. |
 | [`docs/plugins/platform-architecture.md`](plugins/platform-architecture.md) | Plugin Kernel internals: Activation Generations, Runtime locks, full-trust Worker/App surfaces, and Remote Host execution seam. |

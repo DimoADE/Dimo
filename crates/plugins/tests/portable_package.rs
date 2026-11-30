@@ -1225,7 +1225,6 @@ fn monorepo_official_v2_plugins_in_plugins_dir_are_valid() {
         ("browser", "dimo.browser"),
         ("office", "dimo.office"),
         ("workflow-creator", "dimo.workflow-creator"),
-        ("remote-ssh", "dimo.remote-ssh"),
         ("science", "dimo.science"),
         ("computer-use", "dimo-plugin-computer-use"),
         ("kanban-views", "dimo.kanban-views"),

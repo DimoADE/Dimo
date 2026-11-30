@@ -780,3 +780,101 @@ async fn enrich_space_members_batch_and_sidebar_populate_agent_and_model() {
     assert_eq!(member.model.as_deref(), Some("gpt-6.2-sol"));
     assert_eq!(member.model_label.as_deref(), Some("gpt-6.2-sol"));
 }
+
+#[tokio::test]
+async fn extra_bot_session_nests_under_primary_and_lists_in_history() {
+    let pool = setup_test_pool().await;
+    let workspace = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let parent = seed_dm_session(&pool, workspace, conversation, "调研专家2").await;
+
+    let created = create_thread_session(&pool, workspace, &parent)
+        .await
+        .unwrap();
+    assert!(created.thread_id.starts_with(&format!("{parent}/")));
+    assert_eq!(created.kind, "dm");
+    assert_ne!(created.conversation_id, conversation.to_string());
+
+    let pulse_id = format!("pulse:{}:topic", identity::parse_direct_member_id(&parent).unwrap());
+    sqlx::query(
+        "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at, parent_thread_id)
+         VALUES (?, 'direct', 'pulse', ?, '2026-11-27T00:00:00Z', ?)",
+    )
+    .bind(&pulse_id)
+    .bind(workspace.to_string())
+    .bind(&parent)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let sidebar = list_sidebar(&pool, workspace).await.unwrap();
+    let dms: Vec<_> = sidebar.iter().filter(|item| item.kind == "dm").collect();
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].thread_id, parent);
+    assert_eq!(dms[0].sessions.len(), 1);
+    assert_eq!(dms[0].sessions[0].thread_id, created.thread_id);
+    assert!(!dms[0].sessions.iter().any(|session| session.thread_id == pulse_id));
+
+    let history = list_thread_sessions(&pool, workspace, &created.thread_id)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history[0].is_primary);
+    assert_eq!(history[0].thread_id, parent);
+    assert_eq!(history[1].thread_id, created.thread_id);
+    assert!(!history.iter().any(|session| session.thread_id == pulse_id));
+}
+
+#[tokio::test]
+async fn extra_group_session_is_a_child_space_not_a_top_level_group() {
+    let pool = setup_test_pool().await;
+    let workspace = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let _parent_dm = seed_dm_session(&pool, workspace, conversation, "Lead").await;
+    let space_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO collaboration_spaces (id, workspace_id, name, created_at) VALUES (?, ?, '设计', '2026-11-27T00:00:00Z')",
+    )
+    .bind(&space_id)
+    .bind(workspace.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collaboration_threads (id, kind, title, workspace_id, created_at) VALUES (?, 'group', '设计', ?, '2026-11-27T00:00:00Z')",
+    )
+    .bind(&space_id)
+    .bind(workspace.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::collaboration::host_add_space_member(
+        &pool,
+        &space_id,
+        conversation,
+        "Lead",
+        Uuid::new_v4(),
+    )
+    .await
+    .unwrap();
+
+    let created = create_thread_session(&pool, workspace, &space_id)
+        .await
+        .unwrap();
+    assert_eq!(created.kind, "group");
+    assert_ne!(created.space_id, space_id);
+
+    let sidebar = list_sidebar(&pool, workspace).await.unwrap();
+    let groups: Vec<_> = sidebar.iter().filter(|item| item.kind == "group").collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].thread_id, space_id);
+    assert_eq!(groups[0].sessions.len(), 1);
+    assert_eq!(groups[0].sessions[0].thread_id, created.thread_id);
+
+    let history = list_thread_sessions(&pool, workspace, &created.space_id)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].thread_id, space_id);
+    assert!(history[0].is_primary);
+}

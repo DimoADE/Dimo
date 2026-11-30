@@ -48,6 +48,7 @@ import type {
 } from './base';
 import { sessionsApi } from './sessions';
 import { isBotCollaborationSession } from '@/lib/hideBotSessions';
+import { isWorkflowRunSession } from '@/lib/workflowRunSession';
 
 // Task Attempts / Workspaces APIs
 // Note: frontend uses "attemptsApi" but Rust commands use "workspace" prefix
@@ -121,11 +122,14 @@ export const attemptsApi = {
     );
     const latestDevSession = sessions.find((session) => {
       const summary = summaryById.get(session.id);
-      return !isBotCollaborationSession({
-        collaboration: summary?.collaboration,
-        initial_prompt: session.initial_prompt,
-        first_prompt: summary?.first_prompt,
-      });
+      return (
+        !isWorkflowRunSession(session) &&
+        !isBotCollaborationSession({
+          collaboration: summary?.collaboration,
+          initial_prompt: session.initial_prompt,
+          first_prompt: summary?.first_prompt,
+        })
+      );
     });
     return createWorkspaceWithSession(workspace, latestDevSession);
   },

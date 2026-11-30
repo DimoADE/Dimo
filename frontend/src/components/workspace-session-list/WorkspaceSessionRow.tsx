@@ -30,7 +30,11 @@ import {
 import { QueryClientContext } from '@tanstack/react-query';
 import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
-import { CollaborationSessionTitle } from '@/features/collaboration/CollaborationSessionTitle';
+import {
+  CollaborationGroupAvatar,
+  CollaborationSessionTitle,
+  isGroupCollaborationSession,
+} from '@/features/collaboration/CollaborationSessionTitle';
 import { collaborationSessionMenuAction } from '@/features/collaboration/sessionCollaboration';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { exportConversation } from '@/lib/exportConversation';
@@ -258,6 +262,26 @@ export function WorkspaceSessionRow({
       });
   };
 
+  const leadingIcon = (
+    <span className="workspace-session-icon" aria-hidden="true">
+      {isGroupCollaborationSession(session.collaboration) &&
+      session.collaboration.threadMembers.length > 0 ? (
+        <CollaborationGroupAvatar
+          conversationId={session.id}
+          collaboration={session.collaboration}
+          size={16}
+        />
+      ) : agentKey ? (
+        <AgentIcon
+          agent={agentKey as ExecutorProfileId['executor']}
+          className="h-4 w-4"
+        />
+      ) : (
+        <Bot className="h-4 w-4 text-muted-foreground" />
+      )}
+    </span>
+  );
+
   return (
     <div
       role="listitem"
@@ -300,16 +324,7 @@ export function WorkspaceSessionRow({
         ) : null}
         {isEditing ? (
           <div className="workspace-session-row-main is-editing">
-            <span className="workspace-session-icon" aria-hidden="true">
-              {agentKey ? (
-                <AgentIcon
-                  agent={agentKey as ExecutorProfileId['executor']}
-                  className="h-4 w-4"
-                />
-              ) : (
-                <Bot className="h-4 w-4 text-muted-foreground" />
-              )}
-            </span>
+            {leadingIcon}
             <Input
               ref={renameInputRef}
               value={draftName}
@@ -377,16 +392,7 @@ export function WorkspaceSessionRow({
                 {...(overlay ? {} : attributes)}
                 {...(overlay ? {} : listeners)}
               >
-                <span className="workspace-session-icon" aria-hidden="true">
-                  {agentKey ? (
-                    <AgentIcon
-                      agent={agentKey as ExecutorProfileId['executor']}
-                      className="h-4 w-4"
-                    />
-                  ) : (
-                    <Bot className="h-4 w-4 text-muted-foreground" />
-                  )}
-                </span>
+                {leadingIcon}
                 {appearance === 'full' ? (
                   <span className="workspace-session-card-content">
                     <span

@@ -179,6 +179,11 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
         required_scope: "application.call",
     },
     HostEventChannel {
+        prefix: "host-client-ssh-job",
+        durability: EventDurability::BestEffort,
+        required_scope: "application.call",
+    },
+    HostEventChannel {
         prefix: "dimo://remote-host-event",
         durability: EventDurability::BestEffort,
         required_scope: "application.call",

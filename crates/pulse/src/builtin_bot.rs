@@ -332,6 +332,7 @@ impl MemoryTidyUpAutomationConfig {
             claim_exclusive: false,
             targets: vec![PulseTargetSpec::Bot {
                 member_id: self.bot_id.clone(),
+                thread_id: None,
                 conversation_scope: BotConversationScope::FixedPrimary,
                 mailbox_policy: BotMailboxPolicy::CoalesceBatch,
                 subscribe_thread: false,
@@ -581,6 +582,7 @@ impl LookAroundAutomationConfig {
             claim_exclusive: false,
             targets: vec![PulseTargetSpec::Bot {
                 member_id: self.bot_id.clone(),
+                thread_id: None,
                 conversation_scope: BotConversationScope::FixedPrimary,
                 mailbox_policy: BotMailboxPolicy::CoalesceBatch,
                 subscribe_thread: false,
@@ -973,6 +975,7 @@ impl UsageLimitResumePlan {
             claim_exclusive: false,
             targets: vec![PulseTargetSpec::Bot {
                 member_id: self.bot_id.clone(),
+                thread_id: None,
                 conversation_scope: BotConversationScope::FixedPrimary,
                 mailbox_policy: BotMailboxPolicy::FifoSerial,
                 subscribe_thread: false,

@@ -5,6 +5,7 @@ export interface CollaborationSpaceRuntimeSnapshot {
   selected: { space_id: string; name: string } | null;
   closeAllOverlays: () => void;
   openAssistantDetailsTab: () => void;
+  openActiveSpaceDetails?: () => void;
   openSpaceCollectionTab: (spaceId: string, name: string) => void;
   openCreateMemberDialog: () => void;
   openCreateSpaceDialog: () => void;

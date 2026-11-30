@@ -6,6 +6,7 @@ import {
   useHideBotSessions,
 } from '@/lib/hideBotSessions';
 import { dateTimestamp } from '@/utils/date';
+import { isWorkflowRunSession } from '@/lib/workflowRunSession';
 
 export { getHideBotSessions, setHideBotSessions, useHideBotSessions };
 
@@ -164,6 +165,7 @@ export function filterSessionListPreferences<
     collaboration?: unknown | null;
     updatedAt: string;
     isRunning?: boolean;
+    executor?: string | null;
   },
 >(sessions: readonly T[], preferences: SessionListFilterPreferences = {}): T[] {
   const {
@@ -173,11 +175,10 @@ export function filterSessionListPreferences<
     now = Date.now(),
   } = preferences;
 
-  if (!hideDefaultWorkspace && !hideBotSessions && !hideInactiveSessions) {
-    return sessions as T[];
-  }
-
   return sessions.filter((session) => {
+    if (isWorkflowRunSession(session)) {
+      return false;
+    }
     if (hideDefaultWorkspace && !session.workspace.use_worktree) {
       return false;
     }

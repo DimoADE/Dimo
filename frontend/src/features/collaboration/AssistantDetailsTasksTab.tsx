@@ -20,12 +20,14 @@ export function AssistantDetailsTasksTab({
   memberId,
   botName,
   workspaceId: propWorkspaceId,
+  originThreadId = null,
   initialCreateKind = null,
   createRequestNonce,
 }: {
   memberId: string;
   botName: string;
   workspaceId?: string | null;
+  originThreadId?: string | null;
   initialCreateKind?: 'event' | 'schedule' | null;
   createRequestNonce?: number;
 }) {
@@ -66,6 +68,7 @@ export function AssistantDetailsTasksTab({
         memberId={memberId}
         botName={botName}
         workspaceId={effectiveWorkspaceId}
+        originThreadId={originThreadId}
         initialCreateKind={initialCreateKind}
         createRequestNonce={createRequestNonce}
       />

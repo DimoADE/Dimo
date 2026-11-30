@@ -32,7 +32,7 @@ import FileIcon from '@/components/FileIcon';
 import { cn } from '@/lib/utils';
 import {
   extractSessionIdFromPanelId,
-  resolveSessionTabMarker,
+  ensureSessionTabSlot,
   useWorkspaceOpenSessionIds,
 } from '@/lib/workspaceSessionTabSlots';
 import { isEditorTerminalPanelId } from '@/lib/workspaceTerminalTabs';
@@ -114,15 +114,8 @@ function SessionTabMarkerBadge({
 }
 
 function BoundSessionTabMarker({ sessionId }: { sessionId: string }) {
-  const openSessionIds = useWorkspaceOpenSessionIds();
-  const marker = React.useMemo(
-    () => resolveSessionTabMarker(sessionId, openSessionIds),
-    [openSessionIds, sessionId]
-  );
-  if (!marker) {
-    return null;
-  }
-  return <SessionTabMarkerBadge marker={marker} />;
+  useWorkspaceOpenSessionIds();
+  return <SessionTabMarkerBadge marker={ensureSessionTabSlot(sessionId)} />;
 }
 
 export function WorkspaceTabIcon({
@@ -368,6 +361,7 @@ export function WorkspaceDockviewTab({
     <div
       {...rest}
       data-testid="dockview-dv-default-tab"
+      data-panel-id={api.id}
       data-session-tab={isSessionTab ? 'true' : undefined}
       title={title}
       aria-label={title}

@@ -596,6 +596,7 @@ pub(crate) fn normalize_rule_spec_camel_case(raw: &Value) -> Value {
                 rename_alias(tmap, "member_id", "memberId");
                 rename_alias(tmap, "conversation_scope", "conversationScope");
                 rename_alias(tmap, "mailbox_policy", "mailboxPolicy");
+                rename_alias(tmap, "thread_id", "threadId");
                 rename_alias(tmap, "space_id", "spaceId");
                 rename_alias(tmap, "dispatch_mode", "dispatchMode");
                 rename_alias(tmap, "message_template", "messageTemplate");

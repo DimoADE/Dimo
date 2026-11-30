@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   discover: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
+  sshLoad: vi.fn(),
+  sshEnsure: vi.fn(),
   openSettingsSurface: vi.fn(),
   catalog: vi.fn(),
   contributionCatalog: vi.fn(),
@@ -44,6 +46,8 @@ vi.mock('@/lib/api', () => ({
     discover: (...args: unknown[]) => mocks.discover(...args),
     connect: (...args: unknown[]) => mocks.connect(...args),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
+    sshLoad: (...args: unknown[]) => mocks.sshLoad(...args),
+    sshEnsure: (...args: unknown[]) => mocks.sshEnsure(...args),
   },
   openSettingsSurface: (...args: unknown[]) =>
     mocks.openSettingsSurface(...args),
@@ -59,20 +63,6 @@ vi.mock('@/lib/api/plugins', () => ({
       mocks.invokeContribution(...args),
     hostCall: (...args: unknown[]) => mocks.hostCall(...args),
   }),
-}));
-
-vi.mock('@/components/plugins/AppSurfaceHost', () => ({
-  AppSurfaceHost: ({
-    descriptor,
-  }: {
-    descriptor: { pluginId: string; surfaceId: string };
-  }) => (
-    <div
-      data-testid="mock-ssh-app-surface"
-      data-plugin-id={descriptor.pluginId}
-      data-surface-id={descriptor.surfaceId}
-    />
-  ),
 }));
 
 vi.mock('@/contexts/WorkspaceOverlayContext', () => ({
@@ -97,6 +87,8 @@ describe('HostSelector', () => {
     mocks.discover.mockReset();
     mocks.connect.mockReset();
     mocks.disconnect.mockReset();
+    mocks.sshLoad.mockReset();
+    mocks.sshEnsure.mockReset();
     mocks.openSettingsSurface.mockReset();
     mocks.catalog.mockReset();
     mocks.contributionCatalog.mockReset();
@@ -106,6 +98,12 @@ describe('HostSelector', () => {
     mocks.hostCall.mockResolvedValue({});
 
     mocks.status.mockResolvedValue({ profiles: [] });
+    mocks.sshLoad.mockResolvedValue({
+      settings: {},
+      history: [],
+      has_saved_password: false,
+      active_job: null,
+    });
     mocks.discover.mockResolvedValue([
       {
         host_id: 'lan-mac',
@@ -113,43 +111,8 @@ describe('HostSelector', () => {
         origin: 'http://192.168.31.102:17891',
       },
     ]);
-    mocks.catalog.mockResolvedValue({
-      plugins: [
-        {
-          id: 'dimo.remote-ssh',
-          name: 'Remote SSH',
-          enabled: true,
-          generation: 1,
-        },
-      ],
-    });
-    mocks.contributionCatalog.mockResolvedValue({
-      items: [
-        {
-          pluginId: 'dimo.remote-ssh',
-          id: 'ssh',
-          kind: 'remote_provisioner',
-          label: 'SSH',
-          metadata: {
-            provisionKind: 'ssh',
-            handler: 'provision.ensure',
-            timeoutSeconds: 300,
-          },
-        },
-        {
-          pluginId: 'dimo.remote-ssh',
-          id: 'connect-panel',
-          kind: 'app_surface',
-          label: 'Remote SSH',
-          metadata: {
-            slot: 'plugin.detail.panel',
-            handler: 'surface.createSession',
-            appEntrypoint: 'app',
-            allowedMethods: ['session.start'],
-          },
-        },
-      ],
-    });
+    mocks.catalog.mockResolvedValue({ plugins: [] });
+    mocks.contributionCatalog.mockResolvedValue({ items: [] });
   });
 
   it('places the 3 host quick actions at the top and renders a Local badge without daemon copy', async () => {
@@ -296,7 +259,7 @@ describe('HostSelector', () => {
     });
   });
 
-  it('renders durable SSH address and prefills SSH settings into NewSshHostDialog when SSH login fails on a new device', async () => {
+  it('renders durable SSH address and prefills built-in SSH dialog when SSH login fails on a new device', async () => {
     const user = userEvent.setup();
     mocks.status.mockResolvedValue({
       profiles: [
@@ -317,7 +280,7 @@ describe('HostSelector', () => {
         },
       ],
     });
-    mocks.invokeContribution.mockRejectedValue(
+    mocks.sshEnsure.mockRejectedValue(
       new Error('Permission denied (publickey,password)')
     );
 
@@ -333,28 +296,21 @@ describe('HostSelector', () => {
     await user.click(sshItem);
 
     await waitFor(() => {
-      expect(mocks.hostCall).toHaveBeenCalledWith(
-        'dimo.remote-ssh',
-        'storage',
-        'settings.put',
-        {
-          name: 'Prod GPU Box',
-          host: '10.0.0.8',
-          port: 2222,
-          user: 'ubuntu',
-          jump: 'bastion.internal',
-          dataDir: '',
-        }
-      );
+      expect(mocks.sshEnsure).toHaveBeenCalledWith({
+        profileId: 'p-ssh-synced',
+      });
     });
 
     const dialog = await screen.findByTestId('new-ssh-host-dialog');
-    expect(
-      await within(dialog).findByTestId('mock-ssh-app-surface')
-    ).toBeInTheDocument();
+    const panel = await within(dialog).findByTestId('ssh-host-connect-panel');
+    expect(panel).toBeInTheDocument();
+    expect(within(panel).getByDisplayValue('10.0.0.8')).toBeInTheDocument();
+    expect(within(panel).getByDisplayValue('ubuntu')).toBeInTheDocument();
+    expect(within(panel).getByDisplayValue('2222')).toBeInTheDocument();
+    expect(mocks.invokeContribution).not.toHaveBeenCalled();
   });
 
-  it('opens the New SSH Host dialog and mounts the SSH provisioner surface', async () => {
+  it('opens the New SSH Host dialog and renders the built-in SSH connect panel', async () => {
     const user = userEvent.setup();
     renderHostSelector();
 
@@ -362,9 +318,9 @@ describe('HostSelector', () => {
     await user.click(await screen.findByTestId('host-selector-new-ssh-host'));
 
     const dialog = await screen.findByTestId('new-ssh-host-dialog');
-    const surface = await within(dialog).findByTestId('mock-ssh-app-surface');
-    expect(surface).toHaveAttribute('data-plugin-id', 'dimo.remote-ssh');
-    expect(surface).toHaveAttribute('data-surface-id', 'connect-panel');
+    expect(
+      await within(dialog).findByTestId('ssh-host-connect-panel')
+    ).toBeInTheDocument();
   });
 
   it('opens the Remote Connection settings client tab when clicking Manage Remote Connections', async () => {

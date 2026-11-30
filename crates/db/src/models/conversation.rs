@@ -15,7 +15,7 @@ use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use super::session::{SESSION_ACTIVITY_AT_SQL, SessionStatus};
+use super::session::{EXCLUDE_WORKFLOW_RUN_SHELL_SQL, SESSION_ACTIVITY_AT_SQL, SessionStatus};
 
 static ACTIVE_TURN_MUTATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_BINDING_MUTATION_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -86,6 +86,7 @@ fn summary_select_columns() -> String {
 impl DbConversationSummary {
     /// All non-deleted conversations for a workspace, pinned first then most
     /// recently active (by latest conversation turn activity).
+    /// Omits workflow DAG run shells; those rows stay addressable by id.
     pub async fn list_for_workspace(
         pool: &SqlitePool,
         workspace_id: Uuid,
@@ -96,6 +97,7 @@ impl DbConversationSummary {
                FROM sessions s
                WHERE s.workspace_id = ?
                  AND s.deleted_at IS NULL
+                 AND {EXCLUDE_WORKFLOW_RUN_SHELL_SQL}
                ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {SESSION_ACTIVITY_AT_SQL} DESC, s.created_at DESC"#
         ))
         .bind(workspace_id)
@@ -128,6 +130,7 @@ impl DbConversationSummary {
                    FROM sessions s
                    WHERE s.deleted_at IS NULL
                      AND s.status != 'archived'
+                     AND {EXCLUDE_WORKFLOW_RUN_SHELL_SQL}
                      AND {recency}
                      AND s.workspace_id IN (SELECT id FROM workspaces WHERE project_id = ?)
                    ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {SESSION_ACTIVITY_AT_SQL} DESC, s.created_at DESC
@@ -144,6 +147,7 @@ impl DbConversationSummary {
                    FROM sessions s
                    WHERE s.deleted_at IS NULL
                      AND s.status != 'archived'
+                     AND {EXCLUDE_WORKFLOW_RUN_SHELL_SQL}
                      AND {recency}
                    ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {SESSION_ACTIVITY_AT_SQL} DESC, s.created_at DESC
                    LIMIT ?"#

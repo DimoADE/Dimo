@@ -31,7 +31,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { CollaborationSessionTitle } from '@/features/collaboration/CollaborationSessionTitle';
+import {
+  CollaborationGroupAvatar,
+  CollaborationSessionTitle,
+  isGroupCollaborationSession,
+} from '@/features/collaboration/CollaborationSessionTitle';
 import { collaborationSessionMenuAction } from '@/features/collaboration/sessionCollaboration';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
 import { armRenameOpeningClick } from '@/lib/renameOpeningGuard';
@@ -497,25 +501,34 @@ export function SessionHubListItem({
               disabled={isSubmitting}
             />
           ) : (
-            <SessionCardHoverCard details={hoverDetails}>
-              <div
-                className={cn(
-                  'session-hub-card-title min-w-0 flex-1 truncate text-[13px] text-foreground',
-                  sessionTitleIsCjk(session.fullName)
-                    ? 'font-normal'
-                    : 'font-semibold'
-                )}
-              >
-                {session.collaboration ? (
-                  <CollaborationSessionTitle
-                    conversationId={session.id}
-                    collaboration={session.collaboration}
-                  />
-                ) : (
-                  session.fullName
-                )}
-              </div>
-            </SessionCardHoverCard>
+            <>
+              {isGroupCollaborationSession(session.collaboration) ? (
+                <CollaborationGroupAvatar
+                  conversationId={session.id}
+                  collaboration={session.collaboration}
+                  size={16}
+                />
+              ) : null}
+              <SessionCardHoverCard details={hoverDetails}>
+                <div
+                  className={cn(
+                    'session-hub-card-title min-w-0 flex-1 truncate text-[13px] text-foreground',
+                    sessionTitleIsCjk(session.fullName)
+                      ? 'font-normal'
+                      : 'font-semibold'
+                  )}
+                >
+                  {session.collaboration ? (
+                    <CollaborationSessionTitle
+                      conversationId={session.id}
+                      collaboration={session.collaboration}
+                    />
+                  ) : (
+                    session.fullName
+                  )}
+                </div>
+              </SessionCardHoverCard>
+            </>
           )}
 
           {isEditing ? (

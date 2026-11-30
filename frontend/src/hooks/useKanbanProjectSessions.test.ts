@@ -302,6 +302,32 @@ describe('useKanbanProjectSessions', () => {
     ).toHaveLength(sessionCacheWritesAfterLoad);
     expect(sessionCacheWritesAfterLoad).toBe(1);
   });
+
+  it('omits workflow run shells from the project session list', async () => {
+    mocks.getSummariesByWorkspace.mockResolvedValue([
+      summary({ id: 'session-user', executor: 'grok', name: '新会话1' }),
+      summary({
+        id: 'session-workflow',
+        executor: 'workflow',
+        name: 'Workflow run',
+        display_name: 'Workflow run',
+      }),
+    ]);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+
+    const { result } = renderHook(() => useKanbanProjectSessions('project-1'), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1));
+    expect(result.current.sessions[0]?.id).toBe('session-user');
+  });
 });
 
 describe('isProjectSessionListLoading', () => {

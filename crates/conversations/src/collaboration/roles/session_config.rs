@@ -98,21 +98,16 @@ pub(crate) async fn write_member_session_config(
     if updated.rows_affected() == 0 {
         return Err(CollaborationError::new("not_found", "member was not found"));
     }
-    let member_row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT name, role_id, agent FROM collaboration_members WHERE id = ?",
+    let member_row = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT name, role_id FROM collaboration_members WHERE id = ?",
     )
     .bind(member_id)
     .fetch_optional(pool)
     .await
     .map_err(db)?;
-    let (member_name, member_role_id, member_agent) =
-        member_row.unwrap_or_else(|| ("成员".to_string(), None, non_empty(&config.agent_id)));
-    let resolved_agent = non_empty(&config.agent_id)
-        .or(member_agent)
-        .unwrap_or_else(|| "codex".to_string());
+    let (member_name, member_role_id) =
+        member_row.unwrap_or_else(|| ("成员".to_string(), None));
     let prompt_trimmed = non_empty(&config.persona_prompt);
-    let mode_trimmed = non_empty(&config.mode_id);
-    let overrides = config_overrides(&config.config_values);
 
     let direct_tid = identity::direct_thread_id(member_id);
     let active_conv_rows: Vec<String> = sqlx::query_scalar(
@@ -142,123 +137,25 @@ pub(crate) async fn write_member_session_config(
             r#"INSERT INTO conversation_personas
                (conversation_id, role_id, name, team_name, summary, agent_id,
                 persona_prompt, snapshotted_at)
-               VALUES (?, ?, ?, NULL, '', ?, ?, ?)
+               VALUES (?, ?, ?, NULL, '', '', ?, ?)
                ON CONFLICT(conversation_id) DO UPDATE SET
                  name = CASE WHEN trim(excluded.name) != '' THEN excluded.name ELSE conversation_personas.name END,
-                 persona_prompt = excluded.persona_prompt,
-                 agent_id = CASE WHEN trim(excluded.agent_id) != '' THEN excluded.agent_id ELSE conversation_personas.agent_id END"#,
+                 persona_prompt = excluded.persona_prompt"#,
         )
         .bind(cid.to_string())
         .bind(member_role_id.as_deref())
         .bind(&member_name)
-        .bind(&resolved_agent)
         .bind(prompt_value)
         .bind(now_stamp())
         .execute(pool)
         .await
         .map_err(db)?;
-        let mut agent_changed = false;
-        if !resolved_agent.is_empty()
-            && let Ok(parsed_agent) = AgentId::parse(&resolved_agent)
-            && let Some(existing_session) = db::models::session::Session::find_by_id(pool, cid)
-                .await
-                .map_err(db)?
-            && existing_session.agent_id.as_ref() != Some(&parsed_agent)
-        {
-            agent_changed = true;
-            if existing_session.agent_id.is_some() {
-                crate::runtime_events::flush_conversation_persistence(cid).await;
-            }
-            sqlx::query(
-                r#"UPDATE sessions
-                   SET external_session_id = CASE
-                           WHEN agent_id IS NOT NULL AND agent_id != ?1 THEN NULL
-                           ELSE external_session_id
-                       END,
-                       model = NULL,
-                       agent_id = ?1,
-                       agent_type = ?1,
-                       executor = ?1,
-                       updated_at = datetime('now', 'subsec')
-                   WHERE id = ?2"#,
-            )
-            .bind(parsed_agent.as_str())
-            .bind(cid)
-            .execute(pool)
-            .await
-            .map_err(db)?;
-        }
-        let has_explicit_model = overrides.iter().any(|item| item.key == "model");
-        if agent_changed || !has_explicit_model {
-            clear_stale_seat_binding_model(pool, cid, agent_changed).await?;
-        }
-        remember_creation_session_controls(pool, cid, mode_trimmed.as_deref(), overrides.clone())
-            .await;
     }
     Ok(())
 }
 
-async fn clear_stale_seat_binding_model(
-    pool: &SqlitePool,
-    conversation_id: Uuid,
-    clear_all_config: bool,
-) -> Result<(), CollaborationError> {
-    if let Some(binding) =
-        db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
-            pool,
-            conversation_id,
-        )
-        .await
-        .map_err(db)?
-    {
-        if clear_all_config {
-            sqlx::query(
-                r#"UPDATE conversation_agent_bindings
-                   SET config_selection_json = '{}',
-                       updated_at = datetime('now', 'subsec')
-                   WHERE id = ?"#,
-            )
-            .bind(binding.id)
-            .execute(pool)
-            .await
-            .map_err(db)?;
-        } else {
-            let trimmed = binding.config_selection_json.trim();
-            if !trimmed.is_empty()
-                && let Ok(mut map) =
-                    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
-                && map.remove("model").is_some()
-                && let Ok(updated_json) = serde_json::to_string(&map)
-            {
-                sqlx::query(
-                    r#"UPDATE conversation_agent_bindings
-                       SET config_selection_json = ?,
-                           updated_at = datetime('now', 'subsec')
-                       WHERE id = ?"#,
-                )
-                .bind(&updated_json)
-                .bind(binding.id)
-                .execute(pool)
-                .await
-                .map_err(db)?;
-            }
-        }
-    }
-    sqlx::query(
-        r#"UPDATE sessions
-           SET model = NULL,
-               updated_at = datetime('now', 'subsec')
-           WHERE id = ?"#,
-    )
-    .bind(conversation_id)
-    .execute(pool)
-    .await
-    .map_err(db)?;
-    Ok(())
-}
-
-/// Edit a member's session config and synchronize existing direct/group
-/// conversations for this member.
+/// Edit a member's stored defaults. Agent/mode/config apply to new sessions;
+/// persona syncs to existing conversations of this member.
 pub async fn set_member_session_config(
     pool: &SqlitePool,
     member_id: &str,
@@ -1022,8 +919,7 @@ pub(crate) async fn direct_thread_caller_seat(
     space_id: &str,
     caller_id: Uuid,
 ) -> Result<Option<MemberRecord>, CollaborationError> {
-    let Some(target_member_id) = space_id
-        .strip_prefix(identity::DIRECT_PREFIX)
+    let Some(target_member_id) = identity::parse_direct_member_id(space_id)
         .map(str::trim)
         .filter(|id| !id.is_empty())
     else {
@@ -1217,8 +1113,8 @@ mod tests {
             "seat background sync must not clobber global agent_session_defaults"
         );
 
-        // 2. Syncing member config with empty config_values clears the stale inherited model
-        //    while keeping non-model keys (like reasoning_effort).
+        // 2. Member config is the default for NEW sessions. Existing seats keep their
+        //    Agent, model, and session controls.
         write_member_session_config(
             &pool,
             &member_id,
@@ -1235,10 +1131,7 @@ mod tests {
         let (_, config_json) = session_controls_of(&pool, seat_cid).await;
         let parsed: Value =
             serde_json::from_str(config_json.as_deref().unwrap_or("{}")).expect("json");
-        assert!(
-            parsed.get("model").is_none(),
-            "stale inherited model must be cleared when member has no model override: {parsed}"
-        );
+        assert_eq!(parsed.get("model"), Some(&json!("stale-provider/old-model")));
         assert_eq!(parsed.get("reasoning_effort"), Some(&json!("high")));
         let session_model: Option<String> =
             sqlx::query_scalar("SELECT model FROM sessions WHERE id = ?")
@@ -1246,10 +1139,10 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("read sessions.model");
-        assert_eq!(session_model, None);
+        assert_eq!(session_model.as_deref(), Some("stale-provider/old-model"));
 
-        // 3. Explicit member model override IS written and preserved on the seat's binding,
-        //    still without clobbering global agent_session_defaults.
+        // 3. Explicit member model override is stored on the member and does not
+        //    rewrite existing seat bindings or global agent_session_defaults.
         write_member_session_config(
             &pool,
             &member_id,
@@ -1268,8 +1161,8 @@ mod tests {
             serde_json::from_str(config_json_after.as_deref().unwrap_or("{}")).expect("json");
         assert_eq!(
             parsed_after.get("model"),
-            Some(&json!("explicit-provider/pinned-model")),
-            "explicit member model override must be preserved on seat binding"
+            Some(&json!("stale-provider/old-model")),
+            "existing seat model stays independent of member config"
         );
         let current_defaults_after = defaults_repo
             .list_for_agent(&opencode)

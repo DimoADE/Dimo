@@ -193,6 +193,8 @@ export function SessionDetailsView({
   quota,
   quotaActive = false,
   showMessages = true,
+  showFacts = true,
+  history,
   onJumpToMessage,
   onOpenFile,
 }: {
@@ -200,6 +202,8 @@ export function SessionDetailsView({
   quota?: ReactNode;
   quotaActive?: boolean;
   showMessages?: boolean;
+  showFacts?: boolean;
+  history?: ReactNode;
   onJumpToMessage: (turnId: string) => void;
   onOpenFile: (path: string) => void;
 }) {
@@ -215,36 +219,53 @@ export function SessionDetailsView({
   }, [activeMessageId]);
   const missing = t('sessionDetails.missing');
 
-  if (model.kind === 'empty') {
-    return (
-      <div
-        className="flex h-full items-center justify-center bg-background p-6 text-sm text-muted-foreground"
-        data-panel="session-details"
-      >
-        {t('sessionDetails.empty')}
-      </div>
-    );
-  }
-
-  if (model.kind === 'loading') {
-    return (
-      <div
-        className="flex h-full items-center justify-center bg-background"
-        data-panel="session-details"
-      >
-        <Loader size={24} />
-        <span className="sr-only">{t('sessionDetails.loading')}</span>
-      </div>
-    );
-  }
-
-  if (model.kind === 'error') {
+  if (model.kind !== 'ready') {
+    if (history) {
+      return (
+        <div
+          className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-background p-3 text-foreground"
+          data-panel="session-details"
+        >
+          {history}
+          {model.kind === 'loading' ? (
+            <div className="flex justify-center py-6">
+              <Loader size={24} />
+              <span className="sr-only">{t('sessionDetails.loading')}</span>
+            </div>
+          ) : null}
+          {quotaActive ? quota : null}
+        </div>
+      );
+    }
+    if (model.kind === 'empty') {
+      return (
+        <div
+          className="flex h-full items-center justify-center bg-background p-6 text-sm text-muted-foreground"
+          data-panel="session-details"
+        >
+          {t('sessionDetails.empty')}
+        </div>
+      );
+    }
+    if (model.kind === 'loading') {
+      return (
+        <div
+          className="flex h-full items-center justify-center bg-background"
+          data-panel="session-details"
+        >
+          <Loader size={24} />
+          <span className="sr-only">{t('sessionDetails.loading')}</span>
+        </div>
+      );
+    }
     return (
       <div
         className="flex h-full items-center justify-center bg-background p-6 text-sm text-destructive"
         data-panel="session-details"
       >
-        {model.message || t('sessionDetails.loadFailed')}
+        {model.kind === 'error'
+          ? model.message || t('sessionDetails.loadFailed')
+          : t('sessionDetails.loadFailed')}
       </div>
     );
   }
@@ -270,6 +291,9 @@ export function SessionDetailsView({
       className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-background p-3 text-foreground"
       data-panel="session-details"
     >
+      {history}
+
+      {showFacts ? (
       <section className={cn(detailCardClass, 'gap-3')}>
         <p className="text-base font-semibold leading-snug">
           {model.title || t('sessionDetails.untitled')}
@@ -303,6 +327,7 @@ export function SessionDetailsView({
           <Fact label={t('sessionDetails.sessionId')} value={model.sessionId} />
         </dl>
       </section>
+      ) : null}
 
       {planItems.length > 0 ? (
         <DetailCard

@@ -558,10 +558,20 @@ impl ServerApplicationDomains {
                 super::management::dispatch_actions(&self.pool, args).await
             }
             DomainCommand::AgentManagementRunAction => {
-                super::management::dispatch_run_action(&self.pool, args).await
+                super::management::dispatch_run_action(
+                    &self.pool,
+                    Some(&self.conversations.agent_runtime),
+                    args,
+                )
+                .await
             }
             DomainCommand::AgentManagementAccountFlow => {
-                super::management::dispatch_account_flow(&self.pool, args).await
+                super::management::dispatch_account_flow(
+                    &self.pool,
+                    Some(&self.conversations.agent_runtime),
+                    args,
+                )
+                .await
             }
             DomainCommand::AgentManagementDiscoveryProgress => {
                 super::management::dispatch_discovery_progress(&self.agent_management_runtime).await

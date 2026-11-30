@@ -155,6 +155,20 @@
   line-height: inherit;
 }
 
+.conv-tool-chips-live-thought {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 4px 2px 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--conv-text-tertiary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
 .conv-tool-chips-header > .conv-tool-chips-live-count {
   display: inline-flex;
   flex: 0 0 auto;

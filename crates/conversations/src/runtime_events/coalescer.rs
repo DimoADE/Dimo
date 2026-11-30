@@ -56,6 +56,13 @@ pub(super) struct PendingEvent {
     pub(super) payload: CoalescedPayload,
     pub(super) chunk_count: usize,
     pub(super) approx_bytes: usize,
+    pub(super) slice_index: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextStreamKind {
+    AssistantText,
+    AssistantReasoning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,21 +86,56 @@ enum LineKind {
     },
     BulletCandidate {
         has_space: bool,
+        has_content: bool,
     },
     OrderedCandidate {
         digits: u8,
         has_delim: bool,
         has_space: bool,
+        has_content: bool,
     },
     Other,
 }
 
 #[derive(Debug, Clone, Default)]
 struct StreamMarkdownScanner {
-    in_fence: Option<(u8, u8)>,
+    active_stream: Option<TextStreamKind>,
+    in_fence: Option<(u8, u8, u8)>,
     leading_spaces: u8,
     line_kind: LineKind,
+    line_buf: Vec<u8>,
+    current_line_start: usize,
+    last_boundary_offset: Option<usize>,
+    title_awaiting_content: bool,
     at_safe_boundary: bool,
+}
+
+fn is_bold_section_title(raw_line: &[u8]) -> bool {
+    let mut start = 0usize;
+    let mut spaces = 0usize;
+    while start < raw_line.len() && raw_line[start] == b' ' {
+        start += 1;
+        spaces += 1;
+        if spaces > 3 {
+            return false;
+        }
+    }
+    let mut end = raw_line.len();
+    while end > start && matches!(raw_line[end - 1], b' ' | b'\t' | b'\r') {
+        end -= 1;
+    }
+    if end > start && raw_line[end - 1] == b':' {
+        end -= 1;
+    }
+    let trimmed = &raw_line[start..end];
+    if trimmed.len() < 5 || !trimmed.starts_with(b"**") || !trimmed.ends_with(b"**") {
+        return false;
+    }
+    let inner = &trimmed[2..trimmed.len() - 2];
+    if inner.iter().all(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    !inner.windows(2).any(|w| w == b"**")
 }
 
 impl StreamMarkdownScanner {
@@ -102,74 +144,163 @@ impl StreamMarkdownScanner {
         self.in_fence.is_some()
     }
 
-    fn is_at_safe_boundary(&self) -> bool {
-        self.in_fence.is_none() && self.at_safe_boundary
+    fn ready_boundary(&self) -> Option<usize> {
+        if self.in_fence.is_none()
+            && self.current_line_start > 0
+            && !self.title_awaiting_content
+            && matches!(
+                self.line_kind,
+                LineKind::BulletCandidate {
+                    has_space: true,
+                    has_content: true
+                } | LineKind::OrderedCandidate {
+                    has_delim: true,
+                    has_space: true,
+                    has_content: true,
+                    ..
+                }
+            )
+        {
+            return Some(self.current_line_start);
+        }
+        self.last_boundary_offset
     }
 
-    fn feed(&mut self, text: &str) {
-        for &b in text.as_bytes() {
+    fn reset_for_new_stream(&mut self, stream: TextStreamKind) {
+        self.active_stream = Some(stream);
+        self.in_fence = None;
+        self.leading_spaces = 0;
+        self.line_kind = LineKind::Empty;
+        self.line_buf.clear();
+        self.current_line_start = 0;
+        self.last_boundary_offset = None;
+        self.title_awaiting_content = false;
+        self.at_safe_boundary = false;
+    }
+
+    fn consume_prefix(&mut self, prefix_len: usize) {
+        self.current_line_start = self.current_line_start.saturating_sub(prefix_len);
+        self.last_boundary_offset = self
+            .last_boundary_offset
+            .and_then(|offset| offset.checked_sub(prefix_len))
+            .filter(|&offset| offset > 0);
+        if self.last_boundary_offset.is_none() {
+            self.at_safe_boundary = false;
+        }
+    }
+
+    fn on_full_flush(&mut self) {
+        self.current_line_start = 0;
+        self.last_boundary_offset = None;
+        self.at_safe_boundary = false;
+        self.line_buf.clear();
+        self.leading_spaces = 0;
+        self.line_kind = LineKind::Empty;
+    }
+
+    fn feed_at(&mut self, stream: TextStreamKind, text: &str, base_offset: usize) {
+        if self.active_stream != Some(stream) {
+            self.reset_for_new_stream(stream);
+        }
+        for (rel_idx, &b) in text.as_bytes().iter().enumerate() {
             if b == b'\r' {
                 continue;
             }
             if b == b'\n' {
-                self.finish_line();
+                self.finish_line(base_offset + rel_idx + 1);
             } else {
                 self.at_safe_boundary = false;
+                if self.line_buf.len() < 256 {
+                    self.line_buf.push(b);
+                }
                 self.feed_line_byte(b);
             }
         }
     }
 
-    fn finish_line(&mut self) {
-        if let Some((fch, flen)) = self.in_fence {
+    fn finish_line(&mut self, next_line_start: usize) {
+        if let Some((fch, flen, findent)) = self.in_fence {
             if let LineKind::FenceCloseCandidate {
                 ch,
                 count,
                 trailing_ws_only: true,
             } = self.line_kind
-                && ch == fch
+                && (ch == fch || ch == 0)
                 && count >= flen
+                && self.leading_spaces <= findent.saturating_add(3)
             {
                 self.in_fence = None;
+                self.title_awaiting_content = false;
+                self.last_boundary_offset = Some(next_line_start);
                 self.at_safe_boundary = true;
             } else {
                 self.at_safe_boundary = false;
             }
         } else {
-            match self.line_kind {
-                LineKind::FenceOpenCandidate { ch, count, .. } if count >= 3 => {
-                    self.in_fence = Some((ch, count));
-                    self.at_safe_boundary = false;
-                }
-                LineKind::Empty
-                | LineKind::HeadingCandidate {
-                    hashes: 1..=6,
+            let is_list_start = matches!(
+                self.line_kind,
+                LineKind::BulletCandidate {
                     has_space: true,
-                }
-                | LineKind::BulletCandidate { has_space: true }
-                | LineKind::OrderedCandidate {
+                    ..
+                } | LineKind::OrderedCandidate {
                     has_delim: true,
                     has_space: true,
                     ..
+                }
+            );
+            if is_list_start && self.current_line_start > 0 && !self.title_awaiting_content {
+                self.last_boundary_offset = Some(self.current_line_start);
+            }
+
+            match self.line_kind {
+                LineKind::FenceOpenCandidate { ch, count, .. } if count >= 3 => {
+                    if self.current_line_start > 0 && !self.title_awaiting_content {
+                        self.last_boundary_offset = Some(self.current_line_start);
+                    }
+                    self.in_fence = Some((ch, count, self.leading_spaces));
+                    self.title_awaiting_content = false;
+                    self.at_safe_boundary = false;
+                }
+                LineKind::Empty => {
+                    if self.current_line_start > 0 && !self.title_awaiting_content {
+                        self.last_boundary_offset = Some(next_line_start);
+                        self.at_safe_boundary = true;
+                    } else {
+                        self.at_safe_boundary = false;
+                    }
+                }
+                LineKind::HeadingCandidate {
+                    hashes: 1..=6,
+                    has_space: true,
                 } => {
-                    self.at_safe_boundary = true;
+                    if self.current_line_start > 0
+                        && !self.title_awaiting_content
+                        && self.leading_spaces == 0
+                    {
+                        self.last_boundary_offset = Some(self.current_line_start);
+                    }
+                    self.title_awaiting_content = true;
+                    self.at_safe_boundary = false;
                 }
                 _ => {
+                    self.title_awaiting_content = is_bold_section_title(&self.line_buf);
                     self.at_safe_boundary = false;
                 }
             }
         }
+        self.current_line_start = next_line_start;
         self.leading_spaces = 0;
         self.line_kind = LineKind::Empty;
+        self.line_buf.clear();
     }
 
     fn feed_line_byte(&mut self, b: u8) {
-        if let Some((fch, flen)) = self.in_fence {
+        if let Some((fch, flen, findent)) = self.in_fence {
             match self.line_kind {
                 LineKind::Empty => {
                     if b == b' ' {
-                        self.leading_spaces += 1;
-                        if self.leading_spaces >= 4 {
+                        self.leading_spaces = self.leading_spaces.saturating_add(1);
+                        if self.leading_spaces > findent.saturating_add(3) {
                             self.line_kind = LineKind::Indented;
                         }
                     } else if b == fch {
@@ -188,8 +319,6 @@ impl StreamMarkdownScanner {
                     mut trailing_ws_only,
                 } => {
                     if b == ch && trailing_ws_only && count < 255 {
-                        // Still part of closing fence run only if no spaces intervened;
-                        // track via whether trailing_ws_only already saw ws.
                         count = count.saturating_add(1);
                         self.line_kind = LineKind::FenceCloseCandidate {
                             ch,
@@ -198,9 +327,6 @@ impl StreamMarkdownScanner {
                         };
                     } else if (b == b' ' || b == b'\t') && count >= flen {
                         trailing_ws_only = true;
-                        // Transition count to locked by setting ch to a sentinel? No: if another
-                        // `ch` appears after whitespace, e.g. "``` ```", CommonMark forbids non-ws
-                        // after closing fence. Use `Other` if non-ws appears later:
                         self.line_kind = LineKind::FenceCloseCandidate {
                             ch: 0,
                             count,
@@ -218,7 +344,7 @@ impl StreamMarkdownScanner {
         match self.line_kind {
             LineKind::Empty => {
                 if b == b' ' {
-                    self.leading_spaces += 1;
+                    self.leading_spaces = self.leading_spaces.saturating_add(1);
                     if self.leading_spaces >= 4 {
                         self.line_kind = LineKind::Indented;
                     }
@@ -236,12 +362,16 @@ impl StreamMarkdownScanner {
                         has_space: false,
                     };
                 } else if b == b'-' || b == b'*' || b == b'+' {
-                    self.line_kind = LineKind::BulletCandidate { has_space: false };
+                    self.line_kind = LineKind::BulletCandidate {
+                        has_space: false,
+                        has_content: false,
+                    };
                 } else if b.is_ascii_digit() {
                     self.line_kind = LineKind::OrderedCandidate {
                         digits: 1,
                         has_delim: false,
                         has_space: false,
+                        has_content: false,
                     };
                 } else {
                     self.line_kind = LineKind::Other;
@@ -289,9 +419,20 @@ impl StreamMarkdownScanner {
                     self.line_kind = LineKind::Other;
                 }
             }
-            LineKind::BulletCandidate { has_space } => {
+            LineKind::BulletCandidate {
+                has_space,
+                has_content,
+            } => {
                 if !has_space && (b == b' ' || b == b'\t') {
-                    self.line_kind = LineKind::BulletCandidate { has_space: true };
+                    self.line_kind = LineKind::BulletCandidate {
+                        has_space: true,
+                        has_content: false,
+                    };
+                } else if has_space && !has_content && b != b' ' && b != b'\t' {
+                    self.line_kind = LineKind::BulletCandidate {
+                        has_space: true,
+                        has_content: true,
+                    };
                 } else if !has_space {
                     self.line_kind = LineKind::Other;
                 }
@@ -300,24 +441,35 @@ impl StreamMarkdownScanner {
                 digits,
                 has_delim,
                 has_space,
+                has_content,
             } => {
                 if !has_delim && b.is_ascii_digit() && digits < 9 {
                     self.line_kind = LineKind::OrderedCandidate {
                         digits: digits + 1,
                         has_delim: false,
                         has_space: false,
+                        has_content: false,
                     };
                 } else if !has_delim && (b == b'.' || b == b')') {
                     self.line_kind = LineKind::OrderedCandidate {
                         digits,
                         has_delim: true,
                         has_space: false,
+                        has_content: false,
                     };
                 } else if has_delim && !has_space && (b == b' ' || b == b'\t') {
                     self.line_kind = LineKind::OrderedCandidate {
                         digits,
                         has_delim: true,
                         has_space: true,
+                        has_content: false,
+                    };
+                } else if has_space && !has_content && b != b' ' && b != b'\t' {
+                    self.line_kind = LineKind::OrderedCandidate {
+                        digits,
+                        has_delim: true,
+                        has_space: true,
+                        has_content: true,
                     };
                 } else if !has_space {
                     self.line_kind = LineKind::Other;
@@ -334,17 +486,21 @@ pub(crate) struct MarkdownScanState {
 }
 
 impl MarkdownScanState {
-    pub(crate) fn feed(&mut self, conversation_id: Uuid, text: &str) {
+    fn feed_at(
+        &mut self,
+        conversation_id: Uuid,
+        stream: TextStreamKind,
+        text: &str,
+        base_offset: usize,
+    ) {
         self.by_conversation
             .entry(conversation_id)
             .or_default()
-            .feed(text);
+            .feed_at(stream, text, base_offset);
     }
 
     pub(crate) fn mark_non_text(&mut self, conversation_id: Uuid) {
-        if let Some(scanner) = self.by_conversation.get_mut(&conversation_id) {
-            scanner.at_safe_boundary = false;
-        }
+        self.by_conversation.remove(&conversation_id);
     }
 
     #[cfg(test)]
@@ -354,10 +510,22 @@ impl MarkdownScanState {
             .is_some_and(StreamMarkdownScanner::is_in_fence)
     }
 
-    pub(crate) fn is_at_safe_boundary(&self, conversation_id: Uuid) -> bool {
+    pub(crate) fn ready_boundary(&self, conversation_id: Uuid) -> Option<usize> {
         self.by_conversation
             .get(&conversation_id)
-            .is_some_and(StreamMarkdownScanner::is_at_safe_boundary)
+            .and_then(StreamMarkdownScanner::ready_boundary)
+    }
+
+    fn consume_prefix(&mut self, conversation_id: Uuid, prefix_len: usize) {
+        if let Some(scanner) = self.by_conversation.get_mut(&conversation_id) {
+            scanner.consume_prefix(prefix_len);
+        }
+    }
+
+    fn on_full_flush(&mut self, conversation_id: Uuid) {
+        if let Some(scanner) = self.by_conversation.get_mut(&conversation_id) {
+            scanner.on_full_flush();
+        }
     }
 
     pub(crate) fn clear(&mut self, conversation_id: Uuid) {
@@ -478,6 +646,7 @@ pub(crate) struct StreamingThrottleCoalescer {
     pub(super) pending_usage: HashMap<Uuid, PendingUsage>,
     pub(super) buffer_bytes: usize,
     pub(super) last_flush: Instant,
+    pub(super) last_boundary_flush_by_conv: HashMap<Uuid, Instant>,
     pub(super) scan_state: MarkdownScanState,
     pub(super) reserved_slots: TurnSlotTracker,
 }
@@ -495,18 +664,61 @@ impl StreamingThrottleCoalescer {
             pending_usage: HashMap::new(),
             buffer_bytes: 0,
             last_flush: Instant::now(),
+            last_boundary_flush_by_conv: HashMap::new(),
             scan_state: MarkdownScanState::default(),
             reserved_slots: TurnSlotTracker::default(),
         }
     }
 
+    fn boundary_flush_due_at(&self, conversation_id: Uuid, conv_oldest: Instant) -> Instant {
+        match self.last_boundary_flush_by_conv.get(&conversation_id) {
+            Some(&last) => (last + MIN_BOUNDARY_FLUSH).max(conv_oldest),
+            None => conv_oldest + MIN_BOUNDARY_FLUSH,
+        }
+    }
+
+    fn can_emit_boundary_now(&self, conversation_id: Uuid, now: Instant) -> bool {
+        match self.last_boundary_flush_by_conv.get(&conversation_id) {
+            None => true,
+            Some(&last) => now.saturating_duration_since(last) >= MIN_BOUNDARY_FLUSH,
+        }
+    }
+
     pub(crate) fn next_idle_deadline(&self) -> Option<Instant> {
-        self.buffer
-            .iter()
-            .map(|item| item.buffered_at)
-            .chain(self.pending_usage.values().map(|item| item.buffered_at))
-            .min()
-            .map(|oldest| oldest + IDLE_FLUSH_CEILING)
+        let mut oldest_by_conv: HashMap<Uuid, Instant> = HashMap::new();
+        for item in &self.buffer {
+            oldest_by_conv
+                .entry(item.base.conversation_id)
+                .and_modify(|oldest| {
+                    if item.buffered_at < *oldest {
+                        *oldest = item.buffered_at;
+                    }
+                })
+                .or_insert(item.buffered_at);
+        }
+
+        let buffer_min = oldest_by_conv
+            .into_iter()
+            .map(|(cid, oldest)| {
+                let idle_deadline = oldest + IDLE_FLUSH_CEILING;
+                if self.scan_state.ready_boundary(cid).is_some() {
+                    idle_deadline.min(self.boundary_flush_due_at(cid, oldest))
+                } else {
+                    idle_deadline
+                }
+            })
+            .min();
+
+        let usage_min = self
+            .pending_usage
+            .values()
+            .map(|item| item.buffered_at + IDLE_FLUSH_CEILING)
+            .min();
+
+        match (buffer_min, usage_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(super) fn push(
@@ -580,30 +792,28 @@ impl StreamingThrottleCoalescer {
             let mut ready = self.flush_conversation_at(conversation_id, now);
             if is_terminal_conversation_event(&record.event) {
                 self.scan_state.clear(conversation_id);
+                self.last_boundary_flush_by_conv.remove(&conversation_id);
                 self.reserved_slots.clear_conversation(conversation_id);
             }
             ready.push(record);
             return ready;
         };
 
-        match &payload {
-            CoalescedPayload::AssistantText { text, .. }
-            | CoalescedPayload::AssistantReasoning { text, .. } => {
-                self.scan_state.feed(conversation_id, text);
-            }
-            CoalescedPayload::ToolCallUpsert { .. } => {
-                self.scan_state.mark_non_text(conversation_id);
-            }
-        }
-
         let added_bytes = payload.approx_bytes();
+        let mut scan_base_offset = 0usize;
         let merged = if let Some(tail) = self
             .buffer
             .iter_mut()
             .rev()
             .find(|p| p.base.conversation_id == conversation_id)
         {
+            let prev_len = match &tail.payload {
+                CoalescedPayload::AssistantText { text, .. }
+                | CoalescedPayload::AssistantReasoning { text, .. } => text.len(),
+                CoalescedPayload::ToolCallUpsert { .. } => 0,
+            };
             if tail.try_merge(&record, &payload) {
+                scan_base_offset = prev_len;
                 self.buffer_bytes = self.buffer_bytes.saturating_add(added_bytes);
                 tail.approx_bytes = tail.approx_bytes.saturating_add(added_bytes);
                 true
@@ -624,10 +834,33 @@ impl StreamingThrottleCoalescer {
                 slot,
                 buffered_at: now,
                 base: record,
-                payload,
+                payload: payload.clone(),
                 chunk_count: 1,
                 approx_bytes: added_bytes,
+                slice_index: 0,
             });
+        }
+
+        match &payload {
+            CoalescedPayload::AssistantText { text, .. } => {
+                self.scan_state.feed_at(
+                    conversation_id,
+                    TextStreamKind::AssistantText,
+                    text,
+                    scan_base_offset,
+                );
+            }
+            CoalescedPayload::AssistantReasoning { text, .. } => {
+                self.scan_state.feed_at(
+                    conversation_id,
+                    TextStreamKind::AssistantReasoning,
+                    text,
+                    scan_base_offset,
+                );
+            }
+            CoalescedPayload::ToolCallUpsert { .. } => {
+                self.scan_state.mark_non_text(conversation_id);
+            }
         }
 
         let conv_oldest = self
@@ -648,39 +881,167 @@ impl StreamingThrottleCoalescer {
         if self.buffer_bytes >= MAX_COALESCED_BYTES
             || conv_bytes >= MAX_COALESCED_BYTES
             || elapsed >= IDLE_FLUSH_CEILING
-            || (elapsed >= MIN_BOUNDARY_FLUSH
-                && self.scan_state.is_at_safe_boundary(conversation_id))
         {
             return self.flush_conversation_at(conversation_id, now);
+        }
+
+        if let Some(boundary) = self.scan_state.ready_boundary(conversation_id)
+            && self.can_emit_boundary_now(conversation_id, now)
+        {
+            return self.flush_boundary_conversation_at(conversation_id, boundary, now);
         }
 
         Vec::new()
     }
 
     pub(super) fn flush_due(&mut self, now: Instant) -> Vec<MappedConversationEventRecord> {
-        let mut due_conversations = Vec::new();
+        let mut due_full = Vec::new();
+        let mut due_boundary: Vec<(Uuid, usize)> = Vec::new();
+        let mut seen = Vec::new();
+
         for item in &self.buffer {
             let cid = item.base.conversation_id;
-            if due_conversations.contains(&cid) {
+            if seen.contains(&cid) {
                 continue;
             }
-            let elapsed = now.saturating_duration_since(item.buffered_at);
-            if elapsed >= IDLE_FLUSH_CEILING
-                || (elapsed >= MIN_BOUNDARY_FLUSH && self.scan_state.is_at_safe_boundary(cid))
+            seen.push(cid);
+            let conv_oldest = self
+                .buffer
+                .iter()
+                .filter(|p| p.base.conversation_id == cid)
+                .map(|p| p.buffered_at)
+                .min()
+                .unwrap_or(item.buffered_at);
+            let elapsed = now.saturating_duration_since(conv_oldest);
+            if elapsed >= IDLE_FLUSH_CEILING {
+                due_full.push(cid);
+            } else if let Some(boundary) = self.scan_state.ready_boundary(cid)
+                && (self.can_emit_boundary_now(cid, now) || elapsed >= MIN_BOUNDARY_FLUSH)
             {
-                due_conversations.push(cid);
+                due_boundary.push((cid, boundary));
             }
         }
+
         for (&cid, usage) in &self.pending_usage {
-            if !due_conversations.contains(&cid)
+            if !due_full.contains(&cid)
+                && !due_boundary.iter().any(|(c, _)| *c == cid)
                 && now.saturating_duration_since(usage.buffered_at) >= IDLE_FLUSH_CEILING
             {
-                due_conversations.push(cid);
+                due_full.push(cid);
             }
         }
+
         let mut out = Vec::new();
-        for cid in due_conversations {
+        for cid in due_full {
             out.extend(self.flush_conversation_at(cid, now));
+        }
+        for (cid, boundary) in due_boundary {
+            out.extend(self.flush_boundary_conversation_at(cid, boundary, now));
+        }
+        out
+    }
+
+    fn flush_boundary_conversation_at(
+        &mut self,
+        conversation_id: Uuid,
+        boundary: usize,
+        now: Instant,
+    ) -> Vec<MappedConversationEventRecord> {
+        let tail_idx = self
+            .buffer
+            .iter()
+            .rposition(|item| item.base.conversation_id == conversation_id);
+        let Some(tail_idx) = tail_idx else {
+            return Vec::new();
+        };
+
+        let tail_text_len = match &self.buffer[tail_idx].payload {
+            CoalescedPayload::AssistantText { text, .. }
+            | CoalescedPayload::AssistantReasoning { text, .. } => text.len(),
+            CoalescedPayload::ToolCallUpsert { .. } => {
+                return self.flush_conversation_at(conversation_id, now);
+            }
+        };
+
+        if boundary == 0 || boundary >= tail_text_len {
+            return self.flush_conversation_at(conversation_id, now);
+        }
+
+        // Verify UTF-8 boundary before slicing (always true for '\n' offsets, guarded defensively).
+        let valid_boundary = match &self.buffer[tail_idx].payload {
+            CoalescedPayload::AssistantText { text, .. }
+            | CoalescedPayload::AssistantReasoning { text, .. } => text.is_char_boundary(boundary),
+            CoalescedPayload::ToolCallUpsert { .. } => false,
+        };
+        if !valid_boundary {
+            return self.flush_conversation_at(conversation_id, now);
+        }
+
+        let mut drained = Vec::new();
+        let mut remaining = Vec::with_capacity(self.buffer.len());
+        for (idx, mut item) in self.buffer.drain(..).enumerate() {
+            if item.base.conversation_id != conversation_id {
+                remaining.push(item);
+                continue;
+            }
+            if idx != tail_idx {
+                self.buffer_bytes = self.buffer_bytes.saturating_sub(item.approx_bytes);
+                drained.push(item);
+                continue;
+            }
+
+            // Split tail text/reasoning item at the clean Markdown boundary:
+            // emit [..boundary] now, keep [boundary..] buffered for the next clean boundary.
+            let mut prefix_item = item.clone();
+            match (&mut prefix_item.payload, &mut item.payload) {
+                (
+                    CoalescedPayload::AssistantText {
+                        text: prefix_text, ..
+                    },
+                    CoalescedPayload::AssistantText {
+                        text: rest_text, ..
+                    },
+                )
+                | (
+                    CoalescedPayload::AssistantReasoning {
+                        text: prefix_text, ..
+                    },
+                    CoalescedPayload::AssistantReasoning {
+                        text: rest_text, ..
+                    },
+                ) => {
+                    prefix_text.truncate(boundary);
+                    rest_text.drain(..boundary);
+                }
+                _ => {}
+            }
+            let old_bytes = item.approx_bytes;
+            let new_rest_bytes = item.payload.approx_bytes();
+            self.buffer_bytes = self
+                .buffer_bytes
+                .saturating_sub(old_bytes)
+                .saturating_add(new_rest_bytes);
+
+            prefix_item.approx_bytes = prefix_item.payload.approx_bytes();
+            item.approx_bytes = new_rest_bytes;
+            item.buffered_at = now;
+            item.base.first_agent_sequence = item.base.last_agent_sequence;
+            item.chunk_count = 1;
+            item.slice_index = item.slice_index.saturating_add(1);
+
+            drained.push(prefix_item);
+            remaining.push(item);
+        }
+        self.buffer = remaining;
+        self.scan_state.consume_prefix(conversation_id, boundary);
+
+        drained.sort_by_key(|item| (item.slot, item.base.first_agent_sequence));
+        let out: Vec<MappedConversationEventRecord> =
+            drained.into_iter().map(PendingEvent::into_record).collect();
+        if !out.is_empty() {
+            self.last_flush = now;
+            self.last_boundary_flush_by_conv
+                .insert(conversation_id, now);
         }
         out
     }
@@ -708,6 +1069,7 @@ impl StreamingThrottleCoalescer {
             }
         }
         self.buffer = remaining;
+        self.scan_state.on_full_flush(conversation_id);
         drained.sort_by_key(|item| (item.slot, item.base.first_agent_sequence));
         let mut out: Vec<MappedConversationEventRecord> =
             drained.into_iter().map(PendingEvent::into_record).collect();
@@ -716,6 +1078,8 @@ impl StreamingThrottleCoalescer {
         }
         if !out.is_empty() {
             self.last_flush = now;
+            self.last_boundary_flush_by_conv
+                .insert(conversation_id, now);
         }
         out
     }
@@ -723,6 +1087,14 @@ impl StreamingThrottleCoalescer {
     pub(super) fn flush_all(&mut self) -> Vec<MappedConversationEventRecord> {
         self.last_flush = Instant::now();
         self.buffer_bytes = 0;
+        let cids: Vec<Uuid> = self
+            .buffer
+            .iter()
+            .map(|item| item.base.conversation_id)
+            .collect();
+        for cid in cids {
+            self.scan_state.on_full_flush(cid);
+        }
         let mut out: Vec<MappedConversationEventRecord> = self
             .buffer
             .drain(..)
@@ -809,13 +1181,24 @@ impl PendingEvent {
             },
         };
         self.base.event_kind = conversation_event_kind(&self.base.event);
-        self.base.idempotency_key = format!(
-            "agent:{}:{}-{}:{}",
-            self.base.connection_id,
-            self.base.first_agent_sequence,
-            self.base.last_agent_sequence,
-            self.base.event_kind
-        );
+        self.base.idempotency_key = if self.slice_index == 0 {
+            format!(
+                "agent:{}:{}-{}:{}",
+                self.base.connection_id,
+                self.base.first_agent_sequence,
+                self.base.last_agent_sequence,
+                self.base.event_kind
+            )
+        } else {
+            format!(
+                "agent:{}:{}-{}:{}:s{}",
+                self.base.connection_id,
+                self.base.first_agent_sequence,
+                self.base.last_agent_sequence,
+                self.base.event_kind,
+                self.slice_index
+            )
+        };
         self.base.raw_json = Some(
             serde_json::json!({
                 "coalesced": true,

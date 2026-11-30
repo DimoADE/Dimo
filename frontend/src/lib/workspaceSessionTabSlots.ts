@@ -1,14 +1,28 @@
 import { useSyncExternalStore } from 'react';
-import type { DockviewApi } from 'dockview-react';
 import {
+  CANVAS_WINDOW_SLOT_COUNT,
   sessionSlotClasses,
   sessionSlotHue,
   type SessionMarker,
 } from '@/components/kanban/session-hub/utils';
 import { SESSION_PANEL_PREFIX } from '@/utils/dockviewGroupPolicy';
 
+type DockviewPanelsLike = {
+  readonly panels: ReadonlyArray<{ readonly id: string }>;
+};
+
 const listeners = new Set<() => void>();
 let openSessionIdsSnapshot: string[] = [];
+/** Slot chosen once when a session opens. It stays until that session closes. */
+const slotBySessionId = new Map<string, number>();
+
+function slotForSession(sessionId: string): number {
+  const existing = slotBySessionId.get(sessionId);
+  if (existing !== undefined) return existing;
+  const slot = Math.floor(Math.random() * CANVAS_WINDOW_SLOT_COUNT);
+  slotBySessionId.set(sessionId, slot);
+  return slot;
+}
 
 export function extractSessionIdFromPanelId(panelId: string): string | null {
   if (!panelId.startsWith(SESSION_PANEL_PREFIX)) {
@@ -19,7 +33,7 @@ export function extractSessionIdFromPanelId(panelId: string): string | null {
 }
 
 export function collectOpenSessionIdsFromDockview(
-  api: Pick<DockviewApi, 'panels'> | null | undefined
+  api: DockviewPanelsLike | null | undefined
 ): string[] {
   if (!api) return [];
   const seen = new Set<string>();
@@ -52,6 +66,12 @@ export function setWorkspaceOpenSessionIds(nextIds: readonly string[]): void {
     return;
   }
 
+  const open = new Set(deduped);
+  for (const id of slotBySessionId.keys()) {
+    if (!open.has(id)) slotBySessionId.delete(id);
+  }
+  for (const id of deduped) slotForSession(id);
+
   openSessionIdsSnapshot = deduped;
   for (const listener of [...listeners]) {
     listener();
@@ -59,9 +79,15 @@ export function setWorkspaceOpenSessionIds(nextIds: readonly string[]): void {
 }
 
 export function syncWorkspaceOpenSessionIdsFromDockview(
-  api: Pick<DockviewApi, 'panels'> | null | undefined
+  api: DockviewPanelsLike | null | undefined
 ): void {
-  setWorkspaceOpenSessionIds(collectOpenSessionIdsFromDockview(api));
+  const incoming = collectOpenSessionIdsFromDockview(api);
+  const incomingSet = new Set(incoming);
+  // Keep the previous open order when tabs are rearranged. New sessions append.
+  const kept = openSessionIdsSnapshot.filter((id) => incomingSet.has(id));
+  const keptSet = new Set(kept);
+  const added = incoming.filter((id) => !keptSet.has(id));
+  setWorkspaceOpenSessionIds([...kept, ...added]);
 }
 
 export function getWorkspaceOpenSessionIds(): string[] {
@@ -85,15 +111,23 @@ export function useWorkspaceOpenSessionIds(): string[] {
   );
 }
 
+function markerForSlot(slot: number): SessionMarker {
+  return {
+    bar: sessionSlotClasses(slot).bar,
+    hue: sessionSlotHue(slot),
+  };
+}
+
 export function resolveSessionTabMarker(
-  sessionId: string | null | undefined,
-  openSessionIds: readonly string[] = openSessionIdsSnapshot
+  sessionId: string | null | undefined
 ): SessionMarker | null {
   if (!sessionId) return null;
-  const existingIndex = openSessionIds.indexOf(sessionId);
-  const slotIndex = existingIndex >= 0 ? existingIndex : 0;
-  return {
-    bar: sessionSlotClasses(slotIndex).bar,
-    hue: sessionSlotHue(slotIndex),
-  };
+  const slot = slotBySessionId.get(sessionId);
+  if (slot === undefined) return null;
+  return markerForSlot(slot);
+}
+
+/** Assign a color the first time this open session's tab is shown. */
+export function ensureSessionTabSlot(sessionId: string): SessionMarker {
+  return markerForSlot(slotForSession(sessionId));
 }

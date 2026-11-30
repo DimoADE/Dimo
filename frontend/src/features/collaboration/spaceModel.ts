@@ -6,6 +6,11 @@ import type {
   SpaceSystemEvent,
   SpaceTurnProvisionActivity,
 } from './space/types';
+import {
+  parseSpaceSessions,
+  type SidebarSessionPayload,
+  type SpaceSession,
+} from './spaceSessions';
 export const COPY = {
   get emptyRoles() {
     return i18n.t('panels:collabCopy.emptyRoles');
@@ -94,6 +99,9 @@ export const COPY = {
   },
   get personaPromptLabel() {
     return i18n.t('panels:collabCopy.personaPromptLabel');
+  },
+  get personaPromptName() {
+    return i18n.t('panels:collabCopy.personaPromptName');
   },
   get personaPromptPlaceholder() {
     return i18n.t('panels:collabCopy.personaPromptPlaceholder');
@@ -2283,6 +2291,8 @@ export type ChatListMeta = {
   memberCount?: number;
   /** User-defined contact group (`thread.listSidebar` item.group_id). */
   groupId?: string;
+  /** Extra user-created sessions of this Bot/Group. Empty when only the primary exists. */
+  sessions?: SpaceSession[];
 };
 
 /** Member shape returned by `thread.listSidebar` / `member.list`. */
@@ -2320,6 +2330,7 @@ export type SidebarItem = {
   member?: SidebarMember | null;
   /** Contact group id; null/absent = 未分组. See contactGroups.ts. */
   group_id?: string | null;
+  sessions?: SidebarSessionPayload[];
 };
 
 export function sidebarMemberToSpaceMember(member: SidebarMember): SpaceMember {
@@ -2413,6 +2424,7 @@ export function chatListFromSidebar(
 ): ChatListEntry[] {
   const entries: ChatListEntry[] = [];
   for (const item of items) {
+    const sessions = parseSpaceSessions(item.sessions);
     const meta: ChatListMeta = {
       threadId: item.thread_id,
       tagColor: item.tag_color || undefined,
@@ -2420,6 +2432,7 @@ export function chatListFromSidebar(
       lastActivityAt: item.last_activity_at || undefined,
       unreadCount: item.unread_count || undefined,
       groupId: item.group_id || undefined,
+      ...(sessions.length > 0 ? { sessions } : {}),
     };
     if (isPrivateChatKind(item.kind)) {
       if (!item.member) continue;

@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 pub mod identity;
 pub mod probe;
+pub mod ssh;
 pub mod sync;
 
 use super::{
@@ -255,6 +256,11 @@ impl HostClientRuntime {
             local_ssh: local_ssh_target(),
             local_host_id,
         })
+    }
+
+    pub async fn list_profiles(&self) -> Result<Vec<HostClientProfileView>, DesktopError> {
+        let state = self.load().await?;
+        Ok(views(&state, None))
     }
 
     pub async fn probe_updates(&self) -> Result<Vec<SavedHostUpdateView>, DesktopError> {
@@ -1027,7 +1033,7 @@ fn hosts_dir(store_path: &Path) -> PathBuf {
     store_path.parent().unwrap_or(store_path).join("hosts")
 }
 
-fn ssh_host_alias(name: &str) -> String {
+pub(crate) fn ssh_host_alias(name: &str) -> String {
     let alias = name
         .trim()
         .to_ascii_lowercase()
@@ -1053,7 +1059,7 @@ fn ssh_host_alias(name: &str) -> String {
     }
 }
 
-fn format_ssh_host_config(
+pub(crate) fn format_ssh_host_config(
     name: &str,
     alias: &str,
     host: &str,

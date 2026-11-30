@@ -197,186 +197,234 @@ impl AcpClientBridge {
             }
             SessionUpdate::ToolCall(tool_call) => {
                 let status = Some(acp_enum_label(&tool_call.status));
-                let original_input_preview = acp_tool_input_preview(
-                    tool_call.raw_input.as_ref(),
-                    &tool_call.content,
-                    &tool_call.locations,
-                );
                 let call_id = tool_call.tool_call_id.0.to_string();
-                let folded = self
-                    .apply
-                    .fold_air_tool_meta(&call_id, tool_call.meta.clone(), true)
-                    .await;
-                let was_hosted = self.apply.hosted_terminal_is_tracked(&call_id).await;
-                let hosted = self
-                    .apply
-                    .hosted_terminal_output(&call_id, folded.as_ref(), status.as_deref())
-                    .await;
-                let skip_placeholder = was_hosted
-                    || hosted.is_some()
-                    || self.apply.agent_kind().is_some_and(|kind| {
-                        crate::hosted_terminal::hosted_terminal_meta_marks_shell(
-                            kind,
-                            folded.as_ref(),
-                        )
-                    });
-                let meta = bounded_optional_meta(folded);
-                self.grok_subagent.lock().await.note_tool_call(
-                    &call_id,
-                    Some(tool_call.title.as_str()),
-                    original_input_preview.as_deref(),
-                    meta.as_ref(),
-                    status.as_deref(),
-                );
-                let peeled = self.grok_mcp.lock().await.apply(
-                    &call_id,
-                    Some(tool_call.title.as_str()),
-                    tool_call.raw_input.as_ref(),
-                    tool_call.raw_output.as_ref(),
-                );
-                if let Some(session_id) = session_id {
-                    self.note_in_flight_question_tool_input(
-                        session_id,
-                        Some(peeled.title.as_str()),
-                        peeled.raw_input.as_ref().or(tool_call.raw_input.as_ref()),
+                if let Some(plan_event) = self
+                    .maybe_translate_antigravity_update_steps(
+                        &acp_session_id,
+                        &call_id,
+                        Some(tool_call.title.as_str()),
+                        Some(&tool_call.kind),
                         status.as_deref(),
+                        tool_call.raw_input.as_ref(),
                     )
-                    .await;
-                }
-                let enriched_input_preview = if peeled.peeled_input {
-                    None
+                    .await
+                {
+                    plan_event
                 } else {
-                    self.capture_edit_tool_start(session_id, &call_id, &tool_call)
-                        .await
-                };
-                let input_preview = if peeled.peeled_input {
-                    json_preview(peeled.raw_input.as_ref())
-                } else {
-                    enriched_input_preview.or(original_input_preview)
-                };
-                let content = hosted
-                    .map(truncate_preview)
-                    .or_else(|| peeled.output_text.map(truncate_preview))
-                    .or_else(|| {
-                        if skip_placeholder {
-                            None
-                        } else {
-                            json_preview(tool_call.raw_output.as_ref())
-                        }
+                    let original_input_preview = acp_tool_input_preview(
+                        tool_call.raw_input.as_ref(),
+                        &tool_call.content,
+                        &tool_call.locations,
+                    );
+                    let folded = self
+                        .apply
+                        .fold_air_tool_meta(&call_id, tool_call.meta.clone(), true)
+                        .await;
+                    let was_hosted = self.apply.hosted_terminal_is_tracked(&call_id).await;
+                    let hosted = self
+                        .apply
+                        .hosted_terminal_output(&call_id, folded.as_ref(), status.as_deref())
+                        .await;
+                    let skip_placeholder = was_hosted
+                        || hosted.is_some()
+                        || self.apply.agent_kind().is_some_and(|kind| {
+                            crate::hosted_terminal::hosted_terminal_meta_marks_shell(
+                                kind,
+                                folded.as_ref(),
+                            )
+                        });
+                    let meta = bounded_optional_meta(folded);
+                    self.grok_subagent.lock().await.note_tool_call(
+                        &call_id,
+                        Some(tool_call.title.as_str()),
+                        original_input_preview.as_deref(),
+                        meta.as_ref(),
+                        status.as_deref(),
+                    );
+                    let peeled = self.grok_mcp.lock().await.apply(
+                        &call_id,
+                        Some(tool_call.title.as_str()),
+                        tool_call.raw_input.as_ref(),
+                        tool_call.raw_output.as_ref(),
+                    );
+                    if let Some(session_id) = session_id {
+                        self.note_in_flight_question_tool_input(
+                            session_id,
+                            Some(peeled.title.as_str()),
+                            peeled.raw_input.as_ref().or(tool_call.raw_input.as_ref()),
+                            status.as_deref(),
+                        )
+                        .await;
+                    }
+                    let enriched_input_preview = if peeled.peeled_input {
+                        None
+                    } else {
+                        self.capture_edit_tool_start(session_id, &call_id, &tool_call)
+                            .await
+                    };
+                    let input_preview = if peeled.peeled_input {
+                        json_preview(peeled.raw_input.as_ref())
+                    } else {
+                        enriched_input_preview.or(original_input_preview)
+                    };
+                    let content = hosted
+                        .map(truncate_preview)
+                        .or_else(|| peeled.output_text.map(truncate_preview))
+                        .or_else(|| {
+                            if skip_placeholder {
+                                None
+                            } else {
+                                json_preview(tool_call.raw_output.as_ref())
+                            }
+                        })
+                        .or_else(|| {
+                            if skip_placeholder {
+                                None
+                            } else {
+                                acp_tool_content_preview(&tool_call.content)
+                            }
+                        });
+                    Some(AgentEvent::ToolCall {
+                        tool_call: AgentToolCall {
+                            status,
+                            content,
+                            id: call_id,
+                            title: peeled.title,
+                            kind: Some(acp_enum_label(&tool_call.kind)),
+                            input_preview,
+                            meta,
+                            images: acp_tool_images(&tool_call.content),
+                        },
                     })
-                    .or_else(|| {
-                        if skip_placeholder {
-                            None
-                        } else {
-                            acp_tool_content_preview(&tool_call.content)
-                        }
-                    });
-                Some(AgentEvent::ToolCall {
-                    tool_call: AgentToolCall {
-                        status,
-                        content,
-                        id: call_id,
-                        title: peeled.title,
-                        kind: Some(acp_enum_label(&tool_call.kind)),
-                        input_preview,
-                        meta,
-                        images: acp_tool_images(&tool_call.content),
-                    },
-                })
+                }
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 let call_id = update.tool_call_id.0.to_string();
                 let status = update.fields.status.as_ref().map(acp_enum_label);
-                let enriched_input_preview = self
-                    .finish_edit_tool_update(session_id, &call_id, &update)
-                    .await;
-                let content_blocks = update.fields.content.as_deref().unwrap_or_default();
-                let original_input_preview = acp_tool_input_preview(
-                    update.fields.raw_input.as_ref(),
-                    content_blocks,
-                    update.fields.locations.as_deref().unwrap_or_default(),
-                );
-                let folded = self
-                    .apply
-                    .fold_air_tool_meta(&call_id, update.meta.clone(), false)
-                    .await;
-                let was_hosted = self.apply.hosted_terminal_is_tracked(&call_id).await;
-                let hosted = self
-                    .apply
-                    .hosted_terminal_output(&call_id, folded.as_ref(), status.as_deref())
-                    .await;
-                let skip_placeholder = was_hosted
-                    || hosted.is_some()
-                    || self.apply.agent_kind().is_some_and(|kind| {
-                        crate::hosted_terminal::hosted_terminal_meta_marks_shell(
-                            kind,
-                            folded.as_ref(),
-                        )
-                    });
-                let meta = bounded_optional_meta(folded);
-                self.grok_subagent.lock().await.note_tool_call(
-                    &call_id,
-                    update.fields.title.as_deref(),
-                    original_input_preview.as_deref(),
-                    meta.as_ref(),
-                    status.as_deref(),
-                );
-                let peeled = self.grok_mcp.lock().await.apply(
-                    &call_id,
-                    update.fields.title.as_deref(),
-                    update.fields.raw_input.as_ref(),
-                    update.fields.raw_output.as_ref(),
-                );
-                if let Some(session_id) = session_id {
-                    self.note_in_flight_question_tool_input(
-                        session_id,
-                        Some(peeled.title.as_str()).or(update.fields.title.as_deref()),
-                        peeled
-                            .raw_input
-                            .as_ref()
-                            .or(update.fields.raw_input.as_ref()),
+                if let Some(plan_event) = self
+                    .maybe_translate_antigravity_update_steps(
+                        &acp_session_id,
+                        &call_id,
+                        update.fields.title.as_deref(),
+                        update.fields.kind.as_ref(),
                         status.as_deref(),
+                        update.fields.raw_input.as_ref(),
                     )
-                    .await;
-                }
-                let input_preview = if peeled.peeled_input {
-                    json_preview(peeled.raw_input.as_ref())
+                    .await
+                {
+                    plan_event
                 } else {
-                    enriched_input_preview.or(original_input_preview)
-                };
-                let content = hosted
-                    .map(truncate_preview)
-                    .or_else(|| peeled.output_text.map(truncate_preview))
-                    .or_else(|| {
-                        if skip_placeholder {
-                            None
-                        } else {
-                            update.fields.raw_output.as_ref().and_then(|output| {
-                                serde_json::to_string(output).ok().map(truncate_preview)
-                            })
-                        }
-                    })
-                    .or_else(|| {
-                        if skip_placeholder {
-                            None
-                        } else {
-                            acp_tool_content_preview(content_blocks)
-                        }
-                    });
-                let title =
-                    grok_mcp::should_rewrite_title(update.fields.title.as_deref(), &peeled.title)
-                        .then_some(peeled.title);
-                Some(AgentEvent::ToolCallUpdate {
-                    update: AgentToolCallUpdate {
-                        id: call_id,
-                        title,
-                        status,
-                        content,
-                        input_preview,
-                        meta,
-                        images: acp_tool_images(content_blocks),
-                    },
-                })
+                    let enriched_input_preview = self
+                        .finish_edit_tool_update(session_id, &call_id, &update)
+                        .await;
+                    let content_blocks = update.fields.content.as_deref().unwrap_or_default();
+                    let original_input_preview = acp_tool_input_preview(
+                        update.fields.raw_input.as_ref(),
+                        content_blocks,
+                        update.fields.locations.as_deref().unwrap_or_default(),
+                    );
+                    let folded = self
+                        .apply
+                        .fold_air_tool_meta(&call_id, update.meta.clone(), false)
+                        .await;
+                    let was_hosted = self.apply.hosted_terminal_is_tracked(&call_id).await;
+                    let hosted = self
+                        .apply
+                        .hosted_terminal_output(&call_id, folded.as_ref(), status.as_deref())
+                        .await;
+                    let skip_placeholder = was_hosted
+                        || hosted.is_some()
+                        || self.apply.agent_kind().is_some_and(|kind| {
+                            crate::hosted_terminal::hosted_terminal_meta_marks_shell(
+                                kind,
+                                folded.as_ref(),
+                            )
+                        });
+                    let meta = bounded_optional_meta(folded);
+                    self.grok_subagent.lock().await.note_tool_call(
+                        &call_id,
+                        update.fields.title.as_deref(),
+                        original_input_preview.as_deref(),
+                        meta.as_ref(),
+                        status.as_deref(),
+                    );
+                    let peeled = self.grok_mcp.lock().await.apply(
+                        &call_id,
+                        update.fields.title.as_deref(),
+                        update.fields.raw_input.as_ref(),
+                        update.fields.raw_output.as_ref(),
+                    );
+                    if let Some(session_id) = session_id {
+                        self.note_in_flight_question_tool_input(
+                            session_id,
+                            Some(peeled.title.as_str()).or(update.fields.title.as_deref()),
+                            peeled
+                                .raw_input
+                                .as_ref()
+                                .or(update.fields.raw_input.as_ref()),
+                            status.as_deref(),
+                        )
+                        .await;
+                    }
+                    let input_preview = if peeled.peeled_input {
+                        json_preview(peeled.raw_input.as_ref())
+                    } else {
+                        enriched_input_preview.or(original_input_preview)
+                    };
+                    let content = hosted
+                        .map(truncate_preview)
+                        .or_else(|| peeled.output_text.map(truncate_preview))
+                        .or_else(|| {
+                            if skip_placeholder {
+                                None
+                            } else {
+                                update.fields.raw_output.as_ref().and_then(|output| {
+                                    serde_json::to_string(output).ok().map(truncate_preview)
+                                })
+                            }
+                        })
+                        .or_else(|| {
+                            if skip_placeholder {
+                                None
+                            } else {
+                                acp_tool_content_preview(content_blocks)
+                            }
+                        });
+                    let invented_call_id_title = update.fields.title.is_none()
+                        && !peeled.peeled_input
+                        && peeled.title == call_id;
+                    let title = (!invented_call_id_title
+                        && grok_mcp::should_rewrite_title(
+                            update.fields.title.as_deref(),
+                            &peeled.title,
+                        ))
+                    .then_some(peeled.title);
+                    let images = acp_tool_images(content_blocks);
+                    let is_noop_non_terminal = title.is_none()
+                        && content.is_none()
+                        && input_preview.is_none()
+                        && meta.is_none()
+                        && images.is_empty()
+                        && matches!(
+                            status.as_deref(),
+                            None | Some("in_progress" | "running" | "pending")
+                        );
+                    if is_noop_non_terminal {
+                        None
+                    } else {
+                        Some(AgentEvent::ToolCallUpdate {
+                            update: AgentToolCallUpdate {
+                                id: call_id,
+                                title,
+                                status,
+                                content,
+                                input_preview,
+                                meta,
+                                images,
+                            },
+                        })
+                    }
+                }
             }
             SessionUpdate::Plan(plan) => Some(AgentEvent::Plan {
                 plan: AgentPlan {
@@ -684,6 +732,79 @@ impl AcpClientBridge {
                 .in_flight_question_input = Some(raw_input.clone());
         }
     }
+
+    /// Antigravity reports its `update_steps` checklist as raw `tool_call` / `tool_call_update`
+    /// notifications instead of standard ACP `plan` updates. Intercept tracked `update_steps`
+    /// calls: emit `AgentEvent::Plan` when `rawInput.steps` is present, and drop follow-up
+    /// lifecycle frames so raw `Run update_steps` tool noise never leaks into the timeline.
+    async fn maybe_translate_antigravity_update_steps(
+        &self,
+        acp_session_id: &str,
+        call_id: &str,
+        title: Option<&str>,
+        kind: Option<&acp::schema::v1::ToolKind>,
+        status: Option<&str>,
+        raw_input: Option<&serde_json::Value>,
+    ) -> Option<Option<AgentEvent>> {
+        if self.apply.agent_kind() != Some(AgentKind::Antigravity) {
+            return None;
+        }
+        let key = (acp_session_id.to_string(), call_id.to_string());
+        let mut tracked = self.antigravity_update_steps_calls.lock().await;
+        if is_antigravity_update_steps_call(title, kind) {
+            tracked.insert(key.clone());
+        }
+        if !tracked.contains(&key) {
+            return None;
+        }
+        if matches!(status, Some("completed" | "failed" | "cancelled")) {
+            tracked.remove(&key);
+        }
+        drop(tracked);
+
+        Some(
+            antigravity_update_steps_to_plan(raw_input)
+                .map(|plan| AgentEvent::Plan { plan }),
+        )
+    }
+}
+
+fn is_antigravity_update_steps_call(
+    title: Option<&str>,
+    kind: Option<&acp::schema::v1::ToolKind>,
+) -> bool {
+    let matches_title = title.is_some_and(|raw| {
+        let trimmed = raw.trim();
+        trimmed == "Run update_steps" || trimmed == "update_steps"
+    });
+    let matches_kind = matches!(kind, None | Some(acp::schema::v1::ToolKind::Other));
+    matches_title && matches_kind
+}
+
+fn antigravity_update_steps_to_plan(raw_input: Option<&serde_json::Value>) -> Option<AgentPlan> {
+    let steps = raw_input
+        .and_then(serde_json::Value::as_object)
+        .and_then(|obj| obj.get("steps"))
+        .and_then(serde_json::Value::as_array)?;
+    let entries = steps
+        .iter()
+        .filter_map(|step| {
+            let obj = step.as_object()?;
+            let title = obj.get("title").and_then(serde_json::Value::as_str)?;
+            let raw_status = obj.get("status").and_then(serde_json::Value::as_str);
+            let status = match raw_status {
+                Some("done") => "completed".to_string(),
+                Some(other) if !other.is_empty() => other.to_string(),
+                _ => "pending".to_string(),
+            };
+            Some(crate::AgentPlanEntry {
+                content: title.to_string(),
+                status,
+                priority: Some("medium".to_string()),
+            })
+        })
+        .collect();
+    Some(AgentPlan { entries })
 }
 
 pub(in crate::manager) fn is_question_tool_title(title: &str) -> bool {
@@ -732,8 +853,15 @@ mod edit_diff_tests {
     async fn test_bridge(
         working_dir: &Path,
     ) -> (AcpClientBridge, AgentSessionId, ManagerEventReceiver) {
+        test_bridge_for_agent(working_dir, "claude").await
+    }
+
+    async fn test_bridge_for_agent(
+        working_dir: &Path,
+        agent: &str,
+    ) -> (AcpClientBridge, AgentSessionId, ManagerEventReceiver) {
         let (event_tx, event_rx) = manager_event_channel();
-        let agent_id = AgentId::parse("claude").unwrap();
+        let agent_id = AgentId::parse(agent).unwrap();
         let connection_id = AgentConnectionId::new();
         let runner = AgentConnectionRunner::new(
             ManagedAgentConnectionSnapshot {
@@ -1061,5 +1189,93 @@ mod edit_diff_tests {
         assert!(diff.contains("-const preTurn = true;"));
         assert!(diff.contains("+const preTurn = false;"));
         assert!(diff.contains("+const added = 1;"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_update_steps_projects_into_plan_and_drops_tool_noise() {
+        let dir = TempDir::new().unwrap();
+        let (bridge, _, mut rx) = test_bridge_for_agent(dir.path(), "antigravity").await;
+
+        let start: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "acp-edit-test",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "steps-1",
+                "title": "Run update_steps",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {
+                    "steps": [
+                        { "title": "Inspect coalescer", "status": "done" },
+                        { "title": "Optimize renderer", "status": "in_progress" },
+                        { "title": "Run tests" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        bridge.session_notification(start).await.unwrap();
+
+        let AgentEvent::Plan { plan } = rx.try_recv().unwrap().event else {
+            panic!("expected AgentEvent::Plan");
+        };
+        assert_eq!(plan.entries.len(), 3);
+        assert_eq!(plan.entries[0].content, "Inspect coalescer");
+        assert_eq!(plan.entries[0].status, "completed");
+        assert_eq!(plan.entries[0].priority.as_deref(), Some("medium"));
+        assert_eq!(plan.entries[1].content, "Optimize renderer");
+        assert_eq!(plan.entries[1].status, "in_progress");
+        assert_eq!(plan.entries[2].content, "Run tests");
+        assert_eq!(plan.entries[2].status, "pending");
+
+        // Follow-up completion frame carries no steps and must be silently dropped.
+        let finish: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "acp-edit-test",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "steps-1",
+                "status": "completed"
+            }
+        }))
+        .unwrap();
+        bridge.session_notification(finish).await.unwrap();
+        assert!(rx.try_recv().is_err(), "expected update_steps completion to be dropped");
+    }
+
+    #[tokio::test]
+    async fn suppresses_empty_non_terminal_tool_call_updates_but_keeps_terminal_completion() {
+        let dir = TempDir::new().unwrap();
+        let (bridge, _, mut rx) = test_bridge_for_agent(dir.path(), "antigravity").await;
+
+        let noop_progress: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "acp-edit-test",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tool-99",
+                "status": "in_progress"
+            }
+        }))
+        .unwrap();
+        bridge.session_notification(noop_progress).await.unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "empty non-terminal ToolCallUpdate should be suppressed"
+        );
+
+        let completed: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "acp-edit-test",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tool-99",
+                "status": "completed"
+            }
+        }))
+        .unwrap();
+        bridge.session_notification(completed).await.unwrap();
+        let AgentEvent::ToolCallUpdate { update } = rx.try_recv().unwrap().event else {
+            panic!("expected terminal ToolCallUpdate to be emitted");
+        };
+        assert_eq!(update.id, "tool-99");
+        assert_eq!(update.status.as_deref(), Some("completed"));
     }
 }

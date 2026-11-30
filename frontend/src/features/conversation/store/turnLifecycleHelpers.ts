@@ -392,6 +392,22 @@ export function appendLiveText(
     }
   }
   const base = existing ?? { text: '', reasoning: '', revision: 0n };
+  const prevSegments =
+    existing?.segments ??
+    [
+      ...(base.reasoning
+        ? [{ stream: 'reasoning' as const, text: base.reasoning }]
+        : []),
+      ...(base.text ? [{ stream: 'text' as const, text: base.text }] : []),
+    ];
+  const lastSegment = prevSegments[prevSegments.length - 1];
+  const nextSegments =
+    lastSegment && lastSegment.stream === op.stream
+      ? [
+          ...prevSegments.slice(0, -1),
+          { stream: op.stream, text: lastSegment.text + op.delta },
+        ]
+      : [...prevSegments, { stream: op.stream, text: op.delta }];
   const nextLiveSequence =
     incomingLiveSeq !== null
       ? incomingLiveSeq
@@ -402,6 +418,7 @@ export function appendLiveText(
     text: op.stream === 'text' ? base.text + op.delta : base.text,
     reasoning:
       op.stream === 'reasoning' ? base.reasoning + op.delta : base.reasoning,
+    segments: nextSegments,
     revision: revision > base.revision ? revision : base.revision,
     ...(nextLiveSequence !== undefined
       ? { liveSequence: nextLiveSequence }

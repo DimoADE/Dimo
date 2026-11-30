@@ -10,6 +10,7 @@ import type {
 import type { Session, SessionContinuityMode } from 'shared/types';
 import { getContinuityActionCopy } from '@/utils/sessionContinuity';
 import { isBotCollaborationSession } from '@/lib/hideBotSessions';
+import { excludeWorkflowRunSessions } from '@/lib/workflowRunSession';
 import type { QueueStatus } from '@/components/tasks/follow-up/sessionComposerQueue';
 
 interface UseWorkspaceSessionsOptions {
@@ -229,9 +230,16 @@ export function useWorkspaceSessions(
       enabled: enabled && !!workspaceId,
     });
 
+  const visibleSummaries = useMemo(() => {
+    const visible = excludeWorkflowRunSessions(sessionSummaries);
+    return visible.length === sessionSummaries.length
+      ? sessionSummaries
+      : visible;
+  }, [sessionSummaries]);
+
   const sessions: WorkspaceSessionSummary[] = useMemo(
     () =>
-      sessionSummaries.map((session) => {
+      visibleSummaries.map((session) => {
         return {
           id: session.id,
           workspace_id: session.workspace_id,
@@ -263,15 +271,15 @@ export function useWorkspaceSessions(
           continuityLabel: getContinuityLabel(session.continuity_mode),
         } as WorkspaceSessionSummary;
       }),
-    [sessionSummaries, t]
+    [t, visibleSummaries]
   );
 
   const defaultSelectableSessionIds = useMemo(
     () =>
-      sessionSummaries
+      visibleSummaries
         .filter((session) => !isBotCollaborationSession(session))
         .map((session) => session.id),
-    [sessionSummaries]
+    [visibleSummaries]
   );
 
   useEffect(() => {

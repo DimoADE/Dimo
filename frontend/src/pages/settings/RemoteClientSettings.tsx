@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react';
 import { UNSAFE_LocationContext } from 'react-router-dom';
@@ -16,11 +15,14 @@ import {
   Radio,
   RefreshCw,
   Server,
+  Terminal,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/dialogs/shared/ConfirmDialog';
 import { resolveCloudRelayTargetOrigin } from '@/components/layout/HostSelector';
+import { SshHostConnectPanel } from '@/components/remote/SshHostConnectPanel';
+import { extractSshTargetFromProfile } from '@/components/remote/sshHostModel';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -40,6 +42,7 @@ import {
   type DiscoveredHost,
   type HostClientProfile,
   type SavedHostUpdateView,
+  type SshTargetInput,
 } from '@/lib/api';
 import { getSiteUrl } from '@/lib/branding';
 import {
@@ -58,7 +61,6 @@ import { createPluginControlApi } from '@/lib/api/plugins';
 import { getLocalDesktopTransport } from '@/lib/transport';
 import {
   localProvisionerSurfaces,
-  prefillProvisionerSettings,
   provisionedHostPayload,
   provisionerForKind,
   type LocalProvisionerSurface,
@@ -155,7 +157,6 @@ function hostKey(host: { origin: string; host_id?: string | null }): string {
 function useLocalProvisioners() {
   const [panels, setPanels] = useState<LocalProvisionerSurface[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [surfaceReloadKey, setSurfaceReloadKey] = useState(0);
   const api = useMemo(
     () => createPluginControlApi(getLocalDesktopTransport()),
     []
@@ -200,24 +201,10 @@ function useLocalProvisioners() {
     [api, reload]
   );
 
-  const ensureOpen = useCallback(
-    async (panel: LocalProvisionerSurface) => {
-      if (!panel.plugin.enabled) {
-        await api.setEnabled(panel.plugin.id, true).catch(() => undefined);
-        await reload().catch(() => undefined);
-      }
-      setSurfaceReloadKey((current) => current + 1);
-      setOpenId(panel.plugin.id);
-    },
-    [api, reload]
-  );
-
   return {
     panels,
     openId,
-    surfaceReloadKey,
     open,
-    ensureOpen,
     surfaceTransport,
     api,
   };
@@ -262,7 +249,9 @@ export function RemoteClientSettings() {
   >({});
   const [hostUpdates, setHostUpdates] = useState<SavedHostUpdateView[]>([]);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const autoOpenedSshRef = useRef(false);
+  const [sshOpen, setSshOpen] = useState(() => requestedAction === 'ssh');
+  const [sshPrefill, setSshPrefill] =
+    useState<Partial<SshTargetInput> | null>(null);
 
   useEffect(() => {
     if (requestedAction === 'connect') {
@@ -271,18 +260,10 @@ export function RemoteClientSettings() {
   }, [requestedAction]);
 
   useEffect(() => {
-    if (requestedAction !== 'ssh') {
-      autoOpenedSshRef.current = false;
-      return;
+    if (requestedAction === 'ssh') {
+      setSshOpen(true);
     }
-    if (autoOpenedSshRef.current) return;
-    const sshPanel = provisioners.panels.find((panel) => panel.kind === 'ssh');
-    if (!sshPanel) return;
-    autoOpenedSshRef.current = true;
-    if (provisioners.openId !== sshPanel.plugin.id) {
-      provisioners.open(sshPanel);
-    }
-  }, [provisioners, requestedAction]);
+  }, [requestedAction]);
 
   const connected = profiles.find((profile) => profile.connected) ?? null;
 
@@ -545,7 +526,31 @@ export function RemoteClientSettings() {
           profile.host_id
         );
       }
-      if (source === 'ssh' || source === 'other') {
+      if (source === 'ssh') {
+        setConnectingKey(profile.id);
+        try {
+          const ensured = await hostClientApi.sshEnsure({
+            profileId: profile.id,
+          });
+          const ensuredOrigin = ensured?.origin?.trim() || '';
+          if (!ensuredOrigin) {
+            throw new Error(t('webService.clientConnectFailed'));
+          }
+          origin = ensuredOrigin;
+        } catch (error) {
+          setSshPrefill(extractSshTargetFromProfile(profile));
+          setSshOpen(true);
+          toast.error(
+            connectErrorMessage(
+              error,
+              t('webService.clientConnectFailed'),
+              t('webService.sshLoginRejected')
+            )
+          );
+          setConnectingKey(null);
+          return;
+        }
+      } else if (source === 'other') {
         const provisioner = provisionerForKind(
           provisioners.panels,
           profile.provision_kind
@@ -580,14 +585,6 @@ export function RemoteClientSettings() {
           }
           origin = ensuredOrigin;
         } catch (error) {
-          if (source === 'ssh') {
-            await prefillProvisionerSettings(
-              provisioners.api,
-              provisioner.plugin.id,
-              profile
-            );
-            await provisioners.ensureOpen(provisioner);
-          }
           toast.error(
             connectErrorMessage(
               error,
@@ -804,7 +801,10 @@ export function RemoteClientSettings() {
     return <SurfaceLoading />;
   }
 
-  const openProvisioner = provisioners.panels.find(
+  const thirdPartyProvisioners = provisioners.panels.filter(
+    (panel) => panel.kind !== 'ssh'
+  );
+  const openProvisioner = thirdPartyProvisioners.find(
     (panel) => panel.plugin.id === provisioners.openId
   );
 
@@ -815,7 +815,21 @@ export function RemoteClientSettings() {
         title={t('webService.discoverTitle')}
         action={
           <div className="flex items-center gap-2">
-            {provisioners.panels.map((panel) => {
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8"
+              data-testid="remote-client-ssh-toggle"
+              aria-pressed={sshOpen}
+              onClick={() => {
+                setSshPrefill(null);
+                setSshOpen((current) => !current);
+              }}
+            >
+              <Terminal className="mr-1 h-3.5 w-3.5" />
+              {t('webService.sshButton')}
+            </Button>
+            {thirdPartyProvisioners.map((panel) => {
               const Icon = contributionIconComponent(panel.icon, Laptop);
               return (
                 <Button
@@ -1104,11 +1118,22 @@ export function RemoteClientSettings() {
         </SettingsSection>
       ) : null}
 
+      {sshOpen ? (
+        <SettingsSection icon={Terminal} title={t('webService.sshSectionTitle')}>
+          <SshHostConnectPanel
+            prefill={sshPrefill}
+            onConnected={() => {
+              void loadStatus();
+            }}
+          />
+        </SettingsSection>
+      ) : null}
+
       {openProvisioner?.plugin.enabled ? (
         <SettingsSection icon={Laptop} title={openProvisioner.label}>
           {openProvisioner.surfaces.map((surface) => (
             <AppSurfaceHost
-              key={`${surface.surfaceId}:${surface.generation}:${provisioners.surfaceReloadKey}`}
+              key={`${surface.surfaceId}:${surface.generation}`}
               descriptor={surface}
               enabled
               transport={provisioners.surfaceTransport}

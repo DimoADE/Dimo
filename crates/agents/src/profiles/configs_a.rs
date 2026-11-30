@@ -297,13 +297,22 @@ pub(super) const MUSE_ACTIONS: &[ProfileManagementAction] = &[
 ];
 // The ACP server owns the browser sign-in, so this action runs the server itself
 // instead of a vendor CLI.
-pub(super) const ANTIGRAVITY_ACTIONS: &[ProfileManagementAction] = &[terminal_action(
-    "login",
-    "登录",
-    "在浏览器中完成 Antigravity 账号登录",
-    ProfileManagementActionKind::Login,
-    &[program("agy_acp_server", &[])],
-)];
+pub(super) const ANTIGRAVITY_ACTIONS: &[ProfileManagementAction] = &[
+    terminal_action(
+        "login",
+        "登录",
+        "在浏览器中完成 Antigravity 账号登录",
+        ProfileManagementActionKind::Login,
+        &[program("agy_acp_server", &[])],
+    ),
+    terminal_action(
+        "logout",
+        "退出 Antigravity",
+        "移除 Antigravity 本地账号会话",
+        ProfileManagementActionKind::Logout,
+        &[program("agy_acp_server", &[])],
+    ),
+];
 pub(super) const OPENCLAW_ACTIONS: &[ProfileManagementAction] = &[terminal_action(
     "onboard",
     "初始化 OpenClaw",

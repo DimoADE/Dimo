@@ -4,6 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Workspace } from 'shared/types';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
+import {
+  resetHideBotSessions,
+  setHideBotSessions,
+} from '@/lib/hideBotSessions';
 import DockviewWelcomePanel from './DockviewWelcomePanel';
 
 const {
@@ -160,6 +164,10 @@ vi.mock('@/lib/requestCreateSession', () => ({
     requestCreateSession(...args),
 }));
 
+vi.mock('@/lib/frontendPreferences', () => ({
+  persistFrontendPreference: vi.fn(),
+}));
+
 vi.mock('@/components/dialogs/projects/ProjectFormDialog', () => ({
   ProjectFormDialog: { show: vi.fn() },
 }));
@@ -240,6 +248,8 @@ function renderPanel() {
 describe('DockviewWelcomePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    resetHideBotSessions();
     useFileTreeStoreMock.mockReturnValue({ rootPath: '/repo' });
     useWorktreeMock.mockReturnValue({
       activeWorktreeId: 'workspace-1',
@@ -439,6 +449,61 @@ describe('DockviewWelcomePanel', () => {
       'p2',
       '/local-projects/p2/sessions'
     );
+  });
+
+  it('hides Bot and Group sessions from continue-session when hideBotSessions is on', () => {
+    setHideBotSessions(true);
+    useKanbanProjectSessionsMock.mockReturnValue({
+      sessions: [
+        session({
+          id: 'session-user',
+          name: '修复窗口选择器缩略图',
+          fullName: '修复窗口选择器缩略图',
+        }),
+        session({
+          id: 'session-bot',
+          name: 'User → 增长运营',
+          fullName: 'User → 增长运营',
+          collaboration: {
+            memberId: 'mem-a',
+            memberName: '增长运营',
+            threadId: 'direct:mem-a',
+            threadKind: 'dm',
+            threadName: '增长运营',
+            threadMembers: [],
+          },
+        }),
+        session({
+          id: 'session-group',
+          name: '营销团队 → 增长运营',
+          fullName: '营销团队 → 增长运营',
+          collaboration: {
+            memberId: 'mem-a',
+            memberName: '增长运营',
+            threadId: 'space-marketing',
+            threadKind: 'group',
+            threadName: '营销团队',
+            threadMembers: [
+              {
+                memberId: 'mem-a',
+                name: '增长运营',
+                conversationId: 'conv-a',
+              },
+            ],
+          },
+        }),
+      ],
+      isLoading: false,
+    });
+
+    renderPanel();
+
+    expect(screen.getByText('修复窗口选择器缩略图')).toBeInTheDocument();
+    expect(screen.queryByText('User → 增长运营')).not.toBeInTheDocument();
+    expect(screen.queryByText('营销团队 → 增长运营')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('collaboration-session-title')
+    ).not.toBeInTheDocument();
   });
 
   it('shows the empty session copy when the project has no sessions', () => {

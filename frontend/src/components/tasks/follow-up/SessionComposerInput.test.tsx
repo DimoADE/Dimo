@@ -590,6 +590,9 @@ describe('SessionComposerInput (Astryx)', () => {
         if (command === 'plugin_control_catalog') {
           return { plugins: [], runtimes: [] };
         }
+        if (command === 'list_agent_skills') {
+          return { supported: true, locations: [], skills: [] };
+        }
         throw new Error(`Unexpected command: ${command}`);
       }),
     };
@@ -654,6 +657,9 @@ describe('SessionComposerInput (Astryx)', () => {
         if (command === 'plugin_contribution_catalog') {
           return { items: [] };
         }
+        if (command === 'list_agent_skills') {
+          return { supported: true, locations: [], skills: [] };
+        }
         throw new Error(`Unexpected command: ${command}`);
       }),
     };
@@ -683,6 +689,9 @@ describe('SessionComposerInput (Astryx)', () => {
         if (command === 'plugin_action_catalog') return { actions: [] };
         if (command === 'plugin_control_catalog') {
           return { plugins: [], runtimes: [] };
+        }
+        if (command === 'list_agent_skills') {
+          return { supported: true, locations: [], skills: [] };
         }
         throw new Error(`Unexpected command: ${command}`);
       }),
@@ -897,6 +906,113 @@ describe('SessionComposerInput (Astryx)', () => {
     ).toBeVisible();
   });
 
+  it('shows Claude disk skills in slash search before the live catalog arrives', async () => {
+    const user = userEvent.setup();
+    const call = vi.fn(async (command: string) => {
+      if (command === 'plugin_action_catalog') return { actions: [] };
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [], runtimes: [] };
+      }
+      if (command === 'list_agent_skills') {
+        return {
+          supported: true,
+          global_supported: true,
+          project_supported: true,
+          locations: [],
+          skills: [
+            {
+              id: 'impeccable',
+              scope: 'global',
+              path: '/Users/mac/.claude/skills/impeccable',
+              description: 'Polish UI',
+              read_only: true,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const transport: BackendTransport = { environment: 'desktop', call };
+    renderComposerInput({
+      context: {
+        executorProfile: { executor: 'claude_code' },
+        transport,
+        workspacePath: '/workspace',
+        commandsLoading: true,
+        availableCommands: [],
+      },
+    });
+    const editor = getEditor();
+
+    await user.click(editor);
+    await user.type(editor, '/impec');
+
+    expect(
+      await screen.findByRole('option', { name: /impeccable/i })
+    ).toBeVisible();
+    await user.click(screen.getByRole('option', { name: /impeccable/i }));
+
+    const token = editor.querySelector<HTMLElement>('[data-astryx-token]');
+    expect(token).toHaveTextContent('/impeccable');
+    expect(token).not.toHaveTextContent('$impeccable');
+    expect(call.mock.calls).toContainEqual([
+      'list_agent_skills',
+      { agentType: 'claude_code', workspacePath: '/workspace' },
+    ]);
+  });
+
+  it('keeps Claude disk skills out of dollar search', async () => {
+    const user = userEvent.setup();
+    const call = vi.fn(async (command: string) => {
+      if (command === 'plugin_action_catalog') return { actions: [] };
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [], runtimes: [] };
+      }
+      if (command === 'list_agent_skills') {
+        return {
+          supported: true,
+          global_supported: true,
+          project_supported: true,
+          locations: [],
+          skills: [
+            {
+              id: 'impeccable',
+              scope: 'global',
+              path: '/Users/mac/.claude/skills/impeccable',
+              description: 'Polish UI',
+              read_only: true,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const transport: BackendTransport = { environment: 'desktop', call };
+    renderComposerInput({
+      context: {
+        executorProfile: { executor: 'claude_code' },
+        transport,
+        workspacePath: '/workspace',
+        commandsLoading: true,
+        availableCommands: [],
+      },
+    });
+    const editor = getEditor();
+
+    await waitFor(() => {
+      expect(call.mock.calls.map((entry) => entry[0])).toContain(
+        'list_agent_skills'
+      );
+    });
+
+    await user.click(editor);
+    await user.type(editor, '$impec');
+
+    expect(
+      screen.queryByRole('option', { name: /impeccable/i })
+    ).not.toBeInTheDocument();
+  });
+
   it('renders compact, semantically identified trigger rows', async () => {
     const user = userEvent.setup();
     renderComposerInput();
@@ -929,6 +1045,9 @@ describe('SessionComposerInput (Astryx)', () => {
         if (command === 'plugin_action_catalog') return { actions: [] };
         if (command === 'plugin_control_catalog') {
           return { plugins: [], runtimes: [] };
+        }
+        if (command === 'list_agent_skills') {
+          return { supported: true, locations: [], skills: [] };
         }
         throw new Error(`Unexpected command: ${command}`);
       }),

@@ -250,6 +250,7 @@ fn validate_rule_spec_collects_every_violation_in_one_pass_without_fail_fast() {
                 mailbox_policy: BotMailboxPolicy::FifoSerial,
                 subscribe_thread: false,
                 prompt_template: "".to_string(),
+                thread_id: None,
             },
             PulseTargetSpec::Group {
                 space_id: "".to_string(),
@@ -1064,6 +1065,7 @@ async fn thread_subscription_o1_routing_bot_mailbox_fifo_coalesce_and_observe_pr
                         mailbox_policy: BotMailboxPolicy::FifoSerial,
                         subscribe_thread: true,
                         prompt_template: "Triage {{/issue/key}}".to_string(),
+                        thread_id: None,
                     },
                     PulseTargetSpec::Group {
                         space_id: "space-war-room".to_string(),

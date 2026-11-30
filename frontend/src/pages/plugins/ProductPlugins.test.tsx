@@ -267,10 +267,10 @@ describe('product plugin experience', () => {
         plugins: [plugin],
         runtimes: [
           {
-            id: 'remote-ssh',
+            id: 'browser',
             version:
               '{"level":30,"msg":"SQLite migrations are applied automatically when the local runtime database opens."}',
-            referencedPlugins: ['dimo.remote-ssh'],
+            referencedPlugins: ['dimo.browser'],
           },
         ],
       })

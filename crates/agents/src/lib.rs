@@ -10,7 +10,9 @@ pub mod acp_transcript;
 mod air_contract;
 mod antigravity_auth;
 mod antigravity_login;
-mod antigravity_plan;
+// Temporarily disabled: Google Antigravity ToS prohibits third-party OAuth reuse and private
+// Cloud Code quota polling. Re-enable only if Google exposes an official public/ACP quota API.
+// mod antigravity_plan;
 pub mod async_tasks;
 mod auth_mode;
 pub mod auth_status;
@@ -98,12 +100,14 @@ pub mod user_definition;
 pub mod user_environment;
 
 pub use account_session::{
-    AccountSessionConfirmation, account_label_from_codex_auth, account_label_from_document,
-    account_session_from_codex_http, account_session_from_http, account_still_present,
-    authentication_from_account_command, authentication_with_bound_provider,
+    AccountSessionConfirmation, account_evidence_is_sole_store,
+    account_label_from_antigravity_token, account_label_from_codex_auth,
+    account_label_from_document, account_session_from_codex_http, account_session_from_http,
+    account_still_present, antigravity_token_path_with_env, authentication_from_account_command,
+    authentication_with_bound_provider, clear_antigravity_account_token,
     extract_codex_access_token, jwt_identity, official_account_present,
     prefer_recorded_account_over_residue, resolve_account_label, resolve_account_label_with_env,
-    resolve_observed_authentication,
+    resolve_antigravity_account_label_with_env, resolve_observed_authentication,
 };
 pub use antigravity_auth::{
     AntigravitySyncReport, AntigravitySyncStatus, apply_antigravity_env_policy,

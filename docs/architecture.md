@@ -103,7 +103,7 @@ Conversations persist both control-plane state and user-visible timeline project
 **Collaboration Space** is a built-in Host capability (`Settings → General → Collaboration Space`, enabled by default):
 
 - **Bot (`collaboration_members` / `member_id`)**: A persistent collaborator identity configured with display name, optional persona/role seed, bound Agent profile, and workspace scope. UI copy labels it **助手 / Bot** (`member` in Rust/TS identifiers).
-- **Hidden Seat Conversations**: Users interact with bots and rooms rather than raw session IDs. Each bot owns a direct thread (`direct:<member_id>`, `kind: dm`) plus one hidden seat conversation per group (`space` / `kind: group`), backed by an append-only room log (`space_messages`) and per-recipient `DeliveryReceipt` tracking (`queued → processing → replied | passed | timed_out | cancelled`, with derived `failed` / `limit_reached`).
+- **Hidden Seat Conversations**: Users interact with bots and rooms rather than raw session IDs. Each bot owns a primary direct thread (`direct:<member_id>`, `kind: dm`) plus one hidden seat conversation per group (`space` / `kind: group`), backed by an append-only room log (`space_messages`) and per-recipient `DeliveryReceipt` tracking (`queued → processing → replied | passed | timed_out | cancelled`, with derived `failed` / `limit_reached`). Users can open extra Bot/Group sessions (`thread.createSession`): extra BotSpaces are `direct:<member_id>/<session_uuid>`; extra GroupSpaces are cloned rooms whose `collaboration_threads.parent_thread_id` points at the primary. The contact list nests extra sessions under the Bot/Group and hides the nested list when only the primary exists. Pulse topic threads (`pulse:<member_id>:<topic>`) stay off that list.
 
 ### `&Agent` LLM-Mediated Delegation (`crates/delegation` + `crates/dimo-mcp`)
 
@@ -164,6 +164,6 @@ Under **Everything is a Plugin** ([ADR-0046](adr/0046-full-stack-plugin-platform
 | `shared/` | Generated Rust→TS contracts (`shared/types.ts`) and unified Host command catalog (`shared/hostCommands.ts`). |
 | `packages/` | TypeScript toolchain & companion packages: `@dimoai/plugin-sdk` (`plugin-sdk/`), `@dimoai/plugin-cli` (`plugin-cli/`), `@dimo/plugin-contract` (`plugin-contract/`), and `pulse-sdk/`. |
 | `sdk/python/` | Python Worker SDK (`dimo-plugin`) for authoring v4 plugin workers in Python. |
-| `plugins/` | 15 official full-trust v4 plugins (`ayu-theme`, `browser`, `code-completion`, `computer-use`, `kanban-views`, `notes`, `office`, `plugin-development`, `prompt-enhancer`, `remote-ssh`, `science`, `session-enhance`, `tauri-ui-debugger`, `voice-input`, `workflow-creator`). |
+| `plugins/` | 14 official full-trust v4 plugins (`ayu-theme`, `browser`, `code-completion`, `computer-use`, `kanban-views`, `notes`, `office`, `plugin-development`, `prompt-enhancer`, `science`, `session-enhance`, `tauri-ui-debugger`, `voice-input`, `workflow-creator`). |
 | `npx-cli/` | `dimoai` npm CLI (`dimo serve`, `dimo list/install`, remote Host commands, and `dimo plugin` management). |
 | `mobile/ios/` & `mobile/android/` | Native SwiftUI iOS ([ADR-0084](adr/0084-native-swiftui-ios-companion.md)) and Kotlin/Jetpack Compose Android ([ADR-0041](adr/0041-native-kotlin-compose-android-companion.md)) Companion apps over Remote Protocol v1. |

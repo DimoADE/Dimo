@@ -34,7 +34,7 @@ vi.mock('@/components/ConfigProvider', () => ({
   useOptionalUserSystem: () => null,
 }));
 vi.mock('@/components/context-menu', () => ({
-  useAppContextMenu: () => ({ openSurfaceMenu: vi.fn() }),
+  useAppContextMenu: () => ({ open: vi.fn(), openSurfaceMenu: vi.fn() }),
 }));
 
 const attempt: WorkspaceWithSession = {
@@ -399,6 +399,163 @@ describe('ConversationTimeline runtime status placement & localization', () => {
       'runtime.request.waiting_agent'
     );
     expect(container.textContent).toContain('等待 Agent 响应');
+  });
+
+  it('places stream connecting/retry status above the Token row', () => {
+    history.view = makeView(
+      [
+        {
+          key: 'u1',
+          phase: 'streaming',
+          revision: 1n,
+          turn: {
+            id: 'turn-1:user',
+            role: 'user',
+            timestamp: '2026-11-15T00:00:00Z',
+            blocks: [{ type: 'text', text: 'hello' }],
+          },
+        },
+        {
+          key: 'a1',
+          phase: 'streaming',
+          revision: 2n,
+          turn: {
+            id: 'turn-1:assistant',
+            role: 'assistant',
+            timestamp: '2026-11-15T00:00:01Z',
+            blocks: [{ type: 'text', text: 'Partial reply' }],
+            usage: {
+              input_tokens: 400n,
+              output_tokens: 80n,
+              cache_creation_input_tokens: 0n,
+              cache_read_input_tokens: 0n,
+              context_used: 18500n,
+              context_window_max: 200000n,
+            },
+          },
+        },
+      ],
+      [
+        {
+          row_id: AGENT_REQUEST_STATUS_ROW_ID,
+          revision: 1n,
+          row: {
+            kind: 'session_notice',
+            notice: {
+              title: 'Agent request',
+              severity: 'info',
+              request_status: {
+                turn_id: 'turn-1',
+                prompt_id: 'prompt-1',
+                connection_id: 'conn-1',
+                since: '2026-11-15T00:00:01Z',
+                activity: {
+                  phase: 'retrying',
+                  retry: {
+                    attempt: 2,
+                    max_attempts: 5,
+                    delay_ms: 2000n,
+                    reason: 'busy',
+                    code: null,
+                  },
+                },
+              },
+            },
+          },
+        },
+      ]
+    );
+
+    const { container } = renderTimelineWithDock();
+    const logsArea = container.querySelector(
+      '[data-panel="conversation-logs"]'
+    ) as HTMLElement;
+    const streamStatus = within(logsArea).getByTestId('agent-request-status');
+    const token = within(logsArea).getByText('Token');
+    expect(streamStatus.compareDocumentPosition(token)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
+  it('does not show connecting-retry while assistant tools are still running', () => {
+    history.view = makeView(
+      [
+        {
+          key: 'u1',
+          phase: 'streaming',
+          revision: 1n,
+          turn: {
+            id: 'turn-1:user',
+            role: 'user',
+            timestamp: '2026-11-15T00:00:00Z',
+            blocks: [{ type: 'text', text: 'hello' }],
+          },
+        },
+        {
+          key: 'a1',
+          phase: 'streaming',
+          revision: 2n,
+          turn: {
+            id: 'turn-1:assistant',
+            role: 'assistant',
+            timestamp: '2026-11-15T00:00:01Z',
+            blocks: [
+              {
+                type: 'tool_use',
+                tool_use_id: 'read-1',
+                tool_name: 'Read',
+                status: 'in_progress',
+                input_preview: JSON.stringify({ path: 'a.ts' }),
+              },
+            ],
+          },
+        },
+      ],
+      [
+        {
+          row_id: AGENT_CONNECTION_STATUS_ROW_ID,
+          revision: 1n,
+          row: {
+            kind: 'session_notice',
+            notice: {
+              title: 'Agent connection',
+              severity: 'info',
+              connection_status: {
+                status: 'recovering',
+                bound: false,
+                connection_id: 'conn-1',
+                message: null,
+                since: '2026-11-15T00:00:01Z',
+              },
+            },
+          },
+        },
+        {
+          row_id: AGENT_CONNECTION_RECOVERING_NOTICE_ROW_ID,
+          revision: 1n,
+          row: {
+            kind: 'session_notice',
+            notice: {
+              title: '正在连接 Agent…',
+              message: null,
+              severity: 'info',
+            },
+          },
+        },
+      ],
+      { connecting: true }
+    );
+
+    const { container } = renderTimelineWithDock();
+    const logsArea = container.querySelector(
+      '[data-panel="conversation-logs"]'
+    ) as HTMLElement;
+    expect(
+      within(logsArea).queryByTestId('agent-connection-status')
+    ).toBeNull();
+    expect(
+      within(logsArea).queryByText(/连接中/)
+    ).toBeNull();
   });
 
   it('populates EntriesContext.entries from ConversationTimeline including pending tool approvals', () => {

@@ -45,6 +45,22 @@ pub struct SidebarLastMessage {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SidebarSession {
+    pub thread_id: String,
+    pub space_id: String,
+    pub conversation_id: String,
+    pub name: String,
+    /// `dm` or `group`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub status: String,
+    pub updated_at: String,
+    pub created_at: String,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SidebarItem {
     /// `group` or `dm`.
     pub kind: String,
@@ -64,6 +80,9 @@ pub struct SidebarItem {
     pub unread_count: i64,
     /// Contact group (`contactGroup.*`) the chat is filed under; null = 未分组.
     pub group_id: Option<String>,
+    /// Extra user-created sessions of this Bot/Group. Empty when only the primary exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SidebarSession>,
 }
 
 type MemberJoinRow = (
@@ -1665,7 +1684,9 @@ async fn dm_last_message(
 }
 
 mod groups;
+mod sessions;
 #[cfg(test)]
 mod tests;
 
 pub use self::groups::*;
+pub use self::sessions::{create_thread_session, list_thread_sessions};

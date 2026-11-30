@@ -12,7 +12,11 @@ import { ChevronRight, SmilePlus, type LucideIcon } from 'lucide-react';
 import { NativeSurfaceOcclusionHold } from '@/contexts/WorkspaceOverlayContext';
 import { usePortalContainer } from '@/contexts/PortalContainerContext';
 import { cn } from '@/lib/utils';
-import { clampContextMenuPosition } from './contextMenuHitTest';
+import {
+  clampContextMenuPosition,
+  placeContextSubmenu,
+  type ContextSubmenuPlacement,
+} from './contextMenuHitTest';
 import { CONTEXT_MENU_ICON_CLASS, contextMenuIcon } from './contextMenuIcons';
 import type {
   ProductContextMenuHeader,
@@ -488,7 +492,7 @@ function MenuButton({
       ) : reserveIconSpace ? (
         <span className={CONTEXT_MENU_ICON_CLASS} aria-hidden="true" />
       ) : null}
-      <span className="min-w-0 flex-1" style={labelStyle}>
+      <span className="min-w-0 flex-1 whitespace-nowrap" style={labelStyle}>
         {labelNode ?? label}
       </span>
       {trailing}
@@ -513,9 +517,41 @@ function SubmenuItem({
   onScheduleClose: () => void;
   onClose: () => void;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<ContextSubmenuPlacement>({
+    side: 'right',
+    offsetY: 0,
+  });
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = wrapRef.current?.getBoundingClientRect();
+    const panel = panelRef.current?.getBoundingClientRect();
+    if (!trigger || !panel || (panel.width === 0 && panel.height === 0)) {
+      return;
+    }
+    const next = placeContextSubmenu({
+      trigger,
+      submenuWidth: panel.width,
+      submenuHeight: panel.height,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    setPlacement((current) =>
+      current.side === next.side && current.offsetY === next.offsetY
+        ? current
+        : next
+    );
+  }, [open, item.children]);
+
+  const offsetY = placement.offsetY;
+
   return (
     <div
+      ref={wrapRef}
       className="relative"
+      data-testid="product-context-submenu-item"
       onMouseEnter={onOpen}
       onMouseLeave={onScheduleClose}
     >
@@ -545,14 +581,27 @@ function SubmenuItem({
       />
       {open ? (
         <div
-          className="absolute left-full top-0 z-10 -ml-2 min-h-full pl-2"
+          className={cn(
+            'absolute z-10',
+            placement.side === 'right'
+              ? 'left-full -ml-2 pl-2'
+              : 'right-full -mr-2 pr-2'
+          )}
+          style={{
+            top: Math.min(0, offsetY),
+            minHeight: `calc(100% + ${Math.abs(offsetY)}px)`,
+            paddingTop: offsetY > 0 ? offsetY : 0,
+          }}
           data-testid="product-context-submenu-bridge"
+          data-submenu-side={placement.side}
           onMouseEnter={onOpen}
         >
           <div
-            className="product-context-menu min-w-44 overflow-visible rounded-md border border-border bg-popover p-1 font-sans text-[13px] leading-5 text-popover-foreground shadow-none animate-in fade-in-0 zoom-in-95 duration-100"
+            ref={panelRef}
+            className="product-context-menu min-w-44 w-max overflow-visible rounded-md border border-border bg-popover p-1 font-sans text-[13px] leading-5 text-popover-foreground shadow-none animate-in fade-in-0 zoom-in-95 duration-100"
             style={{ fontFamily: 'var(--font-ui)' }}
             role="menu"
+            data-testid="product-context-submenu-panel"
           >
             {item.headerLabel ? (
               <>

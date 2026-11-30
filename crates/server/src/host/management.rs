@@ -1,3 +1,4 @@
+mod account_catalog_sync;
 mod auth_projection;
 mod diagnostics_and_env;
 pub(in crate::host) mod instance_scope;
@@ -40,26 +41,23 @@ use sqlx::SqlitePool;
 pub(crate) use self::diagnostics_and_env::{discover_profile_acp, probe_first_output_line};
 use self::{
     auth_projection::{
-        bound_provider_has_credentials, preflight_auth_item, project_auth_mode_view_at,
-        read_json_object_or_empty, release_provider_projection, resolve_agent_home,
-        with_account_label,
+        bound_provider_has_credentials, bound_provider_id_for_env, preflight_auth_item,
+        project_auth_mode_view, read_json_object_or_empty, release_provider_projection,
+        resolve_agent_home, with_account_label,
     },
     diagnostics_and_env::{
         InstalledComponent, apply_environment_patch, build_environment_diagnostics,
         discover_profile_acp_with_diagnostics, execute_non_antigravity_action,
         management_action_kind, management_program_names, parse_agent_env, probe_openclaw_gateway,
         probe_profile_dependencies, project_agent_environment,
-        resolve_management_program_from_components, spawn_antigravity_login_flow,
+        resolve_management_program_from_components,
     },
     native_preflight::{
         LEGACY_SHIM_REPAIR_DETAIL, PrimaryRuntimePreflightInput,
         build_primary_runtime_preflight_item, is_native_engine_profile,
     },
 };
-use super::{
-    account_flow,
-    native::{model_providers, provider_store_path},
-};
+use super::{account_flow, native::provider_store_path};
 use crate::domains::{internal_error, parse, serialize};
 
 #[derive(Deserialize)]
@@ -159,6 +157,7 @@ pub async fn dispatch_actions(pool: &SqlitePool, args: Value) -> Result<Value, A
 
 pub async fn dispatch_run_action(
     pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
@@ -171,16 +170,24 @@ pub async fn dispatch_run_action(
     .await?
     {
         instance_scope::ManagementInstanceScope::Custom(record) => serialize(
-            instance_scope::custom_run_action(pool, &record, args.agent_id, args.action_id).await?,
+            instance_scope::custom_run_action(
+                pool,
+                agent_runtime,
+                &record,
+                args.agent_id,
+                args.action_id,
+            )
+            .await?,
         ),
-        instance_scope::ManagementInstanceScope::Local => {
-            serialize(run_action(pool, args.agent_id, args.action_id).await?)
-        }
+        instance_scope::ManagementInstanceScope::Local => serialize(
+            run_action_with_runtime(pool, agent_runtime, args.agent_id, args.action_id).await?,
+        ),
     }
 }
 
 pub async fn dispatch_account_flow(
     pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
@@ -193,10 +200,11 @@ pub async fn dispatch_account_flow(
     .await?
     {
         instance_scope::ManagementInstanceScope::Custom(record) => serialize(
-            instance_scope::custom_account_flow_status(pool, &record, args.agent_id).await?,
+            instance_scope::custom_account_flow_status(pool, agent_runtime, &record, args.agent_id)
+                .await?,
         ),
         instance_scope::ManagementInstanceScope::Local => {
-            serialize(account_flow_status(pool, args.agent_id).await?)
+            serialize(account_flow_status_with_runtime(pool, agent_runtime, args.agent_id).await?)
         }
     }
 }
@@ -833,7 +841,10 @@ pub async fn actions(
     for action in profile.management_actions {
         let program =
             resolve_management_action_program(pool, &agent_id, action, &environment).await;
-        let available = action.url.is_some() || program.is_some();
+        let available = action.url.is_some()
+            || program.is_some()
+            || (action.kind == ProfileManagementActionKind::Logout
+                && agents::AgentKind::Antigravity.matches_id(agent_id.as_str()));
         let translation_prefix = format!(
             "agents.managementAction.{}.{}",
             agent_id.as_str(),
@@ -859,8 +870,18 @@ pub async fn actions(
     Ok(AgentManagementActionsView { agent_id, actions })
 }
 
+#[cfg(test)]
 pub async fn run_action(
     pool: &SqlitePool,
+    agent_id: AgentId,
+    action_id: String,
+) -> Result<AgentManagementActionReceipt, ApplicationError> {
+    run_action_with_runtime(pool, None, agent_id, action_id).await
+}
+
+async fn run_action_with_runtime(
+    pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     agent_id: AgentId,
     action_id: String,
 ) -> Result<AgentManagementActionReceipt, ApplicationError> {
@@ -879,14 +900,35 @@ pub async fn run_action(
     if action.kind == ProfileManagementActionKind::Login
         && agents::AgentKind::Antigravity.matches_id(agent_id.as_str())
     {
-        return start_antigravity_login(pool, agent_id, action).await;
+        return account_catalog_sync::start_antigravity_login(
+            pool,
+            agent_runtime,
+            agent_id,
+            action,
+        )
+        .await;
     }
 
-    if agent_id.as_str() == "kimi_code" && action.kind == ProfileManagementActionKind::Logout {
+    if action.kind == ProfileManagementActionKind::Logout
+        && (agent_id.as_str() == "kimi_code"
+            || agents::AgentKind::Antigravity.matches_id(agent_id.as_str()))
+    {
         let environment = read_agent_environment(pool, &agent_id).await?;
-        let program =
-            resolve_management_action_program(pool, &agent_id, action, &environment).await;
-        kimi_logout::execute_kimi_logout(&environment, program).await;
+        if agent_id.as_str() == "kimi_code" {
+            let program =
+                resolve_management_action_program(pool, &agent_id, action, &environment).await;
+            kimi_logout::execute_kimi_logout(&environment, program).await;
+        } else {
+            if let Some(pending) = account_flow::take_account_flow(&agent_id) {
+                let _ = tokio::fs::remove_file(&pending.result_path).await;
+            }
+            if let Err(error) =
+                agents::clear_antigravity_account_token(dirs::home_dir().as_deref(), &environment)
+                    .await
+            {
+                tracing::warn!(%error, "Failed to remove local Antigravity token during logout");
+            }
+        }
         let service = AgentManagementApplicationService::new(pool.clone());
         let recorded = recorded_authentication(pool, &agent_id).await;
         if recorded != AgentAuthenticationStatus::NotLoggedIn {
@@ -899,6 +941,14 @@ pub async fn run_action(
             .set_account_signed_out(&agent_id, true)
             .await
             .map_err(internal_error)?;
+        account_catalog_sync::invalidate_catalog_and_stale_sessions(
+            pool,
+            agent_runtime,
+            &agent_id,
+            None,
+            "Agent 账号已退出",
+        )
+        .await;
         crate::host::events::current_host_events()
             .emit("agent-management-snapshot-invalidated", ());
         return Ok(AgentManagementActionReceipt {
@@ -925,41 +975,9 @@ pub async fn run_action(
     })
 }
 
-async fn start_antigravity_login(
+async fn account_flow_status_with_runtime(
     pool: &SqlitePool,
-    agent_id: AgentId,
-    action: &agents::ProfileManagementAction,
-) -> Result<AgentManagementActionReceipt, ApplicationError> {
-    if let Some(pending) = account_flow::peek_account_flow(&agent_id) {
-        let is_finished =
-            if let Ok(contents) = tokio::fs::read_to_string(&pending.result_path).await {
-                account_flow::parse_account_flow_exit(&contents).is_some()
-            } else {
-                false
-            };
-        if is_finished {
-            account_flow::take_account_flow(&agent_id);
-            let _ = tokio::fs::remove_file(&pending.result_path).await;
-        } else {
-            return Err(ApplicationError::conflict(
-                "登录正在进行，请先在浏览器中完成",
-            ));
-        }
-    }
-    let environment = read_agent_environment(pool, &agent_id).await?;
-    let program = resolve_management_action_program(pool, &agent_id, action, &environment)
-        .await
-        .ok_or_else(|| {
-            ApplicationError::bad_request(format!(
-                "未找到 {}；请重新安装或修复此 Agent。",
-                management_program_names(action)
-            ))
-        })?;
-    spawn_antigravity_login_flow(agent_id, action, environment, program).await
-}
-
-pub async fn account_flow_status(
-    pool: &SqlitePool,
+    agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     agent_id: AgentId,
 ) -> Result<AgentAccountFlowView, ApplicationError> {
     let Some(pending) = account_flow::peek_account_flow(&agent_id) else {
@@ -999,6 +1017,14 @@ pub async fn account_flow_status(
             .map_err(internal_error)?;
     }
     if exit_code == 0 {
+        account_catalog_sync::after_account_flow_succeeded(
+            pool,
+            agent_runtime,
+            &agent_id,
+            None,
+            pending.kind,
+        )
+        .await;
         crate::host::events::current_host_events()
             .emit("agent-management-snapshot-invalidated", ());
     }
@@ -1020,7 +1046,7 @@ pub async fn auth_mode(
     agent_id: AgentId,
 ) -> Result<AgentAuthModeView, ApplicationError> {
     let env = read_agent_environment(pool, &agent_id).await?;
-    with_account_label(project_auth_mode_view(pool, agent_id, &env).await?).await
+    with_account_label(project_auth_mode_view(agent_id, &env).await?, &env).await
 }
 
 pub async fn auth_mode_set(
@@ -1077,7 +1103,7 @@ pub async fn auth_mode_set(
         }
     }
     let _ = persist_observed_authentication(pool, &agent_id).await;
-    with_account_label(project_auth_mode_view(pool, agent_id, &env).await?).await
+    with_account_label(project_auth_mode_view(agent_id, &env).await?, &env).await
 }
 
 pub async fn discovery_progress(
@@ -1088,16 +1114,6 @@ pub async fn discovery_progress(
             runtime.local_runtime_discovery_progress().await,
         ),
     )
-}
-
-async fn project_auth_mode_view(
-    _pool: &SqlitePool,
-    agent_id: AgentId,
-    env: &HashMap<String, String>,
-) -> Result<AgentAuthModeView, ApplicationError> {
-    let home =
-        dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
-    project_auth_mode_view_at(&home, &provider_store_path(), agent_id, env).await
 }
 
 async fn set_codex_auth_mode(
@@ -1112,7 +1128,7 @@ async fn set_codex_auth_mode(
         )));
     }
     let env = read_agent_environment(pool, &agent_id).await?;
-    if mode == "model_provider" && bound_provider_id(pool, &agent_id).await?.is_none() {
+    if mode == "model_provider" && bound_provider_id_for_env(&agent_id, &env).await?.is_none() {
         return Err(ApplicationError::bad_request(
             "请先在 Model Provider 区域绑定一个 Codex Provider",
         ));
@@ -1133,11 +1149,11 @@ async fn set_codex_auth_mode(
             .map_err(internal_error)?;
     }
     let _ = persist_observed_authentication(pool, &agent_id).await;
-    with_account_label(project_auth_mode_view(pool, agent_id, &env).await?).await
+    with_account_label(project_auth_mode_view(agent_id, &env).await?, &env).await
 }
 
 async fn auth_mode_preflight_item(
-    pool: &SqlitePool,
+    _pool: &SqlitePool,
     agent_id: &AgentId,
     env: &HashMap<String, String>,
     authentication: AgentAuthenticationStatus,
@@ -1145,7 +1161,7 @@ async fn auth_mode_preflight_item(
     if built_in_auth_mode_policy(agent_id).is_none() && agent_id.as_str() != "codex" {
         return Ok(None);
     }
-    let view = match project_auth_mode_view(pool, agent_id.clone(), env).await {
+    let view = match project_auth_mode_view(agent_id.clone(), env).await {
         Ok(view) => view,
         Err(_) => {
             return Ok(Some(preflight_auth_item(
@@ -1239,6 +1255,14 @@ async fn observed_authentication(
     };
     let account_logged_in =
         official_account_present(&home, agent_id, env).await || headless_present;
+    let effective_recorded = if matches!(recorded, AgentAuthenticationStatus::Account)
+        && !account_logged_in
+        && agents::account_evidence_is_sole_store(agent_id)
+    {
+        AgentAuthenticationStatus::NotLoggedIn
+    } else {
+        recorded
+    };
     let provider = NativeConfigProvider::with_environment(
         Arc::new(TokioNativeFileSystem),
         home,
@@ -1272,10 +1296,10 @@ async fn observed_authentication(
                 AgentAuthenticationStatus::NotLoggedIn
             }
         }
-        Err(_) => recorded,
+        Err(_) => effective_recorded,
     };
     resolve_observed_authentication(
-        recorded,
+        effective_recorded,
         native,
         bound_provider_has_credentials(agent_id, env).await,
         account_signed_out,
@@ -1465,24 +1489,6 @@ pub(crate) async fn dispatch_environment_write(
     persist_agent_environment(pool, &agent_id, &environment).await?;
     let view = serialize(projected)?;
     Ok((agent_id, view))
-}
-
-async fn bound_provider_id(
-    pool: &SqlitePool,
-    agent_id: &AgentId,
-) -> Result<Option<String>, ApplicationError> {
-    let home =
-        dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
-    let env = read_agent_environment(pool, agent_id).await?;
-    let native_home = model_providers::provider_native_home(&home, &env, agent_id);
-    let view = model_providers::list_with_native(
-        &provider_store_path(),
-        agent_id.clone(),
-        Some(&native_home),
-    )
-    .await
-    .map_err(|error| ApplicationError::internal(error.to_string()))?;
-    Ok(view.bound_provider_id)
 }
 
 #[cfg(test)]

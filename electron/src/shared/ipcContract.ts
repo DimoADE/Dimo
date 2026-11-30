@@ -211,6 +211,13 @@ export const SERVER_DESKTOP_COMMANDS = new Set<string>([
   'host_client_merge_sync_profiles',
   'host_client_mark_sync_pushed',
   'host_client_ack_sync_deletes',
+  'host_client_ssh_load',
+  'host_client_ssh_test',
+  'host_client_ssh_provision_start',
+  'host_client_ssh_provision_status',
+  'host_client_ssh_provision_cancel',
+  'host_client_ssh_history_save',
+  'host_client_ssh_ensure',
   // Editor & external terminal launchers
   'open_project_in_editor',
   'open_repo_in_editor',
@@ -229,6 +236,8 @@ export const HOST_CLIENT_MUTATING_COMMANDS = new Set<string>([
   'host_client_delete',
   'host_client_set_sync_account',
   'host_client_merge_sync_profiles',
+  'host_client_ssh_history_save',
+  'host_client_ssh_ensure',
 ]);
 
 export interface DesktopToastPayload {

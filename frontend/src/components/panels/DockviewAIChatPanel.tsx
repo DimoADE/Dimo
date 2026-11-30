@@ -21,7 +21,9 @@ import {
 } from '@/contexts/RightPanelSlotContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { useKanbanProjectSessions } from '@/hooks/useKanbanProjectSessions';
+import { sessionsApi } from '@/lib/api';
 import { requestWorkspaceCreateSessionOverlay } from '@/lib/requestCreateSession';
+import { isWorkflowRunSession } from '@/lib/workflowRunSession';
 import {
   DEFAULT_MAX_WARM_HIDDEN_PANELS,
   useDockviewPanelKeepAlive,
@@ -80,7 +82,7 @@ function WorkspaceSessionTabContent({
   const kanbanSession = useOptionalKanbanSessionContext();
   const worktree = useOptionalWorktree();
   const { openSessionTab } = usePanelActionsContext();
-  const { sessions } = useKanbanProjectSessions(projectId);
+  const { sessions, sessionsResolved } = useKanbanProjectSessions(projectId);
   const matchingSession = useMemo(
     () => sessions.find((item) => item.id === sessionId) ?? null,
     [sessionId, sessions]
@@ -107,6 +109,33 @@ function WorkspaceSessionTabContent({
       setHasFocusWithin(false);
     }
   }, [isVisible]);
+
+  useEffect(() => {
+    if (isWorkflowRunSession(matchingSession)) {
+      panelApi.close();
+      return;
+    }
+    if (matchingSession) {
+      return;
+    }
+    if (sessionsResolved === false) {
+      return;
+    }
+    let cancelled = false;
+    void sessionsApi
+      .getById(sessionId)
+      .then((session) => {
+        if (!cancelled && isWorkflowRunSession(session)) {
+          panelApi.close();
+        }
+      })
+      .catch(() => {
+        // Keep the tab if the session lookup fails; conversation view handles errors.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [matchingSession, panelApi, sessionId, sessionsResolved]);
 
   useEffect(() => {
     if (!matchingSession) return;

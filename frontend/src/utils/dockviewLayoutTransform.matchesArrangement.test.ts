@@ -136,6 +136,41 @@ describe('serializedLayoutMatchesArrangement', () => {
     expect(findGroupByPanel(restored, 'welcome').api.isVisible).toBe(false);
   });
 
+  it('matches two side-by-side editor columns when the dock lives in the sidebar', () => {
+    const api = createApi();
+    const welcome = api.addPanel({
+      id: 'welcome',
+      component: 'welcome',
+      title: 'Welcome',
+    });
+    (welcome.group as { id: string }).id = 'group-editor-1';
+    const session = api.addGroup({
+      id: 'group-right',
+      referencePanel: welcome,
+      direction: 'right',
+    });
+    api.addPanel({
+      id: 'ai-chat',
+      component: 'ai-chat',
+      title: 'Sessions',
+      position: { referenceGroup: session, direction: 'within' },
+    });
+    const notes = api.addPanel({
+      id: 'notes',
+      component: 'notes',
+      title: 'Notes',
+      position: { referencePanel: welcome, direction: 'right' },
+    });
+    (notes.group as { id: string }).id = 'group-editor-2';
+
+    expect(
+      serializedLayoutMatchesArrangement(
+        api.toJSON(),
+        DEFAULT_LAYOUT_ARRANGEMENT
+      )
+    ).toBe(true);
+  });
+
   it('rejects a layout without a session group (legacy migration path)', () => {
     const api = createApi();
     buildDefaultLayout(api);

@@ -1,8 +1,8 @@
 //! Exhaustive (No Fail-Fast) validator for Pulse rule specifications.
 
 use api_types::pulse::{
-    GateFilterCondition, GroupDispatchMode, PulseDryRunViolation, PulseRuleSpec, PulseTargetSpec,
-    PulseTemporalSpec, SessionTargetMode, UserInteractionKind,
+    BotConversationScope, GateFilterCondition, GroupDispatchMode, PulseDryRunViolation,
+    PulseRuleSpec, PulseTargetSpec, PulseTemporalSpec, SessionTargetMode, UserInteractionKind,
 };
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -289,7 +289,9 @@ fn validate_target_spec(
         }
         PulseTargetSpec::Bot {
             member_id,
+            conversation_scope,
             prompt_template,
+            thread_id,
             ..
         } => {
             if member_id.trim().is_empty() {
@@ -304,6 +306,19 @@ fn validate_target_spec(
                     format!("{base}.promptTemplate"),
                     "empty_prompt_template",
                     "Prompt template is required.",
+                ));
+            }
+            if *conversation_scope == BotConversationScope::BoundThread
+                && thread_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                violations.push(violation(
+                    format!("{base}.threadId"),
+                    "missing_thread_id",
+                    "Bound-thread Bot targets require threadId.",
                 ));
             }
         }

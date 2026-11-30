@@ -31,7 +31,7 @@ export const BUILTIN_THEMES: Readonly<Record<ThemeScheme, ThemeDefinition>> = {
       warning: '#f59f0a',
       danger: '#fa1414',
       info: '#58bcd0',
-      terminalBackground: '#fafafa',
+      terminalBackground: '#ffffff',
       terminalForeground: '#555d68',
       syntaxKeyword: '#fa923d',
       syntaxFunction: '#f2af4a',

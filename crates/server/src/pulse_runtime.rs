@@ -2193,6 +2193,7 @@ mod power_resume_catchup_tests {
             claim_exclusive: false,
             targets: vec![PulseTargetSpec::Bot {
                 member_id: "bot-wake".into(),
+                thread_id: None,
                 conversation_scope: BotConversationScope::FixedPrimary,
                 mailbox_policy: BotMailboxPolicy::CoalesceBatch,
                 subscribe_thread: false,

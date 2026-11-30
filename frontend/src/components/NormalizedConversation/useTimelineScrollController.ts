@@ -50,6 +50,9 @@ function estimateVirtualEntrySize(
       }
       return entry.slice.inExpandedFold ? 36 : 48;
     }
+    if (entry.slice.kind === 'activity-group') {
+      return entry.slice.inExpandedFold ? 56 : 72;
+    }
   }
   const item = visibleTimelineItems[entry.timelineIndex];
   if (!item) return ESTIMATED_CONVERSATION_ROW_HEIGHT;

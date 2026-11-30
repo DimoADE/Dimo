@@ -72,61 +72,77 @@ describe('workspace tab strip chrome', () => {
     );
 
     expect(strip['border-bottom']?.value).toBe('0');
-    expect(tabs['--dv-tab-scroll-slack']?.value).toBe(
-      'calc(var(--dv-tab-curve) - var(--dv-tab-gap) + 1px)'
-    );
-    expect(tabs.padding?.value).toBe(
-      '4px var(--dv-tab-scroll-slack) 0 var(--dv-tab-scroll-slack)'
+    expect(tabs['--dv-tab-scroll-slack']?.value).toBe('0px');
+    expect(tabs.padding?.value).toBe('0');
+    expect(active['background-color']?.value).toBe(
+      'var(--dv-connected-chrome)'
     );
     expect(active['border-radius']?.value).toBe(
       'var(--radius) var(--radius) 0 0'
     );
-    expect(active['background-color']?.value).toBe(
-      'var(--dv-connected-chrome)'
-    );
+    expect(active.overflow?.value).toBe('visible');
     expect(theme['--dv-tab-curve']?.value).toBe('var(--radius)');
     expect(theme['--dv-tab-gap']?.value).toBe('calc(var(--radius) * 0.5)');
+    expect(theme['--dv-tab-default-width']?.value).toBe('168px');
+    expect(theme['--dv-tab-floor-width']?.value).toBe('36px');
     expect(theme['--dv-tab-min-width']?.value).toBe(
-      'calc(2 * var(--dv-tab-gap) + 64px + 6ch)'
+      'var(--dv-tab-floor-width)'
     );
-    expect(ears.width?.value).toBe('var(--dv-tab-curve)');
-    expect(leftEar.background?.value).toContain('radial-gradient');
+    expect(ears.content?.value).toBe("''");
+    expect(ears.bottom?.value).toBe('0');
+    expect(ears.width?.value).toBe('var(--radius)');
+    expect(leftEar.left?.value).toBe('calc(var(--radius) * -1)');
     expect(leftEar.background?.value).toContain('circle at 0 0');
+    expect(rightEar.right?.value).toBe('calc(var(--radius) * -1)');
     expect(rightEar.background?.value).toContain('circle at 100% 0');
+    expect(
+      declarationsFor(
+        "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab:first-child"
+      )['margin-left']?.value
+    ).toBe('var(--radius)');
+    expect(
+      declarationsFor(
+        "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab:last-child"
+      )['margin-right']?.value
+    ).toBe('var(--radius)');
   });
 
-  it('keeps a short active tab wide enough to show its title beside the close control', () => {
+  it('gives selected and idle tabs the same box and lets the title shrink', () => {
     const activeTab = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab"
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab, [class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab"
     );
-    const activeTitle = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab .dv-default-tab-content"
-    );
-
-    expect(activeTab['min-width']?.value).toBe('var(--dv-tab-min-width)');
-    expect(activeTab['flex']?.value).toBe('0 0 auto');
-    expect(activeTitle['min-width']?.value).toBe('6ch');
-  });
-
-  it('keeps inactive hover pills white and clear of the panel seam', () => {
-    const strip = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-groupview > .dv-tabs-and-actions-container"
-    );
-    const idle = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab .workspace-tab-surface"
-    );
-    const hover = declarationsFor(
-      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab:hover .workspace-tab-surface"
+    const title = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-default-tab-content"
     );
     const tab = declarationsFor(
       "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab"
     );
 
+    expect(activeTab.flex?.value).toBe('0 0 auto');
+    expect(activeTab['min-width']).toBeUndefined();
+    expect(title['min-width']?.value).toBe('0');
+    expect(title['max-width']?.value).toBe('none');
+    expect(tab.padding?.value).toBe('0');
+    expect(tab['min-width']?.value).toBe('var(--dv-tab-floor-width)');
+  });
+
+  it('keeps idle and selected tab faces the same height', () => {
+    const strip = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-groupview > .dv-tabs-and-actions-container"
+    );
+    const idle = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab .workspace-tab-surface"
+    );
+    const hover = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab:hover .workspace-tab-surface"
+    );
+
     expect(strip['z-index']?.value).toBe('1');
-    expect(idle.height?.value).toBe('24px');
-    expect(idle.margin?.value).toBe('2px 0 0');
-    expect(hover['background-color']?.value).toBe('var(--dv-connected-chrome)');
-    expect(tab.padding?.value).toBe('0 var(--dv-tab-gap)');
+    expect(idle.height?.value).toBe('100%');
+    expect(idle.margin?.value).toBe('0');
+    expect(hover['background-color']?.value).toBe(
+      'var(--surface-control-hover)'
+    );
   });
 
   it('hides the native tab-strip scrollbar without turning the strip into a scrollport', () => {
@@ -181,6 +197,32 @@ describe('workspace tab strip chrome', () => {
     );
 
     expect(overflowTab['border-bottom']?.value).toMatch(/^none/);
+  });
+
+  it('keeps the workspace sidebar dockview transparent and frameless', () => {
+    const sidebar = declarationsFor(
+      '.workspace-sidebar, .workspace-sidebar-dockview, .workspace-sidebar-dockview .dv-dockview, .workspace-sidebar-dockview .dv-grid-view, .workspace-sidebar-dockview .dv-groupview, .workspace-sidebar-dockview .dv-content-container'
+    );
+
+    expect(sidebar.background?.value).toBe('transparent');
+    expect(sidebar.border?.value).toBe('0');
+    expect(sidebar['border-radius']?.value).toBe('0');
+    expect(sidebar['box-shadow']?.value).toBe('none');
+
+    const sidebarPanels = declarationsFor(
+      '.workspace-sidebar-dockview .bg-background:not([data-control-frame]):not(.astryx-text-input):not( .astryx-textarea ):not(.astryx-selector):not(.astryx-multi-selector)'
+    );
+    expect(sidebarPanels.background?.value).toBe('transparent');
+    expect(sidebarPanels['background-color']?.value).toBe('transparent');
+
+    const sidebarTheme = declarationsFor(
+      '.workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu, .workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light, .workspace-sidebar-dockview .dockview-theme-ayu, .dark .workspace-sidebar-dockview .dockview-theme-light.dockview-theme-ayu, .dark .workspace-sidebar-dockview .dockview-theme-ayu.dockview-theme-light, .dark .workspace-sidebar-dockview .dockview-theme-ayu'
+    );
+    expect(sidebarTheme['--dv-theme-bg']?.value).toBe('transparent');
+    expect(sidebarTheme['--dv-connected-chrome']?.value).toBe('transparent');
+    expect(sidebarTheme['--dv-group-view-background-color']?.value).toBe(
+      'transparent'
+    );
   });
 
   it('keeps Zone B outer corner pockets pure --surface-topbar (#F1F1F1) with no outer shadow or canvas underlay bleed', () => {

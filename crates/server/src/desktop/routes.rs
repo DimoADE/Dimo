@@ -179,6 +179,7 @@ async fn desktop_health() -> Json<Value> {
 }
 
 async fn desktop_shutdown(State(state): State<DesktopRuntimeState>) -> Json<Value> {
+    host_client::ssh::runtime().shutdown().await;
     state.shutdown.notify_one();
     Json(json!({ "ok": true }))
 }
@@ -389,6 +390,13 @@ struct SubscriptionIdArg {
 struct ProfileIdPayload {
     #[serde(alias = "profileId")]
     profile_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SshJobIdArg {
+    #[serde(alias = "job_id")]
+    job_id: String,
 }
 
 #[derive(Deserialize)]
@@ -986,6 +994,75 @@ async fn invoke_desktop_command(
                 .ack_sync_deletes(&parsed.request.delete_ids)
                 .await?;
             Value::Null
+        }
+        "host_client_ssh_load" => to_json(
+            host_client::ssh::runtime()
+                .load(Some(&state.deployment.db().pool))
+                .await?,
+        )?,
+        "host_client_ssh_test" => {
+            let parsed: RequestArg<host_client::ssh::SshTargetInput> = parse_args(args)?;
+            to_json(
+                host_client::ssh::runtime()
+                    .test_login(Some(&state.deployment.db().pool), parsed.request)
+                    .await?,
+            )?
+        }
+        "host_client_ssh_provision_start" => {
+            let parsed: RequestArg<host_client::ssh::SshTargetInput> = parse_args(args)?;
+            host_client::runtime()
+                .set_local_host_id(local_host_id().await)
+                .await;
+            to_json(
+                host_client::ssh::runtime()
+                    .start_provision(
+                        state.deployment.db().pool.clone(),
+                        host_client::runtime(),
+                        state.remote_desktop.clone(),
+                        state.events.clone(),
+                        caller.clone(),
+                        parsed.request,
+                    )
+                    .await?,
+            )?
+        }
+        "host_client_ssh_provision_status" => {
+            let parsed: SshJobIdArg = parse_args(args)?;
+            match host_client::ssh::runtime().job_status(&parsed.job_id).await {
+                Some(job) => to_json(job)?,
+                None => json!({ "status": "unknown" }),
+            }
+        }
+        "host_client_ssh_provision_cancel" => {
+            let parsed: SshJobIdArg = parse_args(args)?;
+            let cancelled = host_client::ssh::runtime()
+                .cancel_job(&parsed.job_id, &state.events)
+                .await?;
+            json!({ "cancelled": cancelled })
+        }
+        "host_client_ssh_history_save" => {
+            let parsed: RequestArg<host_client::ssh::SshHistorySaveRequest> = parse_args(args)?;
+            let history = host_client::ssh::runtime()
+                .save_history(
+                    Some(&state.deployment.db().pool),
+                    host_client::runtime(),
+                    parsed.request,
+                )
+                .await?;
+            state.events.emit(HOST_CLIENT_CHANGED, ());
+            json!({ "history": history })
+        }
+        "host_client_ssh_ensure" => {
+            let parsed: RequestArg<host_client::ssh::SshEnsureRequest> = parse_args(args)?;
+            let ensured = host_client::ssh::runtime()
+                .ensure(
+                    Some(&state.deployment.db().pool),
+                    host_client::runtime(),
+                    parsed.request,
+                )
+                .await?;
+            state.events.emit(HOST_CLIENT_CHANGED, ());
+            to_json(ensured)?
         }
 
         // Editor & external terminal launchers

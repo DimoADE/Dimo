@@ -13,12 +13,14 @@ import { DOLLAR_COMMANDS, mergeDollarCommands } from '@/lib/dollarCommands';
 import {
   agentAvailableCommandsToSlashCommands,
   localSkillsToDollarCommands,
+  localSkillsToSlashCommands,
   mergeComposerSlashCommands,
   pluginComposerSlashContributions,
   pluginInvocationsToSlashCommands,
   sdkSlashCommandsToComposerCommands,
   slashCatalogReady,
 } from '@/lib/conversation-rendering/commandSources';
+import { agentUsesDollarSkillInvocation } from '@/lib/slashCommandPresentation';
 import { usePluginHostContributions } from '@/hooks/usePluginHostContributions';
 import {
   agentMentionsToTypeaheadOptions,
@@ -69,7 +71,7 @@ export function useSessionComposerCommands({
   const composerSlashContributions =
     usePluginHostContributions('composer_slash');
   const sdkSlashCommands = useSlashCommands();
-  const { data: agentSkills } = useQuery({
+  const agentSkillsQuery = useQuery({
     queryKey: [
       'session-composer-agent-skills',
       transport.environment,
@@ -81,9 +83,11 @@ export function useSessionComposerCommands({
         agentType: executor!,
         workspacePath: workspacePath ?? null,
       }) as Promise<AgentSkillsListResult>,
-    enabled: executor === 'codex',
+    enabled: Boolean(executor),
     staleTime: 0,
   });
+  const agentSkills = agentSkillsQuery.data;
+  const usesDollarSkills = agentUsesDollarSkillInvocation(executor);
   const hostedPluginSkillIds = useMemo(
     () => new Set(agentSkills?.skills.map((skill) => skill.id) ?? []),
     [agentSkills]
@@ -96,10 +100,10 @@ export function useSessionComposerCommands({
           name: id,
           description: skill.description,
           path: skill.path,
-          invocation: executor === 'codex' ? `$${id}` : `/${id}`,
+          invocation: usesDollarSkills ? `$${id}` : `/${id}`,
         };
       }),
-    [agentSkills, executor]
+    [agentSkills, usesDollarSkills]
   );
   const allSlashCommands = useMemo(
     () =>
@@ -108,7 +112,9 @@ export function useSessionComposerCommands({
         runtimeCommands: agentAvailableCommandsToSlashCommands(
           availableCommands ?? []
         ),
-        skillCommands: [],
+        skillCommands: usesDollarSkills
+          ? []
+          : localSkillsToSlashCommands(localSkills),
         pluginCommands: [
           ...sdkSlashCommandsToComposerCommands(sdkSlashCommands),
           ...pluginInvocationsToSlashCommands(pluginControlCatalog),
@@ -118,26 +124,30 @@ export function useSessionComposerCommands({
     [
       availableCommands,
       composerSlashContributions,
+      localSkills,
       pluginControlCatalog,
       sdkSlashCommands,
+      usesDollarSkills,
     ]
   );
   const allDollarCommands = useMemo(
     () =>
       mergeDollarCommands(
         DOLLAR_COMMANDS,
-        localSkillsToDollarCommands(localSkills)
+        usesDollarSkills ? localSkillsToDollarCommands(localSkills) : []
       ),
-    [localSkills]
+    [localSkills, usesDollarSkills]
   );
 
   // --- Trigger search sources (adapted to the Astryx SearchSource contract) ---
 
+  // Disabled queries stay isPending; isLoading is only true while a fetch runs.
+  const slashMenuLoading = commandsLoading && agentSkillsQuery.isLoading;
   const liveCommandsReadyRef = useRef(
-    slashCatalogReady(commandsLoading, allSlashCommands)
+    slashCatalogReady(slashMenuLoading, allSlashCommands)
   );
   liveCommandsReadyRef.current = slashCatalogReady(
-    commandsLoading,
+    slashMenuLoading,
     allSlashCommands
   );
   const allSlashCommandsRef = useRef(allSlashCommands);
@@ -146,11 +156,11 @@ export function useSessionComposerCommands({
   executorRef.current = executor;
   const liveCommandsWaitersRef = useRef<Array<() => void>>([]);
   useEffect(() => {
-    if (!slashCatalogReady(commandsLoading, allSlashCommands)) return;
+    if (!slashCatalogReady(slashMenuLoading, allSlashCommands)) return;
     const waiters = liveCommandsWaitersRef.current;
     liveCommandsWaitersRef.current = [];
     waiters.forEach((resolve) => resolve());
-  }, [allSlashCommands, commandsLoading]);
+  }, [allSlashCommands, slashMenuLoading]);
   useEffect(() => {
     return () => {
       const waiters = liveCommandsWaitersRef.current;

@@ -5,12 +5,12 @@
 //! usage endpoint and `CLAUDE_CONFIG_DIR` from Settings. OpenCode Go and Kimi
 //! Code use their official usage HTTP APIs and the same credential files as
 //! Settings login. Grok and Cursor keep their official account endpoints.
-//! Antigravity reads the quota Cloud Code returns for the OAuth token the ACP
-//! server already stored. None of the probes spawn a vendor CLI or touch live
-//! agent connections.
+//! None of the probes spawn a vendor CLI or touch live agent connections.
 //!
-//! Gemini, Qoder, and CodeBuddy stay unsupported: Gemini has no separate ACP
-//! login, and the other two only expose quota through private cookies.
+//! Gemini, Qoder, CodeBuddy, and Antigravity stay unsupported: Gemini has no
+//! separate ACP login, Qoder and CodeBuddy only expose quota through private
+//! cookies, and Antigravity has no official public/ACP quota API (direct OAuth
+//! token reuse violates Google Antigravity ToS).
 
 use std::{
     collections::HashMap,
@@ -190,9 +190,11 @@ pub async fn probe_plan_usage_with(
         "cursor" => probe_cursor_plan_usage().await,
         "opencode" => probe_opencode_go_plan_usage(context).await,
         "kimi_code" => probe_kimi_plan_usage(context).await,
-        "antigravity" => crate::antigravity_plan::probe_antigravity_plan_usage(context).await,
+        // Temporarily disabled: Google Antigravity ToS prohibits third-party OAuth reuse and
+        // private Cloud Code quota polling. Re-enable only if an official quota API opens up.
+        // "antigravity" => crate::antigravity_plan::probe_antigravity_plan_usage(context).await,
         // Gemini has no ACP credential of its own. Qoder and CodeBuddy have no
-        // stable public quota API.
+        // stable public quota API. Antigravity has no official public/ACP quota API.
         _ => PlanUsageResult::unavailable(PlanUsageUnavailableReason::UnsupportedAgent),
     };
     if let PlanUsageResult::Ok { usage } = &result
@@ -2278,14 +2280,16 @@ mod tests {
 
     #[test]
     fn unsupported_agents_report_unavailable() {
-        let agent_id = AgentId::parse("gemini").expect("valid agent id");
-        let result = tokio_test_block_on(probe_plan_usage(&agent_id));
-        assert_eq!(
-            result,
-            PlanUsageResult::Unavailable {
-                reason: PlanUsageUnavailableReason::UnsupportedAgent
-            }
-        );
+        for raw_id in ["gemini", "antigravity"] {
+            let agent_id = AgentId::parse(raw_id).expect("valid agent id");
+            let result = tokio_test_block_on(probe_plan_usage(&agent_id));
+            assert_eq!(
+                result,
+                PlanUsageResult::Unavailable {
+                    reason: PlanUsageUnavailableReason::UnsupportedAgent
+                }
+            );
+        }
     }
 
     #[test]

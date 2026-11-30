@@ -1171,24 +1171,24 @@ mod plugin_invoke_contribution_args {
     #[test]
     fn saved_host_reconnect_payload_is_a_worker_invoke() {
         let args = parse::<PluginInvokeContributionArgs>(json!({
-            "pluginId": "dimo.remote-ssh",
+            "pluginId": "com.example.wireguard",
             "handler": "provision.ensure",
-            "input": { "profile": { "id": "ssh-lab" } },
+            "input": { "profile": { "id": "wg-lab" } },
             "timeoutSeconds": 300
         }))
         .expect("worker invoke args");
-        assert_eq!(args.plugin_id, "dimo.remote-ssh");
+        assert_eq!(args.plugin_id, "com.example.wireguard");
         assert_eq!(args.handler, "provision.ensure");
         assert_eq!(args.timeout_seconds, Some(300));
-        assert_eq!(args.input["profile"]["id"], "ssh-lab");
+        assert_eq!(args.input["profile"]["id"], "wg-lab");
     }
 
     #[test]
     fn worker_invoke_args_are_not_an_app_surface_session() {
         let args = json!({
-            "pluginId": "dimo.remote-ssh",
+            "pluginId": "com.example.wireguard",
             "handler": "provision.ensure",
-            "input": { "profile": { "id": "ssh-lab" } },
+            "input": { "profile": { "id": "wg-lab" } },
             "timeoutSeconds": 300
         });
         assert!(parse::<plugins::AppSurfaceInvocation>(args).is_err());

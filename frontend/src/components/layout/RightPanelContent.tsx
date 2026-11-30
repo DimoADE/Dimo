@@ -508,8 +508,12 @@ export function RightPanelContent() {
       sessionId: string;
       workspaceId: string;
       agentId?: string | null;
+      targetGroupId?: string | null;
     }) => {
-      const targetGroupId = pendingTargetGroupIdRef.current;
+      const targetGroupId =
+        session.targetGroupId !== undefined
+          ? session.targetGroupId
+          : pendingTargetGroupIdRef.current;
       pendingTargetGroupIdRef.current = null;
       openSessionTab({
         sessionId: session.sessionId,
@@ -619,6 +623,7 @@ export function RightPanelContent() {
       originGeneration: projectSwitchGenerationRef.current,
       originProfile: input?.executorProfile ?? selectedExecutorProfile,
       originSessionControls: sessionControlsPresetRef.current,
+      originTargetGroupId: pendingTargetGroupIdRef.current,
     }),
     mutationFn: async (input?: {
       includeUncommitted?: boolean;
@@ -726,6 +731,7 @@ export function RightPanelContent() {
         sessionId: newSession.id,
         workspaceId: newSession.workspace_id,
         agentId: newSession.executor ?? profileToPersist?.executor ?? null,
+        targetGroupId: context?.originTargetGroupId ?? null,
       });
       setUserSelectedExecutorProfile(null);
       setIsCreateOverlayOpen(false);
@@ -758,6 +764,7 @@ export function RightPanelContent() {
     }
     previousProjectIdRef.current = effectiveProjectId;
     projectSwitchGenerationRef.current += 1;
+    pendingTargetGroupIdRef.current = null;
     sessionControlsPresetRef.current = null;
     setCreateWorkspaceValue('');
     setUserCreateMode(null);
@@ -884,6 +891,7 @@ export function RightPanelContent() {
     if (canvasController?.createSession) {
       canvasController.createSession();
     } else {
+      pendingTargetGroupIdRef.current = null;
       if (effectiveActiveTab === 'kanban') {
         useLayoutStore.getState().setKanbanSessionVisible(true);
       }

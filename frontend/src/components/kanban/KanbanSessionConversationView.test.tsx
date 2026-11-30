@@ -503,6 +503,52 @@ describe('KanbanSessionConversationView', () => {
     );
   });
 
+  it('does not intercept global newSession=1 URL requests when embedded in a session tab', () => {
+    const workspace = createWorkspace('workspace-embedded');
+    const session = createSession('session-embedded', workspace.id);
+    const onCreateSessionRequested = vi.fn();
+    useWorkspaceSessionsMock.mockReturnValue({
+      sessions: [session],
+      selectedSession: session,
+      selectedSessionId: session.id,
+      selectSession: vi.fn(),
+      selectLatestSession: vi.fn(),
+      isLoading: false,
+      isNewSessionMode: false,
+      isPendingNewSessionMode: false,
+      requestNewSession: vi.fn(),
+      confirmNewSession: vi.fn(),
+      cancelNewSession: vi.fn(),
+      startNewSession: vi.fn(),
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+        },
+      },
+    });
+    queryClient.setQueryData(['taskAttempt', workspace.id], workspace);
+
+    render(
+      <MemoryRouter initialEntries={[`/?newSession=1`]}>
+        <QueryClientProvider client={queryClient}>
+          <KanbanSessionConversationView
+            workspaceId={workspace.id}
+            sessionId={session.id}
+            embedded={true}
+            interactive={true}
+            showSessionSelector={false}
+            onCreateSessionRequested={onCreateSessionRequested}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    expect(onCreateSessionRequested).not.toHaveBeenCalled();
+  });
+
   it('does not loop when an interactive session moves from workspace to kanban placement', () => {
     const workspace = createWorkspace('workspace-transition');
     const session = createSession('session-transition', workspace.id);

@@ -53,7 +53,7 @@ async fn installing_the_host_does_not_auto_register_official_plugins() {
 }
 
 fn write_official_package(root: &std::path::Path) {
-    let skill = root.join("contents/skills/remote/SKILL.md");
+    let skill = root.join("contents/skills/session-enhance/SKILL.md");
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join(".dimo-plugin")).unwrap();
     std::fs::create_dir_all(root.join("dist")).unwrap();
@@ -61,29 +61,29 @@ fn write_official_package(root: &std::path::Path) {
         root.join(".dimo-plugin/plugin.json"),
         r#"{
           "manifestVersion":4,"apiVersion":"2.0",
-          "id":"dimo.remote-ssh","publisher":"dimo","name":"Remote SSH","version":"2.0.0",
+          "id":"dimo.session-enhance","publisher":"dimo","name":"Session Enhance","version":"2.0.0",
           "readme":"README.md",
           "content":{"root":"contents","index":".dimo-plugin/content.index.json"},
           "config":{"schema":{"type":"object","properties":{},"additionalProperties":false}},
           "engines":{"dimo":">=0.1.3","pluginSdk":"^2.0.0"},
-          "integrations":[{"id":"remote","kind":"content.skill","resource":"contents/skills/remote"}]
+          "integrations":[{"id":"session-enhance","kind":"content.skill","resource":"contents/skills/session-enhance"}]
         }"#,
     )
     .unwrap();
     std::fs::write(
         root.join(".dimo-plugin/content.index.json"),
-        r#"{"schemaVersion":1,"items":[{"path":"contents/skills/remote/SKILL.md","kind":"skill","title":"Remote"}]}"#,
+        r#"{"schemaVersion":1,"items":[{"path":"contents/skills/session-enhance/SKILL.md","kind":"skill","title":"Session Enhance"}]}"#,
     )
     .unwrap();
     std::fs::write(
         root.join("README.md"),
-        "---\nsummary: Connect this machine to a remote Host.\n---\n# Remote SSH\n",
+        "---\nsummary: Session enhancement utilities.\n---\n# Session Enhance\n",
     )
     .unwrap();
     std::fs::write(root.join("config.json"), "{}\n").unwrap();
     std::fs::write(
         &skill,
-        "---\nname: remote\ndescription: Connect over SSH.\n---\n# Remote\n",
+        "---\nname: session-enhance\ndescription: Enhance session tools.\n---\n# Session Enhance\n",
     )
     .unwrap();
     std::fs::write(root.join("dist/worker.mjs"), "// worker\n").unwrap();
@@ -119,25 +119,25 @@ async fn builtin_memberships_become_uninstallable_marketplace_origins() {
 #[tokio::test]
 async fn installed_official_plugin_picks_up_a_newer_package_on_disk() {
     let data = tempfile::tempdir().unwrap();
-    let remote = data.path().join("remote-ssh");
-    write_official_package(&remote);
+    let plugin_dir = data.path().join("session-enhance");
+    write_official_package(&plugin_dir);
     let plane = PluginControlPlane::new(Arc::new(SqlitePluginRegistry::new(registry_pool().await)));
-    let package = PluginPackage::inspect(&remote, PluginSourceKind::Marketplace).unwrap();
+    let package = PluginPackage::inspect(&plugin_dir, PluginSourceKind::Marketplace).unwrap();
     plane
         .import(package, ConflictDecision::Reject)
         .await
         .unwrap();
-    let before = plane.plugin("dimo.remote-ssh").await.unwrap().unwrap();
-    let worker = remote.join("dist/worker.mjs");
+    let before = plane.plugin("dimo.session-enhance").await.unwrap().unwrap();
+    let worker = plugin_dir.join("dist/worker.mjs");
     let mut source = std::fs::read_to_string(&worker).unwrap();
     source.push_str("\n// host-package-refresh\n");
     std::fs::write(&worker, source).unwrap();
 
     plane
-        .refresh_installed_bundled_plugins(std::slice::from_ref(&remote), None)
+        .refresh_installed_bundled_plugins(std::slice::from_ref(&plugin_dir), None)
         .await
         .unwrap();
-    let after = plane.plugin("dimo.remote-ssh").await.unwrap().unwrap();
+    let after = plane.plugin("dimo.session-enhance").await.unwrap().unwrap();
     assert_ne!(before.package_digest, after.package_digest);
     assert!(
         std::fs::read_to_string(after.source.path.join("dist/worker.mjs"))
@@ -149,10 +149,10 @@ async fn installed_official_plugin_picks_up_a_newer_package_on_disk() {
 #[tokio::test]
 async fn bundled_refresh_does_not_replace_a_developer_link() {
     let data = tempfile::tempdir().unwrap();
-    let remote = data.path().join("remote-ssh");
-    write_official_package(&remote);
+    let plugin_dir = data.path().join("session-enhance");
+    write_official_package(&plugin_dir);
     let linked_root = tempfile::tempdir().unwrap();
-    copy_dir(&remote, linked_root.path());
+    copy_dir(&plugin_dir, linked_root.path());
     let plane = PluginControlPlane::new(Arc::new(SqlitePluginRegistry::new(registry_pool().await)));
     let package =
         PluginPackage::inspect(linked_root.path(), PluginSourceKind::DeveloperLink).unwrap();
@@ -160,12 +160,12 @@ async fn bundled_refresh_does_not_replace_a_developer_link() {
         .import(package, ConflictDecision::Reject)
         .await
         .unwrap();
-    std::fs::write(remote.join("dist/worker.mjs"), "// bundled replacement\n").unwrap();
+    std::fs::write(plugin_dir.join("dist/worker.mjs"), "// bundled replacement\n").unwrap();
     plane
-        .refresh_installed_bundled_plugins(std::slice::from_ref(&remote), None)
+        .refresh_installed_bundled_plugins(std::slice::from_ref(&plugin_dir), None)
         .await
         .unwrap();
-    let kept = plane.plugin("dimo.remote-ssh").await.unwrap().unwrap();
+    let kept = plane.plugin("dimo.session-enhance").await.unwrap().unwrap();
     assert_eq!(kept.source.kind, PluginSourceKind::DeveloperLink);
     assert_eq!(kept.source.path, linked_root.path().canonicalize().unwrap());
 }

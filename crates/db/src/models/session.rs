@@ -137,6 +137,10 @@ pub struct CreateSession {
 /// whose `sessions.updated_at` was overwritten before this invariant existed.
 pub const SESSION_ACTIVITY_AT_SQL: &str = "COALESCE((SELECT COALESCE(t.completed_at, t.started_at, t.created_at) FROM conversation_turns t WHERE t.conversation_id = s.id ORDER BY t.ordinal DESC LIMIT 1), s.updated_at)";
 
+/// Workflow DAG run shells share the `sessions` table (`executor = 'workflow'`)
+/// so the runtime can attach turns. They are not user-facing sessions.
+pub const EXCLUDE_WORKFLOW_RUN_SHELL_SQL: &str = "(s.executor IS NULL OR s.executor != 'workflow')";
+
 impl Session {
     pub async fn find_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Session>(&format!(
@@ -194,6 +198,7 @@ impl Session {
 
     /// Find all sessions for a workspace, ordered by recent session activity.
     /// Includes collaboration member sessions so the list can show bot badges.
+    /// Omits workflow DAG run shells; those rows stay addressable by id.
     pub async fn find_by_workspace_id(
         pool: &SqlitePool,
         workspace_id: Uuid,
@@ -217,6 +222,7 @@ impl Session {
                FROM sessions s
                WHERE s.workspace_id = ?
                  AND s.deleted_at IS NULL
+                 AND {EXCLUDE_WORKFLOW_RUN_SHELL_SQL}
                ORDER BY {SESSION_ACTIVITY_AT_SQL} DESC,
                         s.created_at DESC"#,
         ))
@@ -227,7 +233,7 @@ impl Session {
 
     /// Workspace default / container session. Collaboration member sessions
     /// stay on the session list (`find_by_workspace_id`) but do not steal this
-    /// "latest" pointer.
+    /// "latest" pointer. Workflow DAG run shells are omitted from both.
     pub async fn find_latest_by_workspace_id(
         pool: &SqlitePool,
         workspace_id: Uuid,
@@ -251,6 +257,7 @@ impl Session {
                FROM sessions s
                WHERE s.workspace_id = ?
                  AND s.deleted_at IS NULL
+                 AND {EXCLUDE_WORKFLOW_RUN_SHELL_SQL}
                  AND NOT EXISTS (
                      SELECT 1 FROM collaboration_thread_members tm
                      WHERE replace(tm.conversation_id, '-', '') = lower(hex(s.id))
@@ -866,6 +873,62 @@ mod tests {
         let summary_ids: Vec<Uuid> = summaries.iter().map(|summary| summary.id).collect();
         assert!(summary_ids.contains(&regular_id));
         assert!(summary_ids.contains(&member_session_id));
+    }
+
+    #[tokio::test]
+    async fn workspace_session_list_omits_workflow_run_shells() {
+        let pool = setup_pool().await;
+        let workspace_id = Uuid::new_v4();
+        let regular_id = Uuid::new_v4();
+        let workflow_id = Uuid::new_v4();
+
+        Session::create(&pool, &sample("CODEX"), regular_id, workspace_id)
+            .await
+            .expect("create regular session");
+        Session::create(
+            &pool,
+            &CreateSession {
+                executor: Some("workflow".to_string()),
+                name: Some("Workflow run".to_string()),
+                ..CreateSession::default()
+            },
+            workflow_id,
+            workspace_id,
+        )
+        .await
+        .expect("create workflow run shell");
+
+        let sessions = Session::find_by_workspace_id(&pool, workspace_id)
+            .await
+            .expect("find_by_workspace_id");
+        let listed: Vec<Uuid> = sessions.iter().map(|session| session.id).collect();
+        assert!(listed.contains(&regular_id));
+        assert!(
+            !listed.contains(&workflow_id),
+            "workflow run shells stay off the workspace session list"
+        );
+
+        let latest = Session::find_latest_by_workspace_id(&pool, workspace_id)
+            .await
+            .expect("find_latest_by_workspace_id")
+            .expect("latest session");
+        assert_eq!(latest.id, regular_id);
+
+        let loaded = Session::find_by_id(&pool, workflow_id)
+            .await
+            .expect("find_by_id")
+            .expect("workflow shell still addressable");
+        assert_eq!(loaded.executor.as_deref(), Some("workflow"));
+
+        let summaries = crate::models::conversation::DbConversationSummary::list_for_workspace(
+            &pool,
+            workspace_id,
+        )
+        .await
+        .expect("list_for_workspace");
+        let summary_ids: Vec<Uuid> = summaries.iter().map(|summary| summary.id).collect();
+        assert!(summary_ids.contains(&regular_id));
+        assert!(!summary_ids.contains(&workflow_id));
     }
 
     #[tokio::test]

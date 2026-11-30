@@ -55,16 +55,16 @@ Glossary of domain terms across Dimo. Entries stay implementation-free and expre
 | --- | --- | --- |
 | `member`（`member.*`、`member_id`、`collaboration_members`） | bot | 助手 / Bot |
 | `space` / group thread（`space.*`、`kind: group`） | 群组 | 群组 / Group |
-| direct thread（`direct:<member_id>`、`kind: dm`） | 私聊 | 私聊 / DM |
+| direct thread（`direct:<member_id>` 或 `direct:<member_id>/<session_uuid>`、`kind: dm`） | 私聊 | 私聊 / DM |
 | group thread 内的消息 | 群聊 | 群聊 / Group Chat |
 
 _Avoid_: MultiAgent协同, 多智能体协同插件
 
 - **Role（角色）** — 设置中可复用的会话模板（名称、可选团队、简介、人设、Agent 与默认配置），用于新建一等会话或种子化新建 bot。
 - **Team（团队）** — 角色在设置中的可选分组，区别于联系人列表的 Contact group。
-- **Bot（代码中为 member）** — 协作空间中的长期协作身份，名下拥有一族隐藏会话（一条私聊 + 每个群组各一条）；UI 只展示 bot 与聊天，不暴露底层会话 ID。
-- **Direct thread（私聊）** — 与 bot 一对一聊天的会话（`direct:<member_id>`），随 bot 创建而建立。
-- **Group space（群组）** — 多 bot 与用户共处的协作房间，拥有共享房间日志 `space_messages`。
+- **Bot（代码中为 member）** — 协作空间中的长期协作身份，名下拥有一族隐藏会话（一条主私聊 + 用户新建的额外私聊 + 每个群组各一条）；联系人列表在仅有主会话时只显示 Bot，额外会话嵌套在 Bot 下。
+- **Direct thread（私聊）** — 与 bot 一对一聊天的会话。主会话是 `direct:<member_id>`；用户新建的额外会话是 `direct:<member_id>/<session_uuid>`，与主会话同为独立 BotSpace。
+- **Group space（群组）** — 多 bot 与用户共处的协作房间，拥有共享房间日志 `space_messages`。用户可为同一群组新建额外 GroupSpace，子会话挂在主群的 `parent_thread_id` 下。
 - **Contact group（联系人分组）** — 联系人列表中私聊与群组的归档分组；无分组时平铺，「未分组」仅由前端生成。
 - **Conversation persona（会话人格投影）** — 创建会话时从角色或 bot 抄录的快照（名称、团队、简介、Agent），后续修改角色或 bot 配置不改写既有会话。
 - **Persona notice（人设说明）** — 创建会话时写入时间线的首条可见说明。

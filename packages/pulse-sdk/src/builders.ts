@@ -72,6 +72,7 @@ export interface PersistentBotTargetOptions {
   conversationScope?: BotConversationScope;
   mailboxPolicy?: BotMailboxPolicy;
   subscribeThread?: boolean;
+  threadId?: string | null;
 }
 
 export interface UserApprovalTargetOptions {
@@ -343,6 +344,7 @@ export class PulseRuleBuilder {
       mailboxPolicy: options.mailboxPolicy ?? 'fifo_serial',
       subscribeThread: options.subscribeThread ?? true,
       promptTemplate: options.promptTemplate,
+      threadId: options.threadId ?? null,
     });
   }
 

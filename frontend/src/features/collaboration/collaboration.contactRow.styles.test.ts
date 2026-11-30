@@ -223,6 +223,14 @@ describe('collaboration contact row chrome', () => {
     expect(spaceList.gap?.value).toBe('0.25rem');
     const body = declarationsFor('.collaboration-contact-section-body');
     expect(body.gap?.value).toBe('0.125rem');
+    const contactRow = declarationsFor('.collaboration-contact-row');
+    expect(contactRow.display?.value).toBe('flex');
+    expect(contactRow['flex-direction']?.value).toBe('column');
+    expect(contactRow.gap?.value).toBe('0.25rem');
+    const nested = declarationsFor('.collaboration-space-nested-sessions');
+    expect(nested.gap?.value).toBe('0.25rem');
+    const nestedList = declarationsFor('.collaboration-space-nested-sessions ul');
+    expect(nestedList.gap?.value).toBe('0.25rem');
   });
 
   it('animates the group avatar tag ring when a group is active', () => {

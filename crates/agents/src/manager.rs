@@ -96,6 +96,7 @@ mod terminal;
 mod usage;
 
 use protocol::*;
+pub(crate) use protocol::controls_snapshot_from_acp_handshake;
 use requests::*;
 pub use runner::LeadingEdgeThrottle;
 pub(crate) use runner::prepare_native_engine_launch_env;

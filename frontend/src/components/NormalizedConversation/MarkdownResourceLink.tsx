@@ -548,6 +548,9 @@ export function MarkdownResourceLink({
     <a
       className="conv-resource-link"
       data-resource-kind={kind}
+      data-resource-path={pathTarget?.path}
+      data-resource-display-path={pathTarget?.displayPath}
+      data-resource-href={renderedHref}
       href={renderedHref}
       onClick={handleClick}
       onKeyDown={(event) => {

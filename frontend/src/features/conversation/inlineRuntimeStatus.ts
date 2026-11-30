@@ -192,7 +192,18 @@ export function deriveInlineStreamRuntimeStatus(
   const showConnectionPending =
     connectionPending && !(requestTerminal && isTurnInFlight);
 
+  const assistantStillWorking =
+    hasRunningTool ||
+    requestPhase === 'responding' ||
+    requestPhase === 'thinking' ||
+    requestPhase === 'executing_tool';
+
   if (showConnectionPending) {
+    // Live tool/text output means the agent is still on the wire. A stale
+    // recovering notice must not cover that with "连接中... 正在重试".
+    if (assistantStillWorking) {
+      return SILENT_PRESENTATION;
+    }
     if (hasStreamingAssistantContent && !isConnectionRecovering) {
       return SILENT_PRESENTATION;
     }

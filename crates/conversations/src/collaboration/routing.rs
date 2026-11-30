@@ -582,7 +582,7 @@ pub(crate) async fn workspace_direct_peers(
            JOIN sessions s
              ON lower(hex(s.id)) = replace(tm.conversation_id, '-', '')
            WHERE lower(hex(s.workspace_id)) = replace(?, '-', '')
-             AND tm.thread_id LIKE 'direct:%'"#,
+             AND tm.thread_id = 'direct:' || m.id"#,
     )
     .bind(workspace_id.to_string())
     .fetch_all(pool)

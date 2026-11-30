@@ -33,7 +33,7 @@ describe('color theme Monaco themes', () => {
       expect.objectContaining({
         base: 'vs',
         colors: expect.objectContaining({
-          'editor.background': '#fafafa',
+          'editor.background': '#ffffff',
           'editor.selectionBackground': '#1b1b1b33',
         }),
       })

@@ -104,7 +104,11 @@ export type PulseWorkspaceIsolation =
 
 export type SessionDeliveryStrategy = 'queue' | 'steer';
 
-export type BotConversationScope = 'fixed_primary' | 'per_thread_topic';
+export type BotConversationScope =
+  | 'fixed_primary'
+  | 'per_thread_topic'
+  | 'new_session'
+  | 'bound_thread';
 
 export type BotMailboxPolicy = 'fifo_serial' | 'coalesce_batch';
 
@@ -151,6 +155,7 @@ export type PulseTargetSpec =
       mailboxPolicy?: BotMailboxPolicy;
       subscribeThread?: boolean;
       promptTemplate: string;
+      threadId?: string | null;
     }
   | {
       kind: 'group';

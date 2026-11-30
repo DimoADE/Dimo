@@ -597,10 +597,8 @@ pub(super) async fn resolve_fact_owner_input(
         return Ok(mid);
     }
     if let Some(space_id) = input_optional_text(input, &["spaceId", "space_id"]) {
-        if let Some(mid) = space_id.strip_prefix("direct:")
-            && !mid.trim().is_empty()
-        {
-            return Ok(mid.trim().to_string());
+        if let Some(mid) = identity::parse_direct_member_id(&space_id) {
+            return Ok(mid.to_string());
         }
         let parsed = read_space_memory_parsed(&space_id, None);
         if let Some(entry) = parsed.entries.into_iter().find(|e| e.fact.id == fact_id) {

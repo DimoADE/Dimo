@@ -95,6 +95,11 @@ export type AstryxMarkdownProps = {
   /** Opt-in streaming fade-in and incremental deferred highlighting. */
   isStreaming?: boolean;
   /**
+   * Stable identity for a streaming reply so remounting after scroll or thread
+   * switch never replays initial `@starting-style` block fade-ins until new text arrives.
+   */
+  streamingId?: string;
+  /**
    * Render allowlisted raw HTML (sanitized through rehype-sanitize). Defaults
    * to `true`; pass `false` on surfaces that must keep `<` literal.
    */
@@ -399,7 +404,7 @@ function MarkdownCodeSwitch({
       className={className}
       value={code}
       title={title}
-      isStreaming={Boolean(isStreaming && deferHighlight)}
+      isStreaming={Boolean(isStreaming)}
       deferHighlight={deferHighlight}
     />
   );
@@ -748,10 +753,23 @@ function arePropsEqual(prev: AstryxMarkdownProps, next: AstryxMarkdownProps) {
     prev.workspacePath === next.workspacePath &&
     prev.softBreaks === next.softBreaks &&
     prev.isStreaming === next.isStreaming &&
+    prev.streamingId === next.streamingId &&
     prev.rawHtml === next.rawHtml &&
     prev.stripFrontmatter === next.stripFrontmatter &&
     prev.onToggleTaskCheckbox === next.onToggleTaskCheckbox
   );
+}
+
+const MAX_SHOWN_STREAMING_IDS = 512;
+const shownStreamingIds = new Set<string>();
+
+function recordShownStreamingId(id: string): void {
+  if (shownStreamingIds.has(id)) return;
+  if (shownStreamingIds.size >= MAX_SHOWN_STREAMING_IDS) {
+    const oldest = shownStreamingIds.values().next().value;
+    if (oldest !== undefined) shownStreamingIds.delete(oldest);
+  }
+  shownStreamingIds.add(id);
 }
 
 const markdownBlockElementCache = new MarkdownBlockCache<ReactElement>(
@@ -765,6 +783,7 @@ export function getMarkdownBlockElementCacheStats(): MarkdownBlockCacheStats {
 export function resetMarkdownBlockElementCache(): void {
   markdownBlockElementCache.clear();
   markdownBlockElementCache.resetStats();
+  shownStreamingIds.clear();
   resetMermaidSvgCache();
 }
 
@@ -851,10 +870,21 @@ export const AstryxMarkdown = memo(function AstryxMarkdown({
   workspacePath,
   softBreaks,
   isStreaming,
+  streamingId,
   rawHtml,
   stripFrontmatter,
   onToggleTaskCheckbox,
 }: AstryxMarkdownProps) {
+  const [valueAtMount] = useState(value);
+  const [remounted] = useState(
+    () => streamingId !== undefined && shownStreamingIds.has(streamingId)
+  );
+  useEffect(() => {
+    if (isStreaming && streamingId !== undefined) {
+      recordShownStreamingId(streamingId);
+    }
+  }, [isStreaming, streamingId]);
+
   const memberMentionCtx = useCollaborationMemberMention();
   const taskToggleRef = useRef<TaskToggleCallback | undefined>(
     onToggleTaskCheckbox
@@ -1080,11 +1110,14 @@ export const AstryxMarkdown = memo(function AstryxMarkdown({
     return next.map((entry) => entry.keyed);
   }, [isLargeDocument, renderedBlocks]);
 
+  const shouldAnimateStreaming =
+    Boolean(isStreaming) && (!remounted || value !== valueAtMount);
+
   return (
     <MarkdownFileLinkContext.Provider value={fileDisambiguationMap}>
       <div
         className={`conv-markdown${className ? ` ${className}` : ''}`}
-        data-streaming={isStreaming ? 'true' : undefined}
+        data-streaming={shouldAnimateStreaming ? 'true' : undefined}
       >
         {keyedBlocks}
       </div>

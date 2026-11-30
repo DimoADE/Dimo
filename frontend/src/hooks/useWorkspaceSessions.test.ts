@@ -175,4 +175,71 @@ describe('useWorkspaceSessions agent icon metadata', () => {
       spy.mockRestore();
     }
   });
+
+  it('omits workflow run shells from the workspace session list and auto-select', async () => {
+    const workflowSummary: SessionSummaryRecord = {
+      id: 'session-workflow',
+      workspace_id: 'ws-1',
+      task_id: null,
+      name: 'Workflow run',
+      status: 'todo',
+      executor: 'workflow',
+      agent_id: null,
+      model: null,
+      created_at: '2026-11-14T00:02:00Z',
+      updated_at: '2026-11-14T00:02:00Z',
+      first_prompt: null,
+      is_running: false,
+      display_name: 'Workflow run',
+      workspace_name: 'main',
+      workspace_branch: 'main',
+      continuity_mode: 'new_session',
+      pinned_at: null,
+      collaboration: null,
+    };
+    const userSummary: SessionSummaryRecord = {
+      id: 'session-user',
+      workspace_id: 'ws-1',
+      task_id: null,
+      name: '新会话1',
+      status: 'todo',
+      executor: 'grok',
+      agent_id: 'grok',
+      model: null,
+      created_at: '2026-11-14T00:00:00Z',
+      updated_at: '2026-11-14T00:00:00Z',
+      first_prompt: null,
+      is_running: false,
+      display_name: '新会话1',
+      workspace_name: 'main',
+      workspace_branch: 'main',
+      continuity_mode: 'new_session',
+      pinned_at: null,
+      collaboration: null,
+    };
+    const spy = vi
+      .spyOn(sessionsApi, 'getSummariesByWorkspace')
+      .mockResolvedValue([workflowSummary, userSummary]);
+
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children);
+
+      const { result } = renderHook(() => useWorkspaceSessions('ws-1'), {
+        wrapper,
+      });
+
+      await waitFor(() => {
+        expect(result.current.sessions).toHaveLength(1);
+      });
+
+      expect(result.current.sessions[0]?.id).toBe('session-user');
+      expect(result.current.selectedSessionId).toBe('session-user');
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

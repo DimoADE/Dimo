@@ -18,6 +18,7 @@ use api_types::{
 };
 use application::ApplicationError;
 use chrono::Utc;
+use db::DbPool as SqlitePool;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -1637,7 +1638,10 @@ pub(super) async fn execute_non_antigravity_action_for_instance(
 }
 
 pub(super) async fn spawn_antigravity_login_flow(
+    pool: SqlitePool,
+    agent_runtime: Option<std::sync::Arc<agents::AgentRuntime>>,
     agent_id: AgentId,
+    custom_record: Option<db::models::provider_instance::ProviderInstanceRecord>,
     action: &agents::ProfileManagementAction,
     mut environment: HashMap<String, String>,
     program: ResolvedManagementProgram,
@@ -1650,11 +1654,18 @@ pub(super) async fn spawn_antigravity_login_flow(
     }
     let cwd =
         dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
-    let result_path = account_flow::account_flow_result_path(&agent_id);
+    let instance_id = custom_record.as_ref().map(|record| record.instance_id.as_str());
+    let result_path = account_flow::account_flow_result_path_for_instance(&agent_id, instance_id);
     let _ = tokio::fs::remove_file(&result_path).await;
-    account_flow::register_account_flow(&agent_id, action.id, action.kind, result_path.clone());
+    account_flow::register_account_flow_for_instance(
+        &agent_id,
+        instance_id,
+        action.id,
+        action.kind,
+        result_path.clone(),
+    );
     let receipt = AgentManagementActionReceipt {
-        agent_id,
+        agent_id: agent_id.clone(),
         action_id: action.id.to_string(),
         launched: true,
     };
@@ -1667,10 +1678,25 @@ pub(super) async fn spawn_antigravity_login_flow(
             agents::ANTIGRAVITY_LOGIN_TIMEOUT,
         )
         .await;
-        if let Err(reason) = &outcome {
-            tracing::warn!(%reason, "Antigravity sign-in failed");
-        }
-        let exit_code = i32::from(outcome.is_err());
+        let exit_code = match outcome {
+            Ok(captured_controls) => {
+                super::account_catalog_sync::finalize_antigravity_login_success(
+                    &pool,
+                    agent_runtime.as_ref(),
+                    &agent_id,
+                    custom_record.as_ref(),
+                    &environment,
+                    &cwd,
+                    captured_controls,
+                )
+                .await;
+                0
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, "Antigravity sign-in failed");
+                1
+            }
+        };
         let _ = tokio::fs::write(&result_path, format!("{exit_code}\n")).await;
     });
     Ok(receipt)

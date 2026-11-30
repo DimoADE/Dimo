@@ -39,7 +39,8 @@ import {
 } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
-import { AppSurfaceHost } from '@/components/plugins/AppSurfaceHost';
+import { SshHostConnectPanel } from '@/components/remote/SshHostConnectPanel';
+import { extractSshTargetFromProfile } from '@/components/remote/sshHostModel';
 import {
   readHostBoundAccounts,
   reconcileRemoteHostAccount,
@@ -52,8 +53,8 @@ import {
   openSettingsSurface,
   type DiscoveredHost,
   type HostClientProfile,
+  type SshTargetInput,
 } from '@/lib/api';
-import { createBackendAppSurfaceTransport } from '@/lib/api/appSurfaceTransport';
 import { createPluginControlApi } from '@/lib/api/plugins';
 import { backendListen } from '@/lib/backendTransport';
 import {
@@ -78,17 +79,14 @@ import { getErrorMessage } from '@/lib/modals';
 import {
   getBackendTransport,
   getLocalDesktopTransport,
-  useBackendTransport,
   WebTransport,
 } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import { looksLikeDimoHost } from '@/pages/settings/hostEndpoints';
 import {
   localProvisionerSurfaces,
-  prefillProvisionerSettings,
   provisionedHostPayload,
   provisionerForKind,
-  type LocalProvisionerSurface,
 } from '@/pages/settings/localProvisionerSurfaces';
 import {
   savedHostAddress,
@@ -104,7 +102,6 @@ import {
 } from '@/WebTransportBootstrap';
 
 const REMOTE_CLIENT_SETTINGS_PATH = '/settings/web-service?role=client';
-const REMOTE_SSH_SETTINGS_PATH = '/settings/web-service?role=client&action=ssh';
 
 type ConnectDialogSeed = {
   origin: string;
@@ -535,69 +532,15 @@ function ConnectHostDialog({
 }
 
 function NewSshHostDialog({
+  prefill,
   onClose,
-  onFallbackToSettings,
+  onConnected,
 }: {
+  prefill?: Partial<SshTargetInput> | null;
   onClose: () => void;
-  onFallbackToSettings: () => void;
+  onConnected: () => Promise<void>;
 }) {
   const { t } = useTranslation(['panels', 'common']);
-  const contextTransport = useBackendTransport();
-  const activeTransport = isTauriClient()
-    ? getLocalDesktopTransport()
-    : contextTransport;
-  const pluginApi = useMemo(
-    () => createPluginControlApi(activeTransport),
-    [activeTransport]
-  );
-  const surfaceTransport = useMemo(
-    () => createBackendAppSurfaceTransport(activeTransport),
-    [activeTransport]
-  );
-  const [sshPanel, setSshPanel] = useState<LocalProvisionerSurface | null>(
-    null
-  );
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const [catalog, contributions] = await Promise.all([
-          pluginApi.catalog(),
-          pluginApi.contributionCatalog(),
-        ]);
-        let panels = localProvisionerSurfaces(catalog, contributions);
-        let target = panels.find((item) => item.kind === 'ssh') ?? null;
-        if (target && !target.plugin.enabled) {
-          await pluginApi.setEnabled(target.plugin.id, true);
-          const [nextCatalog, nextContributions] = await Promise.all([
-            pluginApi.catalog(),
-            pluginApi.contributionCatalog(),
-          ]);
-          panels = localProvisionerSurfaces(nextCatalog, nextContributions);
-          target = panels.find((item) => item.kind === 'ssh') ?? null;
-        }
-        if (cancelled) return;
-        if (!target) {
-          onClose();
-          onFallbackToSettings();
-          return;
-        }
-        setSshPanel(target);
-      } catch {
-        if (!cancelled) {
-          onClose();
-          onFallbackToSettings();
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [onClose, onFallbackToSettings, pluginApi]);
 
   return (
     <Dialog
@@ -619,22 +562,15 @@ function NewSshHostDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {loading ? (
-          <div className="flex min-h-[240px] items-center justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        ) : sshPanel ? (
-          <div className="min-w-0">
-            {sshPanel.surfaces.map((surface) => (
-              <AppSurfaceHost
-                key={`${surface.surfaceId}:${surface.generation}`}
-                descriptor={surface}
-                enabled
-                transport={surfaceTransport}
-              />
-            ))}
-          </div>
-        ) : null}
+        <div className="min-w-0">
+          <SshHostConnectPanel
+            prefill={prefill}
+            onConnected={() => {
+              void onConnected();
+              onClose();
+            }}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   );
@@ -662,6 +598,8 @@ export function HostSelector() {
   const [connectDialogSeed, setConnectDialogSeed] =
     useState<ConnectDialogSeed | null>(null);
   const [sshDialogOpen, setSshDialogOpen] = useState(false);
+  const [sshPrefill, setSshPrefill] =
+    useState<Partial<SshTargetInput> | null>(null);
 
   const connectedProfile =
     profiles.find((profile) => profile.connected) ?? null;
@@ -893,30 +831,34 @@ export function HostSelector() {
     }
 
     setSwitchingKey(profile.id);
-    let resolvedPluginApi: ReturnType<typeof createPluginControlApi> | null =
-      null;
-    let resolvedProvisioner: LocalProvisionerSurface | null = null;
     try {
-      const { pluginApi, provisioner } =
-        await resolveProvisionerForProfile(profile);
-      resolvedPluginApi = pluginApi;
-      resolvedProvisioner = provisioner;
-
       let origin = durableOrigin;
-      if (provisioner?.handler) {
-        if (!provisioner.plugin.enabled) {
-          await pluginApi.setEnabled(provisioner.plugin.id, true);
-        }
-        const ensured = (await pluginApi.invokeContribution(
-          provisioner.plugin.id,
-          provisioner.handler,
-          { profile: provisionedHostPayload(profile) },
-          provisioner.timeoutSeconds
-        )) as { origin?: unknown };
-        const ensuredOrigin =
-          typeof ensured?.origin === 'string' ? ensured.origin.trim() : '';
+      if (source === 'ssh') {
+        const ensured = await hostClientApi.sshEnsure({
+          profileId: profile.id,
+        });
+        const ensuredOrigin = ensured?.origin?.trim() || '';
         if (ensuredOrigin) {
           origin = ensuredOrigin;
+        }
+      } else {
+        const { pluginApi, provisioner } =
+          await resolveProvisionerForProfile(profile);
+        if (provisioner?.handler) {
+          if (!provisioner.plugin.enabled) {
+            await pluginApi.setEnabled(provisioner.plugin.id, true);
+          }
+          const ensured = (await pluginApi.invokeContribution(
+            provisioner.plugin.id,
+            provisioner.handler,
+            { profile: provisionedHostPayload(profile) },
+            provisioner.timeoutSeconds
+          )) as { origin?: unknown };
+          const ensuredOrigin =
+            typeof ensured?.origin === 'string' ? ensured.origin.trim() : '';
+          if (ensuredOrigin) {
+            origin = ensuredOrigin;
+          }
         }
       }
 
@@ -932,13 +874,7 @@ export function HostSelector() {
     } catch (error) {
       setOpen(false);
       if (source === 'ssh') {
-        if (resolvedPluginApi && resolvedProvisioner) {
-          await prefillProvisionerSettings(
-            resolvedPluginApi,
-            resolvedProvisioner.plugin.id,
-            profile
-          );
-        }
+        setSshPrefill(extractSshTargetFromProfile(profile));
         if (!isNeedsToken(error)) {
           toast.error(
             formatConnectError(
@@ -1092,6 +1028,7 @@ export function HostSelector() {
 
   const handleOpenNewSshHost = () => {
     setOpen(false);
+    setSshPrefill(null);
     setSshDialogOpen(true);
   };
 
@@ -1562,10 +1499,12 @@ export function HostSelector() {
 
       {sshDialogOpen ? (
         <NewSshHostDialog
-          onClose={() => setSshDialogOpen(false)}
-          onFallbackToSettings={() =>
-            openSettingsSurface(navigate, REMOTE_SSH_SETTINGS_PATH)
-          }
+          prefill={sshPrefill}
+          onClose={() => {
+            setSshDialogOpen(false);
+            setSshPrefill(null);
+          }}
+          onConnected={loadStatus}
         />
       ) : null}
     </>

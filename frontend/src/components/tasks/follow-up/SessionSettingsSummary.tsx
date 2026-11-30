@@ -610,10 +610,11 @@ export function SessionSettingsSummary({
             data-testid="session-settings-layered-shell"
             className="flex min-h-[11rem] items-stretch bg-popover p-1"
           >
-            <div className="relative w-10 shrink-0">
+            <div className="relative w-10 shrink-0 overflow-hidden rounded-md bg-muted">
               <div
                 data-testid="session-settings-agent-rail"
-                className="absolute inset-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-popover px-1.5 py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:h-0 [&::-webkit-scrollbar]:w-0"
+                data-overlay-scrollbar="off"
+                className="absolute inset-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-muted px-1.5 py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:h-0 [&::-webkit-scrollbar]:w-0"
               >
                 <AgentRail
                   profiles={agentRail.profiles}

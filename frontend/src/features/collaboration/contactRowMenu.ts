@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FolderInput,
+  MessageSquarePlus,
   Pencil,
   Pin,
   PinOff,
@@ -33,6 +34,7 @@ export type ContactRowMenuCopy = {
   renameAssistant: string;
   renameGroup: string;
   copyThreadId: string;
+  createNewConversation: string;
   createPulseTrigger?: string;
   schedulePulse?: string;
   hideFromSidebar: string;
@@ -65,6 +67,9 @@ export const CONTACT_ROW_MENU_COPY: ContactRowMenuCopy = {
   },
   get copyThreadId() {
     return i18n.t('panels:contactRowMenu.copyThreadId');
+  },
+  get createNewConversation() {
+    return i18n.t('panels:contactRowMenu.createNewConversation');
   },
   get createPulseTrigger() {
     return i18n.t('panels:contactRowMenu.createPulseTrigger');
@@ -99,6 +104,7 @@ export type BuildContactRowMenuInput = {
   onToggleUnread: () => void;
   onRename: () => void;
   onCopyId: () => void;
+  onCreateConversation?: () => void;
   onCreatePulseTrigger?: () => void;
   onSchedulePulse?: () => void;
   onHide: () => void;
@@ -119,6 +125,7 @@ export function buildContactRowMenuItems({
   onToggleUnread,
   onRename,
   onCopyId,
+  onCreateConversation,
   onCreatePulseTrigger,
   onSchedulePulse,
   onHide,
@@ -164,6 +171,13 @@ export function buildContactRowMenuItems({
       icon: Pencil,
       onSelect: onRename,
     },
+    { type: 'separator', id: 'sep-create' },
+    {
+      id: 'create-conversation',
+      label: copy.createNewConversation,
+      icon: MessageSquarePlus,
+      onSelect: onCreateConversation ?? (() => undefined),
+    },
     { type: 'separator', id: 'sep-copy' },
     {
       id: 'copy-id',
@@ -194,6 +208,7 @@ export function buildContactRowMenuItems({
               memberId: resolvedMemberId,
               botName: entry.name,
               mode: 'event',
+              originThreadId: entry.threadId,
             });
           }),
       },
@@ -209,6 +224,7 @@ export function buildContactRowMenuItems({
               memberId: resolvedMemberId,
               botName: entry.name,
               mode: 'schedule',
+              originThreadId: entry.threadId,
             });
           }),
       }

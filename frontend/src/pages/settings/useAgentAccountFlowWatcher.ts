@@ -2,10 +2,12 @@ import {
   type Dispatch,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
 } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type {
   AgentAuthenticationStatus,
@@ -18,6 +20,7 @@ import {
   agentManagementApi,
   agentManagementErrorMessage as errorMessage,
 } from '@/features/agent-management';
+import { invalidateAgentSessionControlsCaches } from '@/features/agents/sessionControlsQuery';
 
 import { accountSessionMatchesAction } from './agentSettingsPreflightHelpers';
 
@@ -35,6 +38,7 @@ export function useAgentAccountFlowWatcher({
   setConfig: Dispatch<SetStateAction<AgentNativeConfigView | null>>;
 }) {
   const { t } = useTranslation(['settings', 'common']);
+  const queryClient = useContext(QueryClientContext);
   const [actionRunning, setActionRunning] = useState<string | null>(null);
   const authWatchGeneration = useRef(0);
 
@@ -102,6 +106,9 @@ export function useAgentAccountFlowWatcher({
             const authentication = await refreshAuthentication();
             if (authWatchGeneration.current !== watchId) return;
             if (accountSessionMatchesAction(completedAction, authentication)) {
+              if (queryClient) {
+                invalidateAgentSessionControlsCaches(queryClient, agentId);
+              }
               return;
             }
           }
@@ -115,7 +122,7 @@ export function useAgentAccountFlowWatcher({
         }
       }
     },
-    [providerInstanceId, refreshAuthentication, t]
+    [providerInstanceId, queryClient, refreshAuthentication, t]
   );
 
   useEffect(() => {
@@ -166,7 +173,11 @@ export function useAgentAccountFlowWatcher({
             ? t('settings:agents.subscriptionOpened')
             : selectedAgentId === 'antigravity' && actionId === 'login'
               ? t('settings:agents.browserLoginStarted')
-              : t('settings:agents.terminalFlowStarted')
+              : (selectedAgentId === 'antigravity' ||
+                    selectedAgentId === 'kimi_code') &&
+                  actionId === 'logout'
+                ? t('settings:agents.accountSignedOut')
+                : t('settings:agents.terminalFlowStarted')
         );
         if (actionId === 'login' || actionId === 'logout') {
           await watchAccountFlow(

@@ -15,6 +15,7 @@ import {
   truncateSessionTitle,
 } from '@/lib/sessionTitle';
 import { dateTimestamp } from '@/utils/date';
+import { excludeWorkflowRunSessions } from '@/lib/workflowRunSession';
 import { useProjectWorkspacesStream } from './useProjectWorkspacesStream';
 
 export type { KanbanSessionCollaboration };
@@ -233,6 +234,15 @@ function getWorkspaceName(workspace: Workspace, summary: SessionSummary) {
 
 const EMPTY_SESSION_SUMMARIES: SessionSummary[] = [];
 
+function visibleSessionSummaries(
+  summaries: SessionSummary[] | undefined
+): SessionSummary[] {
+  const source = summaries ?? EMPTY_SESSION_SUMMARIES;
+  if (source.length === 0) return EMPTY_SESSION_SUMMARIES;
+  const visible = excludeWorkflowRunSessions(source);
+  return visible.length === source.length ? source : visible;
+}
+
 function combineSessionSummaryQueries(
   results: readonly {
     data: SessionSummary[] | undefined;
@@ -240,8 +250,8 @@ function combineSessionSummaryQueries(
   }[]
 ) {
   return {
-    summariesByWorkspace: results.map(
-      (result) => result.data ?? EMPTY_SESSION_SUMMARIES
+    summariesByWorkspace: results.map((result) =>
+      visibleSessionSummaries(result.data)
     ),
     isLoading: results.some((result) => result.isLoading),
   };

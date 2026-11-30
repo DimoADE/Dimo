@@ -300,6 +300,39 @@ fn hash_native_model_sources(digest: &mut Sha256, launch: &AgentRuntimeLaunchSet
             digest.update(credential.as_bytes());
         }
     }
+    if AgentKind::Antigravity.matches_id(agent_id) {
+        hash_antigravity_account_identity(digest, &source.dir);
+    }
+}
+
+/// Hash only stable Antigravity account identity fields (`email` and `project_id`)
+/// from `acp_token.json`. Volatile OAuth tokens (`access_token`, `refresh_token`,
+/// expiry) are excluded so routine token refreshes never invalidate the catalog,
+/// while switching accounts or signing out immediately produces a new fingerprint.
+fn hash_antigravity_account_identity(digest: &mut Sha256, gemini_home: &Path) {
+    let token_path = gemini_home.join("antigravity-acp").join("acp_token.json");
+    let Some(doc) = std::fs::read_to_string(&token_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()))
+    else {
+        digest.update(b"\0antigravity-account:signed-out");
+        return;
+    };
+    digest.update(b"\0antigravity-account:signed-in");
+    if let Some(label) = agents::account_label_from_antigravity_token(&doc) {
+        digest.update(b"\0email:");
+        digest.update(label.trim().to_ascii_lowercase().as_bytes());
+    }
+    if let Some(project) = doc
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        digest.update(b"\0project:");
+        digest.update(project.as_bytes());
+    }
 }
 
 /// Native config files that decide which models and providers an Agent
@@ -1948,5 +1981,62 @@ mod tests {
         .expect("timed out waiting for catalog update event");
         assert_eq!(event.provider_instance_id, None);
         assert_eq!(event.controls.current_mode.as_deref(), Some("planning"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_fingerprint_tracks_account_identity_without_token_churn() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let gemini_home = tempfile::tempdir().unwrap();
+        let acp_dir = gemini_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+        let token_path = acp_dir.join("acp_token.json");
+
+        let mut launch = launch();
+        launch.launch_lock.agent_id = AgentId::parse("antigravity").unwrap();
+        launch.env.insert(
+            "GEMINI_HOME".to_string(),
+            gemini_home.path().display().to_string(),
+        );
+
+        let signed_out = open_capability_catalog_fingerprint(&pool, &launch)
+            .await
+            .unwrap();
+
+        std::fs::write(
+            &token_path,
+            r#"{"email":"free@gmail.com","project_id":"aicode-consumers","access_token":"tok-1","refresh_token":"ref-1"}"#,
+        )
+        .unwrap();
+        let free_account = open_capability_catalog_fingerprint(&pool, &launch)
+            .await
+            .unwrap();
+        assert_ne!(signed_out, free_account);
+
+        std::fs::write(
+            &token_path,
+            r#"{"email":"free@gmail.com","project_id":"aicode-consumers","access_token":"tok-2","refresh_token":"ref-2"}"#,
+        )
+        .unwrap();
+        let free_account_refreshed = open_capability_catalog_fingerprint(&pool, &launch)
+            .await
+            .unwrap();
+        assert_eq!(
+            free_account, free_account_refreshed,
+            "rotating volatile OAuth tokens must not bust the Antigravity catalog cache"
+        );
+
+        std::fs::write(
+            &token_path,
+            r#"{"email":"ultra@gmail.com","project_id":"aicode-consumers","access_token":"tok-3","refresh_token":"ref-3"}"#,
+        )
+        .unwrap();
+        let ultra_account = open_capability_catalog_fingerprint(&pool, &launch)
+            .await
+            .unwrap();
+        assert_ne!(
+            free_account, ultra_account,
+            "switching Google accounts must produce a new Antigravity catalog fingerprint"
+        );
     }
 }

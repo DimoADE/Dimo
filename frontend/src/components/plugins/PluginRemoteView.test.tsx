@@ -14,10 +14,10 @@ vi.mock('@/components/plugins/AppSurfaceHost', () => ({
 import { PluginRemoteView } from './PluginRemoteView';
 
 const item: PluginContributionCatalogItem = {
-  pluginId: 'dimo.remote-ssh',
+  pluginId: 'com.example.console',
   id: 'console',
   kind: 'app_tab',
-  label: 'Remote SSH',
+  label: 'Console',
   generation: 1,
   metadata: {},
 };
@@ -31,7 +31,7 @@ describe('PluginRemoteView', () => {
     const ctx = createPluginContext({ pluginId: item.pluginId });
     ctx.ui.registerTab({
       id: 'console',
-      title: 'Remote SSH',
+      title: 'Console',
       component: ({ surfaceId }: { surfaceId?: string }) => (
         <div data-testid="v2-console-view">Surface:{surfaceId}</div>
       ),

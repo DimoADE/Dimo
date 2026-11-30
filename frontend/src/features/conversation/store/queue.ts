@@ -447,6 +447,17 @@ export function overlayLiveText(
   overlay: LiveTextOverlay
 ): ContentBlock[] {
   const result = [...blocks];
+  if (overlay.segments && overlay.segments.length > 0) {
+    for (const segment of overlay.segments) {
+      if (!segment.text) continue;
+      mergeOverlayBlock(
+        result,
+        segment.stream === 'reasoning' ? 'thinking' : 'text',
+        segment.text
+      );
+    }
+    return result;
+  }
   if (overlay.reasoning) {
     mergeOverlayBlock(result, 'thinking', overlay.reasoning);
   }
@@ -475,16 +486,23 @@ function mergeOverlayBlock(
   result.push({ type, text: overlay });
 }
 
+const MIN_SUFFIX_DEDUP_LENGTH = 8;
+
 /**
  * Combine persisted text with a live overlay without duplicating a shared
  * prefix or suffix. A late upsert of "hello" plus an overlay of "he" must
  * stay "hello", while a true delta of "llo" after "he" still becomes "hello".
+ * Short trailing deltas (e.g. "\n", "}", "  ") are never swallowed by suffix
+ * dedup because code and markdown routinely repeat short tokens at the tail.
  */
 function mergeOverlayText(existing: string, overlay: string): string {
   if (!overlay) return existing;
   if (!existing) return overlay;
   if (overlay.startsWith(existing)) return overlay;
-  if (existing.startsWith(overlay) || existing.endsWith(overlay)) {
+  if (existing.startsWith(overlay)) {
+    return existing;
+  }
+  if (overlay.length >= MIN_SUFFIX_DEDUP_LENGTH && existing.endsWith(overlay)) {
     return existing;
   }
   return existing + overlay;

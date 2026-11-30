@@ -56,12 +56,6 @@ const MONOREPO_PLUGIN_DESCRIPTORS: readonly MonorepoPluginDescriptor[] = [
     loader: () => import('../../../../plugins/workflow-creator/app/main.js'),
   },
   {
-    dirName: 'remote-ssh',
-    name: 'Remote SSH',
-    version: '2.0.0',
-    loader: () => import('../../../../plugins/remote-ssh/app/main.js'),
-  },
-  {
     dirName: 'science',
     name: 'Science Research Suite',
     version: '2.0.0',

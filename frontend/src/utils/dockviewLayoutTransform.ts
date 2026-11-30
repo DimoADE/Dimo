@@ -12,10 +12,10 @@
  *   └── <right-slot zone>                      (full-height column)
  *
  * Sizes travel with zones: a zone keeps its width when moved between column
- * slots, while the center slot always absorbs the remaining width. Multi-group
- * workspace splits are flattened to a single row/column of groups because
- * gridview orientation alternates per depth, so a nested subtree cannot be
- * re-parented across slots without changing its meaning.
+ * slots, while the center slot always absorbs the remaining width. Dockview
+ * does not store a branch orientation; it alternates from the root. A
+ * multi-group zone keeps the axis it already had: siblings that were
+ * side by side stay side by side, and siblings that were stacked stay stacked.
  */
 import { Orientation, type SerializedDockview } from 'dockview-core';
 import {
@@ -166,7 +166,8 @@ function measureZoneSizes(
     const zones = [...zonesInNode(column)];
     if (zones.length === 1) {
       if (typeof column.size === 'number' && column.size > 0) {
-        measured.widths[zones[0]] = column.size;
+        measured.widths[zones[0]] =
+          (measured.widths[zones[0]] ?? 0) + column.size;
       }
       continue;
     }
@@ -192,27 +193,114 @@ function measureZoneSizes(
   return measured;
 }
 
-/**
- * Flatten a zone's groups into a single node. One leaf stays a leaf; several
- * leaves become one branch whose children follow the slot's natural axis.
- */
-function buildZoneNode(
-  leaves: SerializedLeaf[],
-  size: number
-): SerializedNode | null {
-  if (leaves.length === 0) return null;
+function orthogonal(orientation: Orientation): Orientation {
+  return orientation === Orientation.HORIZONTAL
+    ? Orientation.VERTICAL
+    : Orientation.HORIZONTAL;
+}
 
-  if (leaves.length === 1) {
-    const leaf = cloneLeaf(leaves[0]);
-    leaf.size = size;
-    return leaf;
-  }
+/** Orientation of the branch that sits at `depth` under `rootOrientation`. */
+function orientationAt(
+  rootOrientation: Orientation,
+  depth: number
+): Orientation {
+  return depth % 2 === 0 ? rootOrientation : orthogonal(rootOrientation);
+}
 
+interface ZonePieces {
+  /** Siblings laid out along `axis`, in tree order. */
+  nodes: SerializedNode[];
+  axis: Orientation;
+}
+
+function cloneZoneNode(node: SerializedNode): SerializedNode {
+  if (isLeafNode(node)) return cloneLeaf(node);
   return {
     type: 'branch',
-    data: leaves.map((leaf) => cloneLeaf(leaf)),
-    size,
+    data: node.data.map(cloneZoneNode),
+    ...(typeof node.size === 'number' ? { size: node.size } : {}),
   };
+}
+
+/**
+ * The highest subtrees that contain only `zone`. Their nodes are the siblings
+ * that share one split, and `axis` is that split's direction.
+ */
+function collectZonePieces(
+  node: SerializedNode,
+  zone: LayoutZone,
+  depth: number,
+  rootOrientation: Orientation
+): ZonePieces | null {
+  const zones = zonesInNode(node);
+  if (!zones.has(zone)) return null;
+
+  if (zones.size === 1) {
+    if (isLeafNode(node)) {
+      return {
+        nodes: [cloneLeaf(node)],
+        axis: orientationAt(rootOrientation, Math.max(depth - 1, 0)),
+      };
+    }
+    return {
+      nodes: node.data.map(cloneZoneNode),
+      axis: orientationAt(rootOrientation, depth),
+    };
+  }
+
+  if (isLeafNode(node)) return null;
+
+  const childPieces = node.data
+    .map((child) => collectZonePieces(child, zone, depth + 1, rootOrientation))
+    .filter((pieces): pieces is ZonePieces => pieces !== null);
+  if (childPieces.length === 0) return null;
+  if (childPieces.length === 1) return childPieces[0];
+
+  const axis = orientationAt(rootOrientation, depth);
+  const nodes: SerializedNode[] = [];
+  for (const pieces of childPieces) {
+    if (pieces.nodes.length === 1 || pieces.axis === axis) {
+      nodes.push(...pieces.nodes);
+      continue;
+    }
+    nodes.push({ type: 'branch', data: pieces.nodes });
+  }
+  return { nodes, axis };
+}
+
+function distributeSize(nodes: SerializedNode[], size: number): void {
+  const known = nodes.map((node) =>
+    typeof node.size === 'number' && node.size > 0 ? node.size : 0
+  );
+  const knownTotal = known.reduce((sum, value) => sum + value, 0);
+  nodes.forEach((node, index) => {
+    node.size =
+      knownTotal > 0 ? (known[index] / knownTotal) * size : size / nodes.length;
+  });
+}
+
+/**
+ * Place `pieces` where a branch would have orientation `slotBranchAxis`.
+ * One node is used as-is. Several siblings stay on their own axis: a branch
+ * when that axis matches the slot, otherwise as separate children of the
+ * parent (the parent axis is the other direction).
+ */
+function placePieces(
+  pieces: ZonePieces | null,
+  slotBranchAxis: Orientation,
+  size: number
+): SerializedNode[] {
+  if (!pieces || pieces.nodes.length === 0) return [];
+  if (pieces.nodes.length === 1) {
+    pieces.nodes[0].size = size;
+    return pieces.nodes;
+  }
+
+  distributeSize(pieces.nodes, size);
+  if (pieces.axis === slotBranchAxis) {
+    return [{ type: 'branch', data: pieces.nodes, size }];
+  }
+  return pieces.nodes;
 }
 
 function synthesizeSessionLeaf(visible: boolean): SerializedLeaf {
@@ -235,7 +323,8 @@ function synthesizeSessionLeaf(visible: boolean): SerializedLeaf {
  * user-dragged widths when the editor area is collapsed) that must be
  * reserved for actual arrangement changes and legacy-layout migration, never
  * for a plain restore: a faithful restore preserves user-dragged widths,
- * group ids, and visibility exactly.
+ * group ids, visibility, and page-block split direction exactly. The dock
+ * zone may be absent: it now lives in the sidebar, outside this grid.
  */
 export function serializedLayoutMatchesArrangement(
   layout: SerializedDockview,
@@ -257,15 +346,12 @@ export function serializedLayoutMatchesArrangement(
     );
 
   let idx = 0;
-  let leftCount = 0;
   while (
     idx < columnZones.length &&
     isExactly(columnZones[idx], arrangement.left)
   ) {
-    leftCount += 1;
     idx += 1;
   }
-  if (leftCount === 0) return false;
 
   let centerCount = 0;
   let hasCenterZone = false;
@@ -333,7 +419,8 @@ export function arrangeSerializedLayout(
     }
   }
 
-  const measured = measureZoneSizes(root, layout.grid.orientation);
+  const rootOrientation = layout.grid.orientation ?? Orientation.HORIZONTAL;
+  const measured = measureZoneSizes(root, rootOrientation);
   const resolveWidth = (zone: LayoutZone): number =>
     measured.widths[zone] ??
     options?.fallbackSizes?.[zone]?.width ??
@@ -372,38 +459,73 @@ export function arrangeSerializedLayout(
   }
   const centerHeight = gridHeight - bottomHeight;
 
-  const leftNode = buildZoneNode(zoneLeaves[zoneAt('left')], leftWidth);
-  const rightNode = buildZoneNode(zoneLeaves[zoneAt('right')], rightWidth);
-  const centerContentNode = buildZoneNode(
-    zoneLeaves[zoneAt('center')],
-    centerHeight
-  );
-  const bottomNode = buildZoneNode(zoneLeaves[zoneAt('bottom')], bottomHeight);
-
-  let centerColumn: SerializedNode | null = null;
-  if (centerContentNode && bottomNode) {
-    centerColumn = {
-      type: 'branch',
-      data: [centerContentNode, bottomNode],
-      size: centerWidth,
+  const piecesFor = (zone: LayoutZone): ZonePieces | null => {
+    const fromTree = collectZonePieces(root, zone, 0, rootOrientation);
+    if (fromTree) return fromTree;
+    if (zoneLeaves[zone].length === 0) return null;
+    return {
+      nodes: zoneLeaves[zone].map(cloneLeaf),
+      axis: Orientation.HORIZONTAL,
     };
-  } else if (centerContentNode) {
-    centerContentNode.size = centerWidth;
-    centerColumn = centerContentNode;
-  } else if (bottomNode) {
-    bottomNode.size = centerWidth;
-    centerColumn = bottomNode;
+  };
+
+  // A branch inserted as a root column is vertical. A branch inserted as a
+  // row of the center column is horizontal, because that column is itself
+  // a vertical branch.
+  const leftColumns = placePieces(
+    piecesFor(zoneAt('left')),
+    Orientation.VERTICAL,
+    leftWidth
+  );
+  const rightColumns = placePieces(
+    piecesFor(zoneAt('right')),
+    Orientation.VERTICAL,
+    rightWidth
+  );
+  const centerPieces = piecesFor(zoneAt('center'));
+  const bottomPieces = piecesFor(zoneAt('bottom'));
+  const hasCenter = centerPieces !== null && centerPieces.nodes.length > 0;
+  const hasBottom = bottomPieces !== null && bottomPieces.nodes.length > 0;
+
+  let centerColumns: SerializedNode[] = [];
+  if (hasCenter && hasBottom) {
+    centerColumns = [
+      {
+        type: 'branch',
+        data: [
+          ...placePieces(centerPieces, Orientation.HORIZONTAL, centerHeight),
+          ...placePieces(bottomPieces, Orientation.HORIZONTAL, bottomHeight),
+        ],
+        size: centerWidth,
+      },
+    ];
+  } else if (hasCenter) {
+    centerColumns = placePieces(
+      centerPieces,
+      Orientation.VERTICAL,
+      centerWidth
+    );
+  } else if (hasBottom) {
+    centerColumns = placePieces(
+      bottomPieces,
+      Orientation.VERTICAL,
+      centerWidth
+    );
   }
 
-  const columns = [leftNode, centerColumn, rightNode].filter(
-    (node): node is SerializedNode => node !== null
-  );
+  const columns = [...leftColumns, ...centerColumns, ...rightColumns];
   if (columns.length === 0) return layout;
 
   const newRoot: SerializedNode =
     columns.length === 1
       ? columns[0]
       : { type: 'branch', data: columns, size: gridHeight };
+  // A single remaining branch was built as a vertical root column. Promoting
+  // it keeps that axis only when the grid orientation flips with it.
+  const nextOrientation =
+    columns.length === 1 && columns[0].type === 'branch'
+      ? Orientation.VERTICAL
+      : Orientation.HORIZONTAL;
 
   const remainingGroupIds = new Set(
     columns.flatMap((column) => {
@@ -420,7 +542,7 @@ export function arrangeSerializedLayout(
       root: newRoot as SerializedDockview['grid']['root'],
       width: gridWidth,
       height: gridHeight,
-      orientation: Orientation.HORIZONTAL,
+      orientation: nextOrientation,
     },
     panels,
     activeGroup:

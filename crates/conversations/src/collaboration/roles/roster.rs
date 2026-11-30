@@ -293,7 +293,7 @@ pub async fn set_space_identity(
     let identity_member_id = match binding {
         Some(b) => Some(b.member_id),
         None => {
-            if let Some(mid) = space_id.strip_prefix(identity::DIRECT_PREFIX) {
+            if let Some(mid) = identity::parse_direct_member_id(space_id) {
                 Some(mid.to_string())
             } else {
                 let candidate = identity::member_id_for_conversation(caller_id);

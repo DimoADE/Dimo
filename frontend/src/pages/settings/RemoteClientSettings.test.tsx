@@ -19,6 +19,8 @@ const hostClientApiMock = vi.hoisted(() => ({
   delete: vi.fn(),
   hostUpdates: vi.fn(),
   applyHostUpdate: vi.fn(),
+  sshLoad: vi.fn(),
+  sshEnsure: vi.fn(),
 }));
 
 const pluginControlApiMock = vi.hoisted(() => ({
@@ -135,6 +137,10 @@ describe('RemoteClientSettings', () => {
     hostClientApiMock.applyHostUpdate.mockResolvedValue({
       fromVersion: '0.2.0',
       toVersion: '0.2.1',
+    });
+    hostClientApiMock.sshLoad.mockResolvedValue({
+      settings: {},
+      history: [],
     });
   });
 
@@ -257,7 +263,7 @@ describe('RemoteClientSettings', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('keeps LAN scan and saved Hosts when a provisioner plugin is enabled', async () => {
+  it('exposes built-in SSH alongside third-party provisioner plugins while keeping LAN scan and saved Hosts', async () => {
     const user = userEvent.setup();
     pluginControlApiMock.catalog.mockResolvedValue({
       plugins: [
@@ -283,12 +289,12 @@ describe('RemoteClientSettings', () => {
       items: [
         {
           pluginId: 'acme.tunnel',
-          id: 'ssh',
+          id: 'wireguard',
           kind: 'remote_provisioner',
-          label: 'SSH',
+          label: 'WireGuard',
           generation: 1,
           metadata: {
-            provisionKind: 'ssh',
+            provisionKind: 'wireguard',
             handler: 'provision.ensure',
             timeoutSeconds: 300,
             icon: 'cloud',
@@ -317,21 +323,111 @@ describe('RemoteClientSettings', () => {
     ).toBeVisible();
     expect(screen.getByRole('heading', { name: '已保存 Host' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'SSH' })).toBeVisible();
-    expect(
-      screen.queryByRole('heading', { name: 'Acme Tunnel' })
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'WireGuard' })).toBeVisible();
+    expect(screen.queryByTestId('ssh-host-connect-panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('provisioner-surface')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'SSH' }));
+    expect(await screen.findByTestId('ssh-host-connect-panel')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'WireGuard' }));
     expect(await screen.findByTestId('provisioner-surface')).toBeVisible();
     expect(screen.getByRole('heading', { name: '局域网 Host' })).toBeVisible();
     expect(screen.getByRole('heading', { name: '已保存 Host' })).toBeVisible();
   });
 
-  it('reconnects a saved SSH Host through the provisioner tunnel', async () => {
+  it('reconnects a saved SSH Host through built-in hostClientApi.sshEnsure without any plugin', async () => {
     const user = userEvent.setup();
     const { toast } = await import('@/components/ui/toast');
     vi.mocked(toast.info).mockClear();
+    hostClientApiMock.sshEnsure.mockResolvedValue({
+      origin: 'http://127.0.0.1:56001',
+    });
+    hostClientApiMock.status.mockResolvedValue({
+      connected: false,
+      profile: null,
+      profiles: [sshHost],
+    });
+    render(<RemoteClientSettings />);
+    const saved = (
+      await screen.findByRole('heading', { name: '已保存 Host' })
+    ).closest('.settings-section') as HTMLElement;
+    await user.click(await within(saved).findByText('Lab'));
+    await user.click(within(saved).getByRole('button', { name: '连接' }));
+    expect(toast.info).not.toHaveBeenCalledWith('正在重新连接远程服务');
+    await waitFor(() =>
+      expect(hostClientApiMock.sshEnsure).toHaveBeenCalledWith({
+        profileId: 'ssh-lab',
+      })
+    );
+    await waitFor(() =>
+      expect(hostClientApiMock.connect).toHaveBeenCalledWith({
+        origin: 'http://127.0.0.1:56001',
+        token: undefined,
+        profile_id: 'ssh-lab',
+      })
+    );
+    expect(pluginControlApiMock.invokeContribution).not.toHaveBeenCalled();
+  });
+
+  it('shows the error and opens prefilled built-in SSH panel when reconnecting a saved SSH Host fails', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('@/components/ui/toast');
+    vi.mocked(toast.error).mockClear();
+    hostClientApiMock.sshEnsure.mockRejectedValue(
+      new Error('Permission denied (publickey,password)')
+    );
+    hostClientApiMock.status.mockResolvedValue({
+      connected: false,
+      profile: null,
+      profiles: [sshHost],
+    });
+    render(<RemoteClientSettings />);
+    const saved = (
+      await screen.findByRole('heading', { name: '已保存 Host' })
+    ).closest('.settings-section') as HTMLElement;
+    await user.click(await within(saved).findByText('Lab'));
+    await user.click(within(saved).getByRole('button', { name: '连接' }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'SSH 拒绝登录。核对用户名、密码或密钥。'
+      )
+    );
+    const panel = await screen.findByTestId('ssh-host-connect-panel');
+    expect(within(panel).getByDisplayValue('203.0.113.8')).toBeInTheDocument();
+    expect(hostClientApiMock.connect).not.toHaveBeenCalled();
+  });
+
+  it('reconnects a third-party provisioned saved Host and blocks when its provisioner plugin is missing', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('@/components/ui/toast');
+    vi.mocked(toast.error).mockClear();
+    const wgHost = {
+      ...sshHost,
+      id: 'wg-lab',
+      name: 'WG Lab',
+      provision_kind: 'wireguard',
+      provision: { endpoint: 'wg.internal:51820' },
+    };
+    hostClientApiMock.status.mockResolvedValue({
+      connected: false,
+      profile: null,
+      profiles: [wgHost],
+    });
+    const { unmount } = render(<RemoteClientSettings />);
+    const savedMissing = (
+      await screen.findByRole('heading', { name: '已保存 Host' })
+    ).closest('.settings-section') as HTMLElement;
+    await user.click(await within(savedMissing).findByText('WG Lab'));
+    await user.click(within(savedMissing).getByRole('button', { name: '连接' }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        '请先启用 WIREGUARD 再连接这台 Host。'
+      )
+    );
+    expect(hostClientApiMock.connect).not.toHaveBeenCalled();
+    unmount();
+
     pluginControlApiMock.catalog.mockResolvedValue({
       plugins: [
         {
@@ -356,12 +452,12 @@ describe('RemoteClientSettings', () => {
       items: [
         {
           pluginId: 'acme.tunnel',
-          id: 'ssh',
+          id: 'wireguard',
           kind: 'remote_provisioner',
-          label: 'SSH',
+          label: 'WireGuard',
           generation: 1,
           metadata: {
-            provisionKind: 'ssh',
+            provisionKind: 'wireguard',
             handler: 'provision.ensure',
             timeoutSeconds: 300,
             icon: 'cloud',
@@ -384,31 +480,26 @@ describe('RemoteClientSettings', () => {
       ],
     });
     pluginControlApiMock.invokeContribution.mockResolvedValue({
-      origin: 'http://127.0.0.1:56001',
+      origin: 'http://127.0.0.1:56002',
     });
-    hostClientApiMock.status.mockResolvedValue({
-      connected: false,
-      profile: null,
-      profiles: [sshHost],
-    });
+
     render(<RemoteClientSettings />);
     const saved = (
       await screen.findByRole('heading', { name: '已保存 Host' })
     ).closest('.settings-section') as HTMLElement;
-    await user.click(await within(saved).findByText('Lab'));
+    await user.click(await within(saved).findByText('WG Lab'));
     await user.click(within(saved).getByRole('button', { name: '连接' }));
-    expect(toast.info).not.toHaveBeenCalledWith('正在重新连接远程服务');
     await waitFor(() =>
       expect(pluginControlApiMock.invokeContribution).toHaveBeenCalledWith(
         'acme.tunnel',
         'provision.ensure',
         {
           profile: {
-            id: 'ssh-lab',
+            id: 'wg-lab',
             origin: 'http://127.0.0.1:41234',
-            name: 'Lab',
-            provisionKind: 'ssh',
-            provision: { host: '203.0.113.8', port: 22, user: 'root' },
+            name: 'WG Lab',
+            provisionKind: 'wireguard',
+            provision: { endpoint: 'wg.internal:51820' },
             hasCredential: true,
           },
         },
@@ -417,106 +508,11 @@ describe('RemoteClientSettings', () => {
     );
     await waitFor(() =>
       expect(hostClientApiMock.connect).toHaveBeenCalledWith({
-        origin: 'http://127.0.0.1:56001',
+        origin: 'http://127.0.0.1:56002',
         token: undefined,
-        profile_id: 'ssh-lab',
+        profile_id: 'wg-lab',
       })
     );
-  });
-
-  it('does not connect a saved SSH Host when the provisioner is missing', async () => {
-    const user = userEvent.setup();
-    const { toast } = await import('@/components/ui/toast');
-    hostClientApiMock.status.mockResolvedValue({
-      connected: false,
-      profile: null,
-      profiles: [sshHost],
-    });
-    render(<RemoteClientSettings />);
-    const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
-    ).closest('.settings-section') as HTMLElement;
-    await user.click(await within(saved).findByText('Lab'));
-    await user.click(within(saved).getByRole('button', { name: '连接' }));
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith('请先启用 SSH 再连接这台 Host。')
-    );
-    expect(hostClientApiMock.connect).not.toHaveBeenCalled();
-  });
-
-  it('shows the provisioner error when reconnecting a saved SSH Host fails', async () => {
-    const user = userEvent.setup();
-    const { toast } = await import('@/components/ui/toast');
-    pluginControlApiMock.catalog.mockResolvedValue({
-      plugins: [
-        {
-          id: 'acme.tunnel',
-          name: 'Acme Tunnel',
-          version: '1.0.0',
-          description: null,
-          enabled: true,
-          builtin: true,
-          sourceKind: 'dimo',
-          sourcePath: '/plugins/acme.tunnel',
-          formats: ['dimo'],
-          skills: [],
-          runtimes: [],
-          warnings: [],
-        },
-      ],
-      runtimes: [],
-    });
-    pluginControlApiMock.contributionCatalog.mockResolvedValue({
-      generation: 1,
-      items: [
-        {
-          pluginId: 'acme.tunnel',
-          id: 'ssh',
-          kind: 'remote_provisioner',
-          label: 'SSH',
-          generation: 1,
-          metadata: {
-            provisionKind: 'ssh',
-            handler: 'provision.ensure',
-            timeoutSeconds: 300,
-            icon: 'cloud',
-          },
-        },
-        {
-          pluginId: 'acme.tunnel',
-          id: 'connect-panel',
-          kind: 'app_surface',
-          label: 'Acme Tunnel',
-          generation: 1,
-          metadata: {
-            slot: 'plugin.detail.panel',
-            handler: 'surface.createSession',
-            appEntrypoint: 'app',
-            allowedMethods: ['provision.ensure'],
-            minHeight: 640,
-          },
-        },
-      ],
-    });
-    pluginControlApiMock.invokeContribution.mockRejectedValue({
-      code: 'internal',
-      message: 'missing field `token`',
-    });
-    hostClientApiMock.status.mockResolvedValue({
-      connected: false,
-      profile: null,
-      profiles: [sshHost],
-    });
-    render(<RemoteClientSettings />);
-    const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
-    ).closest('.settings-section') as HTMLElement;
-    await user.click(await within(saved).findByText('Lab'));
-    await user.click(within(saved).getByRole('button', { name: '连接' }));
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith('missing field `token`')
-    );
-    expect(hostClientApiMock.connect).not.toHaveBeenCalled();
   });
 
   it('marks SSH-provisioned saved Hosts without treating them as the current connection', async () => {
@@ -539,8 +535,8 @@ describe('RemoteClientSettings', () => {
     await user.click(within(labRow).getByText('查看详细信息'));
     expect(within(labRow).getByText('203.0.113.8:17891')).toBeVisible();
     expect(within(labRow).getByText('host-ssh')).toBeVisible();
-    expect(within(labRow).getByText('SSH 插件')).toBeVisible();
     expect(within(labRow).getByText('配置来源')).toBeVisible();
+    expect(within(labRow).getAllByText('SSH').length).toBeGreaterThanOrEqual(2);
     expect(within(labRow).queryByText(/127\.0\.0\.1/)).toBeNull();
     expect(
       within(

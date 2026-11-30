@@ -235,6 +235,10 @@ describe('Markdown', () => {
     expect(link).toHaveAttribute('href', 'https://example.com/docs');
     expect(link).toHaveClass('conv-resource-link');
     expect(link).toHaveAttribute('data-resource-kind', 'web');
+    expect(link).toHaveAttribute(
+      'data-resource-href',
+      'https://example.com/docs'
+    );
     expect(link.querySelector('img')).toHaveAttribute(
       'src',
       'https://example.com/favicon.ico'
@@ -439,6 +443,14 @@ describe('Markdown', () => {
     const link = screen.getByRole('link', { name: 'manager.rs' });
     expect(link).toHaveClass('conv-resource-link');
     expect(link).toHaveAttribute('data-resource-kind', 'file');
+    expect(link).toHaveAttribute(
+      'data-resource-path',
+      'C:/workspace/project/crates/agents/src/manager.rs'
+    );
+    expect(link).toHaveAttribute(
+      'data-resource-display-path',
+      'crates/agents/src/manager.rs'
+    );
     const fileIcon = link.querySelector('[data-resource-icon="file"] svg');
     expect(fileIcon).toBeInTheDocument();
     const paintedIconPart = fileIcon?.querySelector(
@@ -1480,5 +1492,60 @@ describe('Markdown closed-block LRU cache', () => {
     expect(stats.cachedChars).toBeLessThanOrEqual(500_000);
     expect(median).toBeLessThan(8);
     expect(p99).toBeLessThan(30);
+  });
+
+  it('suppresses streaming fade replay on remount of an already-shown streamingId until new text arrives', () => {
+    resetMarkdownBlockElementCache();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const firstMount = render(
+      <QueryClientProvider client={queryClient}>
+        <Markdown
+          value="First streaming paragraph."
+          taskAttemptId="workspace-1"
+          workspacePath="C:/workspace/project"
+          isStreaming={true}
+          streamingId="turn-remount:0"
+        />
+      </QueryClientProvider>
+    );
+    expect(
+      firstMount.container.querySelector('.conv-markdown')
+    ).toHaveAttribute('data-streaming', 'true');
+    firstMount.unmount();
+
+    // Virtualizer remounts the same streamingId with identical text: must not replay fade
+    const secondMount = render(
+      <QueryClientProvider client={queryClient}>
+        <Markdown
+          value="First streaming paragraph."
+          taskAttemptId="workspace-1"
+          workspacePath="C:/workspace/project"
+          isStreaming={true}
+          streamingId="turn-remount:0"
+        />
+      </QueryClientProvider>
+    );
+    expect(
+      secondMount.container.querySelector('.conv-markdown')
+    ).not.toHaveAttribute('data-streaming');
+
+    // Once fresh streaming text arrives, fade re-enables for the new content
+    secondMount.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Markdown
+          value="First streaming paragraph.\n\nSecond streaming paragraph."
+          taskAttemptId="workspace-1"
+          workspacePath="C:/workspace/project"
+          isStreaming={true}
+          streamingId="turn-remount:0"
+        />
+      </QueryClientProvider>
+    );
+    expect(
+      secondMount.container.querySelector('.conv-markdown')
+    ).toHaveAttribute('data-streaming', 'true');
   });
 });

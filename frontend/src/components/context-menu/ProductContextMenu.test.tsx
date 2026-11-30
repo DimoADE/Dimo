@@ -307,4 +307,101 @@ describe('ProductContextMenu submenu', () => {
       screen.queryAllByTestId('product-context-submenu-bridge')
     ).toHaveLength(0);
   });
+
+  it('flips a nested submenu to the left when the right side overflows the viewport', () => {
+    const originalWidth = window.innerWidth;
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 800,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 600,
+    });
+
+    const rect = (
+      left: number,
+      top: number,
+      width: number,
+      height: number
+    ): DOMRect =>
+      ({
+        x: left,
+        y: top,
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const originalGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const testId = this.getAttribute('data-testid');
+        if (testId === 'product-context-submenu-item') {
+          return rect(620, 80, 160, 32);
+        }
+        if (testId === 'product-context-submenu-panel') {
+          return rect(780, 80, 176, 96);
+        }
+        return originalGetRect.call(this);
+      });
+
+    try {
+      render(
+        <ProductContextMenu
+          x={20}
+          y={20}
+          onClose={() => undefined}
+          items={[
+            {
+              type: 'submenu',
+              id: 'split',
+              label: '拆分',
+              children: [
+                {
+                  id: 'split-down',
+                  label: '向下拆分',
+                  onSelect: () => undefined,
+                },
+                {
+                  id: 'split-left',
+                  label: '向左拆分',
+                  onSelect: () => undefined,
+                },
+                {
+                  id: 'split-right',
+                  label: '向右拆分',
+                  onSelect: () => undefined,
+                },
+              ],
+            },
+          ]}
+        />
+      );
+
+      fireEvent.mouseEnter(screen.getByRole('menuitem', { name: '拆分' }));
+      const bridge = screen.getByTestId('product-context-submenu-bridge');
+      expect(bridge).toHaveAttribute('data-submenu-side', 'left');
+      expect(bridge.className).toContain('right-full');
+      expect(
+        screen.getByRole('menuitem', { name: '向下拆分' })
+      ).toBeInTheDocument();
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalWidth,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        value: originalHeight,
+      });
+    }
+  });
 });

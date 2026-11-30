@@ -941,12 +941,7 @@ pub(super) fn resolve_member_id_from_space(
     space_id: &str,
     explicit_member_id: Option<&str>,
 ) -> Option<String> {
-    if let Some(id) = space_id
-        .trim()
-        .strip_prefix("direct:")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(id) = identity::parse_direct_member_id(space_id.trim()) {
         return Some(id.to_string());
     }
     if space_id.trim().is_empty()

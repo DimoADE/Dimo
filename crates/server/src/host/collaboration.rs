@@ -284,6 +284,12 @@ impl CollaborationHost for HostCollaborationHost {
             ("collaboration", "thread.listSidebar" | "thread.list_sidebar" | "sidebar.list") => {
                 self.sidebar_op("thread.listSidebar", &input).await
             }
+            ("collaboration", "thread.createSession" | "thread.create_session") => {
+                self.sidebar_op("thread.createSession", &input).await
+            }
+            ("collaboration", "thread.listSessions" | "thread.list_sessions") => {
+                self.sidebar_op("thread.listSessions", &input).await
+            }
             ("collaboration", "thread.markRead" | "thread.mark_read") => {
                 self.sidebar_op("thread.markRead", &input).await
             }

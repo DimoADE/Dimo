@@ -205,6 +205,13 @@ export interface TimelineVirtualRowItemProps {
   suppressStatusRowPadding?: boolean;
   hideAssistantStats?: boolean;
   hideThinking?: boolean;
+  streamRuntime?: {
+    status: InlineStreamRuntimeStatus;
+    onReveal: () => void;
+    onReconnect: () => void | Promise<unknown>;
+    onCancel: () => void | Promise<unknown>;
+    onRetry?: () => void | Promise<unknown>;
+  } | null;
 }
 
 export const TimelineVirtualRowItem = memo(function TimelineVirtualRowItem({
@@ -249,6 +256,7 @@ export const TimelineVirtualRowItem = memo(function TimelineVirtualRowItem({
   suppressStatusRowPadding = false,
   hideAssistantStats = false,
   hideThinking,
+  streamRuntime = null,
 }: TimelineVirtualRowItemProps) {
   const row = item.kind === 'message' ? item.item : null;
   const turnId = row ? dimoTurnIdFromTimelineRowId(row.turn.id) : null;
@@ -335,7 +343,13 @@ export const TimelineVirtualRowItem = memo(function TimelineVirtualRowItem({
       data-index={virtualIndex}
       data-turn-id={turnId ?? undefined}
       data-message-id={row?.turn.id}
-      data-block-index={slice?.kind === 'block' ? slice.itemIndex : undefined}
+      data-block-index={
+        slice?.kind === 'block'
+          ? slice.itemIndex
+          : slice?.kind === 'activity-group'
+            ? slice.itemIndices[0]
+            : undefined
+      }
       className={cn(
         'conv-turn-row w-full',
         foldEdge === 'tail'
@@ -394,6 +408,15 @@ export const TimelineVirtualRowItem = memo(function TimelineVirtualRowItem({
             undoDisabled={isTurnInFlight}
           />
         </div>
+      ) : null}
+      {streamRuntime ? (
+        <InlineStreamRuntimeRow
+          status={streamRuntime.status}
+          onReveal={streamRuntime.onReveal}
+          onReconnect={streamRuntime.onReconnect}
+          onCancel={streamRuntime.onCancel}
+          onRetry={streamRuntime.onRetry}
+        />
       ) : null}
       {row && assistantStats?.kind === 'live' && streamingLiveStatus ? (
         <LiveTurnStats

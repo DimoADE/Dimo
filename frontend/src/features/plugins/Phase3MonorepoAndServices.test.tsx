@@ -64,7 +64,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
           'browse',
           'office-summary',
           'workflow',
-          'ssh-connect',
           'science-literature',
           'computer-use',
           'note',
@@ -89,7 +88,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
       expect(serviceContainer.has('dimo.browser')).toBe(true);
       expect(serviceContainer.has('dimo.office')).toBe(true);
       expect(serviceContainer.has('dimo.workflow-creator')).toBe(true);
-      expect(serviceContainer.has('dimo.remote-ssh')).toBe(true);
       expect(serviceContainer.has('dimo.science')).toBe(true);
       expect(serviceContainer.has('dimo.computer-use')).toBe(true);
       expect(serviceContainer.has('dimo.kanban-views')).toBe(true);
@@ -107,9 +105,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
       expect(
         viewRegistry.get('dimo-plugin-computer-use:computer-use-status')
           ?.component
-      ).toBeTypeOf('function');
-      expect(
-        viewRegistry.get('dimo.remote-ssh:connect-panel')?.component
       ).toBeTypeOf('function');
       expect(
         settingsPageRegistry

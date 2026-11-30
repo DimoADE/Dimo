@@ -82,6 +82,24 @@ function renderReady(onJump = vi.fn(), onOpen = vi.fn()) {
 }
 
 describe('SessionDetailsView', () => {
+  it('replaces the session-info card with history when requested', () => {
+    render(
+      <SessionDetailsView
+        model={ready}
+        showFacts={false}
+        history={<div>历史记录</div>}
+        onJumpToMessage={vi.fn()}
+        onOpenFile={vi.fn()}
+        quota={<div data-testid="session-quota">额度槽</div>}
+        quotaActive
+      />
+    );
+    expect(screen.getByText('历史记录')).toBeInTheDocument();
+    expect(screen.queryByText('会话 ID')).not.toBeInTheDocument();
+    expect(screen.getByText('用量概览')).toBeInTheDocument();
+    expect(screen.getByTestId('session-quota')).toBeInTheDocument();
+  });
+
   it('shows the inspector sections and jumps from a message', () => {
     const { onJump, onOpen } = renderReady();
 

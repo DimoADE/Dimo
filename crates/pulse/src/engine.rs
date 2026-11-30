@@ -1099,16 +1099,23 @@ impl PulseEngine {
                     mailbox_policy,
                     subscribe_thread,
                     prompt_template,
+                    thread_id,
                 } => {
                     let prompt = render_template(prompt_template, envelope);
                     let mailbox_item_id = Uuid::new_v4().to_string();
+                    let mailbox_thread_key = bot_mailbox_thread_key(
+                        *conversation_scope,
+                        thread_id.as_deref(),
+                        envelope.thread_key.as_deref(),
+                        &mailbox_item_id,
+                    );
                     self.store
                         .enqueue_bot_mailbox(&PulseBotMailboxItem {
                             id: mailbox_item_id.clone(),
                             member_id: member_id.clone(),
                             conversation_scope: *conversation_scope,
                             mailbox_policy: *mailbox_policy,
-                            thread_key: envelope.thread_key.clone(),
+                            thread_key: mailbox_thread_key.clone(),
                             event_id: envelope.event_id.clone(),
                             rule_id: Some(rule_id.to_string()),
                             prompt_text: prompt.clone(),
@@ -1138,7 +1145,7 @@ impl PulseEngine {
                         conversation_scope: *conversation_scope,
                         mailbox_policy: *mailbox_policy,
                         subscribe_thread: *subscribe_thread,
-                        thread_key: envelope.thread_key.clone(),
+                        thread_key: mailbox_thread_key,
                         prompt,
                     });
                 }
@@ -1282,6 +1289,25 @@ fn rule_matches_envelope(rule: &PulseRuleView, envelope: &EventEnvelope) -> bool
     }
 
     evaluate_filter_ast(&rule.spec.filter, envelope).matched
+}
+
+fn bot_mailbox_thread_key(
+    scope: BotConversationScope,
+    bound_thread_id: Option<&str>,
+    envelope_thread_key: Option<&str>,
+    mailbox_item_id: &str,
+) -> Option<String> {
+    match scope {
+        BotConversationScope::BoundThread => bound_thread_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| envelope_thread_key.map(str::to_string)),
+        BotConversationScope::NewSession => Some(format!("run:{mailbox_item_id}")),
+        BotConversationScope::FixedPrimary | BotConversationScope::PerThreadTopic => {
+            envelope_thread_key.map(str::to_string)
+        }
+    }
 }
 
 fn summarize_observed_match(spec: &PulseRuleSpec, envelope: &EventEnvelope) -> String {

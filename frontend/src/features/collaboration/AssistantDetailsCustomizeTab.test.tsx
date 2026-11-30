@@ -13,21 +13,6 @@ vi.mock('./collaborationApi', () => ({
   collaborationCall,
 }));
 
-vi.mock('@/features/agents/sessionControlsQuery', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('@/features/agents/sessionControlsQuery')
-    >();
-  return {
-    ...actual,
-    loadAgentSessionControlsCatalog: vi.fn(async () => ({
-      current_mode: 'default',
-      modes: [],
-      config_options: [],
-    })),
-  };
-});
-
 describe('AssistantDetailsCustomizeTab', () => {
   beforeEach(() => {
     collaborationCall.mockReset();
@@ -49,7 +34,7 @@ describe('AssistantDetailsCustomizeTab', () => {
     );
   });
 
-  it('loads the bot config and saves name, session config, and persona without changing Agent', async () => {
+  it('loads the bot config and saves name and persona without Agent or session config', async () => {
     const user = userEvent.setup();
     const onSaved = vi.fn();
     render(
@@ -65,23 +50,20 @@ describe('AssistantDetailsCustomizeTab', () => {
     expect(
       await screen.findByRole('textbox', { name: '助手名称' })
     ).toHaveValue('小A');
-    const agentReadonly = screen.getByTestId(
-      'collaboration-assistant-agent-readonly'
-    );
-    expect(agentReadonly).toHaveTextContent('Claude Code');
-    expect(agentReadonly.parentElement).toHaveTextContent('Agent');
+    expect(
+      screen.queryByTestId('collaboration-assistant-agent-readonly')
+    ).toBeNull();
     expect(screen.queryByRole('combobox', { name: '选择 Agent' })).toBeNull();
+    expect(screen.queryByText('Agent')).toBeNull();
     expect(
       screen.queryByTestId('assistant-details-tab-automations')
     ).toBeNull();
-    await user.click(agentReadonly);
-    expect(agentReadonly).toHaveClass('is-shaking');
-    expect(screen.getByLabelText('人设（可选）')).toHaveValue('你是小A');
+    expect(screen.getByLabelText('人设')).toHaveValue('你是小A');
 
     await user.clear(screen.getByRole('textbox', { name: '助手名称' }));
     await user.type(screen.getByRole('textbox', { name: '助手名称' }), '小A改');
-    await user.clear(screen.getByLabelText('人设（可选）'));
-    await user.type(screen.getByLabelText('人设（可选）'), '新的人设');
+    await user.clear(screen.getByLabelText('人设'));
+    await user.type(screen.getByLabelText('人设'), '新的人设');
     await user.click(screen.getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
@@ -106,59 +88,5 @@ describe('AssistantDetailsCustomizeTab', () => {
     expect(onSaved).toHaveBeenCalledWith(
       expect.objectContaining({ name: '小A改' })
     );
-  });
-
-  it('synchronously updates displayed Bot Agent and reloads config when the conversation switches Agent', async () => {
-    let currentServerAgent = 'CLAUDE_CODE';
-    collaborationCall.mockImplementation(
-      async (_cap: string, method: string) => {
-        if (method === 'member.config.get') {
-          return {
-            memberId: 'mem-a',
-            config: {
-              agent_id: currentServerAgent,
-              mode_id: currentServerAgent === 'codex' ? 'auto' : 'default',
-              config_values:
-                currentServerAgent === 'codex'
-                  ? { model: 'gpt-5.4' }
-                  : { model: 'grok-4.6' },
-              persona_prompt: '你是小A',
-            },
-          };
-        }
-        return {};
-      }
-    );
-
-    const { queryClient } = render(
-      <AssistantDetailsCustomizeTab
-        memberId="mem-a"
-        conversationId="conv-1"
-        initialName="小A"
-        initialAvatar={deriveMemberBotAvatar('小A')}
-      />
-    );
-
-    const agentReadonly = await screen.findByTestId(
-      'collaboration-assistant-agent-readonly'
-    );
-    await waitFor(() => {
-      expect(agentReadonly).toHaveTextContent('Claude Code');
-    });
-
-    currentServerAgent = 'codex';
-    const { syncSessionAgentInCaches } = await import(
-      '@/lib/sessionQueryCache'
-    );
-    const { act } = await import('@testing-library/react');
-    act(() => {
-      syncSessionAgentInCaches(queryClient, 'conv-1', 'CODEX');
-    });
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('collaboration-assistant-agent-readonly')
-      ).toHaveTextContent('Codex');
-    });
   });
 });

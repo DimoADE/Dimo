@@ -627,6 +627,105 @@ export interface ExportSyncBundle {
   pendingDeletes: PendingCloudDelete[];
 }
 
+export interface SshTargetInput {
+  name?: string;
+  host: string;
+  port?: number;
+  user: string;
+  password?: string;
+  jump?: string;
+  dataDir?: string;
+  rememberPassword?: boolean;
+}
+
+export interface SshSavedSettings {
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  jump: string;
+  dataDir: string;
+  rememberPassword: boolean;
+}
+
+export interface SshHistoryRecord {
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  jump: string;
+  profileId: string;
+  origin: string;
+  status: string;
+  at: number;
+}
+
+export interface SshHistorySaveRequest {
+  index: number;
+  name?: string;
+  host: string;
+  port?: number;
+  user: string;
+  password?: string;
+  jump?: string;
+  dataDir?: string;
+  profileId?: string;
+  origin?: string;
+}
+
+export interface SshJobStep {
+  id: string;
+  state: string;
+  detail: string;
+}
+
+export interface SshJobLogEntry {
+  t: number;
+  step?: string | null;
+  stream: string;
+  text: string;
+}
+
+export interface SshProvisionJob {
+  id: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown' | string;
+  step: string;
+  steps: SshJobStep[];
+  log: SshJobLogEntry[];
+  error?: string | null;
+  origin?: string | null;
+  profileId?: string | null;
+  addresses?: string[];
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface SshLoadResult {
+  settings: SshSavedSettings;
+  history: SshHistoryRecord[];
+}
+
+export interface SshTestResult {
+  ok: boolean;
+  os: string;
+  arch: string;
+}
+
+export interface SshProvisionStartResult {
+  jobId: string;
+  job: SshProvisionJob;
+}
+
+export interface SshEnsureRequest {
+  profileId: string;
+  password?: string;
+}
+
+export interface SshEnsureResult {
+  origin: string;
+}
+
 function normalizeClientEndpoints(
   endpoints?: Array<{ origin: string; kind?: string }>
 ): Array<{ origin: string; kind: string }> | undefined {
@@ -764,6 +863,49 @@ export const hostClientApi = {
   ackSyncDeletes: async (deleteIds: string[]): Promise<void> => {
     await desktopShellCall('host_client_ack_sync_deletes', {
       request: { deleteIds },
+    });
+  },
+  sshLoad: async (): Promise<SshLoadResult> => {
+    return desktopShellCall<SshLoadResult>('host_client_ssh_load');
+  },
+  sshTest: async (request: SshTargetInput): Promise<SshTestResult> => {
+    return desktopShellCall<SshTestResult>('host_client_ssh_test', {
+      request,
+    });
+  },
+  sshProvisionStart: async (
+    request: SshTargetInput
+  ): Promise<SshProvisionStartResult> => {
+    return desktopShellCall<SshProvisionStartResult>(
+      'host_client_ssh_provision_start',
+      { request }
+    );
+  },
+  sshProvisionStatus: async (jobId: string): Promise<SshProvisionJob> => {
+    return desktopShellCall<SshProvisionJob>(
+      'host_client_ssh_provision_status',
+      { jobId }
+    );
+  },
+  sshProvisionCancel: async (
+    jobId: string
+  ): Promise<{ cancelled: boolean }> => {
+    return desktopShellCall<{ cancelled: boolean }>(
+      'host_client_ssh_provision_cancel',
+      { jobId }
+    );
+  },
+  sshHistorySave: async (
+    request: SshHistorySaveRequest
+  ): Promise<{ history: SshHistoryRecord[] }> => {
+    return desktopShellCall<{ history: SshHistoryRecord[] }>(
+      'host_client_ssh_history_save',
+      { request }
+    );
+  },
+  sshEnsure: async (request: SshEnsureRequest): Promise<SshEnsureResult> => {
+    return desktopShellCall<SshEnsureResult>('host_client_ssh_ensure', {
+      request,
     });
   },
 };

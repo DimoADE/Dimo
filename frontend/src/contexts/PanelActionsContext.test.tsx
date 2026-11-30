@@ -1370,6 +1370,168 @@ describe('PanelActionsContext editor placement', () => {
     container.remove();
   });
 
+  it('places new session tabs in the least-populated visible editor tab bar on split 2-column A/B layouts', () => {
+    useLayoutStore.getState().resetLayout();
+    const container = document.createElement('div');
+    container.style.width = '1200px';
+    container.style.height = '600px';
+    document.body.appendChild(container);
+    const api = createDockview(container, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    api.layout(1200, 600, true);
+
+    const firstPanel = api.addPanel({
+      id: 'ai-chat:existing-1',
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Existing 1',
+    });
+    const busyEditorGroup = firstPanel.group;
+    (busyEditorGroup as { id: string }).id = 'group-editor-1';
+    api.addPanel({
+      id: 'file:a.ts',
+      component: PANEL_IDS.PREVIEW,
+      title: 'a.ts',
+      position: { referenceGroup: busyEditorGroup, direction: 'within' },
+    });
+    api.addPanel({
+      id: 'file:b.ts',
+      component: PANEL_IDS.PREVIEW,
+      title: 'b.ts',
+      position: { referenceGroup: busyEditorGroup, direction: 'within' },
+    });
+
+    const quietEditorGroup = api.addGroup({
+      id: 'group-editor-2',
+      referencePanel: firstPanel,
+      direction: 'right',
+    });
+    api.addPanel({
+      id: 'file:c.ts',
+      component: PANEL_IDS.PREVIEW,
+      title: 'c.ts',
+      position: { referenceGroup: quietEditorGroup, direction: 'within' },
+    });
+
+    // Keep the busier group active to verify fewest-tab placement overrides active focus.
+    firstPanel.api.setActive();
+    syncDockviewGroupRegistry(api);
+
+    let actions: PanelActions | undefined;
+    function Probe() {
+      actions = usePanelActionsContext();
+      return null;
+    }
+    renderWithQueryClient(
+      <PanelActionsProvider>
+        <Probe />
+      </PanelActionsProvider>
+    );
+    act(() => actions?.setDockviewApi(api as unknown as DockviewApi));
+
+    act(() => {
+      actions?.openSessionTab({
+        sessionId: 'session-least-editor',
+        workspaceId: 'ws-1',
+        title: 'Least Editor Session',
+      });
+    });
+
+    expect(busyEditorGroup.panels.map((p) => p.id)).toEqual([
+      'ai-chat:existing-1',
+      'file:a.ts',
+      'file:b.ts',
+    ]);
+    expect(quietEditorGroup.panels.map((p) => p.id)).toEqual([
+      'file:c.ts',
+      'ai-chat:session-least-editor',
+    ]);
+
+    api.dispose();
+    container.remove();
+  });
+
+  it('places new session tabs in the least-populated visible tab bar across both editor and session tab bars', () => {
+    useLayoutStore.getState().resetLayout();
+    const container = document.createElement('div');
+    container.style.width = '1200px';
+    container.style.height = '600px';
+    document.body.appendChild(container);
+    const api = createDockview(container, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    api.layout(1200, 600, true);
+
+    const editorPanel = api.addPanel({
+      id: 'file:only.ts',
+      component: PANEL_IDS.PREVIEW,
+      title: 'only.ts',
+    });
+    const quietEditorGroup = editorPanel.group;
+    (quietEditorGroup as { id: string }).id = 'group-editor-1';
+
+    const busySessionGroup = api.addGroup({
+      id: 'group-right',
+      referencePanel: editorPanel,
+      direction: 'right',
+    });
+    busySessionGroup.element?.setAttribute('data-session-dock', 'true');
+    api.addPanel({
+      id: 'ai-chat:s1',
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session 1',
+      position: { referenceGroup: busySessionGroup, direction: 'within' },
+    });
+    const activeSessionPanel = api.addPanel({
+      id: 'ai-chat:s2',
+      component: PANEL_IDS.AI_CHAT,
+      title: 'Session 2',
+      position: { referenceGroup: busySessionGroup, direction: 'within' },
+    });
+    activeSessionPanel.api.setActive();
+    syncDockviewGroupRegistry(api);
+
+    let actions: PanelActions | undefined;
+    function Probe() {
+      actions = usePanelActionsContext();
+      return null;
+    }
+    renderWithQueryClient(
+      <PanelActionsProvider>
+        <Probe />
+      </PanelActionsProvider>
+    );
+    act(() => actions?.setDockviewApi(api as unknown as DockviewApi));
+
+    act(() => {
+      actions?.openSessionTab({
+        sessionId: 'session-least-mixed',
+        workspaceId: 'ws-1',
+        title: 'Least Mixed Session',
+      });
+    });
+
+    expect(busySessionGroup.panels.map((p) => p.id)).toEqual([
+      'ai-chat:s1',
+      'ai-chat:s2',
+    ]);
+    expect(quietEditorGroup.panels.map((p) => p.id)).toEqual([
+      'file:only.ts',
+      'ai-chat:session-least-mixed',
+    ]);
+
+    api.dispose();
+    container.remove();
+  });
+
   it('skips dirty preview tabs during diff preview queue eviction and guards closePanel', () => {
     resetPreviewPanelDirtyForTests();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);

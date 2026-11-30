@@ -639,7 +639,7 @@ async fn member_sessions_use_stored_member_config_and_later_edits() {
     assert_eq!(mode.as_deref(), Some("plan"));
     assert!(config.unwrap_or_default().contains("m-1"));
 
-    // Edit 1: updating persona_prompt, mode_id, and config_values syncs to both direct and existing group sessions.
+    // Edit 1: persona is identity-level and syncs; Agent/mode/config stay per-session.
     set_member_session_config(
         &pool,
         &member,
@@ -652,6 +652,12 @@ async fn member_sessions_use_stored_member_config_and_later_edits() {
     )
     .await
     .unwrap();
+    let stored_after = load_member_session_config(&pool, &member)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_after.mode_id.as_deref(), Some("code"));
+    assert_eq!(stored_after.config_values["model"], "m-updated");
     for existing_conv in [direct, in_first] {
         let prompt: Option<String> = sqlx::query_scalar(
             "SELECT persona_prompt FROM conversation_personas WHERE conversation_id = ?",
@@ -661,12 +667,19 @@ async fn member_sessions_use_stored_member_config_and_later_edits() {
         .await
         .unwrap();
         assert_eq!(prompt.as_deref(), Some("updated reviewer persona"));
+        let session = load_session(&pool, existing_conv).await.unwrap().unwrap();
+        assert_eq!(
+            session.agent_id.map(|a| a.to_string()).as_deref(),
+            Some("codex")
+        );
         let (m, cfg) = session_controls_of(&pool, existing_conv).await;
-        assert_eq!(m.as_deref(), Some("code"));
-        assert!(cfg.unwrap_or_default().contains("m-updated"));
+        assert_eq!(m.as_deref(), Some("plan"));
+        assert!(cfg.unwrap_or_default().contains("m-1"));
     }
 
-    // Edit 2: clearing persona_prompt clears the prompt text while preserving the Bot's persona identity row and updating controls.
+    // Edit 2: clearing persona_prompt clears the prompt text on existing
+    // conversations. Agent/mode/config on those seats stay; a new session uses
+    // the updated member defaults.
     set_member_session_config(
         &pool,
         &member,
@@ -700,11 +713,11 @@ async fn member_sessions_use_stored_member_config_and_later_edits() {
     assert_eq!(mode.as_deref(), Some("auto"));
     assert!(config.unwrap_or_default().contains("m-2"));
     let (old_mode, old_config) = session_controls_of(&pool, in_first).await;
-    assert_eq!(old_mode.as_deref(), Some("auto"));
-    assert!(old_config.unwrap_or_default().contains("m-2"));
+    assert_eq!(old_mode.as_deref(), Some("plan"));
+    assert!(old_config.unwrap_or_default().contains("m-1"));
     let (dm_mode, dm_config) = session_controls_of(&pool, direct).await;
-    assert_eq!(dm_mode.as_deref(), Some("auto"));
-    assert!(dm_config.unwrap_or_default().contains("m-2"));
+    assert_eq!(dm_mode.as_deref(), Some("plan"));
+    assert!(dm_config.unwrap_or_default().contains("m-1"));
 }
 
 #[tokio::test]

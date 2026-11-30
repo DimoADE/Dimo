@@ -95,3 +95,40 @@ export function clampContextMenuPosition({
     y: Math.max(margin, Math.min(y, viewportHeight - menuHeight - margin)),
   };
 }
+
+export type ContextSubmenuPlacement = {
+  side: 'left' | 'right';
+  /** Top offset in px relative to the trigger's top edge. */
+  offsetY: number;
+};
+
+/** Place a nested submenu flush to the trigger, flipping and shifting to stay in view. */
+export function placeContextSubmenu({
+  trigger,
+  submenuWidth,
+  submenuHeight,
+  viewportWidth,
+  viewportHeight,
+  margin = 8,
+}: {
+  trigger: Pick<DOMRectReadOnly, 'left' | 'right' | 'top'>;
+  submenuWidth: number;
+  submenuHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  margin?: number;
+}): ContextSubmenuPlacement {
+  const spaceRight = viewportWidth - margin - trigger.right;
+  const spaceLeft = trigger.left - margin;
+  const side: 'left' | 'right' =
+    submenuWidth <= spaceRight || spaceRight >= spaceLeft ? 'right' : 'left';
+
+  const minTop = margin;
+  const maxTop = viewportHeight - margin - submenuHeight;
+  const clampedTop =
+    maxTop < minTop
+      ? minTop
+      : Math.min(Math.max(trigger.top, minTop), maxTop);
+
+  return { side, offsetY: Math.round(clampedTop - trigger.top) };
+}

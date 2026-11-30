@@ -18,7 +18,7 @@ vi.mock('@/components/ConfigProvider', () => ({
   useOptionalUserSystem: () => null,
 }));
 vi.mock('@/components/context-menu', () => ({
-  useAppContextMenu: () => ({ openSurfaceMenu: vi.fn() }),
+  useAppContextMenu: () => ({ open: vi.fn(), openSurfaceMenu: vi.fn() }),
 }));
 
 const attempt: WorkspaceWithSession = {

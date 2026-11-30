@@ -52,12 +52,14 @@ export function BotAutomationsPanel({
   memberId,
   botName,
   workspaceId = null,
+  originThreadId = null,
   initialCreateKind = null,
   createRequestNonce,
 }: {
   memberId: string;
   botName: string;
   workspaceId?: string | null;
+  originThreadId?: string | null;
   initialCreateKind?: 'event' | 'schedule' | null;
   createRequestNonce?: number;
 }) {
@@ -200,8 +202,9 @@ export function BotAutomationsPanel({
       sourceKind:
         creatingKind === 'schedule' ? 'time_cron' : 'webhook_standard',
       workspaceId,
+      originThreadId,
     });
-  }, [botName, creatingKind, memberId, workspaceId]);
+  }, [botName, creatingKind, memberId, originThreadId, workspaceId]);
 
   return (
     <div
@@ -274,6 +277,7 @@ export function BotAutomationsPanel({
           key={`create-${creatingKind}-${createRequestNonce ?? 0}`}
           initialSpec={activeProposalSpec}
           contextLabel={botName}
+          originThreadId={originThreadId}
           onSaved={(saved) => {
             setCreatingKind(null);
             setSnapshotData((prev) =>

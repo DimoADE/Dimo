@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ThinkingEntry } from './ThinkingEntry';
 
@@ -10,7 +10,7 @@ const convToolsStyles = readFileSync(
 );
 
 describe('ThinkingEntry', () => {
-  it('streams expanded and auto-collapses when the turn finishes', async () => {
+  it('streams collapsed with a live thought preview and clears preview when finished', () => {
     const { rerender } = render(
       <ThinkingEntry
         content="checking the plan"
@@ -24,12 +24,12 @@ describe('ThinkingEntry', () => {
     expect(screen.queryByText('思考')).not.toBeInTheDocument();
     expect(document.querySelector('.conv-pixel-grid')).not.toBeNull();
     expect(document.querySelector('.conv-thinking-icon')).toBeNull();
-    await waitFor(
-      () =>
-        expect(
-          screen.getByRole('button', { name: '收起思考' }).parentElement
-        ).toHaveTextContent('checking the plan'),
-      { timeout: 5000 }
+    expect(screen.getByRole('button', { name: '展开思考' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(screen.getByTestId('thinking-live-preview')).toHaveTextContent(
+      'checking the plan'
     );
     expect(screen.queryByText('1m 5s')).not.toBeInTheDocument();
 
@@ -42,6 +42,9 @@ describe('ThinkingEntry', () => {
       />
     );
 
+    expect(
+      screen.queryByTestId('thinking-live-preview')
+    ).not.toBeInTheDocument();
     expect(screen.queryByText('checking the plan')).not.toBeInTheDocument();
     expect(screen.getByText('思考')).toBeInTheDocument();
     expect(screen.queryByText('正在思考中...')).not.toBeInTheDocument();
@@ -50,6 +53,76 @@ describe('ThinkingEntry', () => {
     expect(
       screen.getByRole('button', { name: '展开思考' })
     ).toBeInTheDocument();
+  });
+
+  it('keeps a manually expanded streaming thought open across settlement and follows new content at bottom', () => {
+    const { container, rerender } = render(
+      <ThinkingEntry
+        content="step one"
+        expansionKey="manual-stream-follow"
+        isStreaming
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '展开思考' }));
+    expect(
+      screen.queryByTestId('thinking-live-preview')
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('step one')).toBeInTheDocument();
+
+    const content = container.querySelector(
+      '.conv-thinking-content'
+    ) as HTMLDivElement;
+    let scrollTop = 0;
+    Object.defineProperty(content, 'clientHeight', {
+      configurable: true,
+      value: 100,
+    });
+    Object.defineProperty(content, 'scrollHeight', {
+      configurable: true,
+      value: 320,
+    });
+    Object.defineProperty(content, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    rerender(
+      <ThinkingEntry
+        content="step one\n\nstep two"
+        expansionKey="manual-stream-follow"
+        isStreaming
+      />
+    );
+    expect(scrollTop).toBe(320);
+
+    // User scrolls up away from bottom; auto-follow pauses.
+    scrollTop = 40;
+    fireEvent.scroll(content);
+    rerender(
+      <ThinkingEntry
+        content="step one\n\nstep two\n\nstep three"
+        expansionKey="manual-stream-follow"
+        isStreaming
+      />
+    );
+    expect(scrollTop).toBe(40);
+
+    // Stays open once streaming finishes because the user explicitly expanded it.
+    rerender(
+      <ThinkingEntry
+        content="step one\n\nstep two\n\nstep three"
+        expansionKey="manual-stream-follow"
+        isStreaming={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: '收起思考' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
   });
 
   it('shows the settled brain label when thinking is paused before it finishes', () => {
@@ -123,7 +196,7 @@ describe('ThinkingEntry', () => {
     );
   });
 
-  it('scrolls streaming thinking up to its cap before the conversation', () => {
+  it('scrolls expanded streaming thinking up to its cap before the conversation', () => {
     const { container } = render(
       <div data-panel="conversation-logs">
         <ThinkingEntry
@@ -133,6 +206,7 @@ describe('ThinkingEntry', () => {
         />
       </div>
     );
+    fireEvent.click(screen.getByRole('button', { name: '展开思考' }));
     const scroller = container.firstElementChild as HTMLDivElement;
     let conversationTop = 12;
     Object.defineProperty(scroller, 'scrollTop', {

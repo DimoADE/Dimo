@@ -441,9 +441,16 @@ describe('SessionSettingsSummary', () => {
       'overflow-y-auto',
       '[scrollbar-width:none]',
       '[&::-webkit-scrollbar]:hidden',
-      'bg-popover'
+      'bg-muted'
+    );
+    expect(railContainer).toHaveAttribute('data-overlay-scrollbar', 'off');
+    expect(railContainer.parentElement).toHaveClass(
+      'overflow-hidden',
+      'rounded-md',
+      'bg-muted'
     );
     expect(railContainer).not.toHaveClass('bg-[var(--surface-sidebar)]');
+    expect(railContainer).not.toHaveClass('bg-popover');
     expect(detailCard).toHaveClass('min-h-[10.5rem]', 'bg-popover', 'p-1');
     expect(detailCard).not.toHaveClass('border');
     expect(detailCard).not.toHaveClass('border-border/80');
