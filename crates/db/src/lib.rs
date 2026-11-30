@@ -9,6 +9,7 @@ use sqlx::{
 };
 use utils::assets::asset_dir;
 
+pub mod bot_v2_migration;
 pub mod conversation_repository;
 pub mod data_dir_migration;
 pub mod health;
