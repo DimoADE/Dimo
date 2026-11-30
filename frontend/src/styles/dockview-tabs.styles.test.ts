@@ -77,14 +77,34 @@ describe('workspace tab strip chrome', () => {
     expect(active['background-color']?.value).toBe(
       'var(--dv-connected-chrome)'
     );
+    expect(active['border-radius']?.value).toBe(
+      'var(--radius) var(--radius) 0 0'
+    );
+    expect(active.overflow?.value).toBe('visible');
     expect(theme['--dv-tab-curve']?.value).toBe('var(--radius)');
     expect(theme['--dv-tab-gap']?.value).toBe('calc(var(--radius) * 0.5)');
     expect(theme['--dv-tab-default-width']?.value).toBe('168px');
     expect(theme['--dv-tab-floor-width']?.value).toBe('36px');
-    expect(theme['--dv-tab-min-width']?.value).toBe('var(--dv-tab-floor-width)');
-    expect(ears).toEqual({});
-    expect(leftEar).toEqual({});
-    expect(rightEar).toEqual({});
+    expect(theme['--dv-tab-min-width']?.value).toBe(
+      'var(--dv-tab-floor-width)'
+    );
+    expect(ears.content?.value).toBe("''");
+    expect(ears.bottom?.value).toBe('0');
+    expect(ears.width?.value).toBe('var(--radius)');
+    expect(leftEar.left?.value).toBe('calc(var(--radius) * -1)');
+    expect(leftEar.background?.value).toContain('circle at 0 0');
+    expect(rightEar.right?.value).toBe('calc(var(--radius) * -1)');
+    expect(rightEar.background?.value).toContain('circle at 100% 0');
+    expect(
+      declarationsFor(
+        "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab:first-child"
+      )['margin-left']?.value
+    ).toBe('var(--radius)');
+    expect(
+      declarationsFor(
+        "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-active-tab:last-child"
+      )['margin-right']?.value
+    ).toBe('var(--radius)');
   });
 
   it('gives selected and idle tabs the same box and lets the title shrink', () => {
@@ -120,7 +140,9 @@ describe('workspace tab strip chrome', () => {
     expect(strip['z-index']?.value).toBe('1');
     expect(idle.height?.value).toBe('100%');
     expect(idle.margin?.value).toBe('0');
-    expect(hover['background-color']?.value).toBe('var(--surface-control-hover)');
+    expect(hover['background-color']?.value).toBe(
+      'var(--surface-control-hover)'
+    );
   });
 
   it('hides the native tab-strip scrollbar without turning the strip into a scrollport', () => {
@@ -188,7 +210,7 @@ describe('workspace tab strip chrome', () => {
     expect(sidebar['box-shadow']?.value).toBe('none');
 
     const sidebarPanels = declarationsFor(
-      ".workspace-sidebar-dockview .bg-background:not([data-control-frame]):not(.astryx-text-input):not( .astryx-textarea ):not(.astryx-selector):not(.astryx-multi-selector)"
+      '.workspace-sidebar-dockview .bg-background:not([data-control-frame]):not(.astryx-text-input):not( .astryx-textarea ):not(.astryx-selector):not(.astryx-multi-selector)'
     );
     expect(sidebarPanels.background?.value).toBe('transparent');
     expect(sidebarPanels['background-color']?.value).toBe('transparent');

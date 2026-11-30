@@ -1090,6 +1090,13 @@
   overflow: hidden;
 }
 
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab {
+  overflow: visible;
+  z-index: 2;
+}
+
 [class*='dockview-theme-ayu'] .dv-tab.dv-active-tab {
   z-index: 1;
   background-color: transparent !important;
@@ -1127,7 +1134,66 @@
   .dv-tabs-container:not(.dv-vertical)
   > .dv-tab.dv-active-tab
   .workspace-tab-surface {
+  overflow: visible;
+  border-radius: var(--radius) var(--radius) 0 0;
   background-color: var(--dv-connected-chrome) !important;
+}
+
+/* Outward bottom corners so the selected tab flows into the panel body. */
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab
+  .workspace-tab-surface::before,
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab
+  .workspace-tab-surface::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: var(--radius);
+  height: var(--radius);
+  pointer-events: none;
+}
+
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab
+  .workspace-tab-surface::before {
+  left: calc(var(--radius) * -1);
+  background: radial-gradient(
+    circle at 0 0,
+    transparent var(--radius),
+    var(--dv-connected-chrome) var(--radius)
+  );
+}
+
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab
+  .workspace-tab-surface::after {
+  right: calc(var(--radius) * -1);
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent var(--radius),
+    var(--dv-connected-chrome) var(--radius)
+  );
+}
+
+/* The outward corners sit outside the tab face. Dockview treats any
+   scrollWidth past the strip as overflow and then shows its scrollbar and
+   dropdown. Keep that ink inside the strip by reserving the corner on the
+   first and last selected tab. */
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab:first-child {
+  margin-left: var(--radius);
+}
+
+[class*='dockview-theme-ayu']
+  .dv-tabs-container:not(.dv-vertical)
+  > .dv-tab.dv-active-tab:last-child {
+  margin-right: var(--radius);
 }
 
 [class*='dockview-theme-ayu'] .dv-default-tab-content {

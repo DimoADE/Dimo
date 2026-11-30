@@ -16,20 +16,18 @@ function clamp(value: number, min: number, max: number): number {
 
 /**
  * Resting widths when the pointer is not in a close or drag session.
- * Every tab is `defaultWidth` when they fit. Otherwise the selected tab keeps
- * that width and the rest share what remains, down to `floorWidth`.
+ * Every tab is the same width: `defaultWidth` when they fit, otherwise an
+ * equal share clamped to `[floorWidth, defaultWidth]`.
  */
 export function steadyTabWidths(
   count: number,
   innerWidth: number,
-  selectedIndex: number,
   options: TabStripWidthOptions = {}
 ): number[] {
   if (count <= 0) return [];
   const defaultWidth = options.defaultWidth ?? TAB_STRIP_DEFAULT_WIDTH;
   const floorWidth = options.floorWidth ?? TAB_STRIP_FLOOR_WIDTH;
   const width = Math.max(0, innerWidth);
-  const selected = clamp(selectedIndex, 0, count - 1);
 
   if (count * defaultWidth <= width) {
     return Array.from({ length: count }, () => defaultWidth);
@@ -38,23 +36,9 @@ export function steadyTabWidths(
     return Array.from({ length: count }, () => floorWidth);
   }
 
-  const others = count - 1;
-  if (defaultWidth + others * floorWidth > width) {
-    const selectedWidth = clamp(width - others * floorWidth, floorWidth, defaultWidth);
-    return packTabWidths(
-      Array.from({ length: count }, (_, index) =>
-        index === selected ? selectedWidth : floorWidth
-      ),
-      width
-    );
-  }
-
-  const share = others === 0 ? width : (width - defaultWidth) / others;
-  const otherWidth = clamp(share, floorWidth, defaultWidth);
+  const share = clamp(width / count, floorWidth, defaultWidth);
   return packTabWidths(
-    Array.from({ length: count }, (_, index) =>
-      index === selected ? defaultWidth : otherWidth
-    ),
+    Array.from({ length: count }, () => share),
     width
   );
 }
@@ -111,9 +95,14 @@ export function packTabWidths(
   budget: number
 ): number[] {
   const packed = widths.map((width) => Math.max(0, Math.round(width)));
-  let extra = packed.reduce((sum, width) => sum + width, 0) - Math.floor(budget);
+  let extra =
+    packed.reduce((sum, width) => sum + width, 0) - Math.floor(budget);
   if (extra <= 0) return packed;
-  for (let pass = 0; extra > 0 && pass < packed.length * (extra + 1); pass += 1) {
+  for (
+    let pass = 0;
+    extra > 0 && pass < packed.length * (extra + 1);
+    pass += 1
+  ) {
     const index = packed.length - 1 - (pass % packed.length);
     if (packed[index] <= 1) continue;
     packed[index] -= 1;

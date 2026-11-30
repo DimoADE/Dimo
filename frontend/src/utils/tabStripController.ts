@@ -87,13 +87,6 @@ function measureInnerWidth(header: HTMLElement): number {
   return Math.max(0, header.clientWidth - reserved - 1);
 }
 
-function selectedIndex(tabs: readonly HTMLElement[]): number {
-  const index = tabs.findIndex((tab) =>
-    tab.classList.contains('dv-active-tab')
-  );
-  return index < 0 ? 0 : index;
-}
-
 function readWidths(tabs: readonly HTMLElement[]): number[] {
   return tabs.map((tab) => {
     const inline = Number.parseFloat(tab.style.width);
@@ -251,7 +244,7 @@ export function installTabStripLayout(root: HTMLElement): {
     if (state.mode !== 'idle') return;
     const tabs = tabsOf(header);
     const budget = measureInnerWidth(header);
-    const widths = steadyTabWidths(tabs.length, budget, selectedIndex(tabs));
+    const widths = steadyTabWidths(tabs.length, budget);
     const unchanged =
       state.budget === budget &&
       widths.length === state.widths.length &&
@@ -723,11 +716,7 @@ export function endTabStripDrag(sourceTab: HTMLElement): void {
       state.pendingClose = null;
       header.classList.add(SETTLING_CLASS);
       const fresh = tabsOf(header);
-      const widths = steadyTabWidths(
-        fresh.length,
-        measureInnerWidth(header),
-        selectedIndex(fresh)
-      );
+      const widths = steadyTabWidths(fresh.length, measureInnerWidth(header));
       state.widths = widths;
       applyWidths(fresh, widths);
       window.setTimeout(() => header.classList.remove(SETTLING_CLASS), 180);

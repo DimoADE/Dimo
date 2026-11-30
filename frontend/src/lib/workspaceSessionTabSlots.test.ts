@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 import {
   getWorkspaceOpenSessionIds,
@@ -17,7 +17,16 @@ function apiWithSessions(sessionIds: readonly string[]) {
 
 describe('workspace session color slots', () => {
   beforeEach(() => {
+    let draw = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => {
+      draw += 1;
+      return (draw % 24) / 24;
+    });
     setWorkspaceOpenSessionIds([]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('keeps each session color when dockview panel order changes', () => {
@@ -47,11 +56,27 @@ describe('workspace session color slots', () => {
     expect(resolveSessionTabMarker('c')?.hue).not.toBe(aHue);
   });
 
-  it('drops a closed session and leaves the remaining order intact', () => {
+  it('keeps the remaining colors when one session closes', () => {
     syncWorkspaceOpenSessionIdsFromDockview(apiWithSessions(['a', 'b', 'c']));
+    const before = {
+      a: resolveSessionTabMarker('a')?.hue,
+      c: resolveSessionTabMarker('c')?.hue,
+    };
 
     syncWorkspaceOpenSessionIdsFromDockview(apiWithSessions(['c', 'a']));
 
     expect(getWorkspaceOpenSessionIds()).toEqual(['a', 'c']);
+    expect(resolveSessionTabMarker('a')?.hue).toBe(before.a);
+    expect(resolveSessionTabMarker('c')?.hue).toBe(before.c);
+    expect(resolveSessionTabMarker('b')).toBeNull();
+  });
+
+  it('picks a new color when a closed session opens again', () => {
+    syncWorkspaceOpenSessionIdsFromDockview(apiWithSessions(['a']));
+    const first = resolveSessionTabMarker('a')?.hue;
+    syncWorkspaceOpenSessionIdsFromDockview(apiWithSessions([]));
+    syncWorkspaceOpenSessionIdsFromDockview(apiWithSessions(['a']));
+
+    expect(resolveSessionTabMarker('a')?.hue).not.toBe(first);
   });
 });

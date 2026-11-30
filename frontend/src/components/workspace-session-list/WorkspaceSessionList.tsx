@@ -50,6 +50,7 @@ import {
   dropSessionOnWorkspace,
   previewSessionTabDrag,
 } from '@/utils/sessionTabDrop';
+import { resolveSessionTabMarker } from '@/lib/workspaceSessionTabSlots';
 import type { KanbanSessionListView } from '@/lib/kanbanSessionListView';
 import {
   SessionListAppearanceContext,
@@ -722,11 +723,13 @@ function sessionRowProps({
       ? Boolean(selectedSessionIds?.has(session.id))
       : session.id === activeSessionId,
     isDeleteMode,
-    marker: getSessionMarker(
-      session.id,
-      monitorPlacements,
-      currentExecutionPlacement
-    ),
+    marker:
+      resolveSessionTabMarker(session.id) ??
+      getSessionMarker(
+        session.id,
+        monitorPlacements,
+        currentExecutionPlacement
+      ),
     onClick: () => onSessionClick(session),
     onToggleSelect: onToggleSessionSelection
       ? () => onToggleSessionSelection(session.id)
