@@ -2,7 +2,7 @@
 //! principal/mandate enforcement, webhook verification, and Temporal/Outbox background worker.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -10,25 +10,45 @@ use std::{
     time::Duration,
 };
 
-use api_types::pulse::{
-    EventEnvelope, EventSourceKind, EventTrace, EventTrustLevel, MandateOrigin, PulseEvalMode,
-    PulseRuleSpec, PulseSourceView,
+use api_types::{
+    bot_v2::{BotAutomationRecord, BotHostEvent, BotWorkerRunRecord, MemoryTidyRunRecord},
+    pulse::{
+        EventEnvelope, EventSourceKind, EventTrace, EventTrustLevel, MandateOrigin, PulseEvalMode,
+        PulseRuleSpec, PulseRuleView, PulseSourceView, PulseTemporalSpec,
+    },
 };
 use application::{ApplicationError, DomainCommand, Principal};
 use base64::Engine as _;
-use chrono::Utc;
-use db::models::pulse::{PulseSourceUpsert, ensure_pulse_schema, pulse_outbox_wake};
-use pulse::{
-    CustomSdkEventInput, CustomSdkEventNormalizer, MAX_WEBHOOK_PAYLOAD_BYTES, PulseEngine,
-    PulseError, StandardWebhookHeaders, TemporalEvaluator, dry_run_rule, verify_standard_webhook,
+use bots::{
+    items::WorkerExecutionAdapter,
+    memory::{NoopMemoryTidyModel, ToolFreeMemoryTidyModel},
 };
-use serde::Deserialize;
+use chrono::{DateTime, SecondsFormat, Utc};
+use db::models::{
+    bot_v2::ensure_bot_v2_schema,
+    pulse::{PulseSourceUpsert, ensure_pulse_schema, pulse_outbox_wake},
+};
+use pulse::{
+    BuiltinBotRuleBinding, CatchupDisposition, CoalescedCatchupPlanner, CustomSdkEventInput,
+    CustomSdkEventNormalizer, DAILY_CRON_CATCHUP_GRACE_WINDOW_SECS,
+    DEFAULT_CATCHUP_GRACE_WINDOW_SECS, LookAroundAutomationConfig, MAX_WEBHOOK_PAYLOAD_BYTES,
+    MemoryTidyUpAutomationConfig, PulseDispatchPlan, PulseEngine, PulseError,
+    StandardWebhookHeaders, TemporalEvaluator, UsageLimitResumePlan, catchup_candidate_from_rule,
+    classify_builtin_bot_rule, dry_run_rule, verify_standard_webhook,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 use workflows::{DecideUserGate, WorkflowCore, WorkflowStore, notify_workflow_work};
 
 use crate::{
     domains::ServerApplicationDomains,
+    pulse_dispatch::{
+        LookAroundDispatchOutcome, LookAroundInspector, NoopLookAroundInspector,
+        dispatch_builtin_look_around_with, dispatch_builtin_memory_tidy_up_with,
+        dispatch_usage_limit_resume_with,
+    },
     pulse_http::{
         lowercase_headers, normalize_platform_webhook_payload, verify_platform_webhook_secret,
     },
@@ -233,6 +253,20 @@ impl ServerApplicationDomains {
         self.drain_pulse_outbox().await;
         self.drain_all_queued_bot_mailboxes().await;
 
+        if let Ok(resumed_workers) =
+            dispatch_usage_limit_resume_with(&self.pool, self.worker_resume_adapter(), now).await
+        {
+            for worker in resumed_workers {
+                self.emit_bot_v2_event(&BotHostEvent::BotWorkerUpdated {
+                    bot_id: worker.bot_id,
+                    item_id: worker.item_id,
+                    worker_run_id: worker.id,
+                    status: worker.status,
+                    progress_phase: worker.progress_phase,
+                });
+            }
+        }
+
         let now_epoch = now.timestamp();
         let prev_prune = LAST_RECEIPT_PRUNE_EPOCH_SECS.load(Ordering::Relaxed);
         if now_epoch.saturating_sub(prev_prune) >= 3600
@@ -248,6 +282,100 @@ impl ServerApplicationDomains {
             self.emit_pulse_deck_changed();
         }
         Ok(())
+    }
+
+    /// Coalesced power-resume catch-up entry point for Electron `powerMonitor` wake notifications
+    /// (designed to be wired directly by `/api/pulse/power-resume` or a HostCommand).
+    #[allow(dead_code)]
+    pub(crate) async fn handle_power_resume_catchup(
+        &self,
+        request: PowerResumeCatchupRequest,
+    ) -> Result<PowerResumeCatchupReport, ApplicationError> {
+        let engine = self.ensure_pulse_ready().await?;
+        let busy_rule_ids = self.compute_busy_pulse_rule_ids().await;
+        let execution = run_power_resume_catchup_with(
+            &self.pool,
+            engine,
+            &request,
+            &busy_rule_ids,
+            Arc::new(NoopMemoryTidyModel),
+            Arc::new(NoopLookAroundInspector),
+            self.worker_resume_adapter(),
+            Utc::now(),
+        )
+        .await?;
+
+        for envelope in &execution.emitted_events {
+            self.resume_waiting_workflows(envelope).await;
+        }
+        for plan in &execution.dispatch_plans {
+            self.execute_pulse_dispatch_plan(plan).await;
+        }
+        for tidy in &execution.tidy_runs {
+            self.emit_bot_v2_event(&BotHostEvent::BotMemoryTidyUpdated {
+                bot_id: tidy.bot_id.clone(),
+                run_id: tidy.id.clone(),
+                status: tidy.status,
+            });
+        }
+        for item_event in &execution.bot_item_events {
+            self.emit_bot_v2_event(item_event);
+        }
+        for worker in &execution.resumed_workers {
+            self.emit_bot_v2_event(&BotHostEvent::BotWorkerUpdated {
+                bot_id: worker.bot_id.clone(),
+                item_id: worker.item_id.clone(),
+                worker_run_id: worker.id.clone(),
+                status: worker.status,
+                progress_phase: worker.progress_phase.clone(),
+            });
+        }
+
+        self.drain_pulse_outbox().await;
+        self.drain_all_queued_bot_mailboxes().await;
+
+        if !execution.report.executed_rule_ids.is_empty()
+            || !execution.report.resumed_worker_ids.is_empty()
+            || !execution.emitted_events.is_empty()
+        {
+            self.emit_pulse_deck_changed();
+        }
+        Ok(execution.report)
+    }
+
+    /// Syncs a Bot's built-in automation file records (`memory-tidy-up.json`, `look-around.json`)
+    /// into their canonical Pulse rules.
+    #[allow(dead_code)]
+    pub(crate) async fn sync_bot_builtin_automations(
+        &self,
+        bot_id: &str,
+        tidy_record: Option<&BotAutomationRecord>,
+        look_around_record: Option<&BotAutomationRecord>,
+    ) -> Result<Vec<PulseRuleView>, ApplicationError> {
+        let engine = self.ensure_pulse_ready().await?;
+        let rules = sync_bot_builtin_automations_with(
+            engine,
+            bot_id,
+            tidy_record,
+            look_around_record,
+            Utc::now(),
+        )
+        .await?;
+        self.emit_pulse_deck_changed();
+        Ok(rules)
+    }
+
+    /// Registers (or updates) a one-shot Pulse timer rule that wakes a `usage_limit_paused`
+    /// Bot worker when its quota reset timestamp arrives.
+    #[allow(dead_code)]
+    pub(crate) async fn register_usage_limit_resume_timer(
+        &self,
+        plan: &UsageLimitResumePlan,
+    ) -> Result<PulseRuleView, ApplicationError> {
+        let engine = self.ensure_pulse_ready().await?;
+        let rule = register_usage_limit_resume_timer_with(engine, plan, Utc::now()).await?;
+        self.emit_pulse_deck_changed();
+        Ok(rule)
     }
 
     pub(crate) async fn execute_pulse_command(
@@ -1415,6 +1543,415 @@ pub(crate) fn map_pulse_error(err: PulseError) -> ApplicationError {
     }
 }
 
+/// Request payload accepted by `handle_power_resume_catchup` (wire-compatible with
+/// Electron `PowerResumeBridge` JSON payloads on `/api/pulse/power-resume`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerResumeCatchupRequest {
+    #[serde(default, alias = "reason")]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub resumed_at: Option<String>,
+    #[serde(default)]
+    pub suspended_at: Option<String>,
+    #[serde(default)]
+    pub sleep_duration_ms: Option<u64>,
+    #[serde(default)]
+    pub sleep_duration_secs: Option<u64>,
+    #[serde(default)]
+    pub trigger_events: Vec<String>,
+    #[serde(default)]
+    pub default_grace_window_secs: Option<i64>,
+    #[serde(default)]
+    pub daily_cron_grace_window_secs: Option<i64>,
+}
+
+/// Summary returned by `handle_power_resume_catchup` after coalescing missed sleep triggers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerResumeCatchupReport {
+    pub event: String,
+    pub evaluated_at: String,
+    pub sleep_duration_secs: Option<u64>,
+    pub executed_rule_ids: Vec<String>,
+    pub skipped_rule_ids: Vec<String>,
+    pub failed_rule_ids: Vec<String>,
+    pub coalesced_missed_slots: usize,
+    pub resumed_worker_ids: Vec<String>,
+}
+
+pub(crate) struct PowerResumeCatchupExecution {
+    pub report: PowerResumeCatchupReport,
+    pub emitted_events: Vec<EventEnvelope>,
+    pub dispatch_plans: Vec<PulseDispatchPlan>,
+    pub tidy_runs: Vec<MemoryTidyRunRecord>,
+    pub bot_item_events: Vec<BotHostEvent>,
+    pub resumed_workers: Vec<BotWorkerRunRecord>,
+}
+
+/// Syncs a Bot's built-in `memory-tidy-up` and `look-around` automation definitions into
+/// `PulseEngine` rules.
+#[allow(dead_code)]
+pub(crate) async fn sync_bot_builtin_automations_with(
+    engine: &PulseEngine,
+    bot_id: &str,
+    tidy_record: Option<&BotAutomationRecord>,
+    look_around_record: Option<&BotAutomationRecord>,
+    now: DateTime<Utc>,
+) -> Result<Vec<PulseRuleView>, ApplicationError> {
+    let mut saved = Vec::with_capacity(2);
+
+    let tidy_cfg = tidy_record
+        .map(MemoryTidyUpAutomationConfig::from_automation_record)
+        .unwrap_or_else(|| MemoryTidyUpAutomationConfig::default_for_bot(bot_id));
+    let tidy_rule = engine
+        .save_rule(
+            Some(tidy_cfg.rule_id()),
+            tidy_cfg.enabled,
+            MandateOrigin::ExplicitHuman,
+            tidy_cfg.to_pulse_rule_spec(),
+            None,
+            now,
+        )
+        .await
+        .map_err(map_pulse_error)?;
+    saved.push(tidy_rule);
+
+    let look_cfg = look_around_record
+        .map(LookAroundAutomationConfig::from_automation_record)
+        .unwrap_or_else(|| LookAroundAutomationConfig::default_for_bot(bot_id));
+    let look_spec = look_cfg
+        .to_pulse_rule_spec()
+        .map_err(|err| ApplicationError::bad_request(err.to_string()))?;
+    let look_rule = engine
+        .save_rule(
+            Some(look_cfg.rule_id()),
+            look_cfg.enabled,
+            MandateOrigin::ExplicitHuman,
+            look_spec,
+            None,
+            now,
+        )
+        .await
+        .map_err(map_pulse_error)?;
+    saved.push(look_rule);
+
+    Ok(saved)
+}
+
+/// Registers a one-shot `PulseTemporalSpec::Once` rule for resuming a `usage_limit_paused` worker.
+#[allow(dead_code)]
+pub(crate) async fn register_usage_limit_resume_timer_with(
+    engine: &PulseEngine,
+    plan: &UsageLimitResumePlan,
+    now: DateTime<Utc>,
+) -> Result<PulseRuleView, ApplicationError> {
+    engine
+        .save_rule(
+            Some(plan.rule_id.clone()),
+            true,
+            MandateOrigin::ExplicitHuman,
+            plan.to_pulse_rule_spec(),
+            None,
+            now,
+        )
+        .await
+        .map_err(map_pulse_error)
+}
+
+/// Evaluates all due temporal rules under [`CoalescedCatchupPlanner`] after machine wake,
+/// advancing skipped stale rules past `now`, executing each approved rule at most once,
+/// and waking any due `usage_limit_paused` workers.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) async fn run_power_resume_catchup_with(
+    pool: &SqlitePool,
+    engine: &PulseEngine,
+    request: &PowerResumeCatchupRequest,
+    busy_rule_ids: &HashSet<String>,
+    tidy_model: Arc<dyn ToolFreeMemoryTidyModel>,
+    look_around_inspector: Arc<dyn LookAroundInspector>,
+    worker_adapter: Arc<dyn WorkerExecutionAdapter>,
+    now_fallback: DateTime<Utc>,
+) -> Result<PowerResumeCatchupExecution, ApplicationError> {
+    ensure_pulse_schema(pool).await.map_err(map_sqlx_error)?;
+    ensure_bot_v2_schema(pool).await.map_err(map_sqlx_error)?;
+
+    let now = request
+        .resumed_at
+        .as_deref()
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or(now_fallback);
+    let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let sleep_duration_secs = request
+        .sleep_duration_secs
+        .or_else(|| request.sleep_duration_ms.map(|ms| ms / 1000));
+
+    let planner = CoalescedCatchupPlanner::new(
+        request
+            .default_grace_window_secs
+            .unwrap_or(DEFAULT_CATCHUP_GRACE_WINDOW_SECS),
+        request
+            .daily_cron_grace_window_secs
+            .unwrap_or(DAILY_CRON_CATCHUP_GRACE_WINDOW_SECS),
+    );
+
+    let due_rules = engine
+        .store()
+        .list_due_temporal_rules(&now_iso)
+        .await
+        .map_err(map_sqlx_error)?;
+
+    let mut rules_by_id: HashMap<String, PulseRuleView> = HashMap::with_capacity(due_rules.len());
+    let mut candidates = Vec::with_capacity(due_rules.len());
+    for rule in due_rules {
+        if let Some(candidate) =
+            catchup_candidate_from_rule(&rule, busy_rule_ids.contains(&rule.id))
+        {
+            candidates.push(candidate);
+        }
+        rules_by_id.insert(rule.id.clone(), rule);
+    }
+
+    let plan = planner.plan(&candidates, sleep_duration_secs, now);
+    let mut report = PowerResumeCatchupReport {
+        event: request
+            .event
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "resume".to_string()),
+        evaluated_at: now_iso.clone(),
+        sleep_duration_secs,
+        coalesced_missed_slots: plan.coalesced_missed_slots,
+        ..Default::default()
+    };
+
+    // Advance stale/non-catch-up skipped rules past `now` so the regular 15s temporal worker
+    // does not immediately fire expired sleep slots right after catch-up finishes.
+    for disposition in &plan.skipped {
+        match disposition {
+            CatchupDisposition::SkippedTooOld { rule_id, .. }
+            | CatchupDisposition::SkippedCatchUpDisabled { rule_id, .. } => {
+                report.skipped_rule_ids.push(rule_id.clone());
+                if let Some(rule) = rules_by_id.get(rule_id)
+                    && let Some(temporal_spec) = rule.spec.temporal.as_ref()
+                {
+                    let (next_iso, disable_rule) = match temporal_spec {
+                        PulseTemporalSpec::Once { .. } => (None, true),
+                        other => {
+                            let next = TemporalEvaluator::compute_next_fire_at(other, now)
+                                .ok()
+                                .flatten()
+                                .map(|dt| dt.to_rfc3339());
+                            (next, false)
+                        }
+                    };
+                    let _ = engine
+                        .store()
+                        .update_rule_schedule(&rule.id, next_iso.as_deref(), disable_rule, &now_iso)
+                        .await;
+                }
+            }
+            CatchupDisposition::SkippedBusy { rule_id }
+            | CatchupDisposition::SkippedNotDue { rule_id, .. } => {
+                report.skipped_rule_ids.push(rule_id.clone());
+            }
+            CatchupDisposition::ExecuteOnce { .. } => {}
+        }
+    }
+
+    let mut emitted_events = Vec::new();
+    let mut dispatch_plans = Vec::new();
+    let mut tidy_runs = Vec::new();
+    let mut bot_item_events = Vec::new();
+
+    for exec in &plan.to_execute {
+        let Some(rule) = rules_by_id.get(&exec.rule_id) else {
+            continue;
+        };
+        let Some(temporal_spec) = rule.spec.temporal.as_ref() else {
+            continue;
+        };
+
+        let (next_iso, disable_after_fire) = match temporal_spec {
+            PulseTemporalSpec::Once { .. } => (None, true),
+            other => {
+                let next = TemporalEvaluator::compute_next_fire_at(other, now)
+                    .ok()
+                    .flatten()
+                    .map(|dt| dt.to_rfc3339());
+                (next, false)
+            }
+        };
+        let _ = engine
+            .store()
+            .update_rule_schedule(&rule.id, next_iso.as_deref(), disable_after_fire, &now_iso)
+            .await;
+
+        if let Some(binding) = classify_builtin_bot_rule(&rule.id, Some(&rule.spec)) {
+            match binding {
+                BuiltinBotRuleBinding::MemoryTidyUp {
+                    bot_id,
+                    model_override,
+                    dry_run,
+                } => match dispatch_builtin_memory_tidy_up_with(
+                    pool,
+                    &bot_id,
+                    model_override,
+                    dry_run,
+                    tidy_model.clone(),
+                    now,
+                )
+                .await
+                {
+                    Ok(record) => {
+                        let summary = format!("Caught up memory tidy-up run `{}`", record.id);
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "succeeded", &summary, &now_iso)
+                            .await;
+                        tidy_runs.push(record);
+                        report.executed_rule_ids.push(rule.id.clone());
+                    }
+                    Err(err) => {
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "failed", &err, &now_iso)
+                            .await;
+                        report.failed_rule_ids.push(rule.id.clone());
+                    }
+                },
+                BuiltinBotRuleBinding::LookAround {
+                    bot_id,
+                    read_only,
+                    model_override,
+                } => match dispatch_builtin_look_around_with(
+                    pool,
+                    engine,
+                    &rule.id,
+                    &bot_id,
+                    read_only,
+                    model_override,
+                    look_around_inspector.clone(),
+                    now,
+                )
+                .await
+                {
+                    Ok(LookAroundDispatchOutcome::Completed { created_items, .. }) => {
+                        let summary = format!(
+                            "Caught up look-around pass ({} suggestion(s))",
+                            created_items.len()
+                        );
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "succeeded", &summary, &now_iso)
+                            .await;
+                        for item in created_items {
+                            bot_item_events.push(BotHostEvent::BotItemChanged {
+                                bot_id: item.bot_id,
+                                group_id: item.group_id,
+                                item_id: item.id,
+                                status: item.status,
+                                version: item.version,
+                            });
+                        }
+                        report.executed_rule_ids.push(rule.id.clone());
+                    }
+                    Ok(LookAroundDispatchOutcome::Failed { error, .. }) => {
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "failed", &error, &now_iso)
+                            .await;
+                        report.failed_rule_ids.push(rule.id.clone());
+                    }
+                    Ok(LookAroundDispatchOutcome::AutoPausedNeedsYou {
+                        alert_item, error, ..
+                    }) => {
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "failed", &error, &now_iso)
+                            .await;
+                        bot_item_events.push(BotHostEvent::BotItemChanged {
+                            bot_id: alert_item.bot_id,
+                            group_id: alert_item.group_id,
+                            item_id: alert_item.id,
+                            status: alert_item.status,
+                            version: alert_item.version,
+                        });
+                        report.failed_rule_ids.push(rule.id.clone());
+                    }
+                    Err(err) => {
+                        let _ = engine
+                            .store()
+                            .record_rule_task_run(&rule.id, "failed", &err, &now_iso)
+                            .await;
+                        report.failed_rule_ids.push(rule.id.clone());
+                    }
+                },
+                BuiltinBotRuleBinding::UsageLimitResume { .. } => {
+                    // Handled once below via `dispatch_usage_limit_resume_with` so multiple expired
+                    // worker timers coalesce cleanly.
+                    let _ = engine
+                        .store()
+                        .record_rule_task_run(
+                            &rule.id,
+                            "succeeded",
+                            "Triggered usage-limit worker resume on power wake",
+                            &now_iso,
+                        )
+                        .await;
+                    report.executed_rule_ids.push(rule.id.clone());
+                }
+            }
+            continue;
+        }
+
+        // Non-builtin temporal rule: emit one synthetic temporal envelope and ingest into Pulse.
+        let tick_result = TemporalEvaluator::evaluate_due_rule(
+            &rule.id,
+            temporal_spec,
+            exec.scheduled_fire_at,
+            now,
+            false,
+        );
+        match tick_result {
+            Ok(tick) => {
+                if let Some(envelope) = tick.emitted_envelope {
+                    match engine.ingest_event(envelope.clone(), now).await {
+                        Ok(outcome) => {
+                            emitted_events.push(envelope);
+                            dispatch_plans.push(outcome.dispatch_plan);
+                            report.executed_rule_ids.push(rule.id.clone());
+                        }
+                        Err(_) => {
+                            report.failed_rule_ids.push(rule.id.clone());
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                report.failed_rule_ids.push(rule.id.clone());
+            }
+        }
+    }
+
+    // Always scan due `usage_limit_paused` workers once on wake so quota-reset workers resume
+    // immediately even if sleep lasted past their reset window.
+    let resumed_workers = dispatch_usage_limit_resume_with(pool, worker_adapter, now)
+        .await
+        .map_err(ApplicationError::internal)?;
+    report.resumed_worker_ids = resumed_workers.iter().map(|w| w.id.clone()).collect();
+
+    Ok(PowerResumeCatchupExecution {
+        report,
+        emitted_events,
+        dispatch_plans,
+        tidy_runs,
+        bot_item_events,
+        resumed_workers,
+    })
+}
+
 #[cfg(test)]
 mod trace_propagation_tests {
     use super::*;
@@ -1485,5 +2022,320 @@ mod trace_propagation_tests {
         assert_eq!(env.trace.root_event_id, "evt-original-root");
         assert_eq!(env.trace.parent_run_id.as_deref(), Some("run-5"));
         assert_eq!(env.trace.hop_count, 4);
+    }
+}
+
+#[cfg(test)]
+mod power_resume_catchup_tests {
+    use std::{fs, path::PathBuf, str::FromStr};
+
+    use api_types::{
+        bot_v2::{
+            BotItemPriority, BotItemSourceKind, BotItemStatus, BotStatus, BotWorkerCompletionWake,
+            BotWorktreeStrategy, CreateBotItemRequest, DispatchWorkerRequest,
+        },
+        pulse::{
+            BotConversationScope, BotMailboxPolicy, GateFilterAst, GateFilterCondition,
+            PresetOrchestratorKind, PulseTargetSpec,
+        },
+    };
+    use bots::items::{
+        BotItemService, BotWorkerOrchestrator, DefaultBotWorkerOrchestrator,
+        InMemoryWorkerExecutionAdapter, SqliteBotItemService,
+    };
+    use chrono::Duration;
+    use db::models::bot_v2::{BotDb, BotItemDb, NewBotRow};
+    use pulse::MEMORY_TIDY_UP_AUTOMATION_REL_PATH;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::*;
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "dimo-w3b-runtime-{label}-{}",
+                Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&dir).expect("create scratch dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn setup_pool() -> SqlitePool {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory sqlite pool");
+        ensure_pulse_schema(&pool)
+            .await
+            .expect("ensure pulse schema");
+        ensure_bot_v2_schema(&pool)
+            .await
+            .expect("ensure bot_v2 schema");
+        pool
+    }
+
+    #[tokio::test]
+    async fn power_resume_catchup_coalesces_missed_tidy_skips_stale_interval_and_resumes_worker() {
+        let pool = setup_pool().await;
+        let engine = PulseEngine::new(pool.clone());
+        let home = ScratchDir::new("catchup");
+        fs::create_dir_all(home.0.join("automations")).expect("automations dir");
+        fs::create_dir_all(home.0.join("memory")).expect("memory dir");
+        fs::write(
+            home.0.join("MEMORY.md"),
+            "# Memory\n\n- Keep catch-up coalesced.\n",
+        )
+        .expect("MEMORY.md");
+        fs::write(home.0.join("SOUL.md"), "# Soul\n").expect("SOUL.md");
+
+        let tidy_cfg = MemoryTidyUpAutomationConfig::default_for_bot("bot-wake");
+        fs::write(
+            home.0.join(MEMORY_TIDY_UP_AUTOMATION_REL_PATH),
+            serde_json::to_string_pretty(&tidy_cfg.to_automation_record()).expect("tidy json"),
+        )
+        .expect("write tidy automation");
+
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-wake".into(),
+                slug: "bot-wake".into(),
+                name: "Wake Bot".into(),
+                home_path: home.0.to_string_lossy().into_owned(),
+                default_agent_id: Some("claude_code".into()),
+                default_model: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert bot");
+
+        // Machine went to sleep at 01:00 UTC and woke at 09:00 UTC (8h sleep).
+        let sleep_at = DateTime::parse_from_rfc3339("2026-11-30T01:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let wake_at = DateTime::parse_from_rfc3339("2026-11-30T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // 1. Sync built-in automations before sleep: memory-tidy-up scheduled for 03:00 UTC (missed by 6h, inside 24h daily grace).
+        let synced = sync_bot_builtin_automations_with(&engine, "bot-wake", None, None, sleep_at)
+            .await
+            .expect("sync builtin automations");
+        assert_eq!(synced.len(), 2);
+        let tidy_rule_id = MemoryTidyUpAutomationConfig::rule_id_for_bot("bot-wake");
+        let look_rule_id = LookAroundAutomationConfig::rule_id_for_bot("bot-wake");
+        assert!(synced.iter().any(|r| r.id == tidy_rule_id && r.enabled));
+        assert!(synced.iter().any(|r| r.id == look_rule_id && !r.enabled));
+
+        // 2. Add a 5-minute interval rule whose scheduled fire was 01:05 UTC (missed by ~8h > 15m default grace).
+        let stale_rule_id = "custom-interval-stale".to_string();
+        let stale_spec = PulseRuleSpec {
+            name: "Stale 5m poll".into(),
+            description: None,
+            project_id: None,
+            workspace_id: None,
+            eval_mode: PulseEvalMode::Auto,
+            orchestrator: PresetOrchestratorKind::DirectReflex,
+            filter: GateFilterAst {
+                source_kinds: Vec::new(),
+                source_instance_ids: Vec::new(),
+                event_types: vec!["time.interval.tick".into()],
+                allowed_actors: Vec::new(),
+                conditions: vec![GateFilterCondition::Eq {
+                    pointer: "/ruleId".into(),
+                    value: Value::String(stale_rule_id.clone()),
+                }],
+            },
+            temporal: Some(PulseTemporalSpec::Interval {
+                every_seconds: 300,
+                skip_if_busy: true,
+            }),
+            debounce_ms: 0,
+            claim_exclusive: false,
+            targets: vec![PulseTargetSpec::Bot {
+                member_id: "bot-wake".into(),
+                conversation_scope: BotConversationScope::FixedPrimary,
+                mailbox_policy: BotMailboxPolicy::CoalesceBatch,
+                subscribe_thread: false,
+                prompt_template: "poll".into(),
+            }],
+            callback: None,
+            task_meta: None,
+        };
+        engine
+            .save_rule(
+                Some(stale_rule_id.clone()),
+                true,
+                MandateOrigin::ExplicitHuman,
+                stale_spec,
+                None,
+                sleep_at,
+            )
+            .await
+            .expect("save stale interval rule");
+
+        // 3. Pause a worker until 04:00 UTC and register its one-shot usage-limit resume timer.
+        let item_service = Arc::new(SqliteBotItemService::new(pool.clone()));
+        let adapter = Arc::new(InMemoryWorkerExecutionAdapter::new());
+        let orchestrator = DefaultBotWorkerOrchestrator::new(item_service.clone(), adapter.clone());
+        let item = item_service
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-wake".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Overnight refactor".into(),
+                summary: "Resume after quota reset".into(),
+                status: BotItemStatus::Working,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item");
+        let worker = orchestrator
+            .dispatch_worker(DispatchWorkerRequest {
+                bot_id: "bot-wake".into(),
+                item_id: item.id.clone(),
+                prompt: "Finish overnight refactor".into(),
+                role_label: Some("worker".into()),
+                target_environment_id: None,
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::NewWorktree,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: Some("claude_code".into()),
+                model_id: None,
+                completion_wake: BotWorkerCompletionWake::Always,
+                connector_grants: Vec::new(),
+            })
+            .await
+            .expect("dispatch worker");
+        let reset_at = sleep_at + Duration::hours(3); // 04:00 UTC (missed by 5h > 15m, must ALWAYS catch up!)
+        orchestrator
+            .handle_usage_limit_pause(
+                &worker.id,
+                &reset_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                Some("quota reached"),
+            )
+            .await
+            .expect("pause worker");
+        let resume_plan = UsageLimitResumePlan::new(
+            "bot-wake",
+            &item.id,
+            &worker.id,
+            worker.conversation_id.clone(),
+            reset_at,
+            Some("quota reached".into()),
+        );
+        let resume_rule = register_usage_limit_resume_timer_with(&engine, &resume_plan, sleep_at)
+            .await
+            .expect("register resume timer");
+
+        // 4. Execute coalesced power-resume catch-up at 09:00 UTC.
+        let req = PowerResumeCatchupRequest {
+            event: Some("coalesced".into()),
+            resumed_at: Some(wake_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            suspended_at: Some(sleep_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            sleep_duration_ms: Some(8 * 3600 * 1000),
+            sleep_duration_secs: Some(8 * 3600),
+            trigger_events: vec!["resume".into(), "unlock-screen".into()],
+            ..Default::default()
+        };
+        let execution = run_power_resume_catchup_with(
+            &pool,
+            &engine,
+            &req,
+            &HashSet::new(),
+            Arc::new(NoopMemoryTidyModel),
+            Arc::new(NoopLookAroundInspector),
+            adapter.clone(),
+            wake_at,
+        )
+        .await
+        .expect("power resume catch-up succeeds");
+
+        assert!(
+            execution.report.executed_rule_ids.contains(&tidy_rule_id),
+            "daily memory-tidy-up missed during sleep must catch up once"
+        );
+        assert!(
+            execution.report.executed_rule_ids.contains(&resume_rule.id),
+            "usage-limit resume one-shot timer must always catch up"
+        );
+        assert!(
+            execution.report.skipped_rule_ids.contains(&stale_rule_id),
+            "5m interval missed by 8h must be skipped outside 15m grace window"
+        );
+        assert_eq!(execution.tidy_runs.len(), 1);
+        assert_eq!(execution.report.resumed_worker_ids, vec![worker.id.clone()]);
+        assert_eq!(adapter.steered_calls().len(), 1);
+
+        // Verify schedules advanced past wake_at so subsequent regular ticks do not re-fire.
+        let stale_after = engine
+            .store()
+            .get_rule(&stale_rule_id)
+            .await
+            .expect("get stale rule")
+            .expect("exists");
+        let stale_next = DateTime::parse_from_rfc3339(
+            stale_after.next_fire_at.as_deref().expect("next_fire_at"),
+        )
+        .unwrap()
+        .with_timezone(&Utc);
+        assert!(
+            stale_next > wake_at,
+            "skipped stale interval rule must be rescheduled strictly after wake_at"
+        );
+
+        let resume_rule_after = engine
+            .store()
+            .get_rule(&resume_rule.id)
+            .await
+            .expect("get resume rule")
+            .expect("exists");
+        assert!(
+            !resume_rule_after.enabled,
+            "one-shot usage-limit resume rule must be disabled after firing"
+        );
+
+        let item_after = BotItemDb::get_by_id(&pool, &item.id)
+            .await
+            .expect("get item")
+            .expect("exists");
+        assert_eq!(item_after.status, BotItemStatus::Working);
+
+        // Running catch-up a second time immediately is a clean no-op (at most 1 catch-up execution).
+        let second = run_power_resume_catchup_with(
+            &pool,
+            &engine,
+            &req,
+            &HashSet::new(),
+            Arc::new(NoopMemoryTidyModel),
+            Arc::new(NoopLookAroundInspector),
+            adapter,
+            wake_at,
+        )
+        .await
+        .expect("second catch-up is idempotent");
+        assert!(second.report.executed_rule_ids.is_empty());
+        assert!(second.report.resumed_worker_ids.is_empty());
     }
 }
