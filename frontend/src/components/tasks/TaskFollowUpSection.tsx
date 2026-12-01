@@ -49,6 +49,7 @@ import { ComposerContextFooter } from './follow-up/ComposerContextFooter';
 import { useComposerWorkspaceContext } from './follow-up/useComposerWorkspaceContext';
 import { useComposerWorkspaceSwitcher } from './follow-up/useComposerWorkspaceSwitcher';
 import { ActionBar } from './follow-up/ActionBar';
+import { useComposerContextUsage } from './follow-up/composerContextUsage';
 import { useComposerEngineHandoff } from './follow-up/ComposerEngineHandoffControl';
 import type { SessionProviderInstanceConfig } from './follow-up/SessionSettingsSummary';
 import { useComposerProviderInstances } from './follow-up/useComposerProviderInstances';
@@ -1292,6 +1293,10 @@ export function TaskFollowUpSection({
     [conversationStatusNotices]
   );
 
+  const composerContextUsage = useComposerContextUsage(activeSessionId, {
+    hidden: isChangingAgent || isChangingInstance || handoffPending,
+  });
+
   if (!workspaceId) return null;
 
   return (
@@ -1412,6 +1417,7 @@ export function TaskFollowUpSection({
               sessionConfigOptions={displaySessionConfigOptions}
               selectedConfigValues={selectedConfigValues}
               onSelectConfigOption={handleSelectConfigOption}
+              contextUsage={composerContextUsage}
               disabled={!isEditable}
             />
           }

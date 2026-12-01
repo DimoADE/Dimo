@@ -258,6 +258,8 @@ pub fn normalize_muse_notification(
                     cost_usd: None,
                     context_used: used,
                     context_window: window,
+                    context_estimated: Some(false),
+                    context_categories: Vec::new(),
                     is_turn_summary: false,
                     model: None,
                 });
@@ -914,6 +916,8 @@ fn build_usage_event(
         cost_usd: None,
         context_used: None,
         context_window: None,
+        context_estimated: None,
+        context_categories: Vec::new(),
         is_turn_summary,
         model: None,
     })

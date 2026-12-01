@@ -155,9 +155,8 @@ async fn usage_and_config_events_cache_session_model() {
                 cache_read_input_tokens: 56_960,
                 context_used: Some(18_658),
                 context_window_max: Some(500_000),
-                cost_amount: None,
-                cost_currency: None,
                 model: Some("grok-4.6".into()),
+                ..ConversationUsage::default()
             },
         },
         None,

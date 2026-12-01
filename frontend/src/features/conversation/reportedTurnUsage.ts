@@ -45,11 +45,37 @@ export function mergeReportedTurnUsage(
       : reportedProtocolSpend(existing) != null
         ? existing
         : incoming;
+  const incomingCategories = incoming.context_categories ?? [];
+  const existingCategories = existing.context_categories ?? [];
+  const occupancyChanged =
+    incoming.context_used != null &&
+    incoming.context_used !== existing.context_used;
+  let contextEstimated: boolean | null | undefined;
+  let contextCategories: typeof existingCategories;
+  if (incomingCategories.length > 0) {
+    contextEstimated = incoming.context_estimated ?? false;
+    contextCategories = incomingCategories;
+  } else if (occupancyChanged) {
+    contextEstimated = incoming.context_estimated;
+    contextCategories = [];
+  } else {
+    contextCategories = existingCategories;
+    if (incoming.context_estimated === false) {
+      contextEstimated = false;
+    } else if (incoming.context_estimated === true) {
+      contextEstimated =
+        existing.context_estimated === false ? false : true;
+    } else {
+      contextEstimated = existing.context_estimated;
+    }
+  }
   return {
     ...base,
     context_used: incoming.context_used ?? existing.context_used,
     context_window_max:
       incoming.context_window_max ?? existing.context_window_max,
+    context_estimated: contextEstimated,
+    context_categories: contextCategories,
     cost_amount: incoming.cost_amount ?? existing.cost_amount,
     cost_currency: incoming.cost_currency ?? existing.cost_currency,
   };

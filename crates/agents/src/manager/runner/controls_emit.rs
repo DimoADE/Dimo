@@ -15,6 +15,7 @@ impl AgentConnectionRunner {
         config_options: Option<Vec<AcpSessionConfigOption>>,
         vendor_config: Option<VendorConfigWire>,
         session_meta: Option<&serde_json::Map<String, serde_json::Value>>,
+        raw_models: Option<&serde_json::Value>,
         session_model_ids: Vec<String>,
     ) {
         let raw_modes = modes.clone();
@@ -73,10 +74,14 @@ impl AgentConnectionRunner {
             if !session_model_ids.is_empty() {
                 entry.session_model_ids = session_model_ids.clone();
             }
+            let raw_model_windows = grok_usage::windows_from_raw_models(raw_models);
+            if !raw_model_windows.is_empty() {
+                entry.model_context_windows.extend(raw_model_windows);
+            }
             if let Some(meta) = session_meta {
                 let windows = grok_usage::windows_from_session_meta(Some(meta));
                 if !windows.is_empty() {
-                    entry.grok_model_windows.extend(windows);
+                    entry.model_context_windows.extend(windows);
                 }
                 if self.snapshot.agent_id.as_str() == "pi" {
                     entry.pi_startup_banner =

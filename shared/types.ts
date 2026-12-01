@@ -1364,7 +1364,16 @@ export type AgentUsage = { used: bigint, limit: bigint | null, input_tokens?: bi
  * Agent-advertised model id for this usage sample (`_meta.modelId` or
  * the session's current model config option). Missing stays missing.
  */
-model?: string | null, };
+model?: string | null,
+/**
+ * `true` when `used` was estimated from token usage rather than reported
+ * directly by the agent runtime.
+ */
+context_estimated?: boolean | null,
+/**
+ * Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+ */
+context_categories?: Array<ContextUsageCategory>, };
 
 export type ImportedAgentMessage = { role: ImportedAgentMessageRole, content: string, created_at?: string | null, metadata?: ImportedAgentMessageMetadata, };
 
@@ -1461,7 +1470,16 @@ context_used?: bigint | null,
  * Context-window size reported by the agent (ACP usage `size`), when
  * provided. None for agents/transcripts that don't report a window.
  */
-context_window_max: bigint | null, cost_amount?: number | null, cost_currency?: string | null, };
+context_window_max: bigint | null,
+/**
+ * `true` when `context_used` was estimated from the last response rather
+ * than reported directly by the agent runtime.
+ */
+context_estimated?: boolean | null,
+/**
+ * Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+ */
+context_categories?: Array<ContextUsageCategory>, cost_amount?: number | null, cost_currency?: string | null, };
 
 export type DbConversationSummary = { id: string, workspace_id: string, task_id: string | null,
 /**
@@ -1687,7 +1705,16 @@ context_used?: bigint | null,
  * Context-window size reported by the agent (ACP usage `size`), when
  * provided. None for agents that don't report a window.
  */
-context_window_max: bigint | null, cost_amount?: number | null, cost_currency?: string | null,
+context_window_max: bigint | null,
+/**
+ * `true` when `context_used` was estimated from the last response rather
+ * than reported directly by the agent runtime.
+ */
+context_estimated?: boolean | null,
+/**
+ * Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+ */
+context_categories?: Array<ContextUsageCategory>, cost_amount?: number | null, cost_currency?: string | null,
 /**
  * Model id the Agent named for this usage sample. Missing stays missing
  * (ADR-0075); never inferred from the Agent kind.
@@ -2548,3 +2575,5 @@ export type GitWorktreeInfo = { path: string, branch: string | null, head_sha: s
 export type MusePluginSummaryView = { home: string, plugins: Array<MusePluginView>, };
 
 export type MusePluginView = { id: string, name: string, version: string | null, status: string, enabled: boolean, approved: boolean, path: string | null, source: string | null, marketplace: string | null, };
+
+export type ContextUsageCategory = { name: string, tokens: bigint, deferred?: boolean, };

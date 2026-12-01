@@ -154,6 +154,13 @@ pub struct AgentUsage {
     /// the session's current model config option). Missing stays missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// `true` when `used` was estimated from token usage rather than reported
+    /// directly by the agent runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_estimated: Option<bool>,
+    /// Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_categories: Vec<crate::conversation::ContextUsageCategory>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

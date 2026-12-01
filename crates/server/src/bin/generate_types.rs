@@ -43,10 +43,10 @@ use agents::{
         ConversationSteeringDeliveryMode, ConversationSteeringEvent, ConversationSummary,
         ConversationTerminalPatch, ConversationTerminalView, ConversationTimeline,
         ConversationTimelinePage, ConversationTimelineRow, ConversationToolCallPatch,
-        ConversationTurnErrorKind, ConversationUsage, ConversationWorkflowRef, DeliveryChannel,
-        ImageData, InternalPromptBlock, MessageTurn, PlanEntry, SessionLoadFailureReason,
-        SessionRecoveryStrategy, SessionStats, SubAgentToolCall, TimelineRow, TimelineTextStream,
-        TurnBlockedReason, TurnRole, TurnUsage,
+        ConversationTurnErrorKind, ConversationUsage, ConversationWorkflowRef,
+        ContextUsageCategory, DeliveryChannel, ImageData, InternalPromptBlock, MessageTurn,
+        PlanEntry, SessionLoadFailureReason, SessionRecoveryStrategy, SessionStats,
+        SubAgentToolCall, TimelineRow, TimelineTextStream, TurnBlockedReason, TurnRole, TurnUsage,
     },
     request_status::{
         ConversationConnectionStatus, ConversationRequestStatus, RequestActivity, RequestPhase,
@@ -845,6 +845,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<LocalHistoryImportJobSnapshot>(&mut decls);
     insert_declaration::<RuntimeSnapshot>(&mut decls);
     insert_declaration::<TurnRole>(&mut decls);
+    insert_declaration::<ContextUsageCategory>(&mut decls);
     insert_declaration::<TurnUsage>(&mut decls);
     insert_declaration::<ImageData>(&mut decls);
     insert_declaration::<SubAgentToolCall>(&mut decls);

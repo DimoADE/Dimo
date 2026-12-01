@@ -115,6 +115,17 @@ pub(super) fn merge_reported_turn_usage(
     } else {
         None
     };
+    let (context_estimated, context_categories) = agents::conversation::merge_context_metadata(
+        existing.as_ref().and_then(|usage| usage.context_used),
+        existing.as_ref().and_then(|usage| usage.context_estimated),
+        existing
+            .as_ref()
+            .map(|usage| usage.context_categories.as_slice())
+            .unwrap_or(&[]),
+        incoming.context_used,
+        incoming.context_estimated,
+        &incoming.context_categories,
+    );
     TurnUsage {
         input_tokens: buckets
             .map(|usage| usage.input_tokens)
@@ -134,6 +145,8 @@ pub(super) fn merge_reported_turn_usage(
         context_window_max: incoming
             .context_window_max
             .or_else(|| existing.as_ref().and_then(|usage| usage.context_window_max)),
+        context_estimated,
+        context_categories,
         cost_amount: incoming
             .cost_amount
             .or_else(|| existing.as_ref().and_then(|usage| usage.cost_amount)),
@@ -976,15 +989,14 @@ pub(super) fn session_stats_from_metrics(
         let max = usage.context_window_max?;
         let used = usage.context_used.unwrap_or(
             usage.input_tokens
-                + usage.output_tokens
                 + usage.cache_creation_input_tokens
                 + usage.cache_read_input_tokens,
         );
-        Some((used, max))
+        (max > 0 && used > 0).then_some((used, max))
     });
-    (total_tokens > 0).then_some(SessionStats {
-        total_usage: Some(total_usage),
-        total_tokens: Some(total_tokens),
+    (total_tokens > 0 || context_window.is_some()).then_some(SessionStats {
+        total_usage: (total_tokens > 0).then_some(total_usage),
+        total_tokens: (total_tokens > 0).then_some(total_tokens),
         total_duration_ms: ordered.iter().filter_map(|m| m.duration_ms).sum(),
         context_window_used_tokens: context_window.map(|(used, _)| used),
         context_window_max_tokens: context_window.map(|(_, max)| max),
@@ -1018,15 +1030,14 @@ fn session_stats_from_turns(turns: &[&MessageTurn]) -> Option<SessionStats> {
         let max = usage.context_window_max?;
         let used = usage.context_used.unwrap_or(
             usage.input_tokens
-                + usage.output_tokens
                 + usage.cache_creation_input_tokens
                 + usage.cache_read_input_tokens,
         );
-        Some((used, max))
+        (max > 0 && used > 0).then_some((used, max))
     });
-    (total_tokens > 0).then_some(SessionStats {
-        total_usage: Some(total_usage),
-        total_tokens: Some(total_tokens),
+    (total_tokens > 0 || context_window.is_some()).then_some(SessionStats {
+        total_usage: (total_tokens > 0).then_some(total_usage),
+        total_tokens: (total_tokens > 0).then_some(total_tokens),
         total_duration_ms: turns.iter().filter_map(|turn| turn.duration_ms).sum(),
         context_window_used_tokens: context_window.map(|(used, _)| used),
         context_window_max_tokens: context_window.map(|(_, max)| max),
@@ -1078,5 +1089,106 @@ pub(super) fn conversation_event_from_record(record: &ConversationEventRecord) -
                 .unwrap_or_else(|| record.event_kind.clone());
             ParsedEvent::Unknown { kind }
         }
+    }
+}
+
+#[cfg(test)]
+mod context_usage_tests {
+    use agents::conversation::ContextUsageCategory;
+    use agents::{TurnRole, TurnUsage};
+
+    use super::*;
+
+    #[test]
+    fn session_stats_from_turns_supports_occupancy_only_acp_sessions() {
+        let turn = MessageTurn {
+            id: "turn-1:assistant".into(),
+            role: TurnRole::Assistant,
+            blocks: Vec::new(),
+            timestamp: chrono::Utc::now(),
+            completed_at: None,
+            duration_ms: Some(420),
+            usage: Some(TurnUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+                context_used: Some(18_600),
+                context_window_max: Some(200_000),
+                context_estimated: Some(false),
+                context_categories: Vec::new(),
+                cost_amount: None,
+                cost_currency: None,
+            }),
+            model: None,
+            agent_message_id: None,
+        };
+
+        let stats = session_stats_from_turns(&[&turn]).expect("occupancy-only turn emits stats");
+        assert_eq!(stats.context_window_used_tokens, Some(18_600));
+        assert_eq!(stats.context_window_max_tokens, Some(200_000));
+        assert!(stats.total_tokens.is_none());
+    }
+
+    #[test]
+    fn merge_reported_turn_usage_preserves_authoritative_categories_across_spend_updates() {
+        let existing = TurnUsage {
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 50_000,
+            context_used: Some(51_000),
+            context_window_max: Some(1_000_000),
+            context_estimated: Some(true),
+            context_categories: Vec::new(),
+            cost_amount: None,
+            cost_currency: None,
+        };
+        let merged = merge_reported_turn_usage(
+            Some(existing),
+            &ConversationUsage {
+                context_used: Some(447_400),
+                context_window_max: Some(1_000_000),
+                context_estimated: Some(false),
+                context_categories: vec![ContextUsageCategory {
+                    name: "Messages".into(),
+                    tokens: 425_000,
+                    deferred: false,
+                }],
+                ..ConversationUsage::default()
+            },
+        );
+        assert_eq!(merged.context_used, Some(447_400));
+        assert_eq!(merged.context_estimated, Some(false));
+        assert_eq!(merged.context_categories.len(), 1);
+        assert_eq!(merged.input_tokens, 1_000);
+
+        // Trailing spend-only update keeps authoritative breakdown and flag.
+        let after_spend = merge_reported_turn_usage(
+            Some(merged),
+            &ConversationUsage {
+                input_tokens: 1_500,
+                output_tokens: 400,
+                ..ConversationUsage::default()
+            },
+        );
+        assert_eq!(after_spend.context_used, Some(447_400));
+        assert_eq!(after_spend.context_estimated, Some(false));
+        assert_eq!(after_spend.context_categories.len(), 1);
+        assert_eq!(after_spend.input_tokens, 1_500);
+
+        // New occupancy without categories clears stale breakdown instead of mixing snapshots.
+        let after_new_occupancy = merge_reported_turn_usage(
+            Some(after_spend),
+            &ConversationUsage {
+                context_used: Some(120_000),
+                context_window_max: Some(1_000_000),
+                context_estimated: Some(true),
+                ..ConversationUsage::default()
+            },
+        );
+        assert_eq!(after_new_occupancy.context_used, Some(120_000));
+        assert_eq!(after_new_occupancy.context_estimated, Some(true));
+        assert!(after_new_occupancy.context_categories.is_empty());
     }
 }

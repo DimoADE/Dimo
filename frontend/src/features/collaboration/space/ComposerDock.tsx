@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/button';
 import { Slot } from '@/components/plugins/Slot';
 import { ActionBarUtilityButtons } from '@/components/tasks/follow-up/ActionBarUtilityButtons';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
+import { ComposerContextUsageRing } from '@/components/tasks/follow-up/ComposerContextUsageRing';
+import { useComposerContextUsage } from '@/components/tasks/follow-up/composerContextUsage';
 import { ComposerPrimaryActionButton } from '@/components/tasks/follow-up/ComposerPrimaryActionButton';
 import { ComposerTabDock } from '@/components/tasks/follow-up/ComposerTabDock';
 import { ConversationStatusDock } from '@/components/tasks/follow-up/ConversationStatusDock';
@@ -128,6 +130,9 @@ export const ComposerDock = memo(function ComposerDock() {
   );
   const composerDisabled = sending || showBotSessionLoadingNotice;
   const isEditable = Boolean(selected) && !composerDisabled;
+  const botContextUsage = useComposerContextUsage(activeBotConversationId, {
+    hidden: !isPrivateChatActive || isBotSessionLoading,
+  });
 
   const handleOpenMemberSession = useCallback(
     (member: SpaceMember) => {
@@ -493,6 +498,19 @@ export const ComposerDock = memo(function ComposerDock() {
                 taskAttemptId={workspace || undefined}
                 onRemoveImage={handleRemoveAttachedImage}
               />
+            }
+            footer={
+              isPrivateChatActive && botContextUsage ? (
+                <div
+                  className="composer-cockpit-footer"
+                  data-testid="collaboration-composer-context-footer"
+                >
+                  <div className="composer-cockpit-footer-left" />
+                  <div className="composer-cockpit-footer-right">
+                    <ComposerContextUsageRing summary={botContextUsage} />
+                  </div>
+                </div>
+              ) : undefined
             }
           >
             {replyingTo ? (

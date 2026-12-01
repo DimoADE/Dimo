@@ -187,6 +187,7 @@ fn disjoint_usage(usage: &Value) -> Option<AgentUsage> {
 /// or `Some(0)` report is occupancy, and must not erase a prior breakdown.
 pub fn merge_agent_usage(existing: Option<AgentUsage>, incoming: &AgentUsage) -> AgentUsage {
     let mut target = existing.unwrap_or_default();
+    let existing_used = (target.used > 0).then_some(target.used);
     if incoming.used > 0 {
         target.used = incoming.used;
     }
@@ -220,6 +221,16 @@ pub fn merge_agent_usage(existing: Option<AgentUsage>, incoming: &AgentUsage) ->
     if incoming.cost_currency.is_some() {
         target.cost_currency = incoming.cost_currency.clone();
     }
+    let (context_estimated, context_categories) = crate::conversation::merge_context_metadata(
+        existing_used,
+        target.context_estimated,
+        &target.context_categories,
+        (incoming.used > 0).then_some(incoming.used),
+        incoming.context_estimated,
+        &incoming.context_categories,
+    );
+    target.context_estimated = context_estimated;
+    target.context_categories = context_categories;
     target
 }
 

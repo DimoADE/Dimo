@@ -625,6 +625,15 @@ fn merge_optional_usage(
                 && next.output_tokens == 0
                 && next.cache_creation_input_tokens == 0
                 && next.cache_read_input_tokens == 0;
+            let (context_estimated, context_categories) =
+                agents::conversation::merge_context_metadata(
+                    prev.context_used,
+                    prev.context_estimated,
+                    &prev.context_categories,
+                    next.context_used,
+                    next.context_estimated,
+                    &next.context_categories,
+                );
             Some(TurnUsage {
                 input_tokens: if keep_buckets {
                     prev.input_tokens
@@ -648,6 +657,8 @@ fn merge_optional_usage(
                 },
                 context_used: next.context_used.or(prev.context_used),
                 context_window_max: next.context_window_max.or(prev.context_window_max),
+                context_estimated,
+                context_categories,
                 cost_amount: next.cost_amount.or(prev.cost_amount),
                 cost_currency: next.cost_currency.or(prev.cost_currency),
             })

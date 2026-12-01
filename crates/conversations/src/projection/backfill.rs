@@ -1096,6 +1096,8 @@ fn append_assistant_turn_events(
                     cache_read_input_tokens: usage.cache_read_input_tokens,
                     context_used: usage.context_used,
                     context_window_max: usage.context_window_max,
+                    context_estimated: usage.context_estimated,
+                    context_categories: usage.context_categories.clone(),
                     cost_amount: usage.cost_amount,
                     cost_currency: usage.cost_currency.clone(),
                     model: turn.model.clone(),

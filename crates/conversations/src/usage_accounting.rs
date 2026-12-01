@@ -457,10 +457,7 @@ pub fn session_stats_with_usage_snapshot(
         output_tokens: output,
         cache_creation_input_tokens: cache_write,
         cache_read_input_tokens: cache_read,
-        context_used: None,
-        context_window_max: None,
-        cost_amount: None,
-        cost_currency: None,
+        ..TurnUsage::default()
     });
     stats.total_tokens = Some(snapshot_total);
     Some(stats)
@@ -818,9 +815,7 @@ mod tests {
             cache_read_input_tokens: cache_read,
             context_used,
             context_window_max: Some(200_000),
-            cost_amount: None,
-            cost_currency: None,
-            model: None,
+            ..ConversationUsage::default()
         }
     }
 
@@ -917,9 +912,8 @@ mod tests {
                 cache_read_input_tokens: 56_960,
                 context_used: Some(12_000),
                 context_window_max: Some(500_000),
-                cost_amount: None,
-                cost_currency: None,
                 model: Some("grok-4.6".into()),
+                ..ConversationUsage::default()
             },
             Utc::now(),
         );
@@ -934,9 +928,8 @@ mod tests {
                 cache_read_input_tokens: 167_680,
                 context_used: Some(40_000),
                 context_window_max: Some(500_000),
-                cost_amount: None,
-                cost_currency: None,
                 model: Some("grok-4.6".into()),
+                ..ConversationUsage::default()
             },
             Utc::now(),
         );
@@ -956,15 +949,10 @@ mod tests {
             Uuid::nil(),
             3,
             &ConversationUsage {
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
                 context_used: Some(18_658),
                 context_window_max: Some(500_000),
-                cost_amount: None,
-                cost_currency: None,
                 model: Some("grok-4.6".into()),
+                ..ConversationUsage::default()
             },
             Utc::now(),
         );
@@ -1262,9 +1250,8 @@ mod vendor_sync_tests {
                     cache_read_input_tokens: 56_960,
                     context_used: Some(18_658),
                     context_window_max: Some(500_000),
-                    cost_amount: None,
-                    cost_currency: None,
                     model: Some("grok-4.6".into()),
+                    ..ConversationUsage::default()
                 },
             },
         )
@@ -1338,9 +1325,8 @@ mod vendor_sync_tests {
                         cache_read_input_tokens: 0,
                         context_used: Some(input + output),
                         context_window_max: Some(200_000),
-                        cost_amount: None,
-                        cost_currency: None,
                         model: Some("claude-sonnet-4-6".into()),
+                        ..ConversationUsage::default()
                     },
                 };
                 let json = serde_json::to_string(&event).expect("json");

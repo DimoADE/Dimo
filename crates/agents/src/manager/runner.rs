@@ -132,8 +132,8 @@ pub(in crate::manager) struct SessionControlState {
     /// (`availableModels[].modelId`). Antigravity 1.4+ keeps variant ids here
     /// after grouping the selector into family + `thinking_level`.
     pub(in crate::manager) session_model_ids: Vec<String>,
-    /// `availableModels[]._meta.totalContextTokens` from session establishment.
-    pub(in crate::manager) grok_model_windows: HashMap<String, u64>,
+    /// Model context-window sizes discovered from session establishment or usage reports.
+    pub(in crate::manager) model_context_windows: HashMap<String, u64>,
     /// Last occupancy pair emitted as `AgentEvent::Usage` for this session.
     pub(in crate::manager) last_grok_usage: Option<(u64, u64)>,
     /// Last model id observed on this session (`configOption` or `_meta.modelId`).

@@ -36,6 +36,8 @@ import {
   isDangerousPermissionsMode,
   presentableSessionModes,
 } from './SessionModeSelector';
+import { ComposerContextUsageRing } from './ComposerContextUsageRing';
+import type { ComposerContextUsageSummary } from './composerContextUsage';
 import { compactSessionControlLabel } from './sessionControlLabels';
 import type { ComposerWorkspaceSwitcherConfig } from './useComposerWorkspaceSwitcher';
 
@@ -230,6 +232,7 @@ export interface ComposerContextFooterProps {
   sessionConfigOptions?: AgentSessionConfigOption[];
   selectedConfigValues?: Record<string, string>;
   onSelectConfigOption?: (key: string, value: string) => void;
+  contextUsage?: ComposerContextUsageSummary | null;
   disabled?: boolean;
 }
 
@@ -245,6 +248,7 @@ export function ComposerContextFooter({
   sessionConfigOptions = [],
   selectedConfigValues = {},
   onSelectConfigOption,
+  contextUsage = null,
   disabled = false,
 }: ComposerContextFooterProps) {
   const { t } = useTranslation(['conversation', 'tasks', 'panels']);
@@ -666,113 +670,122 @@ export function ComposerContextFooter({
         ) : null}
       </div>
 
-      {permissionControl ? (
+      {contextUsage || permissionControl ? (
         <div className="composer-cockpit-footer-right">
-          {canSelectPermission ? (
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="composer-cockpit-footer-trigger"
-                  data-testid="composer-footer-permission"
-                  data-permission-unrestricted={
-                    permissionControl.unrestricted ? 'true' : undefined
-                  }
-                  aria-label={t(
-                    'conversation:composerContext.permissionLabel',
-                    {
-                      mode: permissionControl.activeLabel,
+          {contextUsage ? (
+            <ComposerContextUsageRing summary={contextUsage} />
+          ) : null}
+          {permissionControl ? (
+            canSelectPermission ? (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="composer-cockpit-footer-trigger"
+                    data-testid="composer-footer-permission"
+                    data-permission-unrestricted={
+                      permissionControl.unrestricted ? 'true' : undefined
                     }
-                  )}
-                  title={t('conversation:composerContext.permissionLabel', {
-                    mode: permissionControl.activeLabel,
-                  })}
-                >
-                  <PermissionIcon
-                    className="h-3.5 w-3.5 shrink-0 opacity-80"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {permissionControl.activeLabel}
-                  </span>
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="top"
-                align="end"
-                sideOffset={8}
-                className="min-w-[13rem] max-w-[18rem]"
-              >
-                <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  {permissionControl.title}
-                </DropdownMenuLabel>
-                {permissionControl.choices.map((choice) => {
-                  const isActive =
-                    choice.value === permissionControl.activeValue;
-                  return (
-                    <DropdownMenuItem
-                      key={choice.value}
-                      onSelect={() => handleSelectPermission(choice.value)}
-                      title={choice.description ?? undefined}
-                    >
-                      <span className="min-w-0 flex-1 truncate">
-                        {choice.label}
-                      </span>
-                      {isActive ? (
-                        <Check
-                          className="h-4 w-4 shrink-0"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </DropdownMenuItem>
-                  );
-                })}
-                {permissionControl.source === 'mode' &&
-                permissionControl.hasDangerousMode ? (
-                  <DropdownMenuItem
-                    onSelect={(event) => {
-                      event.preventDefault();
-                      setDangerousOperationsAllowed((prev) => !prev);
-                    }}
-                    className="mt-1 border-t border-border/60"
+                    aria-label={t(
+                      'conversation:composerContext.permissionLabel',
+                      {
+                        mode: permissionControl.activeLabel,
+                      }
+                    )}
+                    title={t('conversation:composerContext.permissionLabel', {
+                      mode: permissionControl.activeLabel,
+                    })}
                   >
-                    <span className="min-w-0 flex-1 text-muted-foreground">
-                      {t('tasks:sessionModeSelector.allowDangerousOperations')}
+                    <PermissionIcon
+                      className="h-3.5 w-3.5 shrink-0 opacity-80"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {permissionControl.activeLabel}
                     </span>
-                    <span
-                      className={cn(
-                        'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                        dangerousOperationsAllowed
-                          ? 'bg-primary/12 text-primary'
-                          : 'bg-muted text-muted-foreground'
-                      )}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  side="top"
+                  align="end"
+                  sideOffset={8}
+                  className="min-w-[13rem] max-w-[18rem]"
+                >
+                  <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                    {permissionControl.title}
+                  </DropdownMenuLabel>
+                  {permissionControl.choices.map((choice) => {
+                    const isActive =
+                      choice.value === permissionControl.activeValue;
+                    return (
+                      <DropdownMenuItem
+                        key={choice.value}
+                        onSelect={() => handleSelectPermission(choice.value)}
+                        title={choice.description ?? undefined}
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {choice.label}
+                        </span>
+                        {isActive ? (
+                          <Check
+                            className="h-4 w-4 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                  {permissionControl.source === 'mode' &&
+                  permissionControl.hasDangerousMode ? (
+                    <DropdownMenuItem
+                      onSelect={(event) => {
+                        event.preventDefault();
+                        setDangerousOperationsAllowed((prev) => !prev);
+                      }}
+                      className="mt-1 border-t border-border/60"
                     >
-                      {dangerousOperationsAllowed
-                        ? t('tasks:sessionSettings.on')
-                        : t('tasks:sessionSettings.off')}
-                    </span>
-                  </DropdownMenuItem>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <span
-              className="composer-cockpit-footer-item"
-              data-testid="composer-footer-permission"
-              data-permission-unrestricted={
-                permissionControl.unrestricted ? 'true' : undefined
-              }
-              title={t('conversation:composerContext.permissionLabel', {
-                mode: permissionControl.activeLabel,
-              })}
-            >
-              <PermissionIcon
-                className="h-3.5 w-3.5 shrink-0 opacity-80"
-                aria-hidden="true"
-              />
-              <span className="truncate">{permissionControl.activeLabel}</span>
-            </span>
-          )}
+                      <span className="min-w-0 flex-1 text-muted-foreground">
+                        {t(
+                          'tasks:sessionModeSelector.allowDangerousOperations'
+                        )}
+                      </span>
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                          dangerousOperationsAllowed
+                            ? 'bg-primary/12 text-primary'
+                            : 'bg-muted text-muted-foreground'
+                        )}
+                      >
+                        {dangerousOperationsAllowed
+                          ? t('tasks:sessionSettings.on')
+                          : t('tasks:sessionSettings.off')}
+                      </span>
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <span
+                className="composer-cockpit-footer-item"
+                data-testid="composer-footer-permission"
+                data-permission-unrestricted={
+                  permissionControl.unrestricted ? 'true' : undefined
+                }
+                title={t('conversation:composerContext.permissionLabel', {
+                  mode: permissionControl.activeLabel,
+                })}
+              >
+                <PermissionIcon
+                  className="h-3.5 w-3.5 shrink-0 opacity-80"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {permissionControl.activeLabel}
+                </span>
+              </span>
+            )
+          ) : null}
         </div>
       ) : null}
     </div>

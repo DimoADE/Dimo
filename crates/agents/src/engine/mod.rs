@@ -874,6 +874,10 @@ pub enum EngineEvent {
         context_used: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_estimated: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        context_categories: Vec<crate::conversation::ContextUsageCategory>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_turn_summary: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

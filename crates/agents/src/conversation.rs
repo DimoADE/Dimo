@@ -266,6 +266,90 @@ pub enum ConversationRelationVisibility {
     Hidden,
 }
 
+/// One category slice of a provider-reported context window breakdown
+/// (for example Claude Code's `getContextUsage({ detail: 'summary' })`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ContextUsageCategory {
+    pub name: String,
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+}
+
+/// Parse provider-reported context category breakdowns from a JSON array.
+pub fn parse_context_categories(value: &serde_json::Value) -> Vec<ContextUsageCategory> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let Some(tokens) = item.get("tokens").and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map(|n| n.round() as u64)
+            })
+        }) else {
+            continue;
+        };
+        let deferred = item
+            .get("deferred")
+            .or_else(|| item.get("isDeferred"))
+            .or_else(|| item.get("is_deferred"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        out.push(ContextUsageCategory {
+            name: name.to_string(),
+            tokens,
+            deferred,
+        });
+    }
+    out
+}
+
+/// Merge context estimation status and provider breakdown categories across
+/// incremental usage updates within a turn.
+pub fn merge_context_metadata(
+    existing_used: Option<u64>,
+    existing_estimated: Option<bool>,
+    existing_categories: &[ContextUsageCategory],
+    incoming_used: Option<u64>,
+    incoming_estimated: Option<bool>,
+    incoming_categories: &[ContextUsageCategory],
+) -> (Option<bool>, Vec<ContextUsageCategory>) {
+    if !incoming_categories.is_empty() {
+        return (
+            incoming_estimated.or(Some(false)),
+            incoming_categories.to_vec(),
+        );
+    }
+    let occupancy_changed = incoming_used.is_some() && incoming_used != existing_used;
+    if occupancy_changed {
+        return (incoming_estimated, Vec::new());
+    }
+    let merged_estimated = match incoming_estimated {
+        Some(false) => Some(false),
+        Some(true) => {
+            if existing_estimated == Some(false) {
+                Some(false)
+            } else {
+                Some(true)
+            }
+        }
+        None => existing_estimated,
+    };
+    (merged_estimated, existing_categories.to_vec())
+}
+
 /// Token accounting for a single turn.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -282,6 +366,13 @@ pub struct TurnUsage {
     /// provided. None for agents/transcripts that don't report a window.
     #[serde(default)]
     pub context_window_max: Option<u64>,
+    /// `true` when `context_used` was estimated from the last response rather
+    /// than reported directly by the agent runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_estimated: Option<bool>,
+    /// Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_categories: Vec<ContextUsageCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_amount: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -787,6 +878,13 @@ pub struct ConversationUsage {
     /// provided. None for agents that don't report a window.
     #[serde(default)]
     pub context_window_max: Option<u64>,
+    /// `true` when `context_used` was estimated from the last response rather
+    /// than reported directly by the agent runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_estimated: Option<bool>,
+    /// Provider-reported context category breakdown (e.g. Claude `getContextUsage`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_categories: Vec<ContextUsageCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_amount: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

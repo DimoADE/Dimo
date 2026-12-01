@@ -344,4 +344,67 @@ describe('ComposerContextFooter', () => {
     expect(isUnrestrictedPermissionMode('default', 'Default')).toBe(false);
     expect(isUnrestrictedPermissionMode('plan', 'Plan')).toBe(false);
   });
+
+  it('places the context usage ring in the right footer rail directly to the left of permission mode', () => {
+    render(
+      <ComposerContextFooter
+        useWorktree={false}
+        projectName="Dimo"
+        branchName="main"
+        sessionModes={{
+          current: 'default',
+          modes: [
+            { id: 'default', label: 'Default', description: null },
+            { id: 'plan', label: 'Plan', description: null },
+          ],
+        }}
+        onSelectMode={vi.fn()}
+        contextUsage={{
+          usedTokens: 447_400,
+          windowTokens: 1_000_000,
+          percentage: 45,
+          filledPercentage: 44.74,
+          critical: false,
+          estimated: false,
+          countedRows: [],
+          deferredRows: [],
+        }}
+      />
+    );
+
+    const ring = screen.getByTestId('composer-context-usage-trigger');
+    const permission = screen.getByTestId('composer-footer-permission');
+    const rightRail = ring.closest('.composer-cockpit-footer-right');
+    expect(rightRail).toBeInTheDocument();
+    expect(rightRail).toBe(permission.closest('.composer-cockpit-footer-right'));
+    expect(
+      ring.compareDocumentPosition(permission) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it('renders the context usage ring in the right footer rail even without a permission mode control', () => {
+    render(
+      <ComposerContextFooter
+        useWorktree={false}
+        projectName="Dimo"
+        contextUsage={{
+          usedTokens: 64_000,
+          windowTokens: 256_000,
+          percentage: 25,
+          filledPercentage: 25,
+          critical: false,
+          estimated: true,
+          countedRows: [],
+          deferredRows: [],
+        }}
+      />
+    );
+
+    const ring = screen.getByTestId('composer-context-usage-trigger');
+    expect(ring.closest('.composer-cockpit-footer-right')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('composer-footer-permission')
+    ).not.toBeInTheDocument();
+  });
 });

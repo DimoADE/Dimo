@@ -648,14 +648,9 @@ fn attach_latest_context_occupancy(turns: &mut [MessageTurn], entries: &[Transcr
         }
         None => {
             last.usage = Some(TurnUsage {
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
                 context_used: used,
                 context_window_max: size,
-                cost_amount: None,
-                cost_currency: None,
+                ..TurnUsage::default()
             });
         }
     }
@@ -765,8 +760,7 @@ fn parse_usage(value: &serde_json::Value) -> Option<TurnUsage> {
         cache_read_input_tokens: cache_read,
         context_used,
         context_window_max,
-        cost_amount: None,
-        cost_currency: None,
+        ..TurnUsage::default()
     })
 }
 
@@ -1476,16 +1470,7 @@ fn upsert_plan(
 /// carried usage (ACP usage reporting is optional).
 fn session_stats(turns: &[MessageTurn]) -> Option<SessionStats> {
     let total_duration_ms: u64 = turns.iter().filter_map(|t| t.duration_ms).sum();
-    let mut total = TurnUsage {
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-        context_used: None,
-        context_window_max: None,
-        cost_amount: None,
-        cost_currency: None,
-    };
+    let mut total = TurnUsage::default();
     let mut any = false;
     for usage in turns.iter().filter_map(|t| t.usage.as_ref()) {
         any = true;

@@ -116,17 +116,30 @@ fn sum_usage(a: Option<TurnUsage>, b: Option<TurnUsage>) -> Option<TurnUsage> {
     match (a, b) {
         (None, None) => None,
         (Some(u), None) | (None, Some(u)) => Some(u),
-        (Some(x), Some(y)) => Some(TurnUsage {
-            input_tokens: x.input_tokens + y.input_tokens,
-            output_tokens: x.output_tokens + y.output_tokens,
-            cache_creation_input_tokens: x.cache_creation_input_tokens
-                + y.cache_creation_input_tokens,
-            cache_read_input_tokens: x.cache_read_input_tokens + y.cache_read_input_tokens,
-            context_used: y.context_used.or(x.context_used),
-            context_window_max: x.context_window_max.or(y.context_window_max),
-            cost_amount: y.cost_amount.or(x.cost_amount),
-            cost_currency: y.cost_currency.or(x.cost_currency),
-        }),
+        (Some(x), Some(y)) => {
+            let (context_estimated, context_categories) =
+                crate::conversation::merge_context_metadata(
+                    x.context_used,
+                    x.context_estimated,
+                    &x.context_categories,
+                    y.context_used,
+                    y.context_estimated,
+                    &y.context_categories,
+                );
+            Some(TurnUsage {
+                input_tokens: x.input_tokens + y.input_tokens,
+                output_tokens: x.output_tokens + y.output_tokens,
+                cache_creation_input_tokens: x.cache_creation_input_tokens
+                    + y.cache_creation_input_tokens,
+                cache_read_input_tokens: x.cache_read_input_tokens + y.cache_read_input_tokens,
+                context_used: y.context_used.or(x.context_used),
+                context_window_max: y.context_window_max.or(x.context_window_max),
+                context_estimated,
+                context_categories,
+                cost_amount: y.cost_amount.or(x.cost_amount),
+                cost_currency: y.cost_currency.or(x.cost_currency),
+            })
+        }
     }
 }
 
