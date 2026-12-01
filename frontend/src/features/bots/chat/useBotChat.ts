@@ -186,6 +186,28 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
     return [...historyMessages, ...pending];
   }, [historyMessages, optimisticMessages]);
 
+  const lastSettledRef = useRef<{
+    conversationId: string | null;
+    signature: string | null;
+  }>({ conversationId: null, signature: null });
+
+  useEffect(() => {
+    if (!enabled || !conversationId) return;
+    const latest = historyMessages[historyMessages.length - 1] ?? null;
+    if (!latest || latest.streaming) return;
+    const signature = `${latest.id}:${latest.content.length}`;
+    if (lastSettledRef.current.conversationId !== conversationId) {
+      lastSettledRef.current = { conversationId, signature };
+      return;
+    }
+    if (lastSettledRef.current.signature !== signature) {
+      lastSettledRef.current = { conversationId, signature };
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'bots'],
+      });
+    }
+  }, [conversationId, enabled, historyMessages, queryClient]);
+
   const activeAssistantTurn = useMemo(() => {
     for (let i = liveTimeline.timeline.length - 1; i >= 0; i -= 1) {
       const entry = liveTimeline.timeline[i];

@@ -2571,7 +2571,7 @@ export type BotItemStatus = "open" | "working" | "needs_you" | "waiting" | "done
 
 export type BotMemorySnapshot = { botId: string, soulMarkdown: string, memoryMarkdown: string, memorySha256: string, memoryLineCount: number, topicFiles: Array<BotHomeFileEntry>, journalFiles: Array<BotHomeFileEntry>, };
 
-export type BotRecord = { id: string, slug: string, name: string, homePath: string, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, status: BotStatus, createdAt: string, updatedAt: string, };
+export type BotRecord = { id: string, slug: string, name: string, homePath: string, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, status: BotStatus, createdAt: string, updatedAt: string, lastMessagePreview?: string | null, lastMessageAt?: string | null, };
 
 export type BotStatus = "active" | "paused" | "archived";
 
@@ -2605,7 +2605,7 @@ export type GroupMemberRole = "supervisor" | "lead" | "member";
 
 export type GroupMembershipV2Record = { id: string, groupId: string, botId: string, role: GroupMemberRole, createdAt: string, updatedAt: string, };
 
-export type GroupSpaceV2Record = { id: string, slug: string, name: string, homePath: string, governanceMode: GroupGovernanceMode, tagHue?: string | null, status: BotStatus, createdAt: string, updatedAt: string, };
+export type GroupSpaceV2Record = { id: string, slug: string, name: string, homePath: string, governanceMode: GroupGovernanceMode, tagHue?: string | null, status: BotStatus, createdAt: string, updatedAt: string, lastMessagePreview?: string | null, lastMessageAt?: string | null, };
 
 export type MemoryReaddGuardEntry = { fingerprint: string, excerpt: string, reason: string, archivedAt: string, expiresAt: string, };
 

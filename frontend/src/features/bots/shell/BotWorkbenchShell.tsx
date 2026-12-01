@@ -40,6 +40,7 @@ export interface BotWorkbenchShellProps {
   initialSection?: GlassCapsuleSectionId | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
+  sectionNonce?: number;
   onTabChange?: (tab: BotWorkbenchTabId) => void;
   chatMessages?: BotChatMessage[];
   pendingOffers?: BotConnectorOffer[];
@@ -98,6 +99,7 @@ export function BotWorkbenchShell({
   initialSection = null,
   initialTaskCreateKind = null,
   createTaskNonce,
+  sectionNonce,
   onTabChange,
   chatMessages,
   pendingOffers = [],
@@ -166,10 +168,16 @@ export function BotWorkbenchShell({
       if (initialSection === 'tasks' && initialTaskCreateKind) {
         setTasksSubTab('automations');
       }
-    } else if (initialSection === null && createTaskNonce === undefined) {
-      // Keep user's current section unless an explicit navigation target arrived
+    } else if (sectionNonce !== undefined) {
+      setInternalSection(null);
     }
-  }, [activeTab, createTaskNonce, initialSection, initialTaskCreateKind]);
+  }, [
+    activeTab,
+    createTaskNonce,
+    initialSection,
+    initialTaskCreateKind,
+    sectionNonce,
+  ]);
 
   const activeSection =
     activeTab !== undefined ? tabToCapsuleSection(activeTab) : internalSection;

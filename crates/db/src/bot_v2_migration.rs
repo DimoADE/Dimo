@@ -1151,6 +1151,8 @@ pub async fn migrate_legacy_db_with_options(
                 status: BotStatus::Active,
                 created_at: now.clone(),
                 updated_at: now,
+                last_message_preview: None,
+                last_message_at: None,
             }
         } else {
             let inserted = BotDb::insert(
@@ -1259,6 +1261,8 @@ pub async fn migrate_legacy_db_with_options(
                     status: BotStatus::Active,
                     created_at: now.clone(),
                     updated_at: now,
+                    last_message_preview: None,
+                    last_message_at: None,
                 }
             } else {
                 let inserted = GroupSpaceV2Db::insert(

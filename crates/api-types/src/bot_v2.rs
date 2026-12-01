@@ -71,6 +71,12 @@ pub struct BotRecord {
     pub status: BotStatus,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_preview: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_at: Option<String>,
 }
 
 /// Request to create a new global Bot and scaffold its `Bot Home`.
@@ -981,6 +987,12 @@ pub struct GroupSpaceV2Record {
     pub status: BotStatus,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_preview: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub last_message_at: Option<String>,
 }
 
 /// Bot membership record within a global `GroupSpace` (`group_memberships_v2`).

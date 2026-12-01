@@ -132,10 +132,13 @@ export function normalizeAgentIconKey(
     case 'gemini':
       return 'antigravity';
     case 'claude':
+    case 'claudecode':
       return 'claude_code';
     case 'kimi':
+    case 'kimicode':
       return 'kimi_code';
     case 'deepseek':
+    case 'deepseekharness':
     case 'dsh':
       return 'deepseek_harness';
     case 'qodercli':
@@ -159,6 +162,7 @@ export function normalizeAgentIconKey(
     case 'muse':
     case 'musecode':
     case 'muse_native':
+    case 'musenative':
       return 'muse_code';
     default:
       return key;

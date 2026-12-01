@@ -105,20 +105,23 @@ pub async fn dispatch(
     match command {
         DomainCommand::BotV2List => {
             let input: BotListArgs = parse_args_or_default(args)?;
-            let list = bots
+            let mut list = bots
                 .homes
                 .list_bots(input.status)
                 .await
                 .map_err(map_bot_error)?;
+            bots.enrich_bots_with_last_message(&mut list).await;
             to_json(list)
         }
         DomainCommand::BotV2Get => {
             let input: BotIdArgs = parse_args(args)?;
-            let bot = bots
+            let mut bot = bots
                 .homes
                 .get_bot(&input.bot_id)
                 .await
                 .map_err(map_bot_error)?;
+            bots.enrich_bots_with_last_message(std::slice::from_mut(&mut bot))
+                .await;
             to_json(bot)
         }
         DomainCommand::BotV2Create => {
@@ -581,20 +584,23 @@ pub async fn dispatch(
         }
         DomainCommand::GroupV2List => {
             let input: GroupListArgs = parse_args_or_default(args)?;
-            let groups = bots
+            let mut groups = bots
                 .groups
                 .list_groups(input.status)
                 .await
                 .map_err(map_bot_error)?;
+            bots.enrich_groups_with_last_message(&mut groups).await;
             to_json(groups)
         }
         DomainCommand::GroupV2Get => {
             let input: GroupIdArgs = parse_args(args)?;
-            let detail = bots
+            let mut detail = bots
                 .groups
                 .get_group(&input.group_id)
                 .await
                 .map_err(map_bot_error)?;
+            bots.enrich_groups_with_last_message(std::slice::from_mut(&mut detail.group))
+                .await;
             to_json(detail)
         }
         DomainCommand::GroupV2Create => {

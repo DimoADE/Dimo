@@ -28,6 +28,7 @@ import {
 import { ConversationMessageNav } from '@/components/NormalizedConversation/thread/ConversationMessageNav';
 import type { ConversationMessageNavEntry } from '@/components/NormalizedConversation/thread/messageNavEntries';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
+import type { AtReferenceMember } from '@/components/tasks/follow-up/composerAtReferences';
 import {
   isCollabThreadLogAtBottom,
   scrollCollabThreadLogToBottom,
@@ -42,10 +43,16 @@ import { memberMessageClusters } from '@/features/collaboration/messageCluster';
 import type { MessageDeliveryTickStatus } from '@/features/collaboration/SpaceMessageBody';
 import '@/features/collaboration/collaboration.css';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
-import { useBotItemsQuery, type BotItemWithWorkers } from '../api';
 import {
+  useBotItemsQuery,
+  useBotsQuery,
+  type BotItemWithWorkers,
+} from '../api';
+import {
+  getBotAvatar,
   toggleBotMessageReaction,
   useBotAvatar,
+  useBotAvatarVersion,
   useBotMessageReactions,
 } from '../api/botAvatarStore';
 import {
@@ -132,6 +139,8 @@ export function BotChatTab({
 }: BotChatTabProps) {
   const { t } = useTranslation('bots');
   const avatar = useBotAvatar(bot.id, bot.name);
+  const avatarVersion = useBotAvatarVersion();
+  const botsQuery = useBotsQuery();
   const reactionScopeKey = `bot:${bot.id}`;
   const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
 
@@ -166,20 +175,21 @@ export function BotChatTab({
   const draftRef = useRef('');
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
 
-  useEffect(() => {
-    setSendError(null);
-    setReplyingTo(null);
-    setBubbleMenu(null);
-    setAtBottom(true);
-    stickToBottomRef.current = true;
-    setDismissedQuestionIds(new Set());
-  }, [bot.id]);
-
   const useLiveChat = !onSendMessage && !messages && !renderCoordinatorTimeline;
   const liveChat = useBotChat({
     botId: bot.id,
     enabled: useLiveChat,
   });
+
+  useEffect(() => {
+    setSendError(null);
+    setReplyingTo(null);
+    setBubbleMenu(null);
+    setAtBottom(true);
+    setActiveNavIndex(null);
+    stickToBottomRef.current = true;
+    setDismissedQuestionIds(new Set());
+  }, [bot.id, liveChat.conversationId]);
 
   const resolvedMessages = useMemo(
     () => messages ?? (useLiveChat ? liveChat.messages : []),
@@ -205,17 +215,39 @@ export function BotChatTab({
   const displayedError =
     sendError ?? (useLiveChat ? liveChat.timelineError : null);
 
-  const mentionContextValue = useMemo(
-    () =>
-      buildMemberMentionContextValue(
-        [
-          { nickname: bot.name, avatar },
-          { nickname: bot.slug, avatar },
-        ],
-        true
-      ),
-    [avatar, bot.name, bot.slug]
-  );
+  const mentionableBots = useMemo<BotRecord[]>(() => {
+    const active = (botsQuery.data ?? []).filter(
+      (item) => item.status !== 'archived'
+    );
+    if (active.some((item) => item.id === bot.id)) {
+      return active;
+    }
+    return [bot, ...active];
+  }, [bot, botsQuery.data]);
+
+  const spaceMemberRefs = useMemo<AtReferenceMember[]>(() => {
+    void avatarVersion;
+    return mentionableBots.map((item) => ({
+      id: item.id,
+      nickname: item.name,
+      detail: item.slug && item.slug !== item.name ? `@${item.slug}` : undefined,
+      avatar: getBotAvatar(item.id, item.name),
+      isLead: item.isSupervisor,
+    }));
+  }, [avatarVersion, mentionableBots]);
+
+  const mentionContextValue = useMemo(() => {
+    void avatarVersion;
+    const entriesList = mentionableBots.flatMap((item) => {
+      const itemAvatar =
+        item.id === bot.id ? avatar : getBotAvatar(item.id, item.name);
+      return [
+        { nickname: item.name, avatar: itemAvatar },
+        { nickname: item.slug, avatar: itemAvatar },
+      ];
+    });
+    return buildMemberMentionContextValue(entriesList, true);
+  }, [avatar, avatarVersion, bot.id, mentionableBots]);
 
   const messageClusters = useMemo(
     () =>
@@ -640,6 +672,7 @@ export function BotChatTab({
             error={displayedError}
             onErrorChange={setSendError}
             contextMessages={promptContextMessages}
+            spaceMembers={spaceMemberRefs}
             externalReplaceDraftRef={replaceDraftRef}
             onDraftChange={(next) => {
               draftRef.current = next;

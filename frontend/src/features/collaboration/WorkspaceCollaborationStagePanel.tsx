@@ -17,6 +17,7 @@ export interface WorkspaceCollaborationStageParams {
   initialSection?: 'tasks' | 'files' | 'details' | 'customize' | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
+  sectionNonce?: number;
 }
 
 export default function WorkspaceCollaborationStagePanel(
@@ -57,6 +58,9 @@ export default function WorkspaceCollaborationStagePanel(
         targetType: 'bot',
         botId,
         spaceId: null,
+        initialSection: null,
+        initialTaskCreateKind: null,
+        sectionNonce: Date.now(),
       };
       setPanelParams(nextParams);
       props?.api?.updateParameters(nextParams);
@@ -89,6 +93,7 @@ export default function WorkspaceCollaborationStagePanel(
           initialSection={panelParams.initialSection ?? null}
           initialTaskCreateKind={panelParams.initialTaskCreateKind ?? null}
           createTaskNonce={panelParams.createTaskNonce}
+          sectionNonce={panelParams.sectionNonce}
           hideSidebar
           onOpenWorkspaceConversation={
             panelActions ? handleOpenWorkspaceConversation : undefined

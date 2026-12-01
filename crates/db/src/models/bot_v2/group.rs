@@ -68,6 +68,8 @@ impl TryFrom<GroupSpaceV2SqlRow> for GroupSpaceV2Record {
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            last_message_preview: None,
+            last_message_at: None,
         })
     }
 }

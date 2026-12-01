@@ -9,14 +9,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use agents::{AgentId, AgentSessionConfigOverride, ConversationInputPayload};
+use agents::{
+    AgentId, AgentSessionConfigOverride, ContentBlock, ConversationInputPayload,
+    ConversationTimelineRow, TimelineRow, TurnRole,
+};
 use api_types::{
     AgentLifecycleState,
     bot_v2::{
         BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary, BotHostEvent, BotItemStatus,
-        BotMigrationStatusResult, BotStatus, BotWorktreeStrategy, ConnectorOwnerKind,
+        BotMigrationStatusResult, BotRecord, BotStatus, BotWorktreeStrategy, ConnectorOwnerKind,
         GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
-        UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
+        GroupSpaceV2Record, UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
         WorkspaceTopologyProject, WorkspaceTopologySnapshot,
     },
 };
@@ -97,9 +100,24 @@ const WORKER_INSPECT_RECENT_LIMIT: i64 = 12;
 const GROUP_CHARTER_PROMPT_MAX_CHARS: usize = 2_000;
 const COORDINATOR_CHAT_KEY_PREFIX: &str = "coordinator_chat:";
 const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
+const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
 
 fn short_prefix(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
+}
+
+fn format_single_line_preview(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
 }
 
 fn model_config_overrides(model_id: Option<&str>) -> Vec<AgentSessionConfigOverride> {
@@ -494,7 +512,8 @@ fn parse_worker_agent_id(raw: &str) -> BotResult<AgentId> {
             ))
         });
     }
-    AgentId::parse(trimmed).map_err(|err| {
+    let normalized = trimmed.to_ascii_lowercase();
+    AgentId::parse(&normalized).map_err(|err| {
         BotError::InvalidInput(format!("invalid or unknown agent_id `{trimmed}`: {err}"))
     })
 }
@@ -1295,6 +1314,7 @@ impl BotRuntime {
     /// and rate-limit events back to `DefaultBotWorkerOrchestrator` and parent `BotItem`s.
     pub fn spawn_worker_event_bridge(&self, events: Arc<HostEventBus>) -> JoinHandle<()> {
         let mut rx = events.subscribe();
+        let events_for_task = Arc::clone(&events);
         let pool = self.pool.clone();
         let workers = self.workers.clone();
         let items = self.items.clone();
@@ -1306,8 +1326,15 @@ impl BotRuntime {
                             if let Ok(after_turn) =
                                 serde_json::from_value::<AfterTurnEvent>(event.payload)
                             {
+                                let conv_id = after_turn.conversation_id;
                                 handle_worker_after_turn_event(&pool, &workers, &items, after_turn)
                                     .await;
+                                emit_bot_changed_for_coordinator_conversation(
+                                    &pool,
+                                    &events_for_task,
+                                    conv_id,
+                                )
+                                .await;
                             }
                         } else if let Some(channel_conv_id) =
                             event.channel.strip_prefix("conversation-rate-limit:")
@@ -1589,6 +1616,10 @@ impl BotRuntime {
             .unwrap_or(submission.input.id)
             .to_string();
 
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot.id.clone(),
+        });
+
         Ok(BotChatSendResult {
             bot_id: bot.id,
             conversation_id: ensured.conversation_id,
@@ -1780,6 +1811,101 @@ impl BotRuntime {
             session_id: Some(conv_id_str.clone()),
             conversation_id: conv_id_str,
         })
+    }
+
+    /// Populates `last_message_preview` and `last_message_at` on each [`BotRecord`] from
+    /// the Bot's active Coordinator conversation timeline (`conversation_timeline_rows`).
+    pub async fn enrich_bots_with_last_message(&self, bots: &mut [BotRecord]) {
+        if bots.is_empty() {
+            return;
+        }
+        if ensure_migration_state_table(&self.pool).await.is_err() {
+            return;
+        }
+
+        let mut active_conv_by_bot_id: HashMap<String, Uuid> = HashMap::new();
+        if let Ok(run_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            for entry in run_mappings {
+                if let Some(bot_id) = entry.legacy_id.strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
+                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(uuid) = Uuid::parse_str(raw_cid)
+                {
+                    active_conv_by_bot_id.insert(bot_id.to_string(), uuid);
+                }
+            }
+        }
+        if let Ok(bot_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Bot).await
+        {
+            for entry in bot_mappings {
+                if !active_conv_by_bot_id.contains_key(&entry.v2_id)
+                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(uuid) = Uuid::parse_str(raw_cid)
+                {
+                    active_conv_by_bot_id.insert(entry.v2_id, uuid);
+                }
+            }
+        }
+
+        for bot in bots.iter_mut() {
+            let Some(&conv_uuid) = active_conv_by_bot_id.get(&bot.id) else {
+                continue;
+            };
+            if let Some((preview, timestamp)) =
+                extract_latest_conversation_message_preview(&self.pool, conv_uuid).await
+            {
+                bot.last_message_preview = Some(preview);
+                bot.last_message_at = Some(timestamp);
+            }
+        }
+    }
+
+    /// Populates `last_message_preview` and `last_message_at` on each [`GroupSpaceV2Record`]
+    /// from the newest row in `group_chat_messages_v2`.
+    pub async fn enrich_groups_with_last_message(&self, groups: &mut [GroupSpaceV2Record]) {
+        if groups.is_empty() {
+            return;
+        }
+        for group in groups.iter_mut() {
+            let row = sqlx::query(
+                "SELECT sender_name, content, created_at
+                 FROM group_chat_messages_v2
+                 WHERE group_id = ?
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1",
+            )
+            .bind(&group.id)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten();
+            let Some(row) = row else {
+                continue;
+            };
+            let sender_name = row
+                .try_get::<String, _>("sender_name")
+                .unwrap_or_default();
+            let content = row.try_get::<String, _>("content").unwrap_or_default();
+            let created_at = row.try_get::<String, _>("created_at").ok();
+            let trimmed_sender = sender_name.trim();
+            let raw_preview = if trimmed_sender.is_empty()
+                || trimmed_sender.eq_ignore_ascii_case("you")
+                || trimmed_sender.eq_ignore_ascii_case("user")
+                || trimmed_sender == "我"
+            {
+                content
+            } else {
+                format!("{trimmed_sender}: {content}")
+            };
+            if let Some(preview) =
+                format_single_line_preview(&raw_preview, LAST_MESSAGE_PREVIEW_MAX_CHARS)
+            {
+                group.last_message_preview = Some(preview);
+                group.last_message_at = created_at;
+            }
+        }
     }
 
     /// Returns whether legacy connector inheritance selection is required and the number
@@ -2169,15 +2295,56 @@ async fn handle_worker_rate_limit_event(
     }
 }
 
-async fn extract_latest_conversation_summary(
+async fn emit_bot_changed_for_coordinator_conversation(
+    pool: &SqlitePool,
+    events: &HostEventBus,
+    conversation_id: Uuid,
+) {
+    let conv_id_str = conversation_id.to_string();
+    let row = sqlx::query(
+        "SELECT v2_id FROM bot_v2_migration_state
+         WHERE ((entity_kind = 'run' AND legacy_id LIKE 'coordinator_chat:%')
+                OR entity_kind = 'bot')
+           AND primary_conversation_id = ?
+         LIMIT 1",
+    )
+    .bind(&conv_id_str)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(row) = row
+        && let Ok(bot_id) = row.try_get::<String, _>("v2_id")
+        && !bot_id.trim().is_empty()
+    {
+        events.emit(BOT_V2_HOST_EVENT, &BotHostEvent::BotChanged { bot_id });
+    }
+}
+
+async fn extract_latest_conversation_message_preview(
     pool: &SqlitePool,
     conversation_id: Uuid,
-) -> Option<String> {
+) -> Option<(String, String)> {
+    extract_latest_conversation_message_preview_with_limit(
+        pool,
+        conversation_id,
+        LAST_MESSAGE_PREVIEW_MAX_CHARS,
+    )
+    .await
+}
+
+async fn extract_latest_conversation_message_preview_with_limit(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+    max_chars: usize,
+) -> Option<(String, String)> {
     let rows = sqlx::query(
-        "SELECT payload_json FROM conversation_timeline_rows
+        "SELECT row_json FROM conversation_timeline_rows
          WHERE conversation_id = ?
-         ORDER BY row_seq DESC
-         LIMIT 6",
+           AND deleted_sequence IS NULL
+         ORDER BY sort_index DESC
+         LIMIT 24",
     )
     .bind(conversation_id)
     .fetch_all(pool)
@@ -2185,24 +2352,55 @@ async fn extract_latest_conversation_summary(
     .ok()?;
 
     for row in rows {
-        let Ok(raw) = row.try_get::<String, _>("payload_json") else {
+        let Ok(raw) = row.try_get::<String, _>("row_json") else {
             continue;
         };
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        let Ok(timeline_row) = serde_json::from_str::<TimelineRow>(&raw) else {
             continue;
         };
-        if let Some(text) = parsed
-            .get("text")
-            .or_else(|| parsed.get("content"))
-            .or_else(|| parsed.get("summary"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(short_prefix(text, 500));
+        let ConversationTimelineRow::MessageTurn { turn, .. } = timeline_row.row else {
+            continue;
+        };
+        if turn.role == TurnRole::System {
+            continue;
+        }
+        let text_parts: Vec<&str> = turn
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        if text_parts.is_empty() {
+            continue;
+        }
+        let joined = text_parts.join(" ");
+        if let Some(preview) = format_single_line_preview(&joined, max_chars) {
+            let timestamp = turn
+                .completed_at
+                .unwrap_or(turn.timestamp)
+                .to_rfc3339_opts(SecondsFormat::Millis, true);
+            return Some((preview, timestamp));
         }
     }
     None
+}
+
+async fn extract_latest_conversation_summary(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> Option<String> {
+    extract_latest_conversation_message_preview_with_limit(pool, conversation_id, 500)
+        .await
+        .map(|(preview, _)| preview)
 }
 
 async fn reconcile_parent_item_after_worker_settlement(
@@ -2428,6 +2626,10 @@ pub(crate) mod test_support {
         let valid = parse_worker_agent_id("codex").expect("valid explicit agent");
         assert_eq!(valid.as_str(), "codex");
 
+        let uppercase =
+            parse_worker_agent_id("CLAUDE_CODE").expect("uppercase legacy agent id normalizes");
+        assert_eq!(uppercase.as_str(), "claude_code");
+
         let err = parse_worker_agent_id("not a valid agent id!!!")
             .expect_err("invalid explicit agent must error");
         assert!(matches!(err, BotError::InvalidInput(_)));
@@ -2437,5 +2639,155 @@ pub(crate) mod test_support {
     fn short_prefix_is_utf8_safe_for_multibyte_ids() {
         let chinese = "测试机器人名称超过八个字";
         assert_eq!(short_prefix(chinese, 8), "测试机器人名称超");
+    }
+
+    #[test]
+    fn format_single_line_preview_collapses_whitespace_and_truncates_utf8() {
+        assert_eq!(format_single_line_preview("   \n\t  ", 20), None);
+        assert_eq!(
+            format_single_line_preview("第一行\n\n  第二行\t测试", 20),
+            Some("第一行 第二行 测试".to_string())
+        );
+        assert_eq!(
+            format_single_line_preview("一二三四五六七八九十", 5),
+            Some("一二三四五…".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_v2_list_enriches_last_message_preview_and_resets_on_new_session() {
+        use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
+        use application::Principal;
+        use remote_protocol::OperationId;
+
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        // Create bot with uppercase legacy defaultAgentId to verify case-insensitive session creation too
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Preview Bot",
+                    "slug": "preview-bot",
+                    "defaultAgentId": "CLAUDE_CODE",
+                    "defaultModel": "claude-sonnet-4-5"
+                }),
+            )
+            .await
+            .expect("bot_v2.create");
+        let bot_id = created.data["id"].as_str().expect("bot id").to_string();
+
+        let ensured = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_ensure",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.chat_ensure");
+        let first_conv_id = Uuid::parse_str(
+            ensured.data["conversationId"]
+                .as_str()
+                .expect("conversationId"),
+        )
+        .expect("valid uuid");
+
+        let msg_ts = Utc::now();
+        let row = TimelineRow {
+            row_id: "turn-preview-1".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-preview-1".to_string(),
+                    role: TurnRole::Assistant,
+                    blocks: vec![ContentBlock::Text {
+                        text: "最新的助手回复\n第二行内容".to_string(),
+                    }],
+                    timestamp: msg_ts,
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: Some(msg_ts),
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+        let row_json = serde_json::to_string(&row).expect("serialize TimelineRow");
+        sqlx::query(
+            "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+             VALUES (?, 1, ?, 1, ?)",
+        )
+        .bind(first_conv_id)
+        .bind(&row.row_id)
+        .bind(&row_json)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert timeline row");
+
+        let listed = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("bot_v2.list");
+        let entry = listed
+            .data
+            .as_array()
+            .expect("bot list array")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(bot_id.as_str()))
+            .expect("created bot present");
+        assert_eq!(
+            entry["lastMessagePreview"].as_str(),
+            Some("最新的助手回复 第二行内容")
+        );
+        assert!(entry["lastMessageAt"].as_str().is_some());
+
+        // Starting a new conversation with uppercase defaultAgentId succeeds and clears preview
+        let renewed = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_new_session",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.chat_new_session");
+        assert_ne!(
+            renewed.data["conversationId"].as_str(),
+            Some(first_conv_id.to_string().as_str())
+        );
+
+        let listed_after_new = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("bot_v2.list after new session");
+        let entry_after_new = listed_after_new
+            .data
+            .as_array()
+            .expect("bot list array")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(bot_id.as_str()))
+            .expect("created bot present");
+        assert!(entry_after_new["lastMessagePreview"].is_null());
     }
 }

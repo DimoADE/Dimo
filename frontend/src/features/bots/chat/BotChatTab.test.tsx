@@ -476,4 +476,137 @@ describe('BotChatTab', () => {
       timelineSpy.mockRestore();
     }
   });
+
+  it('renders the canonical Agent icon (not fallback robot icon) even when timeline.controlsAgentId strips underscores', async () => {
+    await i18n.changeLanguage('en');
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [],
+        items: [],
+        sideRows: [],
+        agentId: 'claudecode',
+        controlsAgentId: 'claudecode',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp',
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 0n,
+        sessionModes: { current: null, modes: [] },
+        sessionConfigOptions: [],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-icon',
+            sessionId: 'sess-icon',
+          };
+        }
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      const trigger = await screen.findByTestId('session-settings-summary');
+      const iconImg = trigger.querySelector('img');
+      expect(iconImg).toBeTruthy();
+      expect(iconImg?.getAttribute('src')).toContain('/agents/claude');
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('lists mentionable Bots in the @ reference menu inside Bot chat composer', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const secondBot: BotRecord = {
+      ...BOT,
+      id: 'bot-2',
+      slug: 'qa-helper',
+      name: 'QA 助手',
+      isSupervisor: false,
+    };
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.list') return [BOT, secondBot];
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-bot-mention',
+          sessionId: 'sess-mention',
+        };
+      }
+      if (command === 'conversation_detail') return null;
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    // Wait for bots list query to resolve, then click @ button
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.list', {});
+    });
+
+    const atBtn = screen.getByRole('button', { name: '@助手' });
+    await user.click(atBtn);
+
+    expect(await screen.findByText('QA 助手')).toBeInTheDocument();
+  });
 });

@@ -437,6 +437,7 @@ export default function WorkspaceBotsDockPanel() {
       options?: {
         initialSection?: 'tasks' | 'files' | 'details' | 'customize' | null;
         initialTaskCreateKind?: 'event' | 'schedule' | null;
+        forceSection?: boolean;
       }
     ) => {
       markThreadRead(`bot:${bot.id}`);
@@ -445,13 +446,14 @@ export default function WorkspaceBotsDockPanel() {
         targetType: 'bot',
         botId: bot.id,
         spaceId: null,
+        initialSection: options?.initialSection ?? null,
+        initialTaskCreateKind: options?.initialTaskCreateKind ?? null,
       };
-      if (options?.initialSection) {
-        params.initialSection = options.initialSection;
-      }
       if (options?.initialTaskCreateKind) {
-        params.initialTaskCreateKind = options.initialTaskCreateKind;
         params.createTaskNonce = Date.now();
+      }
+      if (options?.forceSection || options?.initialSection !== undefined) {
+        params.sectionNonce = Date.now();
       }
       panelActions?.openOrFocusPanel(
         PANEL_IDS.COLLABORATION_SPACE,
@@ -600,7 +602,7 @@ export default function WorkspaceBotsDockPanel() {
         id: group.id,
         name: group.name,
         slug: group.slug,
-        updatedAt: group.updatedAt,
+        updatedAt: group.lastMessageAt ?? group.updatedAt,
         group,
       })),
       ...bots
@@ -611,7 +613,7 @@ export default function WorkspaceBotsDockPanel() {
           id: bot.id,
           name: bot.name,
           slug: bot.slug,
-          updatedAt: bot.updatedAt,
+          updatedAt: bot.lastMessageAt ?? bot.updatedAt,
           bot,
         })),
     ];
@@ -679,6 +681,7 @@ export default function WorkspaceBotsDockPanel() {
       const haystack = [
         bot.name,
         bot.slug,
+        bot.lastMessagePreview ?? '',
         bot.defaultModel ?? '',
         agentLabel,
       ]
@@ -690,7 +693,7 @@ export default function WorkspaceBotsDockPanel() {
           bot,
           isSupervisor: bot.id === supervisorBot?.id,
           subtitle:
-            bot.defaultModel ||
+            bot.lastMessagePreview?.trim() ||
             agentLabel ||
             `@${bot.slug}`,
         });
@@ -702,7 +705,12 @@ export default function WorkspaceBotsDockPanel() {
       const memberNames = (detail?.memberships ?? [])
         .map((m) => botById.get(m.botId)?.name ?? m.botId)
         .filter(Boolean);
-      const haystack = [group.name, group.slug, ...memberNames]
+      const haystack = [
+        group.name,
+        group.slug,
+        group.lastMessagePreview ?? '',
+        ...memberNames,
+      ]
         .join(' ')
         .toLowerCase();
       if (!q || haystack.includes(q)) {
@@ -710,9 +718,10 @@ export default function WorkspaceBotsDockPanel() {
           kind: 'group',
           group,
           subtitle:
-            memberNames.length > 0
+            group.lastMessagePreview?.trim() ||
+            (memberNames.length > 0
               ? memberNames.join(' · ')
-              : translateGroupGovernanceShort(t, group.governanceMode),
+              : translateGroupGovernanceShort(t, group.governanceMode)),
         });
       }
     }
@@ -831,10 +840,13 @@ export default function WorkspaceBotsDockPanel() {
     async (bot: BotRecord) => {
       try {
         await startNewBotSessionAsync(bot.id);
-      } catch {
-        // Still open the bot chat panel if creation fails
+      } catch (error) {
+        console.error(
+          `[WorkspaceBotsDockPanel] failed to start new session for bot ${bot.id}:`,
+          error
+        );
       }
-      openBot(bot);
+      openBot(bot, { initialSection: null, forceSection: true });
     },
     [openBot, startNewBotSessionAsync]
   );
@@ -1260,8 +1272,11 @@ export default function WorkspaceBotsDockPanel() {
                       />
                     ) : null}
                   </span>
-                  <span className="collaboration-member-subtitle collaboration-member-last-message">
-                    {modeLabel}
+                  <span
+                    className="collaboration-member-subtitle collaboration-member-last-message"
+                    data-testid={`dock-group-last-message-${group.id}`}
+                  >
+                    {group.lastMessagePreview?.trim() || modeLabel}
                   </span>
                 </span>
                 {!isDeleteMode ? (
@@ -1384,11 +1399,7 @@ export default function WorkspaceBotsDockPanel() {
             ? t('botStatus.paused')
             : t('botStatus.archived');
     const avatar = getBotAvatar(bot.id, bot.name, storeVersion);
-    const subtitle = bot.defaultModel
-      ? bot.defaultModel
-      : bot.defaultAgentId
-        ? getAgentName(bot.defaultAgentId)
-        : `@${bot.slug}`;
+    const lastMessagePreview = bot.lastMessagePreview?.trim() ?? '';
 
     return (
       <div
@@ -1469,9 +1480,14 @@ export default function WorkspaceBotsDockPanel() {
                     />
                   ) : null}
                 </span>
-                <span className="collaboration-member-subtitle collaboration-member-last-message">
-                  {subtitle}
-                </span>
+                {lastMessagePreview ? (
+                  <span
+                    className="collaboration-member-subtitle collaboration-member-last-message"
+                    data-testid={`dock-bot-last-message-${bot.id}`}
+                  >
+                    {lastMessagePreview}
+                  </span>
+                ) : null}
               </span>
               {!isDeleteMode ? (
                 <span className="workspace-session-meta-idle collaboration-member-meta--hide-on-hover">

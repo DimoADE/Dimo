@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BotRecord, ExecutorProfileId } from 'shared/types';
+import { normalizeAgentIconKey } from '@/components/agents/AgentIcon';
 import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { useComposerEngineHandoff } from '@/components/tasks/follow-up/ComposerEngineHandoffControl';
 import {
@@ -112,10 +113,30 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
     timeline?.controlsAgentId,
   ]);
 
-  const effectiveAgentId = useMemo(
-    () => (rawAgentId ? canonicalSessionAgentId(rawAgentId) : ''),
-    [rawAgentId]
-  );
+  const effectiveAgentId = useMemo(() => {
+    if (!rawAgentId) return '';
+    const canonicalRaw = canonicalSessionAgentId(rawAgentId);
+    const normalizedRaw = normalizeAgentIdentity(rawAgentId);
+    const matchedSelectable = selectableAgents.find(
+      (agent) =>
+        agent.agentId === rawAgentId ||
+        canonicalSessionAgentId(agent.agentId) === canonicalRaw ||
+        (normalizedRaw !== '' &&
+          normalizeAgentIdentity(agent.agentId) === normalizedRaw)
+    );
+    if (matchedSelectable) {
+      return canonicalSessionAgentId(matchedSelectable.agentId);
+    }
+    const defaultAgent = bot.defaultAgentId?.trim();
+    if (
+      defaultAgent &&
+      normalizedRaw !== '' &&
+      normalizeAgentIdentity(defaultAgent) === normalizedRaw
+    ) {
+      return canonicalSessionAgentId(defaultAgent);
+    }
+    return normalizeAgentIconKey(rawAgentId) ?? canonicalRaw;
+  }, [bot.defaultAgentId, rawAgentId, selectableAgents]);
   effectiveAgentIdRef.current = effectiveAgentId;
 
   const isChangingAgent = Boolean(
@@ -163,11 +184,14 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
 
   const currentAgentIcons = useMemo(() => {
     if (!effectiveAgentId) return null;
+    const normalizedTarget = normalizeAgentIdentity(effectiveAgentId);
     return (
       selectableAgents.find(
         (agent) =>
           agent.agentId === effectiveAgentId ||
-          canonicalSessionAgentId(agent.agentId) === effectiveAgentId
+          canonicalSessionAgentId(agent.agentId) === effectiveAgentId ||
+          (normalizedTarget !== '' &&
+            normalizeAgentIdentity(agent.agentId) === normalizedTarget)
       ) ?? null
     );
   }, [effectiveAgentId, selectableAgents]);

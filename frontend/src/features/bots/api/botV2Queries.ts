@@ -367,15 +367,60 @@ export function useBotChatSessionsQuery(botId: string | null | undefined) {
   });
 }
 
+function formatBotPreviewSnippet(raw: string): string | null {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return null;
+  return collapsed.length > 140 ? `${collapsed.slice(0, 140)}…` : collapsed;
+}
+
+function patchBotListPreview(
+  queryClient: QueryClient,
+  botId: string,
+  preview: string | null,
+  timestamp: string | null
+) {
+  queryClient.setQueriesData<BotRecord[]>(
+    { queryKey: ['bot_v2', 'bots'] },
+    (existing) =>
+      existing?.map((bot) =>
+        bot.id === botId
+          ? {
+              ...bot,
+              lastMessagePreview: preview,
+              lastMessageAt: timestamp,
+            }
+          : bot
+      )
+  );
+  queryClient.setQueryData<BotRecord | undefined>(
+    botV2Keys.bot(botId),
+    (existing) =>
+      existing
+        ? {
+            ...existing,
+            lastMessagePreview: preview,
+            lastMessageAt: timestamp,
+          }
+        : existing
+  );
+}
+
 export function useNewBotChatSessionMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (botId: string) => api.newBotChatSession(botId),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
+      await queryClient.cancelQueries({
+        queryKey: botV2Keys.chatEnsure(result.botId),
+      });
       queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
+      patchBotListPreview(queryClient, result.botId, null, null);
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatSessions(result.botId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'bots'],
       });
     },
   });
@@ -392,10 +437,16 @@ export function useSwitchBotChatSessionMutation() {
       botId: string;
       conversationId: string;
     }) => api.switchBotChatSession(botId, conversationId),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
+      await queryClient.cancelQueries({
+        queryKey: botV2Keys.chatEnsure(result.botId),
+      });
       queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatSessions(result.botId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'bots'],
       });
     },
   });
@@ -407,12 +458,24 @@ export function useSendBotChatMutation() {
   return useMutation({
     mutationFn: ({ botId, content }: { botId: string; content: string }) =>
       api.sendBotChat(botId, content),
-    onSuccess: (result) => {
+    onSuccess: (result, variables) => {
+      const preview = formatBotPreviewSnippet(variables.content);
+      if (preview) {
+        patchBotListPreview(
+          queryClient,
+          result.botId,
+          preview,
+          new Date().toISOString()
+        );
+      }
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.itemsRoot(result.botId),
       });
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatSessions(result.botId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'bots'],
       });
     },
   });

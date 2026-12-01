@@ -22,6 +22,7 @@ export interface GlobalBotsWorkbenchProps {
   initialSection?: GlassCapsuleSectionId | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
+  sectionNonce?: number;
   onSelectBotId?: (botId: string) => void;
   onOpenWorkspaceConversation?: (
     projectId: string,
@@ -40,6 +41,7 @@ export function GlobalBotsWorkbench({
   initialSection = null,
   initialTaskCreateKind = null,
   createTaskNonce,
+  sectionNonce,
   onSelectBotId,
   onOpenWorkspaceConversation,
   compact = false,
@@ -255,6 +257,7 @@ export function GlobalBotsWorkbench({
             initialSection={initialSection}
             initialTaskCreateKind={initialTaskCreateKind}
             createTaskNonce={createTaskNonce}
+            sectionNonce={sectionNonce}
             pendingOffers={selectedBotOffers}
             subscribeHostEvents={false}
             frameless={hideSidebar}

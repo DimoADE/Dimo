@@ -885,4 +885,42 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       });
     });
   });
+
+  it('switches back from Details to Chat when a new sectionNonce arrives with initialSection=null', async () => {
+    const user = userEvent.setup();
+    const { transport } = createWorkbenchTransport();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <GlobalBotsWorkbench initialBotId={BOT_ALPHA.id} hideSidebar />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const shell = await screen.findByTestId('bot-workbench-shell');
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    expect(
+      await screen.findByTestId('bot-sessions-history-section')
+    ).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <GlobalBotsWorkbench
+            initialBotId={BOT_ALPHA.id}
+            initialSection={null}
+            sectionNonce={123456}
+            hideSidebar
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId('bot-chat-composer')).toBeInTheDocument();
+  });
 });

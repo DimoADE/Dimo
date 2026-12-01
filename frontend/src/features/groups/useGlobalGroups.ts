@@ -361,6 +361,9 @@ export function useSendGroupChat() {
       void queryClient.invalidateQueries({
         queryKey: globalGroupsQueryKeys.chat(variables.groupId),
       });
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.all(),
+      });
     },
   });
 }

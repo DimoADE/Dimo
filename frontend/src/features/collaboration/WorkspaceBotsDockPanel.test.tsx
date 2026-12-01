@@ -210,6 +210,8 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
         targetType: 'bot',
         botId: MOCK_BOT.id,
         spaceId: null,
+        initialSection: null,
+        initialTaskCreateKind: null,
       }
     );
 
@@ -472,6 +474,9 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
         targetType: 'bot',
         botId: MOCK_BOT.id,
         spaceId: null,
+        initialSection: null,
+        initialTaskCreateKind: null,
+        sectionNonce: expect.any(Number),
       }
     );
 
@@ -489,6 +494,47 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
         }),
       });
     });
+  });
+
+  it('displays latest chat message preview beneath Bot name instead of Agent or Model name', async () => {
+    const botWithPreview: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-with-preview',
+      name: 'Preview Bot',
+      defaultAgentId: 'claude_code',
+      defaultModel: 'claude-sonnet-4-5',
+      lastMessagePreview: '已完成构建验证，准备发布',
+      lastMessageAt: '2026-12-01T01:00:00Z',
+    };
+    const botWithoutPreview: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-no-preview',
+      slug: 'silent-bot',
+      name: 'Silent Bot',
+      defaultAgentId: 'claude_code',
+      defaultModel: 'claude-sonnet-4-5',
+      lastMessagePreview: null,
+      lastMessageAt: null,
+    };
+
+    const { transport } = createTransport(
+      [botWithPreview, botWithoutPreview],
+      []
+    );
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    expect(
+      await screen.findByTestId(`dock-bot-last-message-${botWithPreview.id}`)
+    ).toHaveTextContent('已完成构建验证，准备发布');
+
+    const silentRow = await screen.findByTestId(
+      `dock-bot-row-${botWithoutPreview.id}`
+    );
+    expect(
+      screen.queryByTestId(`dock-bot-last-message-${botWithoutPreview.id}`)
+    ).toBeNull();
+    expect(silentRow).not.toHaveTextContent('claude-sonnet-4-5');
+    expect(silentRow).not.toHaveTextContent('Claude Code');
   });
 });
 

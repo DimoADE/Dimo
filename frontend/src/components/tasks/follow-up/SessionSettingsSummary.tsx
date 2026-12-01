@@ -4,7 +4,10 @@ import { useTranslation } from 'react-i18next';
 import type { AgentSessionConfigOption, AgentSessionMode } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
-import type { ConversationSessionModesState } from '@/features/conversation/conversationStore';
+import {
+  normalizeAgentIdentity,
+  type ConversationSessionModesState,
+} from '@/features/conversation/conversationStore';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -328,11 +331,14 @@ export function SessionSettingsSummary({
   const railSelectedAgent = useMemo(() => {
     if (!railSelectedAgentId) return null;
     const canonicalTarget = canonicalSessionAgentId(railSelectedAgentId);
+    const normalizedTarget = normalizeAgentIdentity(railSelectedAgentId);
     return (
       agentRail?.selectableAgents.find(
         (agent) =>
           agent.agentId === railSelectedAgentId ||
-          canonicalSessionAgentId(agent.agentId) === canonicalTarget
+          canonicalSessionAgentId(agent.agentId) === canonicalTarget ||
+          (normalizedTarget !== '' &&
+            normalizeAgentIdentity(agent.agentId) === normalizedTarget)
       ) ?? null
     );
   }, [agentRail?.selectableAgents, railSelectedAgentId]);

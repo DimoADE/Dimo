@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Bot, Cpu, Plus } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
-import { getAgentName } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
@@ -112,11 +111,7 @@ export function BotSidebarList({
             };
             const tone = botStatusTone(bot.status, counts.runningWorkers);
             const avatar = getBotAvatar(bot.id, bot.name);
-            const subtitle = bot.defaultModel
-              ? bot.defaultModel
-              : bot.defaultAgentId
-                ? getAgentName(bot.defaultAgentId)
-                : `@${bot.slug}`;
+            const lastMessagePreview = bot.lastMessagePreview?.trim() ?? '';
 
             return (
               <div key={bot.id} className="collaboration-member-row-outer">
@@ -160,9 +155,11 @@ export function BotSidebarList({
                           {bot.name}
                         </span>
                       </span>
-                      <span className="collaboration-member-subtitle collaboration-member-last-message">
-                        {subtitle}
-                      </span>
+                      {lastMessagePreview ? (
+                        <span className="collaboration-member-subtitle collaboration-member-last-message">
+                          {lastMessagePreview}
+                        </span>
+                      ) : null}
                     </span>
 
                     <span className="flex shrink-0 items-center gap-1">
