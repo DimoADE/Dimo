@@ -113,6 +113,7 @@ impl AgentConnectionRunner {
                         config_options,
                         vendor_config,
                         response.meta.as_ref(),
+                        raw_models.as_ref(),
                         session_model_ids(raw_models.as_ref()),
                     )
                     .await;
@@ -190,6 +191,7 @@ impl AgentConnectionRunner {
                     config_options,
                     vendor_config,
                     response.meta.as_ref(),
+                    raw_models.as_ref(),
                     session_model_ids(raw_models.as_ref()),
                 )
                 .await;
@@ -410,6 +412,7 @@ impl AgentConnectionRunner {
             config_options,
             vendor_config,
             response.meta.as_ref(),
+            raw_models.as_ref(),
             session_model_ids(raw_models.as_ref()),
         )
         .await;

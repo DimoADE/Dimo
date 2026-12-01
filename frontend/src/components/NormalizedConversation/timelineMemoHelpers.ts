@@ -315,13 +315,12 @@ export function latestTokenUsage(
     const window =
       usage.context_window_max != null ? Number(usage.context_window_max) : 0;
     if (window <= 0) continue;
-    const breakdown =
+    const promptContext =
       Number(usage.input_tokens) +
-      Number(usage.output_tokens) +
       Number(usage.cache_creation_input_tokens) +
       Number(usage.cache_read_input_tokens);
     const total =
-      usage.context_used != null ? Number(usage.context_used) : breakdown;
+      usage.context_used != null ? Number(usage.context_used) : promptContext;
     if (total <= 0) continue;
     return { total_tokens: total, model_context_window: window };
   }

@@ -25,6 +25,7 @@ import {
   extractRateLimitInfo,
   isOfficialAnthropicSession,
   isPlaceholderSessionId,
+  normalizeClaudeContextUsageReport,
   normalizeSdkEvent,
   readBoolean,
   readFiniteNumber,
@@ -48,6 +49,7 @@ export {
   extractRateLimitInfo,
   isOfficialAnthropicSession,
   isPlaceholderSessionId,
+  normalizeClaudeContextUsageReport,
   normalizeSdkEvent,
   resolveClaudeCliExecutable,
   unwrapClaudeCliExecutable,
@@ -55,6 +57,7 @@ export {
 
 export const PROBE_OK = 'claude-native-driver:ok';
 
+const CONTEXT_USAGE_TIMEOUT_MS = 5_000;
 const JSONRPC_PARSE_ERROR = -32700;
 const JSONRPC_INVALID_REQUEST = -32600;
 const JSONRPC_METHOD_NOT_FOUND = -32601;
@@ -725,6 +728,32 @@ export class ClaudeNativeSidecarServer {
     }
   }
 
+  async fetchAndEmitContextUsage(queryHandle, { sessionId, promptId, fallbackModel } = {}) {
+    if (typeof queryHandle?.getContextUsage !== 'function') return;
+    let timer = null;
+    try {
+      const raw = await Promise.race([
+        queryHandle.getContextUsage({ detail: 'summary' }),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), CONTEXT_USAGE_TIMEOUT_MS);
+        }),
+      ]);
+      const report = normalizeClaudeContextUsageReport(raw, fallbackModel);
+      if (report) {
+        this.emitEvent({
+          kind: 'usage_updated',
+          sessionId,
+          promptId,
+          usage: report,
+        });
+      }
+    } catch {
+      // Older Claude SDKs or closed sessions may not support getContextUsage; keep the step estimate.
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
   async handlePromptSend(params = {}) {
     const promptId = readString(params.promptId);
     if (!promptId) throw rpcError(JSONRPC_INVALID_PARAMS, 'Missing required parameter: promptId');
@@ -851,7 +880,16 @@ export class ClaudeNativeSidecarServer {
             }
           }
 
-          if (message?.type === 'result') liveStream?.close();
+          if (message?.type === 'result') {
+            if (!turnState.interrupted) {
+              await this.fetchAndEmitContextUsage(queryHandle, {
+                sessionId: currentSessionId,
+                promptId,
+                fallbackModel: servedModel ?? options.model ?? null,
+              });
+            }
+            liveStream?.close();
+          }
         }
         if (!terminalEvent && !turnState.interrupted) {
           terminalEvent = {

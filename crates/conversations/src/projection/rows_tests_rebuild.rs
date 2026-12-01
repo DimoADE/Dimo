@@ -250,9 +250,7 @@ async fn conversation_timeline_projection_folds_messages_and_errors() {
                 cache_read_input_tokens: 0,
                 context_used: Some(120),
                 context_window_max: Some(200_000),
-                cost_amount: None,
-                cost_currency: None,
-                model: None,
+                ..ConversationUsage::default()
             },
         },
         None,
@@ -755,15 +753,9 @@ async fn usage_occupancy_and_plan_status_replace_the_turn_block() {
         "acp",
         ConversationEvent::UsageUpdated {
             usage: ConversationUsage {
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
                 context_used: Some(12_000),
                 context_window_max: Some(200_000),
-                cost_amount: None,
-                cost_currency: None,
-                model: None,
+                ..ConversationUsage::default()
             },
         },
         None,

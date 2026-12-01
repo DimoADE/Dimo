@@ -427,6 +427,8 @@ pub(super) fn map_agent_event(
                 cache_read_input_tokens: usage.cache_read_tokens.unwrap_or(0),
                 context_used: (usage.used > 0).then_some(usage.used),
                 context_window_max: usage.limit.filter(|limit| *limit > 0),
+                context_estimated: usage.context_estimated,
+                context_categories: usage.context_categories.clone(),
                 cost_amount: usage.cost_amount,
                 cost_currency: usage.cost_currency.clone(),
                 model: usage

@@ -71,6 +71,8 @@ export interface CollaborationV2ComposerProps {
   leadingExtra?: ReactNode;
   /** Optional session configuration summary rendered right-aligned before the send button. */
   sessionSettingsSlot?: ReactNode;
+  /** Optional footer row rendered below the composer frame (e.g. context usage ring). */
+  footer?: ReactNode;
   /** Sends the composed message text (including any uploaded attachment markdown). */
   onSend: (content: string) => Promise<void>;
   /** Stops the currently running assistant turn when working. */
@@ -98,6 +100,7 @@ export function CollaborationV2Composer({
   overlay,
   leadingExtra,
   sessionSettingsSlot,
+  footer,
   onSend,
   onStop,
   testId = 'collaboration-composer',
@@ -419,6 +422,7 @@ export function CollaborationV2Composer({
             onRemoveImage={handleRemoveAttachedImage}
           />
         }
+        footer={footer}
       >
         <SessionComposerInput
           value={draft}

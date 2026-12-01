@@ -1484,7 +1484,8 @@ test('multi-step usage separates single-step contextUsed from result isTurnSumma
 
     const usageEvents = events.filter((e) => e.kind === 'usage_updated');
     assert.equal(usageEvents.length, 3);
-    assert.equal(usageEvents[0].usage.contextUsed, 52_300);
+    assert.equal(usageEvents[0].usage.contextUsed, 52_000);
+    assert.equal(usageEvents[0].usage.contextEstimated, true);
     assert.equal(usageEvents[0].usage.isTurnSummary, false);
     assert.equal(usageEvents[1].usage.contextUsed, null);
     assert.equal(usageEvents[1].usage.outputTokens, 450);
@@ -1492,6 +1493,103 @@ test('multi-step usage separates single-step contextUsed from result isTurnSumma
     assert.equal(usageEvents[2].usage.isTurnSummary, true);
     assert.equal(usageEvents[2].usage.contextUsed, null);
     assert.equal(usageEvents[2].usage.cacheReadInputTokens, 260_000);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('prompt/send calls queryHandle.getContextUsage({ detail: summary }) on result and emits authoritative category breakdown', async () => {
+  const receivedArgs = [];
+  const mockSdk = {
+    query() {
+      const iter = (async function* () {
+        yield {
+          type: 'system',
+          subtype: 'init',
+          session_id: 'sess-ctx-report',
+          model: 'claude-opus-4-6[1m]',
+        };
+        yield {
+          type: 'assistant',
+          session_id: 'sess-ctx-report',
+          uuid: 'msg-ctx-1',
+          usage: {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cache_read_input_tokens: 400_000,
+            cache_creation_input_tokens: 10_000,
+          },
+          message: {
+            model: 'claude-opus-4-6[1m]',
+            content: [{ type: 'text', text: 'Done.' }],
+          },
+        };
+        yield {
+          type: 'result',
+          subtype: 'success',
+          session_id: 'sess-ctx-report',
+          stop_reason: 'end_turn',
+          usage: {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cache_read_input_tokens: 400_000,
+            cache_creation_input_tokens: 10_000,
+          },
+          modelUsage: {
+            'claude-opus-4-6[1m]': { contextWindow: 1_000_000 },
+          },
+          result: 'Done.',
+        };
+      })();
+      iter.getContextUsage = async (arg) => {
+        receivedArgs.push(arg);
+        return {
+          model: 'claude-opus-4-6[1m]',
+          totalTokens: 447_400,
+          rawMaxTokens: 1_000_000,
+          maxTokens: 967_000,
+          categories: [
+            { name: 'Free space', tokens: 520_000 },
+            { name: 'Messages', tokens: 425_000 },
+            { name: 'System prompt', tokens: 9_000 },
+            { name: 'MCP tools (deferred)', tokens: 32_200, isDeferred: true },
+          ],
+        };
+      };
+      return iter;
+    },
+  };
+
+  const harness = createHarness({ sdkLoader: async () => mockSdk });
+  try {
+    await harness.request(1, 'initialize', {});
+    await harness.request(2, 'prompt/send', {
+      promptId: 'prompt-ctx-report',
+      text: 'Summarize',
+      waitForCompletion: true,
+    });
+
+    assert.deepEqual(receivedArgs, [{ detail: 'summary' }]);
+    const usageEvents = harness.frames
+      .filter((f) => f.method === 'engine/event' && f.params?.kind === 'usage_updated')
+      .map((f) => f.params.usage);
+
+    assert.equal(usageEvents.length, 3);
+    // Step estimate uses [1m] window hint before result arrives
+    assert.equal(usageEvents[0].contextUsed, 411_200);
+    assert.equal(usageEvents[0].contextWindow, 1_000_000);
+    assert.equal(usageEvents[0].contextEstimated, true);
+    // Final getContextUsage report is authoritative with categories
+    const report = usageEvents[2];
+    assert.equal(report.contextUsed, 447_400);
+    assert.equal(report.contextWindow, 1_000_000);
+    assert.equal(report.contextEstimated, false);
+    assert.deepEqual(report.contextCategories, [
+      { name: 'Free space', tokens: 520_000, deferred: false },
+      { name: 'Messages', tokens: 425_000, deferred: false },
+      { name: 'System prompt', tokens: 9_000, deferred: false },
+      { name: 'MCP tools (deferred)', tokens: 32_200, deferred: true },
+    ]);
   } finally {
     await harness.close();
   }

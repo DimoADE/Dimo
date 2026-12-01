@@ -249,11 +249,7 @@ impl AgentConnectionRunner {
                             if let Some(ref mut resolved_usage) = usage {
                                 let mut controls = self.session_controls.write().await;
                                 let state = controls.entry(session_id).or_default();
-                                if resolved_usage.model.is_none() {
-                                    resolved_usage.model =
-                                        current_grok_model_id(&state.config_options)
-                                            .or_else(|| state.last_model_id.clone());
-                                }
+                                state.enrich_usage(resolved_usage);
                                 state.merge_turn_usage(resolved_usage);
                                 drop(controls);
                                 self.emit(
@@ -445,18 +441,19 @@ impl AgentConnectionRunner {
                             }
                         }
                         Err(error) => {
-                            let err_usage = crate::usage_from_error_data(error.data.as_ref());
-                            if let Some(usage) = err_usage.clone() {
-                                self.session_controls
-                                    .write()
-                                    .await
-                                    .entry(session_id)
-                                    .or_default()
-                                    .merge_turn_usage(&usage);
+                            let mut err_usage = crate::usage_from_error_data(error.data.as_ref());
+                            if let Some(ref mut usage) = err_usage {
+                                let mut controls = self.session_controls.write().await;
+                                let state = controls.entry(session_id).or_default();
+                                state.enrich_usage(usage);
+                                state.merge_turn_usage(usage);
+                                drop(controls);
                                 self.emit(
                                     Some(session_id),
                                     Some(prompt_id),
-                                    AgentEvent::Usage { usage },
+                                    AgentEvent::Usage {
+                                        usage: usage.clone(),
+                                    },
                                 );
                             }
                             let recorded_err_usage = self

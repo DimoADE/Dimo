@@ -29,6 +29,8 @@ import { ConversationMessageNav } from '@/components/NormalizedConversation/thre
 import type { ConversationMessageNavEntry } from '@/components/NormalizedConversation/thread/messageNavEntries';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import type { AtReferenceMember } from '@/components/tasks/follow-up/composerAtReferences';
+import { ComposerContextUsageRing } from '@/components/tasks/follow-up/ComposerContextUsageRing';
+import { useComposerContextUsage } from '@/components/tasks/follow-up/composerContextUsage';
 import {
   isCollabThreadLogAtBottom,
   scrollCollabThreadLogToBottom,
@@ -180,6 +182,9 @@ export function BotChatTab({
     botId: bot.id,
     enabled: useLiveChat,
   });
+  const botContextUsage = useComposerContextUsage(
+    useLiveChat ? liveChat.conversationId : null
+  );
 
   useEffect(() => {
     setSendError(null);
@@ -686,6 +691,19 @@ export function BotChatTab({
                 conversationId={liveChat.conversationId}
                 disabled={composerDisabled}
               />
+            }
+            footer={
+              botContextUsage ? (
+                <div
+                  className="composer-cockpit-footer"
+                  data-testid="bot-chat-context-footer"
+                >
+                  <div className="composer-cockpit-footer-left" />
+                  <div className="composer-cockpit-footer-right">
+                    <ComposerContextUsageRing summary={botContextUsage} />
+                  </div>
+                </div>
+              ) : undefined
             }
             onSend={handleSend}
             onStop={useLiveChat ? liveChat.cancelTurn : undefined}

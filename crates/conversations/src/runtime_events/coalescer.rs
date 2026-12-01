@@ -586,6 +586,7 @@ impl PendingUsage {
     }
 
     fn merge(&mut self, record: &MappedConversationEventRecord, incoming: &ConversationUsage) {
+        let existing_used = self.usage.context_used;
         if incoming.context_used.is_some() {
             self.usage.context_used = incoming.context_used;
         }
@@ -611,6 +612,17 @@ impl PendingUsage {
         if incoming.model.is_some() {
             self.usage.model = incoming.model.clone();
         }
+        let (context_estimated, context_categories) =
+            agents::conversation::merge_context_metadata(
+                existing_used,
+                self.usage.context_estimated,
+                &self.usage.context_categories,
+                incoming.context_used,
+                incoming.context_estimated,
+                &incoming.context_categories,
+            );
+        self.usage.context_estimated = context_estimated;
+        self.usage.context_categories = context_categories;
         self.base.last_agent_sequence = record.last_agent_sequence;
         self.update_count += 1;
     }

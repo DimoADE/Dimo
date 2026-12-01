@@ -735,5 +735,12 @@
   "effortSlider": {
     "faster": "更快",
     "smarter": "更强"
+  },
+  "contextUsage": {
+    "title": "上下文",
+    "triggerLabel": "上下文占用：{{percentage}}%（{{used}} / {{window}}）",
+    "usedPercentage": "已使用 {{percentage}}%",
+    "deferredNote": "按需加载，不计入已用总量",
+    "estimatedNote": "根据上次响应估算。"
   }
 }

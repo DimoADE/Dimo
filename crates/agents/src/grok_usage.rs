@@ -70,8 +70,7 @@ pub fn catalog_context_window(home: &Path, model: &str) -> Option<u64> {
         })
 }
 
-/// `availableModels[]._meta.totalContextTokens` from a session-establishment
-/// `_meta` (or `_meta.models`).
+/// Context-window map from a session-establishment `_meta` (or `_meta.models`).
 pub fn windows_from_session_meta(
     meta: Option<&serde_json::Map<String, Value>>,
 ) -> HashMap<String, u64> {
@@ -85,20 +84,66 @@ pub fn windows_from_session_meta(
     windows_from_available_models(list)
 }
 
+/// Context-window map from a session-establishment top-level `models` payload
+/// (`{"availableModels": [...]}`). Works for all ACP servers that publish
+/// per-model context windows either directly or under `_meta`.
+pub fn windows_from_raw_models(models: Option<&Value>) -> HashMap<String, u64> {
+    let Some(models) = models else {
+        return HashMap::new();
+    };
+    let list = models
+        .get("availableModels")
+        .or_else(|| models.is_array().then_some(models));
+    windows_from_available_models(list)
+}
+
+/// Model-id suffix hint (e.g. `claude-opus-4-6[1m]` → `1_000_000`).
+pub fn context_window_hint_for_model(model: &str) -> Option<u64> {
+    if model.to_ascii_lowercase().contains("[1m]") {
+        Some(1_000_000)
+    } else {
+        None
+    }
+}
+
+fn read_context_window_field(obj: &Value) -> Option<u64> {
+    const WINDOW_KEYS: &[&str] = &[
+        "totalContextTokens",
+        "contextWindow",
+        "context_window",
+        "maxContextTokens",
+        "max_context_tokens",
+        "contextLength",
+        "context_length",
+        "maxInputTokens",
+        "max_input_tokens",
+    ];
+    WINDOW_KEYS.iter().find_map(|key| {
+        obj.get(*key)
+            .and_then(Value::as_u64)
+            .filter(|window| *window > 0)
+    })
+}
+
 fn windows_from_available_models(list: Option<&Value>) -> HashMap<String, u64> {
     let mut out = HashMap::new();
     let Some(list) = list.and_then(Value::as_array) else {
         return out;
     };
     for model in list {
-        let Some(model_id) = model.get("modelId").and_then(Value::as_str) else {
+        let Some(model_id) = model
+            .get("modelId")
+            .or_else(|| model.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
             continue;
         };
         let Some(window) = model
             .get("_meta")
-            .and_then(|meta| meta.get("totalContextTokens"))
-            .and_then(Value::as_u64)
-            .filter(|window| *window > 0)
+            .and_then(read_context_window_field)
+            .or_else(|| read_context_window_field(model))
         else {
             continue;
         };
@@ -263,5 +308,25 @@ mod tests {
         assert_eq!(windows.get("grok-4.6"), Some(&500_000));
         assert!(!windows.contains_key("z"));
         assert!(!windows.contains_key("bare"));
+    }
+
+    #[test]
+    fn windows_from_raw_models_supports_standard_acp_window_keys_and_hints() {
+        let raw_models = json!({
+            "availableModels": [
+                {"modelId": "gemini-2.5-pro", "contextWindow": 1048576},
+                {"id": "qwen3-coder", "_meta": {"maxContextTokens": 262144}},
+                {"modelId": "custom-model", "context_length": 128000}
+            ]
+        });
+        let windows = windows_from_raw_models(Some(&raw_models));
+        assert_eq!(windows.get("gemini-2.5-pro"), Some(&1_048_576));
+        assert_eq!(windows.get("qwen3-coder"), Some(&262_144));
+        assert_eq!(windows.get("custom-model"), Some(&128_000));
+        assert_eq!(
+            context_window_hint_for_model("claude-opus-4-6[1m]"),
+            Some(1_000_000)
+        );
+        assert_eq!(context_window_hint_for_model("claude-sonnet-4-6"), None);
     }
 }

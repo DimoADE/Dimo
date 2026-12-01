@@ -303,6 +303,10 @@ pub(super) fn normalize_sidecar_event(
         }
         "usage_updated" => {
             let raw = event.get("usage").unwrap_or(event);
+            let context_categories = parse_context_categories(
+                raw.get("contextCategories")
+                    .or_else(|| raw.get("context_categories")),
+            );
             Some(EngineEvent::UsageUpdated {
                 prompt_id,
                 session_id,
@@ -313,6 +317,11 @@ pub(super) fn normalize_sidecar_event(
                 cost_usd: raw.get("totalCostUsd").and_then(Value::as_f64),
                 context_used: raw.get("contextUsed").and_then(Value::as_u64),
                 context_window: raw.get("contextWindow").and_then(Value::as_u64),
+                context_estimated: raw
+                    .get("contextEstimated")
+                    .or_else(|| raw.get("context_estimated"))
+                    .and_then(Value::as_bool),
+                context_categories,
                 is_turn_summary: raw
                     .get("isTurnSummary")
                     .or_else(|| event.get("isTurnSummary"))
@@ -463,6 +472,13 @@ pub(super) fn normalize_sidecar_event(
         }),
         _ => None,
     }
+}
+
+fn parse_context_categories(
+    raw: Option<&Value>,
+) -> Vec<crate::conversation::ContextUsageCategory> {
+    raw.map(crate::conversation::parse_context_categories)
+        .unwrap_or_default()
 }
 
 pub(super) fn serialize_sidecar_blocks(
@@ -1196,5 +1212,49 @@ mod tests {
                 code: Some(ref c),
             } if p == "prompt-1" && s == "claude-sess-1" && r == "overloaded_error" && c == "529"
         ));
+    }
+
+    #[test]
+    fn normalize_sidecar_event_decodes_context_usage_categories() {
+        let rl = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let cache = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let payload = serde_json::json!({
+            "kind": "usage_updated",
+            "sessionId": "claude-sess-1",
+            "promptId": "prompt-1",
+            "usage": {
+                "contextUsed": 447400,
+                "contextWindowMax": 1000000,
+                "contextEstimated": false,
+                "contextCategories": [
+                    { "name": "Messages", "tokens": 425000, "deferred": false },
+                    { "name": "MCP tools (deferred)", "tokens": 32200, "isDeferred": true },
+                    { "name": "   ", "tokens": 100 }
+                ]
+            }
+        });
+        let event = super::normalize_sidecar_event(&payload, &rl, &cache, true)
+            .expect("usage_updated should normalize");
+        match event {
+            crate::engine::EngineEvent::UsageUpdated {
+                context_used,
+                context_window,
+                context_estimated,
+                context_categories,
+                ..
+            } => {
+                assert_eq!(context_used, Some(447_400));
+                assert_eq!(context_window, Some(1_000_000));
+                assert_eq!(context_estimated, Some(false));
+                assert_eq!(context_categories.len(), 2);
+                assert_eq!(context_categories[0].name, "Messages");
+                assert_eq!(context_categories[0].tokens, 425_000);
+                assert!(!context_categories[0].deferred);
+                assert_eq!(context_categories[1].name, "MCP tools (deferred)");
+                assert_eq!(context_categories[1].tokens, 32_200);
+                assert!(context_categories[1].deferred);
+            }
+            other => panic!("expected UsageUpdated, got {other:?}"),
+        }
     }
 }

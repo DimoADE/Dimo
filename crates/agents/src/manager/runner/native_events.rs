@@ -912,6 +912,8 @@ impl AgentConnectionRunner {
                 cache_read_tokens,
                 cache_write_tokens,
                 context_used,
+                context_estimated,
+                context_categories,
                 is_turn_summary,
                 cost_usd,
                 context_window,
@@ -919,15 +921,31 @@ impl AgentConnectionRunner {
                 ..
             } => {
                 let prev = turn_state.accumulated_usage.take().unwrap_or_default();
-                let (next_in, next_out, next_cr, next_cw, computed_used) = if is_turn_summary {
+                let existing_used = (prev.used > 0).then_some(prev.used);
+                let (
+                    next_in,
+                    next_out,
+                    next_cr,
+                    next_cw,
+                    computed_used,
+                    effective_used,
+                    effective_estimated,
+                ) = if is_turn_summary {
                     let ni = input_tokens.or(prev.input_tokens);
                     let no = output_tokens.or(prev.output_tokens);
                     let ncr = cache_read_tokens.or(prev.cache_read_tokens);
                     let ncw = cache_write_tokens.or(prev.cache_write_tokens);
-                    let sum =
-                        ni.unwrap_or(0) + no.unwrap_or(0) + ncr.unwrap_or(0) + ncw.unwrap_or(0);
-                    let used = context_used.unwrap_or(if prev.used > 0 { prev.used } else { sum });
-                    (ni, no, ncr, ncw, used)
+                    let prompt_sum = ni.unwrap_or(0) + ncr.unwrap_or(0) + ncw.unwrap_or(0);
+                    let (used, eff_used, eff_est) = if let Some(explicit) = context_used {
+                        (explicit, Some(explicit), context_estimated)
+                    } else if prev.used > 0 {
+                        (prev.used, None, context_estimated)
+                    } else if prompt_sum > 0 {
+                        (prompt_sum, Some(prompt_sum), context_estimated.or(Some(true)))
+                    } else {
+                        (0, None, context_estimated)
+                    };
+                    (ni, no, ncr, ncw, used, eff_used, eff_est)
                 } else {
                     let is_partial_delta = input_tokens.is_none()
                         && cache_read_tokens.is_none()
@@ -947,14 +965,47 @@ impl AgentConnectionRunner {
                             cache_write_tokens,
                         )
                     };
-                    let sum =
-                        ni.unwrap_or(0) + no.unwrap_or(0) + ncr.unwrap_or(0) + ncw.unwrap_or(0);
-                    let used = context_used.unwrap_or(if sum > 0 { sum } else { prev.used });
-                    (ni, no, ncr, ncw, used)
+                    let prompt_sum = ni.unwrap_or(0) + ncr.unwrap_or(0) + ncw.unwrap_or(0);
+                    let has_authoritative_prev =
+                        prev.used > 0 && prev.context_estimated == Some(false);
+                    let (used, eff_used, eff_est) = if let Some(explicit) = context_used {
+                        (explicit, Some(explicit), context_estimated)
+                    } else if has_authoritative_prev {
+                        (prev.used, None, context_estimated)
+                    } else if prompt_sum > 0 {
+                        (prompt_sum, Some(prompt_sum), context_estimated.or(Some(true)))
+                    } else {
+                        (prev.used, None, context_estimated)
+                    };
+                    (ni, no, ncr, ncw, used, eff_used, eff_est)
                 };
+                let (merged_estimated, merged_categories) =
+                    crate::conversation::merge_context_metadata(
+                        existing_used,
+                        prev.context_estimated,
+                        &prev.context_categories,
+                        effective_used,
+                        effective_estimated,
+                        &context_categories,
+                    );
+                let resolved_model = model
+                    .or(prev.model)
+                    .or_else(|| requested_model.map(str::to_string));
+                let mut resolved_limit = context_window
+                    .filter(|w| *w > 0)
+                    .or_else(|| prev.limit.filter(|w| *w > 0));
+                let mut controls_guard = self.session_controls.try_write().ok();
+                if let Some(controls) = controls_guard.as_mut() {
+                    let entry = controls.entry(session_id).or_default();
+                    if let Some(window) = resolved_limit {
+                        entry.remember_context_window(resolved_model.as_deref(), window);
+                    } else {
+                        resolved_limit = entry.resolve_context_window(resolved_model.as_deref());
+                    }
+                }
                 let usage = AgentUsage {
                     used: computed_used,
-                    limit: context_window.or(prev.limit),
+                    limit: resolved_limit,
                     input_tokens: next_in,
                     output_tokens: next_out,
                     cache_read_tokens: next_cr,
@@ -965,14 +1016,15 @@ impl AgentConnectionRunner {
                     } else {
                         prev.cost_currency
                     },
-                    model: model
-                        .or(prev.model)
-                        .or_else(|| requested_model.map(str::to_string)),
+                    model: resolved_model,
+                    context_estimated: merged_estimated,
+                    context_categories: merged_categories,
                 };
-                turn_state.accumulated_usage = Some(usage.clone());
-                if let Ok(mut controls) = self.session_controls.try_write() {
+                if let Some(controls) = controls_guard.as_mut() {
                     controls.entry(session_id).or_default().last_turn_usage = Some(usage.clone());
                 }
+                drop(controls_guard);
+                turn_state.accumulated_usage = Some(usage.clone());
                 self.emit(
                     Some(session_id),
                     Some(prompt_id),

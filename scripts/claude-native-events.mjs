@@ -230,6 +230,66 @@ export function extractMessageUsage(message) {
   );
 }
 
+export function claudeContextWindowHint(model) {
+  if (typeof model !== 'string') return undefined;
+  return /\[1m\]/i.test(model) ? 1_000_000 : undefined;
+}
+
+function normalizeModelLookupKey(model) {
+  return model.trim().toLowerCase().replace(/\[1m\]$/i, '');
+}
+
+function selectModelUsageKey(modelUsage, model) {
+  const keys = Object.keys(modelUsage);
+  if (keys.length === 0) return null;
+  if (model) {
+    if (Object.prototype.hasOwnProperty.call(modelUsage, model)) {
+      return model;
+    }
+    const target = normalizeModelLookupKey(model);
+    const normalizedMatch = keys.find((key) => normalizeModelLookupKey(key) === target);
+    if (normalizedMatch) return normalizedMatch;
+  }
+  return keys[0] ?? null;
+}
+
+export function normalizeClaudeContextUsageReport(raw, fallbackModel = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  const used = readFiniteNumber(raw.totalTokens ?? raw.total_tokens);
+  const window = readFiniteNumber(
+    raw.rawMaxTokens ?? raw.raw_max_tokens ?? raw.maxTokens ?? raw.max_tokens
+  );
+  if (used === undefined || used < 0 || window === undefined || window <= 0) {
+    return null;
+  }
+  const rawCategories = Array.isArray(raw.categories) ? raw.categories : [];
+  const categories = [];
+  for (const entry of rawCategories) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = readString(entry.name);
+    const tokens = readFiniteNumber(entry.tokens);
+    if (!name || tokens === undefined || tokens < 0) continue;
+    categories.push({
+      name,
+      tokens: Math.round(tokens),
+      deferred: entry.isDeferred === true || entry.deferred === true,
+    });
+  }
+  return {
+    inputTokens: null,
+    outputTokens: null,
+    cacheReadInputTokens: null,
+    cacheCreationInputTokens: null,
+    totalCostUsd: null,
+    contextUsed: Math.round(used),
+    contextWindow: Math.round(window),
+    contextEstimated: false,
+    contextCategories: categories,
+    isTurnSummary: true,
+    model: readString(raw.model) ?? fallbackModel ?? null,
+  };
+}
+
 export function extractNormalizedUsage(message, fallbackModel = null) {
   if (!message || typeof message !== 'object') return null;
   const rawUsage = extractMessageUsage(message);
@@ -258,8 +318,7 @@ export function extractNormalizedUsage(message, fallbackModel = null) {
     rawUsage?.context_window ?? rawUsage?.contextWindow ?? message.context_window
   );
   if (message.modelUsage && typeof message.modelUsage === 'object') {
-    const keys = Object.keys(message.modelUsage);
-    const chosenKey = (model && message.modelUsage[model] ? model : keys[0]) ?? null;
+    const chosenKey = selectModelUsageKey(message.modelUsage, model);
     if (chosenKey) {
       if (!model) model = readString(chosenKey) ?? null;
       const entry = message.modelUsage[chosenKey];
@@ -268,7 +327,6 @@ export function extractNormalizedUsage(message, fallbackModel = null) {
       }
     }
   }
-
   if (
     inputTokens === undefined &&
     outputTokens === undefined &&
@@ -280,18 +338,19 @@ export function extractNormalizedUsage(message, fallbackModel = null) {
     return null;
   }
 
+  if (contextWindow === undefined && model) {
+    contextWindow = claudeContextWindowHint(model);
+  }
+
   const isTurnSummary = message.type === 'result';
   const hasFullStepInput =
     inputTokens !== undefined ||
     cacheReadInputTokens !== undefined ||
     cacheCreationInputTokens !== undefined;
-  const singleStepSum =
-    (inputTokens ?? 0) +
-    (outputTokens ?? 0) +
-    (cacheReadInputTokens ?? 0) +
-    (cacheCreationInputTokens ?? 0);
+  const singleStepContext =
+    (inputTokens ?? 0) + (cacheReadInputTokens ?? 0) + (cacheCreationInputTokens ?? 0);
   const contextUsed =
-    !isTurnSummary && hasFullStepInput && singleStepSum > 0 ? singleStepSum : null;
+    !isTurnSummary && hasFullStepInput && singleStepContext > 0 ? singleStepContext : null;
 
   return {
     inputTokens: inputTokens ?? null,
@@ -301,6 +360,7 @@ export function extractNormalizedUsage(message, fallbackModel = null) {
     totalCostUsd: totalCostUsd ?? null,
     contextUsed,
     contextWindow: contextWindow ?? null,
+    contextEstimated: contextUsed !== null ? true : null,
     isTurnSummary,
     model: model ?? null,
   };

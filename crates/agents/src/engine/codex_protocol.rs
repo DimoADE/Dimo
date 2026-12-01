@@ -690,6 +690,14 @@ fn parse_codex_usage_event(
         return None;
     }
 
+    let context_estimated = if last_obj.is_some() && context_used.is_some() {
+        Some(false)
+    } else if context_used.is_some() {
+        Some(true)
+    } else {
+        None
+    };
+
     Some(EngineEvent::UsageUpdated {
         prompt_id,
         session_id,
@@ -700,6 +708,8 @@ fn parse_codex_usage_event(
         cost_usd: None,
         context_used,
         context_window,
+        context_estimated,
+        context_categories: Vec::new(),
         is_turn_summary,
         model: nested_or_str(params, "turn", "model", "model"),
     })
