@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -13,10 +19,7 @@ import {
   type BackendTransport,
 } from '@/lib/transport';
 
-import type {
-  WorkerHandOverResult,
-  WorkerInspectionSnapshot,
-} from '../api';
+import type { WorkerHandOverResult, WorkerInspectionSnapshot } from '../api';
 import { BotItemsWorkersTab } from './index';
 
 const NOW_MS = Date.parse('2026-11-30T10:00:00Z');
@@ -24,8 +27,18 @@ const NOW_MS = Date.parse('2026-11-30T10:00:00Z');
 const TOPOLOGY: WorkspaceTopologySnapshot = {
   generatedAt: '2026-11-30T10:00:00Z',
   hosts: [
-    { environmentId: 'env-local', label: 'Mac Studio', isLocal: true, online: true },
-    { environmentId: 'env-gpu', label: 'Linux GPU', isLocal: false, online: true },
+    {
+      environmentId: 'env-local',
+      label: 'Mac Studio',
+      isLocal: true,
+      online: true,
+    },
+    {
+      environmentId: 'env-gpu',
+      label: 'Linux GPU',
+      isLocal: false,
+      online: true,
+    },
   ],
   projects: [
     {
@@ -50,7 +63,8 @@ const NEEDS_YOU_ITEM: BotItemRecord = {
   priority: 'urgent',
   sourceKind: 'pulse',
   sourceRef: null,
-  needsYouReason: 'Production schema approval required before worker applies migration.',
+  needsYouReason:
+    'Production schema approval required before worker applies migration.',
   needsYouPayload: { kind: 'approval' },
   waitingUntil: null,
   waitingEventTopic: null,
@@ -111,10 +125,11 @@ const PAUSED_WORKER: BotWorkerRunRecord = {
   targetEnvironmentId: null,
   status: 'usage_limit_paused',
   progressPhase: 'Waiting for rate limit window reset',
+  updatedAt: '2026-11-30T09:50:00Z',
 };
 
-describe('BotItemsWorkersTab', () => {
-  it('filters items by status and optimistically resolves Needs You approvals', async () => {
+describe('BotItemsWorkersTab (Worker session list)', () => {
+  it('optimistically resolves Needs You approvals inline above the Worker session list', async () => {
     await i18n.changeLanguage('en');
     let resolveDeferred!: (value: BotItemRecord) => void;
     const resolvePromise = new Promise<BotItemRecord>((resolve) => {
@@ -153,25 +168,22 @@ describe('BotItemsWorkersTab', () => {
       </HotkeysProvider>
     );
 
+    const needsYouCard = await screen.findByTestId(
+      'worker-needs-you-item-needs'
+    );
     expect(
-      await screen.findByText('Approve database migration')
+      within(needsYouCard).getByText('Approve database migration')
     ).toBeInTheDocument();
-    expect(screen.getByText('Build Bot v2 items UI')).toBeInTheDocument();
 
-    // Filter to Needs You only
-    fireEvent.click(screen.getByRole('tab', { name: /needs you/i }));
-    expect(screen.getByText('Approve database migration')).toBeInTheDocument();
-    expect(screen.queryByText('Build Bot v2 items UI')).toBeNull();
-
-    // Fill optional note and click Approve
-    fireEvent.change(screen.getByLabelText(/resolution note/i), {
+    fireEvent.change(within(needsYouCard).getByLabelText(/resolution note/i), {
       target: { value: 'Looks safe on staging' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /^approve$/i }));
+    fireEvent.click(
+      within(needsYouCard).getByRole('button', { name: /^approve$/i })
+    );
 
-    // Optimistic transition removes item from Needs You filter immediately before server resolves
     await waitFor(() => {
-      expect(screen.queryByText('Approve database migration')).toBeNull();
+      expect(screen.queryByTestId('worker-needs-you-item-needs')).toBeNull();
     });
 
     expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
@@ -184,21 +196,15 @@ describe('BotItemsWorkersTab', () => {
       },
     });
 
-    // Complete server response
     resolveDeferred({
       ...NEEDS_YOU_ITEM,
       status: 'working',
       needsYouReason: null,
       version: 5,
     });
-
-    fireEvent.click(screen.getByRole('tab', { name: /working/i }));
-    expect(
-      await screen.findByText('Approve database migration')
-    ).toBeInTheDocument();
   });
 
-  it('supports worker swimlane badges, usage-limit countdown, inspect/steer/cancel/hand-over actions', async () => {
+  it('renders full-style WorkerSessionRow cards with task title, Host, Project, Worktree, and actions', async () => {
     await i18n.changeLanguage('en');
     const inspectSnapshot: WorkerInspectionSnapshot = {
       worker: RUNNING_WORKER,
@@ -270,37 +276,50 @@ describe('BotItemsWorkersTab', () => {
       </HotkeysProvider>
     );
 
-    // Verify Host badge (remote & local), Project, Git branch, Agent/Model, Phase, and Usage-Limit countdown
-    expect(await screen.findByText('Remote: Linux GPU')).toBeInTheDocument();
-    expect(screen.getByText('Local')).toBeInTheDocument();
-    expect(screen.getAllByText('dimo-core').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('bot-v2/tests').length).toBeGreaterThan(0);
+    // Full-style session row rendered with Worker task title, Host, Project, Worktree
+    const runningRow = await screen.findByTestId(
+      'worker-session-row-worker-run-1'
+    );
+    expect(runningRow).toHaveClass('workspace-session-row--full');
+    expect(
+      within(runningRow).getByText('Build Bot v2 items UI')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('worker-host-worker-run-1')).toHaveTextContent(
+      'Linux GPU'
+    );
+    expect(screen.getByTestId('worker-project-worker-run-1')).toHaveTextContent(
+      'dimo-core'
+    );
+    expect(
+      screen.getByTestId('worker-worktree-worker-run-1')
+    ).toHaveTextContent('bot-v2/tests');
     expect(screen.getByText('Running cargo test -p bots')).toBeInTheDocument();
+
+    expect(screen.getByTestId('worker-host-worker-paused-2')).toHaveTextContent(
+      'Local'
+    );
     expect(
       screen.getByTestId('worker-countdown-worker-paused-2')
     ).toHaveTextContent('Resumes in 5m 30s');
 
-    // 1. Inspect Timeline opens split-pane WorkerInspectorDrawer with embedded timeline & Open Full Timeline callback
-    const runningRow = screen.getByTestId('worker-swimlane-worker-run-1');
+    // 1. Clicking the session row opens the worker conversation directly
     fireEvent.click(
-      runningRow.querySelector('button:nth-of-type(1)') as HTMLButtonElement
+      within(runningRow).getByRole('button', { name: /Build Bot v2 items UI/i })
     );
+    expect(onOpenConversation).toHaveBeenCalledWith('conv-run-1', 'env-gpu');
 
-    expect(screen.getByTestId('worker-inspector-drawer')).toBeInTheDocument();
+    // 2. Inspect action opens WorkerInspectorDrawer with embedded timeline, steer & hand over
+    fireEvent.click(
+      within(runningRow).getByRole('button', { name: /inspect timeline/i })
+    );
+    const drawer = screen.getByTestId('worker-inspector-drawer');
     expect(screen.getByTestId('embedded-timeline')).toHaveTextContent(
       'Timeline conv-run-1@env-gpu'
     );
 
-    fireEvent.click(
-      screen.getByRole('button', { name: /open full timeline/i })
-    );
-    expect(onOpenConversation).toHaveBeenCalledWith('conv-run-1', 'env-gpu');
-
-    // 2. Steer worker from drawer input
     fireEvent.change(screen.getByLabelText(/steer worker instruction/i), {
       target: { value: 'Focus on flaky test' },
     });
-    const drawer = screen.getByTestId('worker-inspector-drawer');
     const drawerSubmit = drawer.querySelector(
       'form button[type="submit"]'
     ) as HTMLButtonElement;
@@ -313,7 +332,6 @@ describe('BotItemsWorkersTab', () => {
       });
     });
 
-    // 3. Hand Over to Workspace from drawer
     fireEvent.click(
       screen.getByRole('button', { name: /hand over to workspace/i })
     );
@@ -324,12 +342,11 @@ describe('BotItemsWorkersTab', () => {
     });
     expect(onWorkerHandedOver).toHaveBeenCalledWith(handOverResult);
 
-    // 4. Cancel paused worker from swimlane row
-    const pausedRow = screen.getByTestId('worker-swimlane-worker-paused-2');
-    const cancelBtn = pausedRow.querySelector(
-      'button:nth-of-type(3)'
-    ) as HTMLButtonElement;
-    fireEvent.click(cancelBtn);
+    // 3. Cancel paused worker from row hover actions
+    const pausedRow = screen.getByTestId('worker-session-row-worker-paused-2');
+    fireEvent.click(
+      within(pausedRow).getByRole('button', { name: /^cancel$/i })
+    );
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.worker_cancel', {
@@ -339,27 +356,11 @@ describe('BotItemsWorkersTab', () => {
     });
   });
 
-  it('creates a new item from the New item dialog via bot_v2.item_create', async () => {
+  it('shows a clean empty state when no worker sessions exist', async () => {
     await i18n.changeLanguage('en');
-    const createdItem: BotItemRecord = {
-      ...WORKING_ITEM,
-      id: 'item-created-9',
-      title: 'Draft v2.5 release checklist',
-      summary: 'Verify checksums and installers',
-      status: 'open',
-      priority: 'high',
-    };
-    const itemsState = [WORKING_ITEM];
-
     const call = vi.fn(async (command: string) => {
-      if (command === 'bot_v2.items_list') {
-        return { items: itemsState, workers: [] };
-      }
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
       if (command === 'bot_v2.workspace_topology') return TOPOLOGY;
-      if (command === 'bot_v2.item_create') {
-        itemsState.push(createdItem);
-        return createdItem;
-      }
       return [];
     });
 
@@ -377,38 +378,12 @@ describe('BotItemsWorkersTab', () => {
       <HotkeysProvider>
         <QueryClientProvider client={queryClient}>
           <BackendTransportProvider transport={transport}>
-            <BotItemsWorkersTab botId="bot-1" botName="Release Ops" nowMs={NOW_MS} />
+            <BotItemsWorkersTab botId="bot-1" nowMs={NOW_MS} />
           </BackendTransportProvider>
         </QueryClientProvider>
       </HotkeysProvider>
     );
 
-    expect(
-      await screen.findByText('Build Bot v2 items UI')
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /new item/i }));
-    const titleInput = await screen.findByLabelText(/^title$/i);
-    fireEvent.change(titleInput, {
-      target: { value: 'Draft v2.5 release checklist' },
-    });
-    fireEvent.change(screen.getByLabelText(/details/i), {
-      target: { value: 'Verify checksums and installers' },
-    });
-    fireEvent.change(screen.getByLabelText(/^priority$/i), {
-      target: { value: 'high' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /create item/i }));
-
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith('bot_v2.item_create', {
-        request: expect.objectContaining({
-          botId: 'bot-1',
-          title: 'Draft v2.5 release checklist',
-          summary: 'Verify checksums and installers',
-          priority: 'high',
-        }),
-      });
-    });
+    expect(await screen.findByText('No worker sessions')).toBeInTheDocument();
   });
 });

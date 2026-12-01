@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  FilePlus,
-  FolderGit2,
-  FolderOpen,
-  RefreshCw,
-  Upload,
-} from 'lucide-react';
+import { FilePlus, FolderOpen, RefreshCw, Upload } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import { BundleTransferBar } from './BundleTransferBar';
@@ -179,9 +180,7 @@ export function BotHomeFilesTab({
       try {
         for (const file of list) {
           if (file.size > MAX_UPLOAD_BYTES) {
-            setUploadError(
-              t('homeFiles.uploadTooLarge', { name: file.name })
-            );
+            setUploadError(t('homeFiles.uploadTooLarge', { name: file.name }));
             continue;
           }
           const content = await file.text();
@@ -243,24 +242,14 @@ export function BotHomeFilesTab({
     <section
       aria-label={t('homeFiles.title')}
       className={cn(
-        'settings-surface flex h-full min-h-[460px] flex-col gap-3 rounded-lg p-3 text-foreground',
+        'flex h-full min-h-[460px] flex-col gap-2.5 text-foreground',
         className
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-[var(--surface-control)] text-muted-foreground">
-            <FolderGit2 className="size-4" aria-hidden="true" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-foreground">
-              {t('homeFiles.title')}
-            </h2>
-            <p className="truncate font-mono text-2xs text-muted-foreground">
-              {displayHomePath}
-            </p>
-          </div>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+          {displayHomePath}
+        </p>
 
         <div className="flex flex-wrap items-start justify-end gap-1.5">
           <input
@@ -279,47 +268,50 @@ export function BotHomeFilesTab({
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             onClick={() => setNewFileOpen(true)}
           >
-            <FilePlus className="size-3.5" aria-hidden="true" />
+            <FilePlus className="size-3" aria-hidden="true" />
             {t('homeFiles.newFile')}
           </Button>
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             disabled={isUploading}
             isLoading={isUploading}
             onClick={() => uploadInputRef.current?.click()}
           >
-            <Upload className="size-3.5" aria-hidden="true" />
-            {isUploading ? t('homeFiles.uploading') : t('homeFiles.uploadFiles')}
+            <Upload className="size-3" aria-hidden="true" />
+            {isUploading
+              ? t('homeFiles.uploading')
+              : t('homeFiles.uploadFiles')}
           </Button>
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             onClick={() => void handleOpenFolder()}
           >
-            <FolderOpen className="size-3.5" aria-hidden="true" />
+            <FolderOpen className="size-3" aria-hidden="true" />
             {t('homeFiles.openFolder')}
           </Button>
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
+            aria-label={t('common.refresh')}
+            title={t('common.refresh')}
             onClick={handleRefresh}
             disabled={fileListQuery.isFetching}
           >
             <RefreshCw
               className={cn(
-                'size-3.5',
+                'size-3',
                 fileListQuery.isFetching && 'animate-spin'
               )}
               aria-hidden="true"
             />
-            {t('common.refresh')}
           </Button>
           <BundleTransferBar
             botId={botId}
@@ -371,7 +363,7 @@ export function BotHomeFilesTab({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          'relative grid min-h-0 flex-1 grid-cols-1 gap-3 rounded-lg transition-colors md:grid-cols-[260px_minmax(0,1fr)]',
+          'settings-surface relative grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-lg transition-colors md:grid-cols-[210px_minmax(0,1fr)] md:divide-x md:divide-[var(--border-subtle)]',
           isDraggingFiles &&
             'ring-2 ring-[var(--color-accent)] ring-offset-2 ring-offset-[var(--surface-content)]'
         )}
@@ -382,7 +374,7 @@ export function BotHomeFilesTab({
           </div>
         ) : null}
 
-        <aside className="min-h-[220px] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-sidebar)] p-2">
+        <aside className="min-h-[220px] bg-[var(--surface-sidebar)] p-2">
           <HomeFileTree
             entries={fileListQuery.data ?? []}
             selectedPath={selectedPath}
@@ -404,6 +396,7 @@ export function BotHomeFilesTab({
             deleteError={deleteMutation.error}
             onRequestDelete={(path) => setPendingDeletePath(path)}
             onDirtyChange={setEditorDirty}
+            className="rounded-none border-0"
           />
         </div>
       </div>
@@ -432,10 +425,20 @@ export function BotHomeFilesTab({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="secondary" size="sm" onClick={() => setPendingSwitchPath(null)}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setPendingSwitchPath(null)}
+            >
               {t('homeFiles.unsavedStay')}
             </Button>
-            <Button type="button" variant="destructive" size="sm" onClick={handleDiscardAndSwitch}>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={handleDiscardAndSwitch}
+            >
               {t('homeFiles.unsavedDiscard')}
             </Button>
           </DialogFooter>

@@ -73,7 +73,9 @@ export interface BotWorkbenchShellProps {
 type TasksSubTab = 'automations' | 'items';
 type FilesSubTab = 'workspace' | 'memory';
 
-function tabToCapsuleSection(tab: BotWorkbenchTabId): GlassCapsuleSectionId | null {
+function tabToCapsuleSection(
+  tab: BotWorkbenchTabId
+): GlassCapsuleSectionId | null {
   switch (tab) {
     case 'chat':
       return null;
@@ -321,48 +323,51 @@ export function BotWorkbenchShell({
         </div>
 
         {activeSection === 'tasks' && (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden pt-16">
-            <div className="flex shrink-0 items-center justify-center px-4 pb-2">
-              <SegmentedControl
-                value={tasksSubTab}
-                label={t('capsule.tasks')}
-                size="sm"
-                layout="hug"
-                onChange={(value: string) => {
-                  const next = value === 'items' ? 'items' : 'automations';
-                  setTasksSubTab(next);
-                  onTabChange?.(next === 'items' ? 'items' : 'automations');
-                }}
+          <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
+            <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
+              <div
+                data-testid="bot-tasks-header"
+                className="flex shrink-0 items-center justify-between gap-3"
               >
-                <SegmentedControlItem
-                  value="automations"
-                  label={t('capsule.tasksAutomations')}
-                />
-                <SegmentedControlItem
-                  value="items"
-                  label={
-                    tasksBadgeCount > 0
-                      ? `${t('capsule.tasksItems')} (${tasksBadgeCount})`
-                      : t('capsule.tasksItems')
-                  }
-                />
-              </SegmentedControl>
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
+                <h2 className="text-base font-semibold text-foreground">
+                  {t('capsule.tasks')}
+                </h2>
+                <SegmentedControl
+                  value={tasksSubTab}
+                  label={t('capsule.tasks')}
+                  size="sm"
+                  layout="hug"
+                  onChange={(value: string) => {
+                    const next = value === 'items' ? 'items' : 'automations';
+                    setTasksSubTab(next);
+                    onTabChange?.(next === 'items' ? 'items' : 'automations');
+                  }}
+                >
+                  <SegmentedControlItem
+                    value="automations"
+                    label={t('capsule.tasksAutomations')}
+                  />
+                  <SegmentedControlItem
+                    value="items"
+                    label={
+                      tasksBadgeCount > 0
+                        ? `${t('capsule.tasksItems')} (${tasksBadgeCount})`
+                        : t('capsule.tasksItems')
+                    }
+                  />
+                </SegmentedControl>
+              </div>
+
               {tasksSubTab === 'automations' ? (
                 renderAutomationsTab ? (
                   renderAutomationsTab({ bot })
                 ) : (
-                  <div className="h-full overflow-y-auto px-4 pb-6 pt-2">
-                    <div className="mx-auto max-w-4xl">
-                      <BotAutomationsTab
-                        botId={bot.id}
-                        botName={bot.name}
-                        initialCreateKind={initialTaskCreateKind}
-                        createNonce={createTaskNonce}
-                      />
-                    </div>
-                  </div>
+                  <BotAutomationsTab
+                    botId={bot.id}
+                    botName={bot.name}
+                    initialCreateKind={initialTaskCreateKind}
+                    createNonce={createTaskNonce}
+                  />
                 )
               ) : renderItemsTab ? (
                 renderItemsTab({ bot })
@@ -380,30 +385,37 @@ export function BotWorkbenchShell({
         )}
 
         {activeSection === 'files' && (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden pt-16">
-            <div className="flex shrink-0 items-center justify-center px-4 pb-2">
-              <SegmentedControl
-                value={filesSubTab}
-                label={t('capsule.files')}
-                size="sm"
-                layout="hug"
-                onChange={(value: string) => {
-                  const next = value === 'memory' ? 'memory' : 'workspace';
-                  setFilesSubTab(next);
-                  onTabChange?.(next === 'memory' ? 'memory' : 'files');
-                }}
+          <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+              <div
+                data-testid="bot-files-header"
+                className="flex shrink-0 items-center justify-between gap-3"
               >
-                <SegmentedControlItem
-                  value="workspace"
-                  label={t('capsule.filesWorkspace')}
-                />
-                <SegmentedControlItem
-                  value="memory"
-                  label={t('capsule.filesMemory')}
-                />
-              </SegmentedControl>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-2">
+                <h2 className="text-base font-semibold text-foreground">
+                  {t('capsule.files')}
+                </h2>
+                <SegmentedControl
+                  value={filesSubTab}
+                  label={t('capsule.files')}
+                  size="sm"
+                  layout="hug"
+                  onChange={(value: string) => {
+                    const next = value === 'memory' ? 'memory' : 'workspace';
+                    setFilesSubTab(next);
+                    onTabChange?.(next === 'memory' ? 'memory' : 'files');
+                  }}
+                >
+                  <SegmentedControlItem
+                    value="workspace"
+                    label={t('capsule.filesWorkspace')}
+                  />
+                  <SegmentedControlItem
+                    value="memory"
+                    label={t('capsule.filesMemory')}
+                  />
+                </SegmentedControl>
+              </div>
+
               {filesSubTab === 'workspace' ? (
                 renderFilesTab ? (
                   renderFilesTab({ bot })

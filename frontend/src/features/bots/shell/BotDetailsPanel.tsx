@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, History, Layers, MessageSquarePlus } from 'lucide-react';
-import type { BotRecord, BotWorkerRunRecord } from 'shared/types';
+import { ArrowUpRight, History, MessageSquarePlus } from 'lucide-react';
+import type { BotRecord } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { SessionDetailsView } from '@/components/panels/session-details/SessionDetailsView';
 import { SessionQuota } from '@/components/panels/session-details/SessionQuota';
@@ -12,7 +12,6 @@ import {
   useConversationSessionFacts,
   useConversationTimeline,
 } from '@/features/conversation/useConversationTimeline';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import { requestConversationScrollToTurn } from '@/lib/conversationScroll';
 import {
   SESSION_AGENT_SWITCHED_EVENT,
@@ -22,14 +21,11 @@ import { cn } from '@/lib/utils';
 import {
   formatLocaleDateTime,
   translateBotStatus,
-  translateWorkerStatus,
   useBotChatEnsureQuery,
   useBotChatSessionsQuery,
-  useBotItemsQuery,
   useNewBotChatSessionMutation,
   useSwitchBotChatSessionMutation,
 } from '../api';
-import { useBotAvatar } from '../api/botAvatarStore';
 import { BOT_STATUS_META } from '../items-workers/statusMeta';
 
 export interface BotDetailsPanelProps {
@@ -41,18 +37,12 @@ export interface BotDetailsPanelProps {
   onJumpToChat?: () => void;
 }
 
-export function BotDetailsPanel({
-  bot,
-  onOpenWorkerTimeline,
-  onJumpToChat,
-}: BotDetailsPanelProps) {
+export function BotDetailsPanel({ bot, onJumpToChat }: BotDetailsPanelProps) {
   const { t, i18n } = useTranslation('bots');
-  const avatar = useBotAvatar(bot.id, bot.name);
   const chatEnsure = useBotChatEnsureQuery(bot.id);
   const chatSessions = useBotChatSessionsQuery(bot.id);
   const newSessionMutation = useNewBotChatSessionMutation();
   const switchSessionMutation = useSwitchBotChatSessionMutation();
-  const itemsQuery = useBotItemsQuery(bot.id);
   const panelActions = useOptionalPanelActionsContext();
   const [quotaActive, setQuotaActive] = useState(false);
   const [liveAgentId, setLiveAgentId] = useState<string | null>(null);
@@ -71,8 +61,7 @@ export function BotDetailsPanel({
   useEffect(() => {
     if (!sessionId || typeof window === 'undefined') return;
     const onSwitched = (event: Event) => {
-      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>)
-        .detail;
+      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>).detail;
       if (detail?.sessionId === sessionId && detail.agentId) {
         setLiveAgentId(detail.agentId);
       }
@@ -88,9 +77,7 @@ export function BotDetailsPanel({
 
   const facts = useMemo(
     () =>
-      effectiveAgentId
-        ? { ...rawFacts, agentId: effectiveAgentId }
-        : rawFacts,
+      effectiveAgentId ? { ...rawFacts, agentId: effectiveAgentId } : rawFacts,
     [effectiveAgentId, rawFacts]
   );
 
@@ -112,16 +99,6 @@ export function BotDetailsPanel({
       facts,
     ]
   );
-
-  const recentWorkers = useMemo<BotWorkerRunRecord[]>(() => {
-    const all: BotWorkerRunRecord[] = [];
-    for (const entry of itemsQuery.data ?? []) {
-      for (const worker of entry.workers) {
-        all.push(worker);
-      }
-    }
-    return all.slice(0, 12);
-  }, [itemsQuery.data]);
 
   const sessions = chatSessions.data ?? [];
   const isSessionActionPending =
@@ -167,53 +144,44 @@ export function BotDetailsPanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-6 pt-16"
+      className="h-full overflow-y-auto px-4 pb-8 pt-16"
       data-testid="bot-details-panel"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-4">
-        <section className="settings-surface flex flex-col gap-3 rounded-lg p-4">
-          <div className="flex items-center gap-3">
-            <MemberBotAvatar
-              config={avatar}
-              animated={false}
-              className="h-11 w-11 shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-sm font-semibold text-foreground">
-                  {bot.name}
-                </h2>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
-                  {translateBotStatus(t, bot.status)}
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-foreground">
+            {t('capsule.details')}
+          </h2>
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClass)}
+              />
+              {translateBotStatus(t, bot.status)}
+            </span>
+            {agentName || bot.defaultModel ? (
+              <span className="inline-flex items-center gap-1.5">
+                {effectiveAgentId ? (
+                  <AgentIcon
+                    agent={effectiveAgentId}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                ) : null}
+                <span>
+                  {agentName && bot.defaultModel
+                    ? `${agentName} · ${bot.defaultModel}`
+                    : agentName || bot.defaultModel}
                 </span>
-              </div>
-              {agentName || bot.defaultModel ? (
-                <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    {effectiveAgentId ? (
-                      <AgentIcon
-                        agent={effectiveAgentId}
-                        className="h-3.5 w-3.5 shrink-0"
-                      />
-                    ) : null}
-                    <span>
-                      {agentName && bot.defaultModel
-                        ? `${agentName} · ${bot.defaultModel}`
-                        : agentName || bot.defaultModel}
-                    </span>
-                  </span>
-                </div>
-              ) : null}
-            </div>
+              </span>
+            ) : null}
           </div>
-        </section>
+        </div>
 
         <section
-          className="settings-surface flex flex-col gap-2.5 rounded-lg p-4"
+          className="settings-surface flex flex-col overflow-hidden rounded-lg"
           data-testid="bot-sessions-history-section"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
             <div className="flex items-center gap-1.5">
               <History
                 className="h-3.5 w-3.5 text-muted-foreground"
@@ -222,7 +190,7 @@ export function BotDetailsPanel({
               <h3 className="text-xs font-semibold text-foreground">
                 {t('capsule.detailsSessionsHistoryTitle')}
               </h3>
-              <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {sessions.length}
               </span>
             </div>
@@ -234,7 +202,7 @@ export function BotDetailsPanel({
               disabled={isSessionActionPending}
               onClick={() => void handleCreateSession()}
             >
-              <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <MessageSquarePlus className="h-3 w-3" aria-hidden="true" />
               <span>
                 {newSessionMutation.isPending
                   ? t('capsule.detailsCreatingSession')
@@ -246,18 +214,18 @@ export function BotDetailsPanel({
           {sessionError ? (
             <p
               role="alert"
-              className="text-xs text-[var(--status-danger-text)]"
+              className="px-3.5 pt-2.5 text-xs text-[var(--status-danger-text)]"
             >
               {sessionError}
             </p>
           ) : null}
 
           {sessions.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="px-3.5 py-4 text-xs text-muted-foreground">
               {t('capsule.detailsNoSession')}
             </p>
           ) : (
-            <div className="flex flex-col gap-1.5">
+            <div className="divide-y divide-[var(--border-subtle)]">
               {sessions.map((item) => {
                 const isActive =
                   item.isActive || item.conversationId === sessionId;
@@ -267,12 +235,14 @@ export function BotDetailsPanel({
                     type="button"
                     data-testid={`bot-session-row-${item.conversationId}`}
                     disabled={isSessionActionPending}
-                    onClick={() => void handleSwitchSession(item.conversationId)}
+                    onClick={() =>
+                      void handleSwitchSession(item.conversationId)
+                    }
                     className={cn(
-                      'flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors',
+                      'flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition-colors',
                       isActive
-                        ? 'border-[hsl(var(--primary)/0.35)] bg-[var(--surface-control)] text-foreground'
-                        : 'border-[var(--border-subtle)] bg-[var(--surface-content)] text-foreground hover:bg-[var(--surface-control-hover)]'
+                        ? 'bg-[var(--surface-panel-subtle)] text-foreground'
+                        : 'text-foreground hover:bg-[var(--surface-control-hover)]'
                     )}
                   >
                     <div className="min-w-0 flex-1">
@@ -287,7 +257,7 @@ export function BotDetailsPanel({
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+                      <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground">
                         {t('capsule.detailsSessionMessages', {
                           count: item.messageCount,
                         })}{' '}
@@ -306,7 +276,7 @@ export function BotDetailsPanel({
         </section>
 
         <section className="flex flex-col gap-2">
-          <h3 className="px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h3 className="px-0.5 text-xs font-semibold text-muted-foreground">
             {t('capsule.detailsSessionTitle')}
           </h3>
           {sessionId ? (
@@ -332,66 +302,8 @@ export function BotDetailsPanel({
               />
             </div>
           ) : (
-            <div className="settings-surface rounded-lg p-4 text-xs text-muted-foreground">
+            <div className="settings-surface rounded-lg px-3.5 py-4 text-xs text-muted-foreground">
               {t('capsule.detailsNoSession')}
-            </div>
-          )}
-        </section>
-
-        <section className="settings-surface flex flex-col gap-2.5 rounded-lg p-4">
-          <div className="flex items-center gap-1.5">
-            <Layers className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-            <h3 className="text-xs font-semibold text-foreground">
-              {t('capsule.detailsWorkersTitle')}
-            </h3>
-            <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-              {recentWorkers.length}
-            </span>
-          </div>
-
-          {recentWorkers.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t('capsule.detailsNoWorkers')}
-            </p>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {recentWorkers.map((worker) => (
-                <div
-                  key={worker.id}
-                  className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium text-foreground">
-                        {worker.roleLabel}
-                      </span>
-                      <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-muted-foreground">
-                        {translateWorkerStatus(t, worker.status)}
-                      </span>
-                    </div>
-                    {worker.progressPhase ? (
-                      <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-                        {worker.progressPhase}
-                      </p>
-                    ) : null}
-                  </div>
-                  {worker.conversationId && onOpenWorkerTimeline ? (
-                    <button
-                      type="button"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:bg-[var(--surface-control-hover)]"
-                      onClick={() =>
-                        onOpenWorkerTimeline(
-                          worker.conversationId!,
-                          worker.targetEnvironmentId
-                        )
-                      }
-                    >
-                      <span>{t('common.open')}</span>
-                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-              ))}
             </div>
           )}
         </section>

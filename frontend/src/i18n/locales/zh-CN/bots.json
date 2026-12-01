@@ -58,9 +58,9 @@
     "details": "详情",
     "customize": "自定义",
     "tasksAutomations": "自动化任务",
-    "tasksItems": "执行任务与 Worker",
+    "tasksItems": "Worker",
     "filesWorkspace": "文件空间",
-    "filesMemory": "记忆管理",
+    "filesMemory": "记忆",
     "detailsSessionTitle": "会话记录与 Token 统计",
     "detailsOverviewTitle": "运行概览",
     "detailsWorkersTitle": "Worker 会话记录",
@@ -347,6 +347,9 @@
   "workers": {
     "title": "执行单元",
     "defaultName": "执行单元 {{id}}",
+    "listAria": "Worker 会话列表",
+    "emptyTitle": "暂无 Worker 会话",
+    "emptyHint": "助手派发的 Worker 会话会显示在这里。",
     "hostLocal": "本机",
     "hostLocalTitle": "本机环境",
     "hostRemote": "远程：{{label}}",
@@ -888,6 +891,51 @@
     },
     "failuresCount": "连续失败 {{count}} 次",
     "toggleAria": "切换 {{name}}",
+    "deleteAria": "删除 {{name}}",
+    "runCount": "运行 {{count}} 次",
+    "eventSourceAria": "事件源",
+    "status": {
+      "active": "正常",
+      "paused": "已关闭",
+      "failed": "失败"
+    },
+    "eventSources": {
+      "github": "GitHub",
+      "feishu": "飞书",
+      "jira": "Jira",
+      "webhook": "Webhook",
+      "custom": "自定义事件",
+      "system": "系统事件",
+      "any": "任意事件"
+    },
+    "weekdays": {
+      "sun": "周日",
+      "mon": "周一",
+      "tue": "周二",
+      "wed": "周三",
+      "thu": "周四",
+      "fri": "周五",
+      "sat": "周六"
+    },
+    "scheduleEditor": {
+      "frequencyAria": "频率",
+      "weekdayAria": "星期",
+      "timeAria": "时间",
+      "intervalAria": "间隔",
+      "daily": "每天",
+      "weekdays": "工作日",
+      "weekly": "每周",
+      "everyHours": "每隔几小时",
+      "everyMinutes": "每隔几分钟",
+      "hoursOption": "每 {{count}} 小时",
+      "minutesOption": "每 {{count}} 分钟"
+    },
+    "quickCreate": {
+      "scheduleTitle": "新建定时任务",
+      "eventTitle": "新建事件任务",
+      "titleLabel": "任务标题",
+      "titlePlaceholder": "例如：每日 PR 汇总"
+    },
     "modelMeta": "模型：{{model}}",
     "card": {
       "enabled": "开启",

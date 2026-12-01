@@ -1,8 +1,4 @@
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BotAutomationRecord, JsonValue } from 'shared/types';
 
 import { useBackendTransport } from '@/lib/transport';
@@ -22,21 +18,6 @@ export interface UpdateBotAutomationInput {
 export const botAutomationsQueryKeys = {
   list: (botId: string) => ['bot_v2', 'automations', botId] as const,
 };
-
-export const LIGHTWEIGHT_MODEL_PRESETS = [
-  { value: '', labelKey: 'automations.presets.models.default' },
-  { value: 'claude-3-5-haiku', labelKey: 'automations.presets.models.haiku' },
-  { value: 'gpt-4o-mini', labelKey: 'automations.presets.models.mini' },
-  { value: 'gemini-2.5-flash', labelKey: 'automations.presets.models.flash' },
-] as const;
-
-export const CRON_SCHEDULE_PRESETS = [
-  { value: '0 3 * * *', labelKey: 'automations.presets.schedules.daily03' },
-  { value: '0 2 * * *', labelKey: 'automations.presets.schedules.daily02' },
-  { value: '0 */6 * * *', labelKey: 'automations.presets.schedules.every6h' },
-  { value: '0 */12 * * *', labelKey: 'automations.presets.schedules.every12h' },
-  { value: '0 3 * * 0', labelKey: 'automations.presets.schedules.weeklySun' },
-] as const;
 
 export function isBuiltinMemoryTidyUp(record: BotAutomationRecord): boolean {
   return (

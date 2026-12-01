@@ -93,10 +93,7 @@ export function BotCustomizePanel({
         value: agent.agentId,
         label: agent.displayName,
         icon: (
-          <AgentIcon
-            agent={agent.agentId}
-            className="h-3.5 w-3.5 shrink-0"
-          />
+          <AgentIcon agent={agent.agentId} className="h-3.5 w-3.5 shrink-0" />
         ),
       })),
     ],
@@ -147,23 +144,27 @@ export function BotCustomizePanel({
       className="h-full overflow-y-auto px-4 pb-8 pt-16"
       data-testid="bot-customize-panel"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-foreground">
+            {t('capsule.customize')}
+          </h2>
+          {savedNotice ? (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--status-success-text)]">
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('capsule.customizeSaved')}
+            </span>
+          ) : null}
+        </div>
+
         <form
           onSubmit={handleSaveProfile}
-          className="settings-surface flex flex-col gap-4 rounded-lg p-4"
+          className="settings-surface flex flex-col gap-3.5 rounded-lg p-4"
           data-testid="bot-customize-profile-form"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-foreground">
-              {t('capsule.customizeProfileTitle')}
-            </h2>
-            {savedNotice ? (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--status-success-text)]">
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                {t('capsule.customizeSaved')}
-              </span>
-            ) : null}
-          </div>
+          <h3 className="text-xs font-semibold text-foreground">
+            {t('capsule.customizeProfileTitle')}
+          </h3>
 
           <div className="space-y-1.5">
             <Label htmlFor="customize-bot-name">
@@ -252,7 +253,10 @@ export function BotCustomizePanel({
           </div>
 
           {saveError ? (
-            <p role="alert" className="text-xs text-[var(--status-danger-text)]">
+            <p
+              role="alert"
+              className="text-xs text-[var(--status-danger-text)]"
+            >
               {saveError}
             </p>
           ) : null}

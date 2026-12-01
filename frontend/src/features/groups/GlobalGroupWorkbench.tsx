@@ -300,9 +300,12 @@ export function GlobalGroupWorkbench({
             </div>
 
             {activeSection === 'tasks' && (
-              <div className="h-full overflow-y-auto px-4 pb-6 pt-16">
-                <div className="mx-auto flex max-w-4xl flex-col gap-3">
-                  <div className="flex shrink-0 items-center justify-center pb-1">
+              <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
+                <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
+                  <div className="flex shrink-0 items-center justify-between gap-3">
+                    <h2 className="text-base font-semibold text-foreground">
+                      {t('capsule.tasks')}
+                    </h2>
                     <SegmentedControl
                       label={t('groups.tasks.subTabsAria')}
                       size="sm"
@@ -350,8 +353,11 @@ export function GlobalGroupWorkbench({
             )}
 
             {activeSection === 'files' && (
-              <div className="h-full overflow-y-auto px-4 pb-6 pt-16">
-                <div className="mx-auto max-w-4xl">
+              <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
+                <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+                  <h2 className="text-base font-semibold text-foreground">
+                    {t('capsule.files')}
+                  </h2>
                   <GroupCharterPanel groupId={groupDetail.group.id} />
                 </div>
               </div>

@@ -1,11 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import {
-  act,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
@@ -162,13 +156,15 @@ const HOME_FILE_ENTRIES: BotHomeFileEntry[] = [
 const HOME_FILE_CONTENTS: Record<string, BotHomeFileContent> = {
   'SOUL.md': {
     relativePath: 'SOUL.md',
-    content: '# Release Captain\n\nAlways verify end-to-end gates before shipping.',
+    content:
+      '# Release Captain\n\nAlways verify end-to-end gates before shipping.',
     sha256: 'soul-hash-1',
     sizeBytes: 120,
   },
   'MEMORY.md': {
     relativePath: 'MEMORY.md',
-    content: '# Memory\n- Never merge red builds.\n- [2026-11-30] Release cut is green.',
+    content:
+      '# Memory\n- Never merge red builds.\n- [2026-11-30] Release cut is green.',
     sha256: 'memory-hash-1',
     sizeBytes: 240,
   },
@@ -481,11 +477,13 @@ function createWorkbenchTransport() {
               args.connectorKind as BotConnectorBindingRecord['connectorKind'],
             accountId: (args.accountId as string | null) ?? null,
             configJson:
-              (args.configJson as BotConnectorBindingRecord['configJson']) ?? {},
+              (args.configJson as BotConnectorBindingRecord['configJson']) ??
+              {},
             allowedTools: (args.allowedTools as string[]) ?? [],
             inheritableByWorkers: Boolean(args.inheritableByWorkers),
             whoCanAsk:
-              (args.whoCanAsk as BotConnectorBindingRecord['whoCanAsk']) ?? null,
+              (args.whoCanAsk as BotConnectorBindingRecord['whoCanAsk']) ??
+              null,
             enabled: Boolean(args.enabled),
             createdAt: '2026-11-30T08:10:00Z',
             updatedAt: '2026-11-30T08:10:00Z',
@@ -612,30 +610,41 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
     expect(capsule).toHaveAttribute('data-expanded', 'true');
 
-    // 2. Tasks -> Automations (default) + Items & Workers
+    // 2. Tasks -> Automations (default) + Worker (right-aligned header switcher)
     await user.click(within(shell).getByTestId('bot-glass-capsule-tab-tasks'));
+    const tasksHeader = await within(shell).findByTestId('bot-tasks-header');
+    expect(tasksHeader).toHaveClass('justify-between');
     expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
     expect(screen.getByText('Look Around')).toBeInTheDocument();
 
-    await user.click(within(shell).getByText(/Items & Workers/i));
+    await user.click(
+      within(tasksHeader).getByRole('radio', { name: /^Worker/ })
+    );
+    const workerRow = await screen.findByTestId(
+      `worker-session-row-${INITIAL_WORKER.id}`
+    );
+    expect(workerRow).toHaveClass('workspace-session-row--full');
     expect(
-      (await screen.findAllByText('Ship Bot v2 release gate')).length
-    ).toBeGreaterThanOrEqual(1);
-    expect(
-      screen.getAllByText('Frontend Verification Worker').length
-    ).toBeGreaterThanOrEqual(1);
+      within(workerRow).getByText('Ship Bot v2 release gate')
+    ).toBeInTheDocument();
 
-    // 3. Files -> File Space (default) + Memory
+    // 3. Files -> File Space (default) + Memory (right-aligned header switcher)
     await user.click(within(shell).getByTestId('bot-glass-capsule-tab-files'));
+    const filesHeader = await within(shell).findByTestId('bot-files-header');
+    expect(filesHeader).toHaveClass('justify-between');
     expect((await screen.findAllByText('SOUL.md')).length).toBeGreaterThan(0);
     expect(screen.getByText('MEMORY.md')).toBeInTheDocument();
     expect(screen.getByText('AGENTS.md')).toBeInTheDocument();
 
-    await user.click(within(shell).getByText('Memory'));
+    await user.click(
+      within(filesHeader).getByRole('radio', { name: 'Memory' })
+    );
     expect(await screen.findByText('Core Memory')).toBeInTheDocument();
 
     // 4. Details -> Session & Token Usage
-    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    await user.click(
+      within(shell).getByTestId('bot-glass-capsule-tab-details')
+    );
     expect(await screen.findByTestId('bot-details-panel')).toBeInTheDocument();
 
     // 5. Customize -> Profile + Connectors
@@ -682,14 +691,18 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     expect(
       await within(shell).findByRole('tab', { name: /^任务/ })
     ).toBeInTheDocument();
-    expect(within(shell).getByRole('tab', { name: '文件' })).toBeInTheDocument();
-    expect(within(shell).getByRole('tab', { name: '详情' })).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: '文件' })
+    ).toBeInTheDocument();
+    expect(
+      within(shell).getByRole('tab', { name: '详情' })
+    ).toBeInTheDocument();
     expect(
       within(shell).getByRole('tab', { name: '自定义' })
     ).toBeInTheDocument();
   });
 
-  it('updates Items & Workers live on bot-v2-host-event without setInterval polling', async () => {
+  it('updates Worker sessions live on bot-v2-host-event without setInterval polling', async () => {
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const user = userEvent.setup();
     const { transport, emitHostEvent } = createWorkbenchTransport();
@@ -699,8 +712,13 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
       const shell = await screen.findByTestId('bot-workbench-shell');
       await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
-      await user.click(within(shell).getByTestId('bot-glass-capsule-tab-tasks'));
-      await user.click(within(shell).getByText(/Items & Workers/i));
+      await user.click(
+        within(shell).getByTestId('bot-glass-capsule-tab-tasks')
+      );
+      const tasksHeader = await within(shell).findByTestId('bot-tasks-header');
+      await user.click(
+        within(tasksHeader).getByRole('radio', { name: /^Worker/ })
+      );
 
       expect(
         await screen.findByText('Running initial typecheck')
@@ -720,22 +738,6 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       expect(
         await screen.findByText('All 14 release gates green')
       ).toBeInTheDocument();
-
-      act(() => {
-        emitHostEvent({
-          kind: 'bot_item_changed',
-          botId: BOT_ALPHA.id,
-          groupId: SAMPLE_GROUP.id,
-          itemId: INITIAL_ITEM.id,
-          status: 'done',
-          version: 2,
-        });
-      });
-
-      const doneFilterTab = await screen.findByRole('tab', {
-        name: /Done\s*1/i,
-      });
-      expect(doneFilterTab).toBeInTheDocument();
 
       // Verify zero application data-polling intervals (ignoring Testing Library's
       // waitFor timer and MemberBotAvatar's visual emote animation timer)
@@ -848,7 +850,9 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
     const shell = await screen.findByTestId('bot-workbench-shell');
     await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
-    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    await user.click(
+      within(shell).getByTestId('bot-glass-capsule-tab-details')
+    );
 
     const historySection = await screen.findByTestId(
       'bot-sessions-history-section'
@@ -871,7 +875,9 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
     // Reopen Details and switch back to the previous session
     await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
-    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    await user.click(
+      within(shell).getByTestId('bot-glass-capsule-tab-details')
+    );
 
     const prevSessionRow = await screen.findByTestId(
       'bot-session-row-conv-chat-bot-alpha-prev'
@@ -903,7 +909,9 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
     const shell = await screen.findByTestId('bot-workbench-shell');
     await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
-    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+    await user.click(
+      within(shell).getByTestId('bot-glass-capsule-tab-details')
+    );
     expect(
       await screen.findByTestId('bot-sessions-history-section')
     ).toBeInTheDocument();

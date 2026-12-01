@@ -2,13 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { ShieldCheck } from 'lucide-react';
 import type { MemoryReaddGuardEntry } from 'shared/types';
 
-import { EmptyState } from '@/components/ui/empty-state';
-
-import {
-  formatExpiryRemaining,
-  formatIsoTimestamp,
-  READD_GUARD_TTL_DAYS,
-} from './memoryMetrics';
+import { formatExpiryRemaining, formatIsoTimestamp } from './memoryMetrics';
 
 export interface ReaddGuardPanelProps {
   entries: MemoryReaddGuardEntry[];
@@ -18,58 +12,53 @@ export interface ReaddGuardPanelProps {
 export function ReaddGuardPanel({ entries, isLoading }: ReaddGuardPanelProps) {
   const { t, i18n } = useTranslation('bots');
 
+  if (!isLoading && entries.length === 0) {
+    return null;
+  }
+
   return (
     <section
       aria-label={t('memory.readdGuard.title')}
-      className="settings-surface flex flex-col gap-3 rounded-lg p-3.5 text-foreground"
+      className="settings-surface flex flex-col overflow-hidden rounded-lg text-foreground"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <ShieldCheck
-            className="size-4 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <h3 className="text-sm font-semibold text-foreground">
-            {t('memory.readdGuard.title')}
-          </h3>
-          <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground">
-            {entries.length}
-          </span>
-        </div>
-        <span className="text-2xs text-muted-foreground">
-          {t('memory.readdGuard.subtitle', { days: READD_GUARD_TTL_DAYS })}
+      <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <ShieldCheck
+          className="size-3.5 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <h3 className="text-xs font-semibold text-foreground">
+          {t('memory.readdGuard.title')}
+        </h3>
+        <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+          {entries.length}
         </span>
       </div>
 
       {isLoading && entries.length === 0 ? (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 p-3.5">
           <div className="h-8 rounded-sm bg-[var(--surface-control)]" />
           <div className="h-8 rounded-sm bg-[var(--surface-control)]" />
         </div>
-      ) : entries.length === 0 ? (
-        <EmptyState
-          size="compact"
-          icon={<ShieldCheck />}
-          title={t('memory.readdGuard.empty')}
-          description={t('memory.readdGuard.emptyHint', {
-            days: READD_GUARD_TTL_DAYS,
-          })}
-          className="rounded-md bg-[var(--surface-panel-subtle)]"
-        />
       ) : (
-        <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)]">
+        <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] text-2xs font-medium text-muted-foreground">
-                <th className="px-3 py-2">{t('memory.readdGuard.colPattern')}</th>
-                <th className="px-3 py-2">{t('memory.readdGuard.colReason')}</th>
+                <th className="px-3 py-2">
+                  {t('memory.readdGuard.colPattern')}
+                </th>
+                <th className="px-3 py-2">
+                  {t('memory.readdGuard.colReason')}
+                </th>
                 <th className="px-3 py-2">
                   {t('memory.readdGuard.colFingerprint')}
                 </th>
                 <th className="px-3 py-2">
                   {t('memory.readdGuard.colArchived')}
                 </th>
-                <th className="px-3 py-2">{t('memory.readdGuard.colExpires')}</th>
+                <th className="px-3 py-2">
+                  {t('memory.readdGuard.colExpires')}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -93,10 +82,10 @@ export function ReaddGuardPanel({ entries, isLoading }: ReaddGuardPanelProps) {
                       {entry.fingerprint.slice(0, 12)}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-2xs text-muted-foreground">
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-2xs tabular-nums text-muted-foreground">
                     {formatIsoTimestamp(entry.archivedAt, i18n.language)}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2">
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums">
                     <div className="flex flex-col">
                       <span className="font-mono text-2xs text-foreground">
                         {formatIsoTimestamp(entry.expiresAt, i18n.language)}

@@ -11,7 +11,6 @@ import {
 import type { MemoryTidyRunRecord, MemoryTidyRunStatus } from 'shared/types';
 
 import { Button } from '@/components/ui/button';
-import { EmptyState } from '@/components/ui/empty-state';
 import { cn } from '@/lib/utils';
 
 import {
@@ -80,27 +79,27 @@ export function MemoryTidyHistoryList({
   return (
     <section
       aria-label={t('memory.history.title')}
-      className="settings-surface flex flex-col gap-3 rounded-lg p-3.5 text-foreground"
+      className="settings-surface flex flex-col overflow-hidden rounded-lg text-foreground"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
-          <History className="size-4 text-muted-foreground" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-foreground">
+          <History
+            className="size-3.5 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <h3 className="text-xs font-semibold text-foreground">
             {t('memory.history.title')}
           </h3>
-          <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground">
+          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
             {runs.length}
           </span>
         </div>
-        <span className="text-2xs text-muted-foreground">
-          {t('memory.history.lossGuardHint')}
-        </span>
       </div>
 
       {undoError ? (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
+          className="mx-3.5 mt-2.5 flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
         >
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           <span>
@@ -110,20 +109,16 @@ export function MemoryTidyHistoryList({
       ) : null}
 
       {isLoading && runs.length === 0 ? (
-        <div className="space-y-2">
-          <div className="h-20 rounded-md bg-[var(--surface-control)]" />
-          <div className="h-20 rounded-md bg-[var(--surface-control)]" />
+        <div className="space-y-2 p-3.5">
+          <div className="h-14 rounded-md bg-[var(--surface-control)]" />
+          <div className="h-14 rounded-md bg-[var(--surface-control)]" />
         </div>
       ) : runs.length === 0 ? (
-        <EmptyState
-          size="compact"
-          icon={<History />}
-          title={t('memory.history.empty')}
-          description={t('memory.history.emptyHint')}
-          className="rounded-md bg-[var(--surface-panel-subtle)]"
-        />
+        <p className="px-3.5 py-4 text-xs text-muted-foreground">
+          {t('memory.history.empty')}
+        </p>
       ) : (
-        <ol className="flex flex-col gap-2.5">
+        <ol className="divide-y divide-[var(--border-subtle)]">
           {runs.map((run) => {
             const statusMeta = getStatusPresentation(run.status);
             const lossExceeded = isLossRatioExceeded(run.lossRatio);
@@ -135,7 +130,7 @@ export function MemoryTidyHistoryList({
               <li
                 key={run.id}
                 data-testid={`tidy-run-${run.id}`}
-                className="flex flex-col gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3"
+                className="flex flex-col gap-2 px-3.5 py-2.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -153,7 +148,7 @@ export function MemoryTidyHistoryList({
                       <span
                         data-testid={`loss-ratio-${run.id}`}
                         className={cn(
-                          'font-mono text-2xs font-medium',
+                          'font-mono text-2xs font-medium tabular-nums',
                           lossExceeded
                             ? 'text-[var(--status-danger-text)]'
                             : 'text-muted-foreground'
@@ -165,7 +160,7 @@ export function MemoryTidyHistoryList({
                       </span>
                     ) : null}
 
-                    <span className="font-mono text-2xs text-muted-foreground">
+                    <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                       {formatIsoTimestamp(run.createdAt, i18n.language)}
                     </span>
 
@@ -182,7 +177,7 @@ export function MemoryTidyHistoryList({
                     <Button
                       type="button"
                       variant="secondary"
-                      size="sm"
+                      size="xs"
                       disabled={!canUndo || undoingRunId != null}
                       isLoading={isUndoing}
                       title={
@@ -194,7 +189,7 @@ export function MemoryTidyHistoryList({
                       }
                       onClick={() => void onUndo(run.id)}
                     >
-                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      <RotateCcw className="size-3" aria-hidden="true" />
                       {t('memory.history.undo')}
                     </Button>
                   ) : null}

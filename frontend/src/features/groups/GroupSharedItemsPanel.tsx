@@ -87,7 +87,9 @@ export function GroupSharedItemsPanel({
   onSelectItem,
 }: GroupSharedItemsPanelProps) {
   const { t, i18n } = useTranslation('bots');
-  const [statusFilter, setStatusFilter] = useState<BotItemStatus | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<BotItemStatus | 'all'>(
+    'all'
+  );
   const [botFilter, setBotFilter] = useState<string>('all');
 
   useEffect(() => {
@@ -119,11 +121,11 @@ export function GroupSharedItemsPanel({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold text-foreground">
+          <Layers className="h-3.5 w-3.5 text-muted-foreground" />
+          <h3 className="text-xs font-semibold text-foreground">
             {t('groups.items.title')}
           </h3>
-          <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
             {visibleItems.length}
           </span>
         </div>
@@ -175,7 +177,7 @@ export function GroupSharedItemsPanel({
           description={t('groups.items.emptyHint')}
         />
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <div className="divide-y divide-[var(--border-subtle)]">
           {visibleItems.map((item) => {
             const bot = botsById.get(item.botId);
             const botLabel = bot?.name ?? item.botId;
@@ -196,7 +198,7 @@ export function GroupSharedItemsPanel({
                       }
                     : undefined
                 }
-                className="flex flex-col gap-1 rounded-md px-2.5 py-2 transition-colors hover:bg-[var(--surface-control-hover)]"
+                className="flex flex-col gap-1 px-2 py-2.5 transition-colors hover:bg-[var(--surface-control-hover)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -232,7 +234,7 @@ export function GroupSharedItemsPanel({
                   </p>
                 )}
 
-                <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-3 text-2xs tabular-nums text-muted-foreground">
                   <span>
                     {t('groups.items.sourceLabel', {
                       source: translateItemSourceKind(t, item.sourceKind),

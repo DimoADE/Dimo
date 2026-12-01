@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  FolderRoot,
-  Users,
-} from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { SessionQuota } from '@/components/panels/session-details/SessionQuota';
@@ -15,7 +9,6 @@ import {
   useConversationSessionFacts,
   useConversationTimeline,
 } from '@/features/conversation/useConversationTimeline';
-import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
 import {
   aggregateTokenOverview,
   uniqueAgentIds,
@@ -30,7 +23,6 @@ import {
 import {
   getBotAvatar,
   useBotAvatarVersion,
-  useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
 import {
   SESSION_AGENT_SWITCHED_EVENT,
@@ -85,8 +77,7 @@ function MemberSessionSummaryRow({
   useEffect(() => {
     if (!sessionId || typeof window === 'undefined') return;
     const onSwitched = (event: Event) => {
-      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>)
-        .detail;
+      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>).detail;
       if (detail?.sessionId === sessionId && detail.agentId) {
         setLiveAgentId(detail.agentId);
       }
@@ -102,9 +93,7 @@ function MemberSessionSummaryRow({
 
   const facts = useMemo(
     () =>
-      effectiveAgentId
-        ? { ...rawFacts, agentId: effectiveAgentId }
-        : rawFacts,
+      effectiveAgentId ? { ...rawFacts, agentId: effectiveAgentId } : rawFacts,
     [effectiveAgentId, rawFacts]
   );
 
@@ -149,7 +138,7 @@ function MemberSessionSummaryRow({
 
   return (
     <div
-      className="flex flex-col gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2.5 text-xs"
+      className="flex flex-col gap-2 px-3.5 py-2.5 text-xs"
       data-testid={`group-details-member-${botId}`}
       data-collapsed={expanded ? 'false' : 'true'}
     >
@@ -171,7 +160,7 @@ function MemberSessionSummaryRow({
           <MemberBotAvatar
             config={avatar}
             animated={false}
-            className="h-8 w-8 shrink-0"
+            className="h-7 w-7 shrink-0"
           />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -192,7 +181,9 @@ function MemberSessionSummaryRow({
               ) : null}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-              <span>{t('capsule.detailsMessageCount', { count: turnCount })}</span>
+              <span>
+                {t('capsule.detailsMessageCount', { count: turnCount })}
+              </span>
               {totalTokens && totalTokens > 0 ? (
                 <span>· {formatTokens(totalTokens)} tokens</span>
               ) : null}
@@ -265,7 +256,6 @@ export function GroupDetailsPanel({
 }: GroupDetailsPanelProps) {
   const { t } = useTranslation('bots');
   useBotAvatarVersion();
-  const tagHue = useGroupTagHue(detail.group.id);
   const [snapshots, setSnapshots] = useState<
     Record<string, MemberUsageSnapshot>
   >({});
@@ -273,14 +263,6 @@ export function GroupDetailsPanel({
   const botsById = useMemo(
     () => new Map(availableBots.map((bot) => [bot.id, bot])),
     [availableBots]
-  );
-
-  const memberAvatars = useMemo(
-    () =>
-      detail.memberships.map((m) =>
-        getBotAvatar(m.botId, botsById.get(m.botId)?.name ?? m.botId)
-      ),
-    [botsById, detail.memberships]
   );
 
   const handleSnapshot = useCallback((snapshot: MemberUsageSnapshot) => {
@@ -326,43 +308,34 @@ export function GroupDetailsPanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-6 pt-16"
+      className="h-full overflow-y-auto px-4 pb-8 pt-16"
       data-testid="group-details-panel"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-4">
-        <section className="settings-surface flex flex-col gap-3 rounded-lg p-4">
-          <div className="flex items-center gap-3">
-            <GroupAvatar
-              avatars={memberAvatars}
-              tagHue={tagHue}
-              size={44}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-sm font-semibold text-foreground">
-                  {detail.group.name}
-                </h2>
-                <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-                  {translateGroupGovernanceShort(t, detail.group.governanceMode)}
-                </span>
-                <span className="rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-                  {t('groups.botsCount', {
-                    count: detail.memberships.length,
-                  })}
-                </span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
-                <span className="inline-flex min-w-0 items-center gap-1 font-mono">
-                  <FolderRoot className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{detail.group.homePath}</span>
-                </span>
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-foreground">
+            {t('capsule.details')}
+          </h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
+            <span>
+              {translateGroupGovernanceShort(t, detail.group.governanceMode)}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {t('groups.botsCount', {
+                count: detail.memberships.length,
+              })}
+            </span>
+            {sharedItems.length > 0 ? (
+              <>
+                <span aria-hidden="true">·</span>
                 <span>
                   {t('groups.items.title')}: {sharedItems.length}
                 </span>
-              </div>
-            </div>
+              </>
+            ) : null}
           </div>
-        </section>
+        </div>
 
         {detail.memberships.length > 0 ? (
           <section
@@ -406,18 +379,21 @@ export function GroupDetailsPanel({
           <GroupAgentQuotaCard key={agentId} agentId={agentId} />
         ))}
 
-        <section className="settings-surface flex flex-col gap-2.5 rounded-lg p-4">
-          <div className="flex items-center gap-1.5">
-            <Users className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+        <section className="settings-surface flex flex-col overflow-hidden rounded-lg">
+          <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+            <Users
+              className="h-3.5 w-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
             <h3 className="text-xs font-semibold text-foreground">
               {t('capsule.detailsMemberStats')}
             </h3>
-            <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
               {detail.memberships.length}
             </span>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="divide-y divide-[var(--border-subtle)]">
             {detail.memberships.map((member) => (
               <MemberSessionSummaryRow
                 key={member.botId}

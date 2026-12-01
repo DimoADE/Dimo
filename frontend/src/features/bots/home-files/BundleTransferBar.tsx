@@ -95,19 +95,19 @@ export function BundleTransferBar({
         <Button
           type="button"
           variant="secondary"
-          size="sm"
+          size="xs"
           onClick={() => togglePanel('export')}
         >
-          <Download className="size-3.5" aria-hidden="true" />
+          <Download className="size-3" aria-hidden="true" />
           {t('homeFiles.bundle.exportTrigger')}
         </Button>
         <Button
           type="button"
           variant="secondary"
-          size="sm"
+          size="xs"
           onClick={() => togglePanel('import')}
         >
-          <Upload className="size-3.5" aria-hidden="true" />
+          <Upload className="size-3" aria-hidden="true" />
           {t('homeFiles.bundle.importTrigger')}
         </Button>
       </div>

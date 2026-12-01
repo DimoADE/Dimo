@@ -58,7 +58,7 @@
     "details": "Details",
     "customize": "Customize",
     "tasksAutomations": "Automations",
-    "tasksItems": "Items & Workers",
+    "tasksItems": "Worker",
     "filesWorkspace": "File Space",
     "filesMemory": "Memory",
     "detailsSessionTitle": "Session & Token Usage",
@@ -347,6 +347,9 @@
   "workers": {
     "title": "Workers",
     "defaultName": "Worker {{id}}",
+    "listAria": "Worker sessions",
+    "emptyTitle": "No worker sessions",
+    "emptyHint": "Worker sessions dispatched by this bot will appear here.",
     "hostLocal": "Local",
     "hostLocalTitle": "Local host",
     "hostRemote": "Remote: {{label}}",
@@ -888,6 +891,51 @@
     },
     "failuresCount": "{{count}} failures",
     "toggleAria": "Toggle {{name}}",
+    "deleteAria": "Delete {{name}}",
+    "runCount": "{{count}} runs",
+    "eventSourceAria": "Event source",
+    "status": {
+      "active": "Active",
+      "paused": "Paused",
+      "failed": "Failed"
+    },
+    "eventSources": {
+      "github": "GitHub",
+      "feishu": "Feishu",
+      "jira": "Jira",
+      "webhook": "Webhook",
+      "custom": "Custom event",
+      "system": "System event",
+      "any": "Any event"
+    },
+    "weekdays": {
+      "sun": "Sun",
+      "mon": "Mon",
+      "tue": "Tue",
+      "wed": "Wed",
+      "thu": "Thu",
+      "fri": "Fri",
+      "sat": "Sat"
+    },
+    "scheduleEditor": {
+      "frequencyAria": "Frequency",
+      "weekdayAria": "Day of week",
+      "timeAria": "Time",
+      "intervalAria": "Interval",
+      "daily": "Daily",
+      "weekdays": "Weekdays",
+      "weekly": "Weekly",
+      "everyHours": "Every few hours",
+      "everyMinutes": "Every few minutes",
+      "hoursOption": "Every {{count}}h",
+      "minutesOption": "Every {{count}}m"
+    },
+    "quickCreate": {
+      "scheduleTitle": "New scheduled task",
+      "eventTitle": "New event task",
+      "titleLabel": "Task title",
+      "titlePlaceholder": "e.g. Morning PR digest"
+    },
     "modelMeta": "Model: {{model}}",
     "card": {
       "enabled": "On",

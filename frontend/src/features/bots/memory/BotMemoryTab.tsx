@@ -1,13 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  AlertCircle,
-  Brain,
-  FlaskConical,
-  Play,
-  RefreshCw,
-  X,
-} from 'lucide-react';
+import { AlertCircle, FlaskConical, Play, RefreshCw, X } from 'lucide-react';
 import type { MemoryTidyRunRecord } from 'shared/types';
 
 import { Button } from '@/components/ui/button';
@@ -102,63 +95,49 @@ export function BotMemoryTab({
       aria-label={t('memory.title')}
       className={cn('flex flex-col gap-3', className)}
     >
-      <header className="settings-surface flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-foreground">
-        <div className="flex items-center gap-2">
-          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-[var(--surface-control)] text-muted-foreground">
-            <Brain className="size-4" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="text-sm font-semibold text-foreground">
-              {t('memory.title')}
-            </h2>
-            <p className="text-2xs text-muted-foreground">
-              {t('memory.subtitle')}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={isRefreshing}
-            onClick={handleRefresh}
-          >
-            <RefreshCw
-              className={cn('size-3.5', isRefreshing && 'animate-spin')}
-              aria-hidden="true"
-            />
-            {t('common.refresh')}
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={tidyMutation.isPending}
-            isLoading={tidyMutation.isPending && activeRunMode === 'dry'}
-            onClick={() => void handleRunTidy(true)}
-          >
-            <FlaskConical className="size-3.5" aria-hidden="true" />
-            {tidyMutation.isPending && activeRunMode === 'dry'
-              ? t('memory.previewing')
-              : t('memory.previewTidy')}
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={tidyMutation.isPending}
-            isLoading={tidyMutation.isPending && activeRunMode === 'live'}
-            onClick={() => void handleRunTidy(false)}
-          >
-            <Play className="size-3.5" aria-hidden="true" />
-            {tidyMutation.isPending && activeRunMode === 'live'
-              ? t('memory.tidying')
-              : t('memory.tidyNow')}
-          </Button>
-        </div>
-      </header>
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          aria-label={t('common.refresh')}
+          title={t('common.refresh')}
+          disabled={isRefreshing}
+          onClick={handleRefresh}
+        >
+          <RefreshCw
+            className={cn('size-3', isRefreshing && 'animate-spin')}
+            aria-hidden="true"
+          />
+          {t('common.refresh')}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          disabled={tidyMutation.isPending}
+          isLoading={tidyMutation.isPending && activeRunMode === 'dry'}
+          onClick={() => void handleRunTidy(true)}
+        >
+          <FlaskConical className="size-3" aria-hidden="true" />
+          {tidyMutation.isPending && activeRunMode === 'dry'
+            ? t('memory.previewing')
+            : t('memory.previewTidy')}
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="xs"
+          disabled={tidyMutation.isPending}
+          isLoading={tidyMutation.isPending && activeRunMode === 'live'}
+          onClick={() => void handleRunTidy(false)}
+        >
+          <Play className="size-3" aria-hidden="true" />
+          {tidyMutation.isPending && activeRunMode === 'live'
+            ? t('memory.tidying')
+            : t('memory.tidyNow')}
+        </Button>
+      </div>
 
       {tidyMutation.error ? (
         <div

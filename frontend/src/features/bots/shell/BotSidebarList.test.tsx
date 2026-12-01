@@ -38,7 +38,9 @@ const BOTS: BotRecord[] = [
 
 const TOPOLOGY: WorkspaceTopologySnapshot = {
   generatedAt: '2026-11-30T00:00:00Z',
-  hosts: [{ environmentId: 'local', label: 'Local', isLocal: true, online: true }],
+  hosts: [
+    { environmentId: 'local', label: 'Local', isLocal: true, online: true },
+  ],
   projects: [],
   agents: [
     {
@@ -120,13 +122,13 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(screen.getByTestId('bot-running-badge-bot-alpha')).toHaveTextContent(
       '3'
     );
-    expect(screen.getByTestId('bot-needs-you-badge-bot-alpha')).toHaveTextContent(
-      '2'
-    );
+    expect(
+      screen.getByTestId('bot-needs-you-badge-bot-alpha')
+    ).toHaveTextContent('2');
     expect(screen.queryByTestId('bot-running-badge-bot-beta')).toBeNull();
-    expect(screen.getByTestId('bot-needs-you-badge-bot-beta')).toHaveTextContent(
-      '1'
-    );
+    expect(
+      screen.getByTestId('bot-needs-you-badge-bot-beta')
+    ).toHaveTextContent('1');
 
     // Open New Bot dialog and submit (no manual folder name / slug input)
     fireEvent.click(screen.getByRole('button', { name: /new bot/i }));
@@ -197,9 +199,10 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
 
     const capsule = screen.getByTestId('bot-glass-capsule');
     expect(capsule).toHaveAttribute('data-expanded', 'false');
-    expect(
-      screen.getByTestId('bot-glass-capsule-trigger')
-    ).toHaveAttribute('aria-label', 'Open Release Ops menu');
+    expect(screen.getByTestId('bot-glass-capsule-trigger')).toHaveAttribute(
+      'aria-label',
+      'Open Release Ops menu'
+    );
     const capsuleTitle = screen.getByTestId('bot-glass-capsule-title');
     expect(capsuleTitle).toHaveTextContent('Release Ops');
     expect(
@@ -289,7 +292,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
 
     fireEvent.click(screen.getByTestId('bot-glass-capsule-trigger'));
 
-    // Tasks -> Automations (default) + Items & Workers
+    // Tasks -> Automations (default) + Worker
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-tasks'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
@@ -298,7 +301,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    fireEvent.click(screen.getByText('Items & Workers'));
+    fireEvent.click(screen.getByRole('radio', { name: /^Worker/ }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.items_list',
