@@ -31,6 +31,11 @@ import {
   restoreCollaborationComposerAfterSendFailure,
   revokeCollaborationSendAttachments,
 } from '@/features/collaboration/collaborationComposerSend';
+import {
+  CollaborationReplyCapsule,
+  replyCapsuleText,
+} from '@/features/collaboration/CollaborationReplyCapsule';
+import { sharedSpaceComposerDraftStore } from '@/features/collaboration/spaceComposerDrafts';
 import '@/features/collaboration/collaboration.css';
 import { imagesApi } from '@/lib/api';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
@@ -38,7 +43,7 @@ import { useBackendTransport } from '@/lib/transport';
 import { prepareImageFileForUpload } from '@/utils/clipboard';
 
 export interface CollaborationV2ComposerProps {
-  /** Scopes draft / attachment reset & prompt enhancement run state. */
+  /** Scopes draft / attachment persistence & prompt enhancement run state. */
   scopeKey: string;
   sessionId: string;
   placeholder: string;
@@ -51,12 +56,17 @@ export interface CollaborationV2ComposerProps {
   onErrorChange?: (error: string | null) => void;
   spaceMembers?: AtReferenceMember[];
   contextMessages?: PromptEnhancementContextMessage[];
-  /** Optional ref exposed so parent actions (e.g. quick member mention chips) can replace draft text. */
+  /** Optional ref exposed so parent actions (e.g. quick member mention chips, quote selection) can replace draft text. */
   externalReplaceDraftRef?: React.MutableRefObject<
     ((next: string) => void) | null
   >;
   /** Optional controlled draft value getter/setter hook when parent inserts text. */
   onDraftChange?: (value: string) => void;
+  /** Optional reply target rendered as a V1 reply capsule above the composer. */
+  replyingTo?: { id: string; text: string } | null;
+  onDismissReply?: () => void;
+  /** Optional overlay stack (e.g. PermissionRequestStack / AgentQuestionCard) anchored above the composer. */
+  overlay?: ReactNode;
   /** Optional extra controls rendered right after the `@` button on the left side. */
   leadingExtra?: ReactNode;
   /** Optional session configuration summary rendered right-aligned before the send button. */
@@ -83,6 +93,9 @@ export function CollaborationV2Composer({
   contextMessages = [],
   externalReplaceDraftRef,
   onDraftChange,
+  replyingTo = null,
+  onDismissReply,
+  overlay,
   leadingExtra,
   sessionSettingsSlot,
   onSend,
@@ -93,15 +106,19 @@ export function CollaborationV2Composer({
   const transport = useBackendTransport();
   const userSystem = useOptionalUserSystem();
 
-  const [draft, setDraftState] = useState('');
+  const draftKey = `bot-v2:${scopeKey}`;
+  const [draft, setDraftState] = useState(
+    () => sharedSpaceComposerDraftStore.get(draftKey).text
+  );
   const [attachedImages, setAttachedImages] = useState<
     SessionComposerImageAttachment[]
-  >([]);
+  >(() => sharedSpaceComposerDraftStore.get(draftKey).images);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
+  const prevDraftKeyRef = useRef(draftKey);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const attachedImagesRef = useRef(attachedImages);
@@ -113,8 +130,12 @@ export function CollaborationV2Composer({
       draftRef.current = next;
       setDraftState(next);
       onDraftChange?.(next);
+      sharedSpaceComposerDraftStore.remember(
+        { text: next, images: attachedImagesRef.current },
+        draftKey
+      );
     },
-    [onDraftChange]
+    [draftKey, onDraftChange]
   );
 
   const applyDraftValue = useCallback(
@@ -136,17 +157,28 @@ export function CollaborationV2Composer({
   }, [applyDraftValue, externalReplaceDraftRef]);
 
   useEffect(() => {
-    setDraft('');
+    const prevKey = prevDraftKeyRef.current;
+    if (prevKey === draftKey) return;
+    const nextSnapshot = sharedSpaceComposerDraftStore.switchThread(
+      draftKey,
+      { text: draftRef.current, images: attachedImagesRef.current },
+      prevKey
+    );
+    prevDraftKeyRef.current = draftKey;
+    draftRef.current = nextSnapshot.text;
+    setDraftState(nextSnapshot.text);
+    onDraftChange?.(nextSnapshot.text);
+    replaceDraftRef.current?.(nextSnapshot.text);
+    setAttachedImages(nextSnapshot.images);
     setLocalError(null);
-    setAttachedImages((prev) => {
-      revokeCollaborationSendAttachments(prev);
-      return [];
-    });
-  }, [scopeKey, setDraft]);
+  }, [draftKey, onDraftChange]);
 
   useEffect(() => {
     return () => {
-      revokeCollaborationSendAttachments(attachedImagesRef.current);
+      sharedSpaceComposerDraftStore.remember(
+        { text: draftRef.current, images: attachedImagesRef.current },
+        prevDraftKeyRef.current
+      );
       revokeCollaborationSendAttachments(sentAttachmentsRef.current);
     };
   }, []);
@@ -172,15 +204,23 @@ export function CollaborationV2Composer({
       setFollowUpError: (message) => reportError(message),
     });
 
-  const handleRemoveAttachedImage = useCallback((id: string) => {
-    setAttachedImages((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target) {
-        revokeComposerImagePreviewUrl(target);
-      }
-      return prev.filter((item) => item.id !== id);
-    });
-  }, []);
+  const handleRemoveAttachedImage = useCallback(
+    (id: string) => {
+      setAttachedImages((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target) {
+          revokeComposerImagePreviewUrl(target);
+        }
+        const next = prev.filter((item) => item.id !== id);
+        sharedSpaceComposerDraftStore.remember(
+          { text: draftRef.current, images: next },
+          draftKey
+        );
+        return next;
+      });
+    },
+    [draftKey]
+  );
 
   const handleAttachFiles = useCallback(
     async (files: File[]) => {
@@ -194,7 +234,14 @@ export function CollaborationV2Composer({
             response,
             URL.createObjectURL(prepared)
           );
-          setAttachedImages((prev) => [...prev, nextAttachment]);
+          setAttachedImages((prev) => {
+            const next = [...prev, nextAttachment];
+            sharedSpaceComposerDraftStore.remember(
+              { text: draftRef.current, images: next },
+              draftKey
+            );
+            return next;
+          });
         } catch (cause) {
           reportError(
             cause instanceof Error ? cause.message : t('bots:chat.sendError')
@@ -202,7 +249,7 @@ export function CollaborationV2Composer({
         }
       }
     },
-    [reportError, t]
+    [draftKey, reportError, t]
   );
 
   const handleComposerFileSelect = useCallback(
@@ -275,11 +322,16 @@ export function CollaborationV2Composer({
     async (rawText?: string) => {
       const sourceText = rawText ?? draftRef.current;
       const sendingAttachments = attachedImagesRef.current;
-      const content = buildCollaborationSendContent(
+      const baseContent = buildCollaborationSendContent(
         sourceText,
         sendingAttachments
       );
-      if (!content || disabled || sending) return;
+      if (!baseContent || disabled || sending) return;
+
+      const replySnippet = replyingTo ? replyCapsuleText(replyingTo.text) : '';
+      const content = replySnippet
+        ? `> ${replySnippet}\n\n${baseContent}`
+        : baseContent;
 
       const beforeSend = beginCollaborationComposerSend(sendingAttachments);
       sentAttachmentsRef.current = beforeSend.sentAttachments;
@@ -287,6 +339,11 @@ export function CollaborationV2Composer({
       setDraft(beforeSend.message);
       replaceDraftRef.current?.('');
       setAttachedImages(beforeSend.attachments);
+      sharedSpaceComposerDraftStore.remember(
+        { text: '', images: [] },
+        draftKey
+      );
+      onDismissReply?.();
 
       try {
         await onSend(content);
@@ -300,6 +357,10 @@ export function CollaborationV2Composer({
             sentAttachments: sentAttachmentsRef.current,
           });
           sentAttachmentsRef.current = [];
+          sharedSpaceComposerDraftStore.remember(
+            { text: sourceText, images: restored },
+            draftKey
+          );
           return restored;
         });
         reportError(
@@ -307,7 +368,18 @@ export function CollaborationV2Composer({
         );
       }
     },
-    [applyDraftValue, disabled, onSend, reportError, sending, setDraft, t]
+    [
+      applyDraftValue,
+      disabled,
+      draftKey,
+      onDismissReply,
+      onSend,
+      replyingTo,
+      reportError,
+      sending,
+      setDraft,
+      t,
+    ]
   );
 
   const displayedError = error || localError;
@@ -331,6 +403,15 @@ export function CollaborationV2Composer({
       ) : null}
 
       <SessionComposerFrame
+        overlay={overlay}
+        status={
+          replyingTo && onDismissReply ? (
+            <CollaborationReplyCapsule
+              text={replyingTo.text}
+              onDismiss={onDismissReply}
+            />
+          ) : null
+        }
         drawer={
           <SessionComposerAttachmentDrawer
             images={attachedImages}

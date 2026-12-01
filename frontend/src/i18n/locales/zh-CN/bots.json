@@ -114,7 +114,10 @@
     "hiddenSection": "已隐藏",
     "contactMenu": "操作菜单",
     "deleteGroupConfirm": "确定删除群组「{{name}}」吗？",
-    "selectForDeleteAria": "选择删除 {{name}}"
+    "selectForDeleteAria": "选择删除 {{name}}",
+    "createEventTask": "创建事件任务…",
+    "createScheduleTask": "创建定时任务…",
+    "renameInputAria": "重命名"
   },
   "shell": {
     "statusLabel": "状态",
@@ -212,6 +215,8 @@
     "taskPlansHeading": "当前计划",
     "connectorOffersAria": "推荐连接器",
     "connectorOffersHeading": "推荐连接器",
+    "jumpToBottom": "回到底部",
+    "messageActions": "消息操作",
     "taskPlan": {
       "title": "当前计划",
       "doneCount": "已完成 {{completed}}/{{total}}",
@@ -1011,6 +1016,7 @@
       "empty": "尚未分配成员助手",
       "emptyHint": "在下方添加助手，开始在此群组中协作。",
       "addMember": "添加成员",
+      "newBot": "新建助手",
       "addBotAria": "添加成员助手",
       "newRoleAria": "新成员角色",
       "roleForAria": "{{name}} 的角色",

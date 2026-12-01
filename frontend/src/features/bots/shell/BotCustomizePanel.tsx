@@ -60,6 +60,7 @@ export function BotCustomizePanel({
   );
   const [defaultModel, setDefaultModel] = useState(bot.defaultModel ?? '');
   const [soulMarkdown, setSoulMarkdown] = useState('');
+  const [soulDirty, setSoulDirty] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -68,15 +69,17 @@ export function BotCustomizePanel({
     setAvatar(getBotAvatar(bot.id, bot.name));
     setDefaultAgentId(bot.defaultAgentId ?? '');
     setDefaultModel(bot.defaultModel ?? '');
+    setSoulMarkdown('');
+    setSoulDirty(false);
     setSaveError(null);
     setSavedNotice(false);
   }, [bot.id, bot.name, bot.defaultAgentId, bot.defaultModel]);
 
   useEffect(() => {
-    if (soulQuery.data?.content !== undefined) {
+    if (soulQuery.data?.content !== undefined && !soulDirty) {
       setSoulMarkdown(soulQuery.data.content);
     }
-  }, [bot.id, soulQuery.data?.content]);
+  }, [bot.id, soulDirty, soulQuery.data?.content]);
 
   const agents = useMemo(
     () => topologyQuery.data?.agents ?? [],
@@ -122,14 +125,12 @@ export function BotCustomizePanel({
         },
       });
       saveBotAvatar(bot.id, avatar);
-      if (
-        soulQuery.data?.content !== undefined &&
-        soulMarkdown !== soulQuery.data.content
-      ) {
+      if (soulDirty && soulMarkdown !== (soulQuery.data?.content ?? '')) {
         await saveHomeFile.mutateAsync({
           relativePath: 'SOUL.md',
           content: soulMarkdown,
         });
+        setSoulDirty(false);
       }
       setSavedNotice(true);
     } catch (error) {
@@ -240,6 +241,7 @@ export function BotCustomizePanel({
               value={soulMarkdown}
               onChange={(event) => {
                 setSoulMarkdown(event.target.value);
+                setSoulDirty(true);
                 setSavedNotice(false);
               }}
               placeholder={t('capsule.customizeSoulPlaceholder')}

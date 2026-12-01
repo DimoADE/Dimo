@@ -13,6 +13,7 @@ export type BotWorkbenchTabId =
   | 'items'
   | 'files'
   | 'memory'
+  | 'details'
   | 'connectors'
   | 'automations';
 

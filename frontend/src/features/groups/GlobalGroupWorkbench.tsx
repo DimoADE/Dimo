@@ -253,17 +253,22 @@ export function GlobalGroupWorkbench({
               testId="group-glass-capsule"
             />
 
-            {activeSection === null && (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <GroupChatPanel
-                  groupId={groupDetail.group.id}
-                  groupName={groupDetail.group.name}
-                  memberships={groupDetail.memberships}
-                  availableBots={availableBots}
-                  onNavigateToBot={onNavigateToBot}
-                />
-              </div>
-            )}
+            <div
+              className={
+                activeSection === null
+                  ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                  : 'hidden'
+              }
+              aria-hidden={activeSection !== null || undefined}
+            >
+              <GroupChatPanel
+                groupId={groupDetail.group.id}
+                groupName={groupDetail.group.name}
+                memberships={groupDetail.memberships}
+                availableBots={availableBots}
+                onNavigateToBot={onNavigateToBot}
+              />
+            </div>
 
             {activeSection === 'tasks' && (
               <div className="h-full overflow-y-auto px-4 pb-6 pt-16">

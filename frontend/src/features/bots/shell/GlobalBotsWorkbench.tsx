@@ -14,9 +14,14 @@ import { BotCompactSwitcher, BotMigrationBanner } from './BotWorkbenchChrome';
 import { BotWorkbenchShell } from './BotWorkbenchShell';
 import { CreateBotDialog } from './CreateBotDialog';
 
+import type { GlassCapsuleSectionId } from './FloatingGlassCapsule';
+
 export interface GlobalBotsWorkbenchProps {
   initialBotId?: string | null;
   initialTab?: BotWorkbenchTabId;
+  initialSection?: GlassCapsuleSectionId | null;
+  initialTaskCreateKind?: 'event' | 'schedule' | null;
+  createTaskNonce?: number;
   onSelectBotId?: (botId: string) => void;
   onOpenWorkspaceConversation?: (
     projectId: string,
@@ -32,6 +37,9 @@ export interface GlobalBotsWorkbenchProps {
 export function GlobalBotsWorkbench({
   initialBotId = null,
   initialTab = 'chat',
+  initialSection = null,
+  initialTaskCreateKind = null,
+  createTaskNonce,
   onSelectBotId,
   onOpenWorkspaceConversation,
   compact = false,
@@ -244,6 +252,9 @@ export function GlobalBotsWorkbench({
           <BotWorkbenchShell
             bot={selectedBot}
             defaultTab={initialTab}
+            initialSection={initialSection}
+            initialTaskCreateKind={initialTaskCreateKind}
+            createTaskNonce={createTaskNonce}
             pendingOffers={selectedBotOffers}
             subscribeHostEvents={false}
             frameless={hideSidebar}

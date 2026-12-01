@@ -340,10 +340,12 @@ describe('GlobalGroupWorkbench', () => {
       await screen.findByTestId('group-customize-connectors-section')
     ).toBeInTheDocument();
 
-    // Update governance mode from lead_coordinated to peer_round_robin
-    await user.selectOptions(
-      screen.getByLabelText('Governance mode'),
-      'peer_round_robin'
+    // Update governance mode from lead_coordinated to peer_round_robin via BotOptionSelect
+    await user.click(screen.getByRole('combobox', { name: 'Governance mode' }));
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: /Direct Mention \(Peer Round-Robin\)/i,
+      })
     );
 
     await waitFor(() => {
@@ -353,10 +355,12 @@ describe('GlobalGroupWorkbench', () => {
       });
     });
 
-    // Promote Beta Reviewer from Member to Lead
-    await user.selectOptions(
-      screen.getByLabelText('Role for Beta Reviewer'),
-      'lead'
+    // Promote Beta Reviewer from Member to Lead via BotOptionSelect
+    await user.click(
+      screen.getByRole('combobox', { name: 'Role for Beta Reviewer' })
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^Lead$/i })
     );
 
     await waitFor(() => {
@@ -447,7 +451,12 @@ describe('GlobalGroupWorkbench', () => {
     await user.click(openBotBtn);
     expect(onNavigateToBot).toHaveBeenCalledWith('bot-beta');
 
-    // 2. Open glass capsule -> Files tab, read and write GROUP.md
+    // 2. Verify user bubble renders double-check delivery tick
+    expect(
+      document.querySelector('.collaboration-message-ticks[data-status="claimed"]')
+    ).not.toBeNull();
+
+    // 3. Open glass capsule -> Files tab, read and write GROUP.md
     await user.click(screen.getByTestId('group-glass-capsule-trigger'));
     await user.click(screen.getByTestId('group-glass-capsule-tab-files'));
 
@@ -464,6 +473,12 @@ describe('GlobalGroupWorkbench', () => {
           '# Release Squad Charter\n\nAlways verify checksums.\n- Require two sign-offs.',
       });
     });
+
+    // 4. Return to chat via capsule trigger and verify previously sent message survived tab switch
+    await user.click(screen.getByTestId('group-glass-capsule-trigger'));
+    expect(
+      screen.getByText(/please check signing hashes/i)
+    ).toBeInTheDocument();
   });
 
   it('renders compact dock switcher and updates capsule labels cleanly on zh-CN switch', async () => {

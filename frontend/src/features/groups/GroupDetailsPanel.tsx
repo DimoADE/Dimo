@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, FolderRoot, Users } from 'lucide-react';
 import type { BotItemRecord, BotRecord } from 'shared/types';
@@ -21,6 +21,10 @@ import {
   useBotAvatarVersion,
   useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
+import {
+  SESSION_AGENT_SWITCHED_EVENT,
+  type SessionAgentSwitchedDetail,
+} from '@/lib/sessionQueryCache';
 import { cn } from '@/lib/utils';
 import type { GroupSpaceV2Detail } from './useGlobalGroups';
 
@@ -54,13 +58,36 @@ function MemberSessionSummaryRow({
     chatEnsure.data?.sessionId ?? chatEnsure.data?.conversationId ?? null;
   const conversation = useConversationTimeline(sessionId);
   const rawFacts = useConversationSessionFacts(sessionId);
+  const [liveAgentId, setLiveAgentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLiveAgentId(null);
+  }, [botId, sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || typeof window === 'undefined') return;
+    const onSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>)
+        .detail;
+      if (detail?.sessionId === sessionId && detail.agentId) {
+        setLiveAgentId(detail.agentId);
+      }
+    };
+    window.addEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
+    return () => {
+      window.removeEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
+    };
+  }, [sessionId]);
+
+  const effectiveAgentId =
+    liveAgentId ?? rawFacts.agentId ?? bot?.defaultAgentId ?? null;
 
   const facts = useMemo(
     () =>
-      rawFacts.agentId || !bot?.defaultAgentId
-        ? rawFacts
-        : { ...rawFacts, agentId: bot.defaultAgentId },
-    [bot?.defaultAgentId, rawFacts]
+      effectiveAgentId
+        ? { ...rawFacts, agentId: effectiveAgentId }
+        : rawFacts,
+    [effectiveAgentId, rawFacts]
   );
 
   const details = useMemo(
@@ -103,13 +130,13 @@ function MemberSessionSummaryRow({
             <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
               {roleLabel}
             </span>
-            {bot?.defaultAgentId ? (
+            {effectiveAgentId ? (
               <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                 <AgentIcon
-                  agent={bot.defaultAgentId}
+                  agent={effectiveAgentId}
                   className="h-3 w-3 shrink-0"
                 />
-                <span>{getAgentName(bot.defaultAgentId)}</span>
+                <span>{getAgentName(effectiveAgentId)}</span>
               </span>
             ) : null}
           </div>

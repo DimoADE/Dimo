@@ -21,6 +21,8 @@ import {
 export interface BotAutomationsTabProps {
   botId: string;
   botName?: string;
+  initialCreateKind?: 'event' | 'schedule' | null;
+  createNonce?: number;
 }
 
 export function BotAutomationsTab({ botId, botName }: BotAutomationsTabProps) {

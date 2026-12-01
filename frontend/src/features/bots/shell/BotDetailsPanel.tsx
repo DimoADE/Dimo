@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Layers } from 'lucide-react';
 import type { BotRecord, BotWorkerRunRecord } from 'shared/types';
@@ -13,6 +13,10 @@ import {
 } from '@/features/conversation/useConversationTimeline';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import { requestConversationScrollToTurn } from '@/lib/conversationScroll';
+import {
+  SESSION_AGENT_SWITCHED_EVENT,
+  type SessionAgentSwitchedDetail,
+} from '@/lib/sessionQueryCache';
 import {
   translateBotStatus,
   translateWorkerStatus,
@@ -42,18 +46,41 @@ export function BotDetailsPanel({
   const itemsQuery = useBotItemsQuery(bot.id);
   const panelActions = useOptionalPanelActionsContext();
   const [quotaActive, setQuotaActive] = useState(false);
+  const [liveAgentId, setLiveAgentId] = useState<string | null>(null);
 
   const sessionId =
     chatEnsure.data?.sessionId ?? chatEnsure.data?.conversationId ?? null;
   const conversation = useConversationTimeline(sessionId);
   const rawFacts = useConversationSessionFacts(sessionId);
 
+  useEffect(() => {
+    setLiveAgentId(null);
+  }, [bot.id, sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || typeof window === 'undefined') return;
+    const onSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>)
+        .detail;
+      if (detail?.sessionId === sessionId && detail.agentId) {
+        setLiveAgentId(detail.agentId);
+      }
+    };
+    window.addEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
+    return () => {
+      window.removeEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
+    };
+  }, [sessionId]);
+
+  const effectiveAgentId =
+    liveAgentId ?? rawFacts.agentId ?? bot.defaultAgentId ?? null;
+
   const facts = useMemo(
     () =>
-      rawFacts.agentId || !bot.defaultAgentId
-        ? rawFacts
-        : { ...rawFacts, agentId: bot.defaultAgentId },
-    [bot.defaultAgentId, rawFacts]
+      effectiveAgentId
+        ? { ...rawFacts, agentId: effectiveAgentId }
+        : rawFacts,
+    [effectiveAgentId, rawFacts]
   );
 
   const detailsModel = useMemo(
@@ -86,7 +113,7 @@ export function BotDetailsPanel({
   }, [itemsQuery.data]);
 
   const statusMeta = BOT_STATUS_META[bot.status];
-  const agentName = bot.defaultAgentId ? getAgentName(bot.defaultAgentId) : null;
+  const agentName = effectiveAgentId ? getAgentName(effectiveAgentId) : null;
 
   return (
     <div
@@ -114,9 +141,9 @@ export function BotDetailsPanel({
               {agentName || bot.defaultModel ? (
                 <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    {bot.defaultAgentId ? (
+                    {effectiveAgentId ? (
                       <AgentIcon
-                        agent={bot.defaultAgentId}
+                        agent={effectiveAgentId}
                         className="h-3.5 w-3.5 shrink-0"
                       />
                     ) : null}

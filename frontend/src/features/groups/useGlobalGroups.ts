@@ -1,8 +1,10 @@
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import type {
   BotItemRecord,
   BotItemStatus,
@@ -131,6 +133,37 @@ export function useGlobalGroupDetail(groupId: string | null) {
       return result as GroupSpaceV2Detail;
     },
   });
+}
+
+export function useGlobalGroupDetailsMap(
+  groupIds: readonly string[]
+): Record<string, GroupSpaceV2Detail> {
+  const transport = useBackendTransport();
+  const uniqueIds = useMemo(
+    () => Array.from(new Set(groupIds.filter(Boolean))),
+    [groupIds]
+  );
+  const results = useQueries({
+    queries: uniqueIds.map((groupId) => ({
+      queryKey: globalGroupsQueryKeys.detail(groupId),
+      staleTime: 30_000,
+      queryFn: async () => {
+        const result = await transport.call('group_v2.get', { groupId });
+        return result as GroupSpaceV2Detail;
+      },
+    })),
+  });
+
+  return useMemo(() => {
+    const map: Record<string, GroupSpaceV2Detail> = {};
+    uniqueIds.forEach((groupId, index) => {
+      const data = results[index]?.data;
+      if (data) {
+        map[groupId] = data;
+      }
+    });
+    return map;
+  }, [results, uniqueIds]);
 }
 
 export function useCreateGlobalGroup() {

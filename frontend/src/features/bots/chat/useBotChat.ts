@@ -50,7 +50,7 @@ function extractActiveToolName(blocks: readonly ContentBlock[]): string | null {
   return null;
 }
 
-export function extractMessagesFromConversationDetail(
+function extractMessagesFromConversationDetail(
   detail: DbConversationDetail | null | undefined
 ): BotChatMessage[] {
   if (!detail) return [];
@@ -62,17 +62,21 @@ export function extractMessagesFromConversationDetail(
     if (row.turn.role === 'system') continue;
     const text = extractBlocksText(row.turn.blocks);
     if (!text) continue;
+    const isUser = row.turn.role === 'user';
     extracted.push({
       id: row.turn.id,
-      role: row.turn.role === 'user' ? 'user' : 'coordinator',
+      role: isUser ? 'user' : 'coordinator',
       content: text,
       createdAt: row.turn.timestamp,
       streaming: row.phase === 'streaming',
       model: row.turn.model ?? null,
+      deliveryStatus: isUser ? 'delivered' : null,
     });
   }
   return extracted;
 }
+
+export { extractMessagesFromConversationDetail };
 
 export function extractMessagesFromTimeline(
   timeline: readonly ConversationTimelineTurn[]
@@ -82,13 +86,15 @@ export function extractMessagesFromTimeline(
     if (entry.turn.role === 'system') continue;
     const text = extractBlocksText(entry.turn.blocks);
     if (!text) continue;
+    const isUser = entry.turn.role === 'user';
     extracted.push({
       id: entry.turn.id,
-      role: entry.turn.role === 'user' ? 'user' : 'coordinator',
+      role: isUser ? 'user' : 'coordinator',
       content: text,
       createdAt: entry.turn.timestamp,
       streaming: entry.phase === 'streaming',
       model: entry.turn.model ?? null,
+      deliveryStatus: isUser ? 'delivered' : null,
     });
   }
   return extracted;
@@ -213,6 +219,7 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
         role: 'user',
         content: text,
         createdAt: new Date().toISOString(),
+        deliveryStatus: 'sent',
         baseMatchCount,
       };
       setOptimisticMessages((prev) => [...prev, optimistic]);
@@ -226,7 +233,9 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
         }
         setOptimisticMessages((prev) =>
           prev.map((msg) =>
-            msg.id === tempId ? { ...msg, id: result.turnId } : msg
+            msg.id === tempId
+              ? { ...msg, id: result.turnId, deliveryStatus: 'delivered' }
+              : msg
           )
         );
         void queryClient.invalidateQueries({
@@ -247,6 +256,9 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
   return {
     conversationId,
     messages,
+    sideRows: liveTimeline.sideRows,
+    respondPermission: liveTimeline.respondPermission,
+    respondQuestion: liveTimeline.respondQuestion,
     sendMessage,
     cancelTurn,
     isInitializing: ensureQuery.isLoading,

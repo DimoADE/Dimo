@@ -114,7 +114,10 @@
     "hiddenSection": "Hidden",
     "contactMenu": "Actions",
     "deleteGroupConfirm": "Delete group \"{{name}}\"?",
-    "selectForDeleteAria": "Select {{name}} for deletion"
+    "selectForDeleteAria": "Select {{name}} for deletion",
+    "createEventTask": "Create event task…",
+    "createScheduleTask": "Create scheduled task…",
+    "renameInputAria": "Rename"
   },
   "shell": {
     "statusLabel": "Status",
@@ -212,6 +215,8 @@
     "taskPlansHeading": "Active Plans",
     "connectorOffersAria": "Suggested connectors",
     "connectorOffersHeading": "Suggested Connectors",
+    "jumpToBottom": "Jump to bottom",
+    "messageActions": "Message actions",
     "taskPlan": {
       "title": "Active plan",
       "doneCount": "{{completed}}/{{total}} done",
@@ -1011,6 +1016,7 @@
       "empty": "No member bots assigned",
       "emptyHint": "Add bots below to collaborate inside this group.",
       "addMember": "Add member",
+      "newBot": "New Bot",
       "addBotAria": "Add member bot",
       "newRoleAria": "New member role",
       "roleForAria": "Role for {{name}}",

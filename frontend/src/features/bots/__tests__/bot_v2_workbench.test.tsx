@@ -526,11 +526,11 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
 
     await user.click(within(shell).getByText(/Items & Workers/i));
     expect(
-      await screen.findByText('Ship Bot v2 release gate')
-    ).toBeInTheDocument();
+      (await screen.findAllByText('Ship Bot v2 release gate')).length
+    ).toBeGreaterThanOrEqual(1);
     expect(
-      screen.getByText('Frontend Verification Worker')
-    ).toBeInTheDocument();
+      screen.getAllByText('Frontend Verification Worker').length
+    ).toBeGreaterThanOrEqual(1);
 
     // 3. Files -> File Space (default) + Memory
     await user.click(within(shell).getByTestId('bot-glass-capsule-tab-files'));

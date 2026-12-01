@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   BotConnectorBindingRecord,
   BotConnectorOffer,
@@ -14,6 +14,7 @@ import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
+import { resetSharedSpaceComposerDrafts } from '@/features/collaboration/spaceComposerDrafts';
 import * as conversationTimelineHook from '@/features/conversation/useConversationTimeline';
 
 import { BotChatTab } from './index';
@@ -87,6 +88,10 @@ const OFFER: BotConnectorOffer = {
 };
 
 describe('BotChatTab', () => {
+  beforeEach(() => {
+    resetSharedSpaceComposerDrafts();
+  });
+
   it('opens worker timelines from dimo://conversation chips and accepts inline ConnectorOffer', async () => {
     await i18n.changeLanguage('en');
     const boundRecord: BotConnectorBindingRecord = {
@@ -417,8 +422,11 @@ describe('BotChatTab', () => {
         </QueryClientProvider>
       );
 
-      // Thinking indicator + Stop button appear while assistant is working with no text yet
+      // Thinking indicator + Stop button + double-check delivery ticks appear
       expect(await screen.findByText('Hello Mina')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('bot-chat-ticks-turn-1:user')
+      ).toHaveAttribute('data-status', 'claimed');
       expect(
         screen.getByTestId('bot-chat-working-indicator')
       ).toHaveTextContent('Thinking…');

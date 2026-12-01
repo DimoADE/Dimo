@@ -1,9 +1,6 @@
-import { Fragment } from 'react';
-import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
+import type { MouseEvent } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
-import { AstryxMarkdown } from '@/components/NormalizedConversation/AstryxMarkdown';
-import { UserMessageMarkdown } from '@/components/NormalizedConversation/UserMessageMarkdown';
 import {
   MemberBotAvatar,
   type MemberBotAvatarConfig,
@@ -13,6 +10,11 @@ import {
   showsClusterName,
   type MemberMessageCluster,
 } from '@/features/collaboration/messageCluster';
+import {
+  SpaceMessageBody,
+  type MessageDeliveryTickStatus,
+} from '@/features/collaboration/SpaceMessageBody';
+import type { SpaceReaction } from '@/features/collaboration/spaceReactions';
 
 const DIMO_CONVERSATION_URI_RE =
   /(dimo:\/\/conversation\/([a-zA-Z0-9_-]+)(?:\?env=([a-zA-Z0-9_-]+))?)/g;
@@ -58,6 +60,9 @@ export interface BotChatMessageRowProps {
   agentId?: string | null;
   modelLabel?: string | null;
   streaming?: boolean;
+  deliveryStatus?: MessageDeliveryTickStatus;
+  reactions?: readonly SpaceReaction[] | null;
+  onBubbleContextMenu?: (event: MouseEvent<HTMLElement>) => void;
   onOpenWorkerTimeline?: (
     conversationId: string,
     targetEnvironmentId: string | null
@@ -74,26 +79,27 @@ export function BotChatMessageRow({
   agentId,
   modelLabel,
   streaming = false,
+  deliveryStatus = null,
+  reactions = null,
+  onBubbleContextMenu,
   onOpenWorkerTimeline,
 }: BotChatMessageRowProps) {
   if (fromYou) {
     return (
-      <article className="collaboration-message" data-testid={`bot-chat-msg-${id}`}>
-        <div className="conv-entry-item conv-user-msg flex flex-col items-end gap-1.5">
-          <ChatMessage
-            sender="user"
-            density="compact"
-            className="dimo-user-message"
-          >
-            <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--user">
-              <div className="collaboration-bubble-shell">
-                <ChatMessageBubble className="conv-user-bubble">
-                  <UserMessageMarkdown value={content} />
-                </ChatMessageBubble>
-              </div>
-            </div>
-          </ChatMessage>
-        </div>
+      <article
+        className="collaboration-message"
+        data-testid={`bot-chat-msg-${id}`}
+        data-message-id={id}
+        onContextMenu={onBubbleContextMenu}
+      >
+        <SpaceMessageBody
+          fromYou
+          text={content}
+          deliveryStatus={deliveryStatus ?? 'delivered'}
+          deliveryTickTestId={`bot-chat-ticks-${id}`}
+          reactions={reactions}
+          streaming={streaming}
+        />
       </article>
     );
   }
@@ -101,7 +107,10 @@ export function BotChatMessageRow({
   const showName = showsClusterName(cluster);
   const showAvatar = showsClusterAvatar(cluster);
   const segments = parseDimoConversationLinks(content);
-  const hasWorkerUris = segments.some((seg) => seg.type === 'worker_uri');
+  const workerUriSegments = segments.filter(
+    (seg): seg is ParsedMessageSegment & { conversationId: string } =>
+      seg.type === 'worker_uri' && Boolean(seg.conversationId)
+  );
   const resolvedModelText =
     modelLabel || (agentId ? getAgentName(agentId) : '');
 
@@ -110,6 +119,7 @@ export function BotChatMessageRow({
       className="collaboration-message"
       data-cluster={cluster ?? undefined}
       data-testid={`bot-chat-msg-${id}`}
+      data-message-id={id}
     >
       <div className="collaboration-message-row">
         <div className="collaboration-message-avatar-slot">
@@ -126,7 +136,10 @@ export function BotChatMessageRow({
           ) : null}
         </div>
 
-        <div className="collaboration-message-main">
+        <div
+          className="collaboration-message-main"
+          onContextMenu={onBubbleContextMenu}
+        >
           {showName ? (
             <div className="collaboration-message-header">
               <p
@@ -153,49 +166,36 @@ export function BotChatMessageRow({
             </div>
           ) : null}
 
-          <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
-            <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
-              <div className="collaboration-bubble-shell">
-                <div
-                  className="conv-assistant-body collaboration-member-bubble"
-                  data-testid="collaboration-member-bubble"
+          <SpaceMessageBody
+            fromYou={false}
+            text={content}
+            reactions={reactions}
+            streaming={streaming}
+          />
+
+          {workerUriSegments.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-4">
+              {workerUriSegments.map((segment, index) => (
+                <button
+                  key={`${id}-uri-${index}`}
+                  type="button"
+                  onClick={() =>
+                    onOpenWorkerTimeline?.(
+                      segment.conversationId,
+                      segment.targetEnvironmentId ?? null
+                    )
+                  }
+                  className="raised-control inline-flex h-6 items-center gap-1 rounded-sm px-1.5 font-mono text-xs text-foreground"
                 >
-                  {hasWorkerUris ? (
-                    <div className="whitespace-pre-wrap break-words leading-relaxed">
-                      {segments.map((segment, index) =>
-                        segment.type === 'worker_uri' &&
-                        segment.conversationId ? (
-                          <button
-                            key={`${id}-uri-${index}`}
-                            type="button"
-                            onClick={() =>
-                              onOpenWorkerTimeline?.(
-                                segment.conversationId!,
-                                segment.targetEnvironmentId ?? null
-                              )
-                            }
-                            className="raised-control mx-0.5 inline-flex h-6 items-center gap-1 rounded-sm px-1.5 font-mono text-xs text-foreground align-baseline"
-                          >
-                            <span>{segment.value}</span>
-                            <ArrowUpRight
-                              className="h-3 w-3 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        ) : (
-                          <Fragment key={`${id}-txt-${index}`}>
-                            {segment.value}
-                          </Fragment>
-                        )
-                      )}
-                    </div>
-                  ) : (
-                    <AstryxMarkdown value={content} />
-                  )}
-                </div>
-              </div>
+                  <span>{segment.value}</span>
+                  <ArrowUpRight
+                    className="h-3 w-3 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
             </div>
-          </div>
+          ) : null}
         </div>
       </div>
     </article>

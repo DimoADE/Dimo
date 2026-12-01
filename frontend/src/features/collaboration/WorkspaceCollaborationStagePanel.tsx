@@ -14,6 +14,9 @@ export interface WorkspaceCollaborationStageParams {
   memberId?: string;
   memberNickname?: string;
   workspaceId?: string;
+  initialSection?: 'tasks' | 'files' | 'details' | 'customize' | null;
+  initialTaskCreateKind?: 'event' | 'schedule' | null;
+  createTaskNonce?: number;
 }
 
 export default function WorkspaceCollaborationStagePanel(
@@ -83,6 +86,9 @@ export default function WorkspaceCollaborationStagePanel(
       {isBotMode ? (
         <GlobalBotsWorkbench
           initialBotId={botId}
+          initialSection={panelParams.initialSection ?? null}
+          initialTaskCreateKind={panelParams.initialTaskCreateKind ?? null}
+          createTaskNonce={panelParams.createTaskNonce}
           hideSidebar
           onOpenWorkspaceConversation={
             panelActions ? handleOpenWorkspaceConversation : undefined

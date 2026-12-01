@@ -13,6 +13,11 @@ import {
   writeSpaceTags,
   type SpaceTagConfig,
 } from '@/features/collaboration/spaceModel';
+import {
+  reactionsFromUnknown,
+  toggleSpaceReaction,
+  type SpaceReaction,
+} from '@/features/collaboration/spaceReactions';
 
 type Listener = () => void;
 
@@ -176,6 +181,169 @@ export function markDefaultMasterBootstrapped(): void {
   }
 }
 
+const UNREAD_COUNTS_STORAGE_KEY = 'dimo.botV2.unreadCounts';
+
+function readUnreadMap(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(UNREAD_COUNTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const next: Record<string, number> = {};
+    for (const [key, value] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        next[key] = Math.floor(value);
+      }
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function writeUnreadMap(next: Record<string, number>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      UNREAD_COUNTS_STORAGE_KEY,
+      JSON.stringify(next)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getUnreadCount(threadKey: string, _version?: number): number {
+  const key = threadKey.trim();
+  if (!key) return 0;
+  return readUnreadMap()[key] ?? 0;
+}
+
+export function markThreadUnread(threadKey: string, count = 1): void {
+  const key = threadKey.trim();
+  if (!key) return;
+  const current = readUnreadMap();
+  current[key] = Math.max(1, Math.floor(count));
+  writeUnreadMap(current);
+  emitChange();
+}
+
+export function markThreadRead(threadKey: string): void {
+  const key = threadKey.trim();
+  if (!key) return;
+  const current = readUnreadMap();
+  if (!(key in current)) return;
+  delete current[key];
+  writeUnreadMap(current);
+  emitChange();
+}
+
+export function useUnreadCount(threadKey: string): number {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  return getUnreadCount(threadKey, version);
+}
+
+const MESSAGE_REACTIONS_STORAGE_KEY = 'dimo.botV2.messageReactions';
+
+type ReactionStoreMap = Record<string, Record<string, SpaceReaction[]>>;
+
+function readReactionStore(): ReactionStoreMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(MESSAGE_REACTIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: ReactionStoreMap = {};
+    for (const [scopeKey, rawScope] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (
+        !rawScope ||
+        typeof rawScope !== 'object' ||
+        Array.isArray(rawScope)
+      ) {
+        continue;
+      }
+      const scopeMap: Record<string, SpaceReaction[]> = {};
+      for (const [msgId, rawList] of Object.entries(
+        rawScope as Record<string, unknown>
+      )) {
+        const cleaned = reactionsFromUnknown(rawList);
+        if (cleaned.length > 0) {
+          scopeMap[msgId] = cleaned;
+        }
+      }
+      if (Object.keys(scopeMap).length > 0) {
+        result[scopeKey] = scopeMap;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeReactionStore(store: ReactionStoreMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      MESSAGE_REACTIONS_STORAGE_KEY,
+      JSON.stringify(store)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getScopeMessageReactions(
+  scopeKey: string,
+  _version?: number
+): Record<string, SpaceReaction[]> {
+  const key = scopeKey.trim();
+  if (!key) return {};
+  return readReactionStore()[key] ?? {};
+}
+
+export function toggleBotMessageReaction(
+  scopeKey: string,
+  messageId: string,
+  emoji: string
+): void {
+  const sKey = scopeKey.trim();
+  const mKey = messageId.trim();
+  if (!sKey || !mKey) return;
+  const store = readReactionStore();
+  const scopeMap = { ...(store[sKey] ?? {}) };
+  const next = toggleSpaceReaction(scopeMap[mKey] ?? [], emoji);
+  if (next.length === 0) {
+    delete scopeMap[mKey];
+  } else {
+    scopeMap[mKey] = next;
+  }
+  if (Object.keys(scopeMap).length === 0) {
+    delete store[sKey];
+  } else {
+    store[sKey] = scopeMap;
+  }
+  writeReactionStore(store);
+  emitChange();
+}
+
+export function useBotMessageReactions(
+  scopeKey: string
+): Record<string, SpaceReaction[]> {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  return getScopeMessageReactions(scopeKey, version);
+}
+
 /** Derive fallback member avatars for a Group row when memberships are not yet loaded. */
 export function deriveFallbackGroupAvatars(
   groupId: string,
@@ -192,4 +360,5 @@ export {
   deriveMemberBotAvatar,
   randomMemberBotAvatar,
   type MemberBotAvatarConfig,
+  type SpaceReaction,
 };

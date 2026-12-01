@@ -27,7 +27,7 @@ import { BotItemsWorkersTab } from '../items-workers';
 import { BotMemoryTab } from '../memory';
 import { BotCustomizePanel } from './BotCustomizePanel';
 import { BotDetailsPanel } from './BotDetailsPanel';
-import { DeleteBotDialog, EditBotDialog } from './BotLifecycleDialogs';
+import { DeleteBotDialog } from './BotLifecycleDialogs';
 import {
   FloatingGlassCapsule,
   type GlassCapsuleSectionId,
@@ -37,6 +37,9 @@ export interface BotWorkbenchShellProps {
   bot: BotRecord;
   activeTab?: BotWorkbenchTabId;
   defaultTab?: BotWorkbenchTabId;
+  initialSection?: GlassCapsuleSectionId | null;
+  initialTaskCreateKind?: 'event' | 'schedule' | null;
+  createTaskNonce?: number;
   onTabChange?: (tab: BotWorkbenchTabId) => void;
   chatMessages?: BotChatMessage[];
   pendingOffers?: BotConnectorOffer[];
@@ -79,6 +82,8 @@ function tabToCapsuleSection(tab: BotWorkbenchTabId): GlassCapsuleSectionId | nu
     case 'files':
     case 'memory':
       return 'files';
+    case 'details':
+      return 'details';
     case 'connectors':
       return 'customize';
     default:
@@ -90,6 +95,9 @@ export function BotWorkbenchShell({
   bot,
   activeTab,
   defaultTab = 'chat',
+  initialSection = null,
+  initialTaskCreateKind = null,
+  createTaskNonce,
   onTabChange,
   chatMessages,
   pendingOffers = [],
@@ -113,14 +121,15 @@ export function BotWorkbenchShell({
   const { t } = useTranslation('bots');
   const avatar = useBotAvatar(bot.id, bot.name);
   const [internalSection, setInternalSection] =
-    useState<GlassCapsuleSectionId | null>(() => tabToCapsuleSection(defaultTab));
+    useState<GlassCapsuleSectionId | null>(
+      () => initialSection ?? tabToCapsuleSection(defaultTab)
+    );
   const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>(
-    defaultTab === 'items' ? 'items' : 'automations'
+    defaultTab === 'items' && !initialTaskCreateKind ? 'items' : 'automations'
   );
   const [filesSubTab, setFilesSubTab] = useState<FilesSubTab>(
     defaultTab === 'memory' ? 'memory' : 'workspace'
   );
-  const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveOffers, setLiveOffers] = useState<BotConnectorOffer[]>([]);
@@ -149,6 +158,18 @@ export function BotWorkbenchShell({
     setSelectedHomeFilePath(null);
     setActionError(null);
   }, [bot.id]);
+
+  useEffect(() => {
+    if (activeTab !== undefined) return;
+    if (initialSection) {
+      setInternalSection(initialSection);
+      if (initialSection === 'tasks' && initialTaskCreateKind) {
+        setTasksSubTab('automations');
+      }
+    } else if (initialSection === null && createTaskNonce === undefined) {
+      // Keep user's current section unless an explicit navigation target arrived
+    }
+  }, [activeTab, createTaskNonce, initialSection, initialTaskCreateKind]);
 
   const activeSection =
     activeTab !== undefined ? tabToCapsuleSection(activeTab) : internalSection;
@@ -186,6 +207,7 @@ export function BotWorkbenchShell({
         onTabChange(tasksSubTab === 'items' ? 'items' : 'automations');
       else if (next === 'files')
         onTabChange(filesSubTab === 'memory' ? 'memory' : 'files');
+      else if (next === 'details') onTabChange('details');
       else if (next === 'customize') onTabChange('connectors');
     },
     [activeTab, filesSubTab, onTabChange, tasksSubTab]
@@ -271,8 +293,11 @@ export function BotWorkbenchShell({
       )}
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {activeSection === null &&
-          (renderChatTab ? (
+        <div
+          className={cn('h-full min-h-0', activeSection !== null && 'hidden')}
+          aria-hidden={activeSection !== null || undefined}
+        >
+          {renderChatTab ? (
             renderChatTab({ bot })
           ) : (
             <BotChatTab
@@ -284,7 +309,8 @@ export function BotWorkbenchShell({
               onSendMessage={onSendChatMessage}
               renderCoordinatorTimeline={renderCoordinatorTimeline}
             />
-          ))}
+          )}
+        </div>
 
         {activeSection === 'tasks' && (
           <div className="flex h-full min-h-0 flex-col overflow-hidden pt-16">
@@ -321,7 +347,12 @@ export function BotWorkbenchShell({
                 ) : (
                   <div className="h-full overflow-y-auto px-4 pb-6 pt-2">
                     <div className="mx-auto max-w-4xl">
-                      <BotAutomationsTab botId={bot.id} botName={bot.name} />
+                      <BotAutomationsTab
+                        botId={bot.id}
+                        botName={bot.name}
+                        initialCreateKind={initialTaskCreateKind}
+                        createNonce={createTaskNonce}
+                      />
                     </div>
                   </div>
                 )
@@ -413,7 +444,6 @@ export function BotWorkbenchShell({
         )}
       </div>
 
-      <EditBotDialog bot={bot} open={editOpen} onOpenChange={setEditOpen} />
       <DeleteBotDialog
         bot={bot}
         open={deleteOpen}

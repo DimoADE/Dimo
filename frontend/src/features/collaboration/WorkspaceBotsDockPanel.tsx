@@ -4,19 +4,25 @@ import {
   useMemo,
   useState,
   type DragEvent,
+  type KeyboardEvent,
   type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   Bot,
+  CalendarClock,
   Check,
   Clock,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
   Filter,
   MessageSquare,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -26,10 +32,10 @@ import {
   Trash2,
   Type,
   UserMinus,
-  X,
+  Zap,
 } from 'lucide-react';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
-import { getAgentName } from '@/components/agents/AgentIcon';
+import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
@@ -69,25 +75,35 @@ import {
   useBotHostEvents,
   useBotsBadgeCounts,
   useBotsQuery,
+  useBotV2Api,
   useCreateBotMutation,
   useDeleteBotMutation,
+  useUpdateBotMutation,
 } from '@/features/bots/api';
 import {
+  SPACE_TAG_PRESETS,
   deriveFallbackGroupAvatars,
   deriveMemberBotAvatar,
   getBotAvatar,
+  getGroupTagConfig,
   getGroupTagHue,
   getSupervisorBotId,
+  getUnreadCount,
   isDefaultMasterBootstrapped,
   markDefaultMasterBootstrapped,
+  markThreadRead,
+  markThreadUnread,
   saveBotAvatar,
+  saveGroupTag,
   setSupervisorBotId,
   useBotAvatarVersion,
   useSupervisorBotId,
+  type MemberBotAvatarConfig,
 } from '@/features/bots/api/botAvatarStore';
 import { translateGroupGovernanceShort } from '@/features/bots/api/botFormatters';
 import { DeleteBotDialog } from '@/features/bots/shell/BotLifecycleDialogs';
 import { CreateBotDialog } from '@/features/bots/shell/CreateBotDialog';
+import { CollaborationGlobalSearchModal } from '@/features/collaboration/CollaborationGlobalSearchModal';
 import {
   cycleTypeFilter,
   readContactChrome,
@@ -98,10 +114,12 @@ import {
   type ContactListSort,
   type ContactTypeFilter,
 } from '@/features/collaboration/contactChrome';
+import { CONTACT_ROW_MENU_COPY } from '@/features/collaboration/contactRowMenu';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
 import {
   DEFAULT_MASTER_BOT_AVATAR,
   MemberBotAvatar,
+  MemberBotAvatarPicker,
 } from '@/features/collaboration/MemberBotAvatar';
 import {
   DEFAULT_MASTER_BOT_NAME,
@@ -112,7 +130,9 @@ import '@/features/collaboration/collaboration.css';
 import { CreateGroupDialog } from '@/features/groups/CreateGroupDialog';
 import {
   useDeleteGlobalGroup,
+  useGlobalGroupDetailsMap,
   useGlobalGroups,
+  useUpdateGlobalGroup,
 } from '@/features/groups/useGlobalGroups';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { cn } from '@/lib/utils';
@@ -147,6 +167,19 @@ type DockListEntry =
       bot: BotRecord;
     };
 
+type InlineRenameState =
+  | {
+      kind: 'bot';
+      id: string;
+      name: string;
+      avatar: MemberBotAvatarConfig;
+    }
+  | {
+      kind: 'group';
+      id: string;
+      name: string;
+    };
+
 function botStatusTone(
   status: BotRecord['status'],
   runningWorkers: number
@@ -159,6 +192,21 @@ function botStatusTone(
 function parseTimestamp(value: string | null | undefined): number {
   const parsed = Date.parse(value ?? '');
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatCompactAge(iso: string | null | undefined): string {
+  const ts = parseTimestamp(iso);
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay}d`;
+  const diffMonth = Math.floor(diffDay / 30);
+  return `${diffMonth}mo`;
 }
 
 function compareEntriesByName(
@@ -185,10 +233,37 @@ function sortEntries(
   return entries;
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand('copy');
+    } catch {
+      // Ignore copy failure
+    }
+    document.body.removeChild(textarea);
+  }
+}
+
 export default function WorkspaceBotsDockPanel() {
   const { t } = useTranslation('bots');
   const panelActions = useOptionalPanelActionsContext();
-  const avatarVersion = useBotAvatarVersion();
+  const botApi = useBotV2Api();
+  const storeVersion = useBotAvatarVersion();
   const storedSupervisorId = useSupervisorBotId();
 
   const {
@@ -198,11 +273,19 @@ export default function WorkspaceBotsDockPanel() {
   } = useBotsQuery();
   const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
   const { mutateAsync: createBotAsync } = useCreateBotMutation();
+  const updateBotMutation = useUpdateBotMutation();
   const deleteBotMutation = useDeleteBotMutation();
+  const updateGroupMutation = useUpdateGlobalGroup();
   const deleteGroupMutation = useDeleteGlobalGroup();
   const userSystem = useOptionalUserSystem();
 
   const botIds = useMemo(() => bots.map((bot) => bot.id), [bots]);
+  const groupIds = useMemo(() => groups.map((group) => group.id), [groups]);
+  const botById = useMemo(
+    () => new Map(bots.map((bot) => [bot.id, bot])),
+    [bots]
+  );
+  const groupDetailsById = useGlobalGroupDetailsMap(groupIds);
   const countsByBotId = useBotsBadgeCounts(botIds);
   useBotHostEvents();
 
@@ -225,6 +308,12 @@ export default function WorkspaceBotsDockPanel() {
   >(() => new Set());
   const [isDeletingBatch, setIsDeletingBatch] = useState(false);
   const [isSupervisorDropTarget, setIsSupervisorDropTarget] = useState(false);
+  const [groupDropTargetId, setGroupDropTargetId] = useState<string | null>(
+    null
+  );
+  const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(
+    null
+  );
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -323,19 +412,39 @@ export default function WorkspaceBotsDockPanel() {
   );
 
   const openBot = useCallback(
-    (bot: BotRecord) => {
+    (
+      bot: BotRecord,
+      options?: {
+        initialSection?: 'tasks' | 'files' | 'details' | 'customize' | null;
+        initialTaskCreateKind?: 'event' | 'schedule' | null;
+      }
+    ) => {
+      markThreadRead(`bot:${bot.id}`);
       setActiveTarget({ type: 'bot', id: bot.id });
-      panelActions?.openOrFocusPanel(PANEL_IDS.COLLABORATION_SPACE, bot.name, {
+      const params: Record<string, unknown> = {
         targetType: 'bot',
         botId: bot.id,
         spaceId: null,
-      });
+      };
+      if (options?.initialSection) {
+        params.initialSection = options.initialSection;
+      }
+      if (options?.initialTaskCreateKind) {
+        params.initialTaskCreateKind = options.initialTaskCreateKind;
+        params.createTaskNonce = Date.now();
+      }
+      panelActions?.openOrFocusPanel(
+        PANEL_IDS.COLLABORATION_SPACE,
+        bot.name,
+        params
+      );
     },
     [panelActions]
   );
 
   const openGroup = useCallback(
     (group: GroupSpaceV2Record) => {
+      markThreadRead(`group:${group.id}`);
       setActiveTarget({ type: 'group', id: group.id });
       panelActions?.openOrFocusPanel(
         PANEL_IDS.COLLABORATION_SPACE,
@@ -350,7 +459,113 @@ export default function WorkspaceBotsDockPanel() {
     [panelActions]
   );
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const handleCopyBotThreadId = useCallback(
+    async (bot: BotRecord) => {
+      try {
+        const ensured = await botApi.ensureBotChat(bot.id);
+        await copyTextToClipboard(ensured.conversationId || bot.id);
+      } catch {
+        await copyTextToClipboard(bot.id);
+      }
+    },
+    [botApi]
+  );
+
+  const handleCopyGroupThreadId = useCallback(async (group: GroupSpaceV2Record) => {
+    await copyTextToClipboard(group.id);
+  }, []);
+
+  const beginRenameBot = useCallback(
+    (bot: BotRecord) => {
+      setInlineRename({
+        kind: 'bot',
+        id: bot.id,
+        name: bot.name,
+        avatar: getBotAvatar(bot.id, bot.name, storeVersion),
+      });
+    },
+    [storeVersion]
+  );
+
+  const beginRenameGroup = useCallback((group: GroupSpaceV2Record) => {
+    setInlineRename({
+      kind: 'group',
+      id: group.id,
+      name: group.name,
+    });
+  }, []);
+
+  const commitInlineRename = useCallback(async () => {
+    if (!inlineRename) return;
+    const trimmed = inlineRename.name.trim();
+    if (!trimmed) {
+      setInlineRename(null);
+      return;
+    }
+    if (inlineRename.kind === 'bot') {
+      saveBotAvatar(inlineRename.id, inlineRename.avatar);
+      const existing = botById.get(inlineRename.id);
+      if (existing && trimmed !== existing.name) {
+        try {
+          await updateBotMutation.mutateAsync({
+            botId: inlineRename.id,
+            request: {
+              name: trimmed,
+              defaultAgentId: null,
+              defaultModel: null,
+              status: null,
+            },
+          });
+        } catch {
+          // Keep current state on error
+        }
+      }
+    } else {
+      const existing = groups.find((g) => g.id === inlineRename.id);
+      if (existing && trimmed !== existing.name) {
+        try {
+          await updateGroupMutation.mutateAsync({
+            groupId: inlineRename.id,
+            name: trimmed,
+          });
+        } catch {
+          // Keep current state on error
+        }
+      }
+    }
+    setInlineRename(null);
+  }, [botById, groups, inlineRename, updateBotMutation, updateGroupMutation]);
+
+  const handleInlineRenameKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void commitInlineRename();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        setInlineRename(null);
+      }
+    },
+    [commitInlineRename]
+  );
+
+  const resolveGroupMemberAvatars = useCallback(
+    (group: GroupSpaceV2Record) => {
+      const detail = groupDetailsById[group.id];
+      if (detail && detail.memberships.length > 0) {
+        return detail.memberships.slice(0, 4).map((membership) => {
+          const memberBot = botById.get(membership.botId);
+          return getBotAvatar(
+            membership.botId,
+            memberBot?.name ?? membership.botId,
+            storeVersion
+          );
+        });
+      }
+      return deriveFallbackGroupAvatars(group.id, group.name);
+    },
+    [botById, groupDetailsById, storeVersion]
+  );
 
   const { visibleEntries, hiddenEntries } = useMemo(() => {
     const all: DockListEntry[] = [
@@ -377,12 +592,6 @@ export default function WorkspaceBotsDockPanel() {
     ];
 
     const matched = all.filter((entry) => {
-      if (normalizedQuery) {
-        const matchesQuery =
-          entry.name.toLowerCase().includes(normalizedQuery) ||
-          entry.slug.toLowerCase().includes(normalizedQuery);
-        if (!matchesQuery) return false;
-      }
       if (listSort === 'type') {
         const expectedKind = typeFilter === 'group' ? 'group' : 'bot';
         if (entry.kind !== expectedKind) return false;
@@ -423,10 +632,68 @@ export default function WorkspaceBotsDockPanel() {
     chrome.pinned,
     groups,
     listSort,
-    normalizedQuery,
     supervisorBot?.id,
     typeFilter,
   ]);
+
+  const globalSearchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const results: Array<
+      | { kind: 'bot'; bot: BotRecord; isSupervisor: boolean; subtitle: string }
+      | { kind: 'group'; group: GroupSpaceV2Record; subtitle: string }
+    > = [];
+
+    const orderedBots = supervisorBot
+      ? [supervisorBot, ...bots.filter((b) => b.id !== supervisorBot.id)]
+      : bots;
+
+    for (const bot of orderedBots) {
+      const agentLabel = bot.defaultAgentId
+        ? getAgentName(bot.defaultAgentId)
+        : '';
+      const haystack = [
+        bot.name,
+        bot.slug,
+        bot.defaultModel ?? '',
+        agentLabel,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!q || haystack.includes(q)) {
+        results.push({
+          kind: 'bot',
+          bot,
+          isSupervisor: bot.id === supervisorBot?.id,
+          subtitle:
+            bot.defaultModel ||
+            agentLabel ||
+            `@${bot.slug}`,
+        });
+      }
+    }
+
+    for (const group of groups) {
+      const detail = groupDetailsById[group.id];
+      const memberNames = (detail?.memberships ?? [])
+        .map((m) => botById.get(m.botId)?.name ?? m.botId)
+        .filter(Boolean);
+      const haystack = [group.name, group.slug, ...memberNames]
+        .join(' ')
+        .toLowerCase();
+      if (!q || haystack.includes(q)) {
+        results.push({
+          kind: 'group',
+          group,
+          subtitle:
+            memberNames.length > 0
+              ? memberNames.join(' · ')
+              : translateGroupGovernanceShort(t, group.governanceMode),
+        });
+      }
+    }
+
+    return results;
+  }, [botById, bots, groupDetailsById, groups, searchQuery, supervisorBot, t]);
 
   const hasActiveFilter = listSort !== 'activity';
   const selectedDeleteCount =
@@ -440,12 +707,14 @@ export default function WorkspaceBotsDockPanel() {
       } else {
         setSearchOpen(false);
         setSearchQuery('');
+        setInlineRename(null);
       }
       return !prev;
     });
   };
 
   const toggleSelectBotForDelete = (botId: string) => {
+    if (botId === supervisorBot?.id) return;
     setSelectedDeleteBotIds((prev) => {
       const next = new Set(prev);
       if (next.has(botId)) next.delete(botId);
@@ -514,6 +783,35 @@ export default function WorkspaceBotsDockPanel() {
     }
   };
 
+  const handleGroupDropBot = async (
+    event: DragEvent<HTMLDivElement>,
+    group: GroupSpaceV2Record
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setGroupDropTargetId(null);
+    const droppedBotId =
+      event.dataTransfer?.getData(BOT_DRAG_MIME) ||
+      event.dataTransfer?.getData('text/plain');
+    if (!droppedBotId || !botById.has(droppedBotId)) return;
+    const detail = groupDetailsById[group.id];
+    const currentMembers = (detail?.memberships ?? []).map((m) => ({
+      botId: m.botId,
+      role: m.role,
+    }));
+    if (currentMembers.some((m) => m.botId === droppedBotId)) {
+      return;
+    }
+    try {
+      await updateGroupMutation.mutateAsync({
+        groupId: group.id,
+        members: [...currentMembers, { botId: droppedBotId, role: 'member' }],
+      });
+    } catch {
+      // Ignore update errors
+    }
+  };
+
   const openEntryContextMenu = (
     event: MouseEvent,
     entry: DockListEntry
@@ -522,40 +820,108 @@ export default function WorkspaceBotsDockPanel() {
     event.stopPropagation();
     const isPinned = chrome.pinned.includes(entry.key);
     const isHidden = chrome.hidden.includes(entry.key);
+    const isUnread = getUnreadCount(entry.key, storeVersion) > 0;
 
     const items: ProductContextMenuItem[] = [
       {
         id: 'pin',
-        label: isPinned ? t('sidebar.unpin') : t('sidebar.pin'),
+        label: isPinned ? CONTACT_ROW_MENU_COPY.unpin : CONTACT_ROW_MENU_COPY.pin,
         icon: isPinned ? PinOff : Pin,
         onSelect: () =>
           updateChrome((prev) => togglePinnedThread(prev, entry.key)),
       },
+      {
+        id: 'unread',
+        label: isUnread
+          ? CONTACT_ROW_MENU_COPY.markRead
+          : CONTACT_ROW_MENU_COPY.markUnread,
+        icon: isUnread ? BellOff : Bell,
+        onSelect: () => {
+          if (isUnread) {
+            markThreadRead(entry.key);
+          } else {
+            markThreadUnread(entry.key);
+          }
+        },
+      },
+      { type: 'separator', id: 'sep-rename' },
+      {
+        id: 'rename',
+        label:
+          entry.kind === 'bot'
+            ? CONTACT_ROW_MENU_COPY.renameAssistant
+            : CONTACT_ROW_MENU_COPY.renameGroup,
+        icon: Pencil,
+        onSelect: () => {
+          if (entry.kind === 'bot') {
+            beginRenameBot(entry.bot);
+          } else {
+            beginRenameGroup(entry.group);
+          }
+        },
+      },
+      { type: 'separator', id: 'sep-copy' },
+      {
+        id: 'copy-id',
+        label: CONTACT_ROW_MENU_COPY.copyThreadId,
+        icon: Copy,
+        onSelect: () => {
+          if (entry.kind === 'bot') {
+            void handleCopyBotThreadId(entry.bot);
+          } else {
+            void handleCopyGroupThreadId(entry.group);
+          }
+        },
+      },
     ];
 
     if (entry.kind === 'bot') {
-      items.push({
-        id: 'set-supervisor',
-        label: t('sidebar.setAsSupervisor'),
-        icon: Star,
-        onSelect: () => setSupervisorBotId(entry.id),
-      });
+      items.push(
+        { type: 'separator', id: 'sep-pulse' },
+        {
+          id: 'create-pulse-trigger',
+          label: CONTACT_ROW_MENU_COPY.createPulseTrigger ?? t('sidebar.createEventTask'),
+          icon: Zap,
+          onSelect: () =>
+            openBot(entry.bot, {
+              initialSection: 'tasks',
+              initialTaskCreateKind: 'event',
+            }),
+        },
+        {
+          id: 'schedule-pulse',
+          label: CONTACT_ROW_MENU_COPY.schedulePulse ?? t('sidebar.createScheduleTask'),
+          icon: CalendarClock,
+          onSelect: () =>
+            openBot(entry.bot, {
+              initialSection: 'tasks',
+              initialTaskCreateKind: 'schedule',
+            }),
+        },
+        { type: 'separator', id: 'sep-supervisor' },
+        {
+          id: 'set-supervisor',
+          label: t('sidebar.setAsSupervisor'),
+          icon: Star,
+          onSelect: () => setSupervisorBotId(entry.id),
+        }
+      );
     }
 
     items.push(
-      { type: 'separator', id: 'sep-visibility' },
+      { type: 'separator', id: 'sep-hide' },
       {
         id: 'hide',
         label: isHidden
-          ? t('sidebar.showInSidebar')
-          : t('sidebar.hideFromSidebar'),
+          ? CONTACT_ROW_MENU_COPY.showInSidebar
+          : CONTACT_ROW_MENU_COPY.hideFromSidebar,
         icon: isHidden ? Eye : EyeOff,
         onSelect: () =>
           updateChrome((prev) => toggleHiddenThread(prev, entry.key)),
       },
       {
         id: 'delete',
-        label: t('common.delete'),
+        label: CONTACT_ROW_MENU_COPY.delete,
         icon: Trash2,
         danger: true,
         onSelect: () => {
@@ -574,23 +940,68 @@ export default function WorkspaceBotsDockPanel() {
   const openSupervisorContextMenu = (event: MouseEvent, bot: BotRecord) => {
     event.preventDefault();
     event.stopPropagation();
+    const threadKey = `bot:${bot.id}`;
+    const isUnread = getUnreadCount(threadKey, storeVersion) > 0;
+
     setContextMenu({
       x: event.clientX,
       y: event.clientY,
       items: [
         {
+          id: 'unread',
+          label: isUnread
+            ? CONTACT_ROW_MENU_COPY.markRead
+            : CONTACT_ROW_MENU_COPY.markUnread,
+          icon: isUnread ? BellOff : Bell,
+          onSelect: () => {
+            if (isUnread) {
+              markThreadRead(threadKey);
+            } else {
+              markThreadUnread(threadKey);
+            }
+          },
+        },
+        { type: 'separator', id: 'sep-rename' },
+        {
+          id: 'rename',
+          label: CONTACT_ROW_MENU_COPY.renameAssistant,
+          icon: Pencil,
+          onSelect: () => beginRenameBot(bot),
+        },
+        { type: 'separator', id: 'sep-copy' },
+        {
+          id: 'copy-id',
+          label: CONTACT_ROW_MENU_COPY.copyThreadId,
+          icon: Copy,
+          onSelect: () => void handleCopyBotThreadId(bot),
+        },
+        { type: 'separator', id: 'sep-pulse' },
+        {
+          id: 'create-pulse-trigger',
+          label: CONTACT_ROW_MENU_COPY.createPulseTrigger ?? t('sidebar.createEventTask'),
+          icon: Zap,
+          onSelect: () =>
+            openBot(bot, {
+              initialSection: 'tasks',
+              initialTaskCreateKind: 'event',
+            }),
+        },
+        {
+          id: 'schedule-pulse',
+          label: CONTACT_ROW_MENU_COPY.schedulePulse ?? t('sidebar.createScheduleTask'),
+          icon: CalendarClock,
+          onSelect: () =>
+            openBot(bot, {
+              initialSection: 'tasks',
+              initialTaskCreateKind: 'schedule',
+            }),
+        },
+        { type: 'separator', id: 'sep-step-down' },
+        {
           id: 'step-down-supervisor',
-          label: t('sidebar.stepDownSupervisor'),
+          label: CONTACT_ROW_MENU_COPY.stepDownSupervisor ?? t('sidebar.stepDownSupervisor'),
           icon: UserMinus,
           onSelect: () => setSupervisorBotId(null),
-        },
-        { type: 'separator', id: 'sep-sup-delete' },
-        {
-          id: 'delete-supervisor',
-          label: t('common.delete'),
-          icon: Trash2,
-          danger: true,
-          onSelect: () => setDeleteBotTarget(bot),
         },
       ],
     });
@@ -615,32 +1026,113 @@ export default function WorkspaceBotsDockPanel() {
     </span>
   );
 
+  const renderInlineRenameCard = (state: InlineRenameState) => (
+    <div
+      className="mx-1 my-1 flex flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control)] p-2.5 shadow-sm"
+      data-testid="collaboration-inline-rename-card"
+    >
+      <Input
+        value={state.name}
+        onChange={(event) =>
+          setInlineRename((prev) =>
+            prev ? { ...prev, name: event.target.value } : null
+          )
+        }
+        onKeyDown={handleInlineRenameKeyDown}
+        autoFocus
+        aria-label={t('sidebar.renameInputAria')}
+        className="h-7 text-xs"
+      />
+      {state.kind === 'bot' ? (
+        <MemberBotAvatarPicker
+          compact
+          value={state.avatar}
+          onChange={(nextAvatar) =>
+            setInlineRename((prev) =>
+              prev && prev.kind === 'bot' ? { ...prev, avatar: nextAvatar } : prev
+            )
+          }
+        />
+      ) : null}
+      <div className="flex items-center justify-end gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => setInlineRename(null)}
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="xs"
+          disabled={!state.name.trim()}
+          onClick={() => void commitInlineRename()}
+        >
+          {t('common.save')}
+        </Button>
+      </div>
+    </div>
+  );
+
   const renderEntryRow = (entry: DockListEntry) => {
     const isPinned = chrome.pinned.includes(entry.key);
+    const unreadCount = getUnreadCount(entry.key, storeVersion);
+    const compactAge = formatCompactAge(entry.updatedAt);
 
     if (entry.kind === 'group') {
       const { group } = entry;
+      const isRenaming =
+        inlineRename?.kind === 'group' && inlineRename.id === group.id;
+      if (isRenaming) {
+        return (
+          <div key={entry.key} className="collaboration-space" data-space-id={group.id}>
+            {renderInlineRenameCard(inlineRename)}
+          </div>
+        );
+      }
+
       const selected = isDeleteMode
         ? selectedDeleteGroupIds.has(group.id)
         : activeTarget?.type === 'group' && activeTarget.id === group.id;
-      const tagHue = getGroupTagHue(group.id, avatarVersion);
+      const tagConfig = getGroupTagConfig(group.id);
+      const tagHue = getGroupTagHue(group.id, storeVersion);
       const modeLabel = translateGroupGovernanceShort(t, group.governanceMode);
-      const fallbackAvatars =
-        bots.length > 0
-          ? bots.slice(0, 3).map((b) => getBotAvatar(b.id, b.name, avatarVersion))
-          : deriveFallbackGroupAvatars(group.id, group.name);
+      const memberAvatars = resolveGroupMemberAvatars(group);
+      const memberCount = groupDetailsById[group.id]?.memberships.length;
+      const isDropTarget = groupDropTargetId === group.id;
 
       return (
         <div
           key={entry.key}
-          className="collaboration-space"
+          className={cn(
+            'collaboration-space',
+            isDropTarget && 'ring-1 ring-[hsl(var(--primary))] rounded-md'
+          )}
           data-space-id={group.id}
+          onDragOver={(event) => {
+            if (isDeleteMode) return;
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = 'copy';
+            }
+            if (groupDropTargetId !== group.id) {
+              setGroupDropTargetId(group.id);
+            }
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setGroupDropTargetId((prev) => (prev === group.id ? null : prev));
+            }
+          }}
+          onDrop={(event) => void handleGroupDropBot(event, group)}
           onContextMenu={(event) => openEntryContextMenu(event, entry)}
         >
           <div className="collaboration-space-row-outer">
             <div
               className={cn(
-                'workspace-session-row collaboration-space-row flex-1 min-w-0',
+                'workspace-session-row collaboration-space-row relative flex-1 min-w-0',
                 selected && 'is-selected'
               )}
             >
@@ -665,7 +1157,7 @@ export default function WorkspaceBotsDockPanel() {
               >
                 {isDeleteMode ? renderDeleteCheckbox(selected) : null}
                 <GroupAvatar
-                  avatars={fallbackAvatars}
+                  avatars={memberAvatars}
                   tagHue={tagHue}
                   size={CONTACT_AVATAR_PX}
                 />
@@ -674,6 +1166,11 @@ export default function WorkspaceBotsDockPanel() {
                     <span className="workspace-session-title">
                       {group.name}
                     </span>
+                    {typeof memberCount === 'number' && memberCount > 0 ? (
+                      <span className="collaboration-contact-count workspace-session-group-count">
+                        ({memberCount})
+                      </span>
+                    ) : null}
                     {isPinned ? (
                       <Pin
                         className="h-3 w-3 shrink-0 text-muted-foreground"
@@ -685,7 +1182,90 @@ export default function WorkspaceBotsDockPanel() {
                     {modeLabel}
                   </span>
                 </span>
+                {!isDeleteMode ? (
+                  <span className="workspace-session-meta-idle collaboration-space-meta--hide-on-hover">
+                    {compactAge ? (
+                      <span className="workspace-session-age text-2xs text-muted-foreground">
+                        {compactAge}
+                      </span>
+                    ) : null}
+                    {unreadCount > 0 ? (
+                      <span
+                        className="collaboration-chat-unread"
+                        data-testid={`dock-unread-group-${group.id}`}
+                      >
+                        {unreadCount > 99 ? '99+' : unreadCount}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
               </button>
+
+              {!isDeleteMode ? (
+                <div className="collaboration-space-hover-actions">
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="collaboration-expand collaboration-edit-name-btn"
+                        aria-label={t('capsule.customizeGroupTag')}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="end"
+                      className="w-44 p-2"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <div className="flex flex-wrap gap-1.5">
+                        {SPACE_TAG_PRESETS.map((preset) => {
+                          const isCurrent = tagConfig?.colorId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={cn(
+                                'collaboration-tag-swatch',
+                                isCurrent && 'is-selected'
+                              )}
+                              onClick={() =>
+                                saveGroupTag(
+                                  group.id,
+                                  isCurrent ? null : preset.id
+                                )
+                              }
+                            >
+                              <span
+                                className="collaboration-space-tag-dot"
+                                style={{ backgroundColor: `hsl(${preset.hue})` }}
+                                aria-hidden="true"
+                              />
+                              <span>{preset.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="collaboration-expand collaboration-edit-name-btn"
+                    aria-label={CONTACT_ROW_MENU_COPY.renameGroup}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      beginRenameGroup(group);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
@@ -693,6 +1273,16 @@ export default function WorkspaceBotsDockPanel() {
     }
 
     const { bot } = entry;
+    const isRenaming =
+      inlineRename?.kind === 'bot' && inlineRename.id === bot.id;
+    if (isRenaming) {
+      return (
+        <div key={entry.key} className="collaboration-chat-direct" data-chat-type="direct">
+          {renderInlineRenameCard(inlineRename)}
+        </div>
+      );
+    }
+
     const selected = isDeleteMode
       ? selectedDeleteBotIds.has(bot.id)
       : activeTarget?.type === 'bot' && activeTarget.id === bot.id;
@@ -701,7 +1291,15 @@ export default function WorkspaceBotsDockPanel() {
       needsYouItems: 0,
     };
     const tone = botStatusTone(bot.status, counts.runningWorkers);
-    const avatar = getBotAvatar(bot.id, bot.name, avatarVersion);
+    const statusTitle =
+      counts.runningWorkers > 0
+        ? t('sidebar.runningBadge', { count: counts.runningWorkers })
+        : bot.status === 'active'
+          ? t('botStatus.active')
+          : bot.status === 'paused'
+            ? t('botStatus.paused')
+            : t('botStatus.archived');
+    const avatar = getBotAvatar(bot.id, bot.name, storeVersion);
     const subtitle = bot.defaultModel
       ? bot.defaultModel
       : bot.defaultAgentId
@@ -719,16 +1317,19 @@ export default function WorkspaceBotsDockPanel() {
           event.dataTransfer?.setData(BOT_DRAG_MIME, bot.id);
           event.dataTransfer?.setData('text/plain', bot.id);
           if (event.dataTransfer) {
-            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.effectAllowed = 'copyMove';
           }
         }}
-        onDragEnd={() => setIsSupervisorDropTarget(false)}
+        onDragEnd={() => {
+          setIsSupervisorDropTarget(false);
+          setGroupDropTargetId(null);
+        }}
         onContextMenu={(event) => openEntryContextMenu(event, entry)}
       >
         <div className="collaboration-member-row-outer">
           <div
             className={cn(
-              'workspace-session-row collaboration-member-row flex-1 min-w-0',
+              'workspace-session-row collaboration-member-row relative flex-1 min-w-0',
               selected && 'is-selected'
             )}
           >
@@ -758,7 +1359,7 @@ export default function WorkspaceBotsDockPanel() {
                   width: CONTACT_AVATAR_PX,
                   height: CONTACT_AVATAR_PX,
                 }}
-                aria-hidden="true"
+                title={statusTitle}
               >
                 <MemberBotAvatar
                   config={avatar}
@@ -771,6 +1372,7 @@ export default function WorkspaceBotsDockPanel() {
                     `workspace-session-status--${tone}`
                   )}
                   data-status={tone}
+                  title={statusTitle}
                 />
               </span>
               <span className="collaboration-member-title-group">
@@ -787,43 +1389,78 @@ export default function WorkspaceBotsDockPanel() {
                   {subtitle}
                 </span>
               </span>
-              {!isDeleteMode &&
-                (counts.runningWorkers > 0 || counts.needsYouItems > 0) && (
-                  <span className="flex shrink-0 items-center gap-1">
-                    {counts.runningWorkers > 0 && (
-                      <span
-                        title={t('sidebar.runningBadge', {
-                          count: counts.runningWorkers,
-                        })}
-                        aria-label={t('sidebar.runningBadge', {
-                          count: counts.runningWorkers,
-                        })}
-                        className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--info)/0.16)] px-1.5 text-2xs font-medium text-[var(--status-info-text)]"
-                      >
-                        <Cpu className="h-2.5 w-2.5" aria-hidden="true" />
-                        {counts.runningWorkers}
-                      </span>
-                    )}
-                    {counts.needsYouItems > 0 && (
-                      <span
-                        title={t('sidebar.needsAttentionBadge', {
-                          count: counts.needsYouItems,
-                        })}
-                        aria-label={t('sidebar.needsAttentionBadge', {
-                          count: counts.needsYouItems,
-                        })}
-                        className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--warning)/0.18)] px-1.5 text-2xs font-medium text-[var(--status-warning-text)]"
-                      >
-                        <AlertTriangle
-                          className="h-2.5 w-2.5"
-                          aria-hidden="true"
-                        />
-                        {counts.needsYouItems}
-                      </span>
-                    )}
-                  </span>
-                )}
+              {!isDeleteMode ? (
+                <span className="workspace-session-meta-idle collaboration-member-meta--hide-on-hover">
+                  {bot.defaultAgentId ? (
+                    <AgentIcon
+                      agent={bot.defaultAgentId}
+                      className="h-3 w-3 shrink-0 opacity-70"
+                    />
+                  ) : null}
+                  {counts.runningWorkers > 0 && (
+                    <span
+                      title={t('sidebar.runningBadge', {
+                        count: counts.runningWorkers,
+                      })}
+                      aria-label={t('sidebar.runningBadge', {
+                        count: counts.runningWorkers,
+                      })}
+                      className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--info)/0.16)] px-1.5 text-2xs font-medium text-[var(--status-info-text)]"
+                    >
+                      <Cpu className="h-2.5 w-2.5" aria-hidden="true" />
+                      {counts.runningWorkers}
+                    </span>
+                  )}
+                  {counts.needsYouItems > 0 && (
+                    <span
+                      title={t('sidebar.needsAttentionBadge', {
+                        count: counts.needsYouItems,
+                      })}
+                      aria-label={t('sidebar.needsAttentionBadge', {
+                        count: counts.needsYouItems,
+                      })}
+                      className="inline-flex h-4 items-center gap-0.5 rounded-full bg-[hsl(var(--warning)/0.18)] px-1.5 text-2xs font-medium text-[var(--status-warning-text)]"
+                    >
+                      <AlertTriangle
+                        className="h-2.5 w-2.5"
+                        aria-hidden="true"
+                      />
+                      {counts.needsYouItems}
+                    </span>
+                  )}
+                  {unreadCount > 0 ? (
+                    <span
+                      className="collaboration-chat-unread"
+                      data-testid={`dock-unread-bot-${bot.id}`}
+                    >
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  ) : compactAge ? (
+                    <span className="workspace-session-age text-2xs text-muted-foreground">
+                      {compactAge}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
             </button>
+
+            {!isDeleteMode ? (
+              <div className="collaboration-member-hover-actions">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="collaboration-expand collaboration-edit-name-btn"
+                  aria-label={CONTACT_ROW_MENU_COPY.renameAssistant}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    beginRenameBot(bot);
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
@@ -861,29 +1498,48 @@ export default function WorkspaceBotsDockPanel() {
       );
     }
 
+    if (
+      inlineRename?.kind === 'bot' &&
+      inlineRename.id === supervisorBot.id
+    ) {
+      return (
+        <div
+          className="collaboration-supervisor-slot"
+          data-supervisor-slot="true"
+          data-testid="collaboration-supervisor-slot"
+        >
+          {renderInlineRenameCard(inlineRename)}
+        </div>
+      );
+    }
+
     const supCounts = countsByBotId[supervisorBot.id] ?? {
       runningWorkers: 0,
       needsYouItems: 0,
     };
+    const supUnread = getUnreadCount(`bot:${supervisorBot.id}`, storeVersion);
+    const supBadgeTotal = supUnread + supCounts.needsYouItems;
     const supTone = botStatusTone(
       supervisorBot.status,
       supCounts.runningWorkers
     );
-    const supSelected = isDeleteMode
-      ? selectedDeleteBotIds.has(supervisorBot.id)
-      : activeTarget?.type === 'bot' && activeTarget.id === supervisorBot.id;
+    const supSelected =
+      !isDeleteMode &&
+      activeTarget?.type === 'bot' &&
+      activeTarget.id === supervisorBot.id;
     const supAvatar = getBotAvatar(
       supervisorBot.id,
       supervisorBot.name,
-      avatarVersion
+      storeVersion
     );
 
     return (
       <div
         className={cn(
-          'collaboration-supervisor-slot',
+          'collaboration-supervisor-slot group relative',
           supSelected && 'is-selected',
-          isSupervisorDropTarget && 'is-drop-target'
+          isSupervisorDropTarget && 'is-drop-target',
+          isDeleteMode && 'opacity-50'
         )}
         data-supervisor-slot="true"
         data-testid="collaboration-supervisor-slot"
@@ -899,13 +1555,11 @@ export default function WorkspaceBotsDockPanel() {
           type="button"
           className="collaboration-supervisor-card"
           aria-label={supervisorBot.name}
-          aria-current={!isDeleteMode && supSelected ? 'true' : undefined}
-          aria-pressed={isDeleteMode ? supSelected : undefined}
+          aria-current={supSelected ? 'true' : undefined}
+          disabled={isDeleteMode}
           data-testid="collaboration-supervisor-button"
           onClick={() => {
-            if (isDeleteMode) {
-              toggleSelectBotForDelete(supervisorBot.id);
-            } else {
+            if (!isDeleteMode) {
               openBot(supervisorBot);
             }
           }}
@@ -928,9 +1582,9 @@ export default function WorkspaceBotsDockPanel() {
               )}
               data-status={supTone}
             />
-            {supCounts.needsYouItems > 0 ? (
+            {supBadgeTotal > 0 ? (
               <span className="collaboration-supervisor-unread collaboration-chat-unread">
-                {supCounts.needsYouItems}
+                {supBadgeTotal > 99 ? '99+' : supBadgeTotal}
               </span>
             ) : null}
           </span>
@@ -938,6 +1592,21 @@ export default function WorkspaceBotsDockPanel() {
             {supervisorBot.name}
           </span>
         </button>
+        {!isDeleteMode ? (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="collaboration-expand collaboration-edit-name-btn absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+            aria-label={CONTACT_ROW_MENU_COPY.renameAssistant}
+            onClick={(event) => {
+              event.stopPropagation();
+              beginRenameBot(supervisorBot);
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        ) : null}
       </div>
     );
   };
@@ -966,30 +1635,6 @@ export default function WorkspaceBotsDockPanel() {
                 }}
                 onCancel={handleToggleDeleteMode}
               />
-            ) : searchOpen ? (
-              <div className="flex w-full min-w-0 items-center gap-1">
-                <Input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder={t('sidebar.searchPlaceholder')}
-                  aria-label={t('sidebar.searchPlaceholder')}
-                  className="h-7 min-w-0 flex-1 px-2 text-xs"
-                  autoFocus
-                />
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className={SESSION_LIST_ACTION_BUTTON_CLASS}
-                  aria-label={t('common.close')}
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSearchOpen(false);
-                  }}
-                >
-                  <X className={SESSION_LIST_ACTION_ICON_CLASS} />
-                </Button>
-              </div>
             ) : (
               <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1">
                 <Button
@@ -1212,6 +1857,80 @@ export default function WorkspaceBotsDockPanel() {
           </div>
         </div>
       </aside>
+
+      {searchOpen ? (
+        <CollaborationGlobalSearchModal
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          onClose={() => {
+            setSearchOpen(false);
+            setSearchQuery('');
+          }}
+          empty={globalSearchResults.length === 0}
+        >
+          {globalSearchResults.map((item) =>
+            item.kind === 'bot' ? (
+              <button
+                key={`search-bot-${item.bot.id}`}
+                type="button"
+                className="collaboration-global-search-item"
+                onClick={() => {
+                  openBot(item.bot);
+                  setSearchOpen(false);
+                  setSearchQuery('');
+                }}
+              >
+                <span className="collaboration-global-search-avatar">
+                  <MemberBotAvatar
+                    config={getBotAvatar(
+                      item.bot.id,
+                      item.bot.name,
+                      storeVersion
+                    )}
+                    className="h-7 w-7"
+                  />
+                </span>
+                <span className="collaboration-global-search-item-body">
+                  <span className="collaboration-global-search-item-title">
+                    {item.bot.name}
+                    {item.isSupervisor ? ` · ${t('sidebar.supervisorRoleBadge')}` : ''}
+                  </span>
+                  <span className="text-2xs text-muted-foreground truncate">
+                    {item.subtitle}
+                  </span>
+                </span>
+              </button>
+            ) : (
+              <button
+                key={`search-group-${item.group.id}`}
+                type="button"
+                className="collaboration-global-search-item"
+                onClick={() => {
+                  openGroup(item.group);
+                  setSearchOpen(false);
+                  setSearchQuery('');
+                }}
+              >
+                <span className="collaboration-global-search-avatar">
+                  <GroupAvatar
+                    avatars={resolveGroupMemberAvatars(item.group)}
+                    tagHue={getGroupTagHue(item.group.id, storeVersion)}
+                    size={28}
+                  />
+                </span>
+                <span className="collaboration-global-search-item-body">
+                  <span className="collaboration-global-search-item-title">
+                    {item.group.name}
+                  </span>
+                  <span className="text-2xs text-muted-foreground truncate">
+                    {item.subtitle}
+                  </span>
+                </span>
+              </button>
+            )
+          )}
+        </CollaborationGlobalSearchModal>
+      ) : null}
 
       <CreateBotDialog
         open={createBotOpen}

@@ -17,6 +17,7 @@ import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
 import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
+import { useGlobalGroupDetailsMap } from './useGlobalGroups';
 
 export interface GroupSidebarListProps {
   groups: GroupSpaceV2Record[];
@@ -36,8 +37,15 @@ export function GroupSidebarList({
   onOpenCreate,
 }: GroupSidebarListProps) {
   const { t } = useTranslation('bots');
-  useBotAvatarVersion();
+  const avatarVersion = useBotAvatarVersion();
   const [query, setQuery] = useState('');
+
+  const groupIds = useMemo(() => groups.map((group) => group.id), [groups]);
+  const groupDetailsById = useGlobalGroupDetailsMap(groupIds);
+  const botById = useMemo(
+    () => new Map(availableBots.map((bot) => [bot.id, bot])),
+    [availableBots]
+  );
 
   const filteredGroups = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
@@ -122,13 +130,20 @@ export function GroupSidebarList({
               t,
               group.governanceMode
             );
-            const tagHue = getGroupTagHue(group.id);
-            const avatars =
-              availableBots.length > 0
-                ? availableBots
-                    .slice(0, 3)
-                    .map((b) => getBotAvatar(b.id, b.name))
+            const tagHue = getGroupTagHue(group.id, avatarVersion);
+            const detail = groupDetailsById[group.id];
+            const memberAvatars =
+              detail && detail.memberships.length > 0
+                ? detail.memberships.slice(0, 4).map((membership) => {
+                    const memberBot = botById.get(membership.botId);
+                    return getBotAvatar(
+                      membership.botId,
+                      memberBot?.name ?? membership.botId,
+                      avatarVersion
+                    );
+                  })
                 : deriveFallbackGroupAvatars(group.id, group.name);
+            const memberCount = detail?.memberships.length;
 
             return (
               <div key={group.id} className="collaboration-space">
@@ -146,7 +161,7 @@ export function GroupSidebarList({
                       className="workspace-session-row-main collaboration-space-header-main collaboration-contact-row-main"
                     >
                       <GroupAvatar
-                        avatars={avatars}
+                        avatars={memberAvatars}
                         tagHue={tagHue}
                         size={CONTACT_AVATAR_PX}
                       />
@@ -155,6 +170,12 @@ export function GroupSidebarList({
                           <span className="workspace-session-title">
                             {group.name}
                           </span>
+                          {typeof memberCount === 'number' &&
+                          memberCount > 0 ? (
+                            <span className="collaboration-contact-count workspace-session-group-count">
+                              ({memberCount})
+                            </span>
+                          ) : null}
                         </span>
                         <span className="collaboration-member-subtitle collaboration-member-last-message">
                           {modeLabel}
