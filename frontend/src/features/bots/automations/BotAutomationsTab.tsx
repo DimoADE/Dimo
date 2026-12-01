@@ -5,6 +5,7 @@ import type { BotAutomationRecord } from 'shared/types';
 
 import { EmptyState } from '@/components/ui/empty-state';
 import { Switch } from '@/components/ui/switch';
+import { BotAutomationsPanel } from '@/features/collaboration/BotAutomationsPanel';
 
 import { formatLocaleDateTime } from '../api';
 import { BuiltinAutomationCard } from './BuiltinAutomationCard';
@@ -25,7 +26,12 @@ export interface BotAutomationsTabProps {
   createNonce?: number;
 }
 
-export function BotAutomationsTab({ botId, botName }: BotAutomationsTabProps) {
+export function BotAutomationsTab({
+  botId,
+  botName,
+  initialCreateKind = null,
+  createNonce,
+}: BotAutomationsTabProps) {
   const { t, i18n } = useTranslation('bots');
   const {
     data: automations = [],
@@ -130,6 +136,18 @@ export function BotAutomationsTab({ botId, botName }: BotAutomationsTabProps) {
               onSaveSettings={(patch) => handleSaveSettings(lookAround, patch)}
             />
           </div>
+
+          <section
+            data-testid="bot-pulse-automations-section"
+            className="settings-surface rounded-lg p-3.5"
+          >
+            <BotAutomationsPanel
+              memberId={botId}
+              botName={botName ?? botId}
+              initialCreateKind={initialCreateKind}
+              createRequestNonce={createNonce}
+            />
+          </section>
 
           <section
             aria-label={t('automations.customTitle')}

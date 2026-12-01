@@ -91,6 +91,7 @@ function releasePulseDeckPushListener(queryClient: QueryClient) {
 
 export interface UsePulseDeckSnapshotOptions {
   enabled?: boolean;
+  refetchInterval?: number | false;
 }
 
 export function usePulseDeckSnapshot(
@@ -128,7 +129,12 @@ export function usePulseDeckSnapshot(
       },
       enabled: options?.enabled ?? true,
       staleTime: hasSharedProvider ? 10_000 : 0,
-      refetchInterval: hasSharedProvider ? 30_000 : false,
+      refetchInterval:
+        options?.refetchInterval !== undefined
+          ? options.refetchInterval
+          : hasSharedProvider
+            ? 30_000
+            : false,
       refetchIntervalInBackground: false,
       retry: hasSharedProvider ? 1 : false,
       meta: { suppressGlobalError: true },

@@ -69,6 +69,10 @@
     "detailsMemberStats": "成员会话",
     "detailsMessageCount": "{{count}} 条消息",
     "detailsGroupOverview": "群组概览",
+    "detailsTokenOverview": "Token 总览",
+    "detailsTotalTokens": "总 Token 消耗",
+    "detailsUnlabeledModel": "其他模型",
+    "detailsCacheRate": "缓存 {{rate}}",
     "customizeProfileTitle": "外观与人设",
     "customizeConnectorsTitle": "连接器",
     "customizeLifecycleTitle": "状态与生命周期",
@@ -410,6 +414,13 @@
     "openFolder": "打开文件夹",
     "openFolderError": "无法打开助手文件夹",
     "newFile": "新建文件",
+    "uploadFiles": "上传文件",
+    "uploading": "上传中…",
+    "uploadInputAria": "上传文件到助手资料库",
+    "uploadDropHint": "松开鼠标将文本或 Markdown 文件上传到 collection/",
+    "uploadSuccess": "已上传 {{count}} 个文件至 collection/",
+    "uploadTooLarge": "「{{name}}」超出 2 MB 上传限制。",
+    "uploadError": "上传文件失败",
     "loading": "正在加载文件…",
     "loadError": "加载文件失败",
     "empty": "助手目录中暂无文件。",
@@ -537,7 +548,11 @@
       "jsonError": "JSON 语法错误：{{message}}",
       "readErrorTitle": "无法读取文件",
       "editorAria": "{{path}} 编辑器",
-      "linesCount": "{{count}} 行"
+      "linesCount": "{{count}} 行",
+      "editMode": "编辑",
+      "previewMode": "预览",
+      "previewAria": "{{path}} Markdown 预览",
+      "previewEmpty": "暂无可预览内容。"
     },
     "bundle": {
       "title": "备份导出与导入",
@@ -957,6 +972,11 @@
       "overview": "概览",
       "chat": "群聊",
       "charter": "群组章程"
+    },
+    "tasks": {
+      "subTabsAria": "群组任务视图",
+      "sharedItemsTab": "共享任务",
+      "pulseTab": "事件路由与自动化"
     },
     "status": {
       "active": "活跃",

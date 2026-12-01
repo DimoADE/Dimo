@@ -55,7 +55,10 @@ export function GroupPulsePanel({
     refetch,
     setSnapshotData,
     invalidateSnapshot,
-  } = usePulseDeckSnapshot(null, { enabled: Boolean(spaceId) });
+  } = usePulseDeckSnapshot(null, {
+    enabled: Boolean(spaceId),
+    refetchInterval: false,
+  });
 
   const [newThreadKey, setNewThreadKey] = useState('');
   const [subscribing, setSubscribing] = useState(false);

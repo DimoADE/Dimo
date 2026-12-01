@@ -69,6 +69,10 @@
     "detailsMemberStats": "Member Sessions",
     "detailsMessageCount": "{{count}} messages",
     "detailsGroupOverview": "Group Overview",
+    "detailsTokenOverview": "Token Overview",
+    "detailsTotalTokens": "Total tokens",
+    "detailsUnlabeledModel": "Other model",
+    "detailsCacheRate": "Cache {{rate}}",
     "customizeProfileTitle": "Appearance & Persona",
     "customizeConnectorsTitle": "Connectors",
     "customizeLifecycleTitle": "Status & Lifecycle",
@@ -410,6 +414,13 @@
     "openFolder": "Open folder",
     "openFolderError": "Could not open bot folder",
     "newFile": "New file",
+    "uploadFiles": "Upload",
+    "uploading": "Uploading…",
+    "uploadInputAria": "Upload files to bot collection",
+    "uploadDropHint": "Drop text or markdown files to upload into collection/",
+    "uploadSuccess": "Uploaded {{count}} file(s) to collection/",
+    "uploadTooLarge": "\"{{name}}\" exceeds the 2 MB upload limit.",
+    "uploadError": "Failed to upload file",
     "loading": "Loading files…",
     "loadError": "Failed to load files",
     "empty": "No files found in this bot's folder.",
@@ -537,7 +548,11 @@
       "jsonError": "JSON error: {{message}}",
       "readErrorTitle": "Could not read file",
       "editorAria": "Editor for {{path}}",
-      "linesCount": "{{count}} lines"
+      "linesCount": "{{count}} lines",
+      "editMode": "Edit",
+      "previewMode": "Preview",
+      "previewAria": "Markdown preview for {{path}}",
+      "previewEmpty": "Nothing to preview."
     },
     "bundle": {
       "title": "Export & Import Backup",
@@ -957,6 +972,11 @@
       "overview": "Overview",
       "chat": "Group Chat",
       "charter": "Charter"
+    },
+    "tasks": {
+      "subTabsAria": "Group task views",
+      "sharedItemsTab": "Shared Items",
+      "pulseTab": "Event Routing & Pulse"
     },
     "status": {
       "active": "Active",

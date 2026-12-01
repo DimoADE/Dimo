@@ -394,4 +394,59 @@ describe('BotHomeFilesTab', () => {
       expect.objectContaining({ id: 'bot-imported-1', slug: 'qa-bot' })
     );
   });
+
+  it('toggles Markdown preview while preserving unsaved edits and uploads files into collection/', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const { transport, callSpy } = createMockTransport({
+      'SOUL.md': '# Release Bot\n\n- Keep builds green.',
+    });
+
+    renderWithProviders(
+      <BotHomeFilesTab botId="bot-1" botSlug="release-bot" />,
+      transport
+    );
+
+    const soulEditor = await screen.findByRole('textbox', {
+      name: 'Editor for SOUL.md',
+    });
+    await user.type(soulEditor, '\n- Always run tests.');
+
+    const toggle = screen.getByTestId('home-file-preview-toggle');
+    await user.click(within(toggle).getByRole('button', { name: 'Preview' }));
+
+    const preview = await screen.findByTestId('home-file-markdown-preview');
+    expect(preview).toHaveTextContent('Release Bot');
+    expect(preview).toHaveTextContent('Always run tests.');
+
+    await user.click(within(toggle).getByRole('button', { name: 'Edit' }));
+    expect(
+      screen.getByRole('textbox', { name: 'Editor for SOUL.md' })
+    ).toHaveValue('# Release Bot\n\n- Keep builds green.\n- Always run tests.');
+
+    // Save first so uploading can switch selection cleanly
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dirty-indicator')).not.toBeInTheDocument();
+    });
+
+    const uploadInput = screen.getByLabelText(
+      'Upload files to bot collection'
+    ) as HTMLInputElement;
+    const uploadedFile = new File(['# Runbook\nCheck metrics.'], 'runbook.md', {
+      type: 'text/markdown',
+    });
+    await user.upload(uploadInput, uploadedFile);
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith('bot_v2.home_write_file', {
+        botId: 'bot-1',
+        relativePath: 'collection/runbook.md',
+        content: '# Runbook\nCheck metrics.',
+      });
+    });
+    expect(
+      await screen.findByText(/uploaded 1 file\(s\) to collection\//i)
+    ).toBeInTheDocument();
+  });
 });

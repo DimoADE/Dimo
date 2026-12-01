@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Users } from 'lucide-react';
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from '@astryxdesign/core/SegmentedControl';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 
 import { Button } from '@/components/ui/button';
@@ -17,7 +21,9 @@ import {
   type GlassCapsuleSectionId,
 } from '@/features/bots/shell/FloatingGlassCapsule';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import { GroupPulsePanel } from '@/features/collaboration/GroupPulsePanel';
 import { DEFAULT_MASTER_BOT_AVATAR } from '@/features/collaboration/MemberBotAvatar';
+import type { PulseRosterOption } from '@/features/collaboration/PulseRuleProposalCard';
 import '@/features/collaboration/collaboration.css';
 
 import { CreateGroupDialog } from './CreateGroupDialog';
@@ -70,6 +76,7 @@ export function GlobalGroupWorkbench({
   );
   const [activeSection, setActiveSection] =
     useState<GlassCapsuleSectionId | null>(null);
+  const [tasksSubTab, setTasksSubTab] = useState<'items' | 'pulse'>('items');
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
@@ -88,6 +95,7 @@ export function GlobalGroupWorkbench({
   const handleSelectGroup = (groupId: string) => {
     setSelectedGroupId(groupId);
     setActiveSection(null);
+    setTasksSubTab('items');
     onSelectGroupId?.(groupId);
   };
 
@@ -115,6 +123,25 @@ export function GlobalGroupWorkbench({
           groupDetail.group.name
         );
   }, [availableBots, avatarVersion, groupDetail]);
+
+  const pulseRoster = useMemo<PulseRosterOption[]>(() => {
+    if (!groupDetail) return [];
+    const botsById = new Map(availableBots.map((b) => [b.id, b]));
+    return groupDetail.memberships.map((m) => ({
+      memberId: m.botId,
+      nickname: botsById.get(m.botId)?.name ?? m.botId,
+      role: m.role,
+    }));
+  }, [availableBots, groupDetail]);
+
+  const leadBotId = useMemo(() => {
+    if (!groupDetail) return null;
+    return (
+      groupDetail.memberships.find((m) => m.role === 'lead')?.botId ??
+      groupDetail.memberships[0]?.botId ??
+      null
+    );
+  }, [groupDetail]);
 
   const groupTitleColor = useMemo(() => {
     if (groupTagHue) {
@@ -144,6 +171,7 @@ export function GlobalGroupWorkbench({
   const handleCreated = (detail: GroupSpaceV2Detail) => {
     setSelectedGroupId(detail.group.id);
     setActiveSection(null);
+    setTasksSubTab('items');
     onSelectGroupId?.(detail.group.id);
   };
 
@@ -152,6 +180,7 @@ export function GlobalGroupWorkbench({
     const nextId = next?.id ?? null;
     setSelectedGroupId(nextId);
     setActiveSection(null);
+    setTasksSubTab('items');
     if (nextId) {
       onSelectGroupId?.(nextId);
     }
@@ -272,13 +301,50 @@ export function GlobalGroupWorkbench({
 
             {activeSection === 'tasks' && (
               <div className="h-full overflow-y-auto px-4 pb-6 pt-16">
-                <div className="mx-auto max-w-4xl">
-                  <GroupSharedItemsPanel
-                    groupId={groupDetail.group.id}
-                    memberships={groupDetail.memberships}
-                    availableBots={availableBots}
-                    onSelectItem={onSelectItem}
-                  />
+                <div className="mx-auto flex max-w-4xl flex-col gap-3">
+                  <div className="flex shrink-0 items-center justify-center pb-1">
+                    <SegmentedControl
+                      label={t('groups.tasks.subTabsAria')}
+                      size="sm"
+                      layout="hug"
+                      value={tasksSubTab}
+                      onChange={(value: string) => {
+                        if (value === 'items' || value === 'pulse') {
+                          setTasksSubTab(value);
+                        }
+                      }}
+                    >
+                      <SegmentedControlItem
+                        value="items"
+                        label={t('groups.tasks.sharedItemsTab')}
+                      />
+                      <SegmentedControlItem
+                        value="pulse"
+                        label={t('groups.tasks.pulseTab')}
+                      />
+                    </SegmentedControl>
+                  </div>
+
+                  {tasksSubTab === 'items' ? (
+                    <GroupSharedItemsPanel
+                      groupId={groupDetail.group.id}
+                      memberships={groupDetail.memberships}
+                      availableBots={availableBots}
+                      onSelectItem={onSelectItem}
+                    />
+                  ) : (
+                    <section
+                      data-testid="group-pulse-panel-section"
+                      className="settings-surface rounded-lg p-4"
+                    >
+                      <GroupPulsePanel
+                        spaceId={groupDetail.group.id}
+                        spaceName={groupDetail.group.name}
+                        leadMemberId={leadBotId}
+                        roster={pulseRoster}
+                      />
+                    </section>
+                  )}
                 </div>
               </div>
             )}

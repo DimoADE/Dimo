@@ -510,4 +510,33 @@ describe('GlobalGroupWorkbench', () => {
     expect(screen.getByRole('tab', { name: '详情' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '自定义' })).toBeInTheDocument();
   });
+
+  it('switches to Event Routing & Pulse subtab in Tasks and renders aggregated token overview in Details', async () => {
+    const user = userEvent.setup();
+    const { transport } = createGroupsTransport(seedDetails, seedItems);
+
+    renderWorkbench(transport);
+
+    await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
+    await user.click(screen.getByTestId('group-glass-capsule-tab-tasks'));
+    await user.click(
+      await screen.findByRole('radio', { name: /Event Routing & Pulse/i })
+    );
+
+    expect(
+      await screen.findByTestId('group-pulse-panel-section')
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('group-glass-capsule-tab-details'));
+    expect(
+      await screen.findByTestId('group-details-token-overview')
+    ).toBeInTheDocument();
+
+    const alphaCard = screen.getByTestId('group-details-member-bot-alpha');
+    expect(alphaCard).toHaveAttribute('data-collapsed', 'false');
+    await user.click(
+      within(alphaCard).getByRole('button', { name: 'Alpha Coordinator' })
+    );
+    expect(alphaCard).toHaveAttribute('data-collapsed', 'true');
+  });
 });

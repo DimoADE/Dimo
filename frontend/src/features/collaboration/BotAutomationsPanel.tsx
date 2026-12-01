@@ -71,7 +71,10 @@ export function BotAutomationsPanel({
     refetch,
     setSnapshotData,
     invalidateSnapshot,
-  } = usePulseDeckSnapshot(null, { enabled: Boolean(memberId) });
+  } = usePulseDeckSnapshot(null, {
+    enabled: Boolean(memberId),
+    refetchInterval: false,
+  });
 
   const [creatingKind, setCreatingKind] = useState<'event' | 'schedule' | null>(
     initialCreateKind

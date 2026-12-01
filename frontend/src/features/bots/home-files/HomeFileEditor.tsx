@@ -3,13 +3,16 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   Check,
+  Eye,
   FileText,
   Lock,
+  Pencil,
   RotateCcw,
   Save,
 } from 'lucide-react';
 import type { BotHomeFileContent } from 'shared/types';
 
+import { AstryxMarkdown } from '@/components/NormalizedConversation/AstryxMarkdown';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { cn } from '@/lib/utils';
@@ -59,6 +62,7 @@ export function HomeFileEditor({
     text: string;
   }>({ key: currentFileKey, text: file?.content ?? '' });
   const [justSavedHash, setJustSavedHash] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
 
   useEffect(() => {
     setDraftState({ key: currentFileKey, text: file?.content ?? '' });
@@ -69,6 +73,14 @@ export function HomeFileEditor({
     draftState.key === currentFileKey ? draftState.text : (file?.content ?? '');
 
   const language = relativePath ? detectEditorLanguage(relativePath) : 'text';
+  const isPreviewMode = language === 'markdown' && viewMode === 'preview';
+
+  useEffect(() => {
+    if (language !== 'markdown') {
+      setViewMode('edit');
+    }
+  }, [language, relativePath]);
+
   const specialMeta = relativePath
     ? getSpecialEntryMeta(relativePath, false)
     : null;
@@ -174,6 +186,41 @@ export function HomeFileEditor({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {language === 'markdown' ? (
+            <div
+              className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control)] p-0.5"
+              data-testid="home-file-preview-toggle"
+            >
+              <button
+                type="button"
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-2 py-1 text-2xs font-medium transition-colors',
+                  !isPreviewMode
+                    ? 'bg-[var(--surface-content)] text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+                aria-pressed={!isPreviewMode}
+                onClick={() => setViewMode('edit')}
+              >
+                <Pencil className="size-3" aria-hidden="true" />
+                {t('homeFiles.editor.editMode')}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-2 py-1 text-2xs font-medium transition-colors',
+                  isPreviewMode
+                    ? 'bg-[var(--surface-content)] text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+                aria-pressed={isPreviewMode}
+                onClick={() => setViewMode('preview')}
+              >
+                <Eye className="size-3" aria-hidden="true" />
+                {t('homeFiles.editor.previewMode')}
+              </button>
+            </div>
+          ) : null}
           {!isReadOnly && isDirty ? (
             <Button
               type="button"
@@ -255,6 +302,22 @@ export function HomeFileEditor({
             title={t('homeFiles.editor.readErrorTitle')}
             description={error.message}
           />
+        ) : isPreviewMode ? (
+          <div
+            data-testid="home-file-markdown-preview"
+            aria-label={t('homeFiles.editor.previewAria', {
+              path: relativePath,
+            })}
+            className="h-full min-h-[280px] overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-content)] p-4 text-sm leading-relaxed text-foreground"
+          >
+            {draft.trim() ? (
+              <AstryxMarkdown value={draft} stripFrontmatter />
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t('homeFiles.editor.previewEmpty')}
+              </p>
+            )}
+          </div>
         ) : (
           <textarea
             aria-label={t('homeFiles.editor.editorAria', { path: relativePath })}

@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FilePlus, FolderGit2, FolderOpen, RefreshCw } from 'lucide-react';
+import {
+  FilePlus,
+  FolderGit2,
+  FolderOpen,
+  RefreshCw,
+  Upload,
+} from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -12,6 +18,14 @@ import { HomeFileTree } from './HomeFileTree';
 import { findDefaultFilePath, normalizeRelativePath } from './homeFileMeta';
 import { NewHomeFileDialog } from './NewHomeFileDialog';
 import { useBotHomeFileContent, useBotHomeFileList, useSaveBotHomeFile } from './useBotHomeFiles';
+
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+
+function sanitizeUploadedFileName(rawName: string): string {
+  const leaf = rawName.replaceAll('\\', '/').split('/').pop() ?? rawName;
+  const cleaned = leaf.replace(/^\.+/, '').trim();
+  return cleaned || `upload-${Date.now()}.txt`;
+}
 
 export interface BotHomeFilesTabProps {
   botId: string;
@@ -36,6 +50,7 @@ export function BotHomeFilesTab({
 }: BotHomeFilesTabProps) {
   const { t } = useTranslation('bots');
   const transport = useBackendTransport();
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [uncontrolledPath, setUncontrolledPath] = useState<string | null>(
     initialSelectedPath ? normalizeRelativePath(initialSelectedPath) : null
@@ -46,6 +61,10 @@ export function BotHomeFilesTab({
   );
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [openFolderError, setOpenFolderError] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const selectedPath =
     controlledSelectedPath !== undefined
@@ -80,6 +99,8 @@ export function BotHomeFilesTab({
     setEditorDirty(false);
     setPendingSwitchPath(null);
     setOpenFolderError(null);
+    setUploadStatus(null);
+    setUploadError(null);
   }, [botId]);
 
   useEffect(() => {
@@ -134,6 +155,70 @@ export function BotHomeFilesTab({
     await saveMutation.mutateAsync({ relativePath, content });
   };
 
+  const handleUploadFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      setUploadError(null);
+      setUploadStatus(null);
+      setIsUploading(true);
+      let uploadedCount = 0;
+      let lastPath: string | null = null;
+      try {
+        for (const file of list) {
+          if (file.size > MAX_UPLOAD_BYTES) {
+            setUploadError(
+              t('homeFiles.uploadTooLarge', { name: file.name })
+            );
+            continue;
+          }
+          const content = await file.text();
+          const relativePath = `collection/${sanitizeUploadedFileName(file.name)}`;
+          await saveMutation.mutateAsync({ relativePath, content });
+          uploadedCount += 1;
+          lastPath = relativePath;
+        }
+        if (uploadedCount > 0) {
+          setUploadStatus(
+            t('homeFiles.uploadSuccess', { count: uploadedCount })
+          );
+          if (lastPath && !editorDirty) {
+            commitSelectedPath(lastPath);
+          }
+        }
+      } catch (error) {
+        setUploadError(
+          error instanceof Error ? error.message : t('homeFiles.uploadError')
+        );
+      } finally {
+        setIsUploading(false);
+      }
+    },
+    [commitSelectedPath, editorDirty, saveMutation, t]
+  );
+
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!isDraggingFiles) setIsDraggingFiles(true);
+  };
+
+  const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setIsDraggingFiles(false);
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDraggingFiles(false);
+    if (event.dataTransfer.files?.length) {
+      void handleUploadFiles(event.dataTransfer.files);
+    }
+  };
+
   const handleDiscardAndSwitch = () => {
     if (pendingSwitchPath) {
       setEditorDirty(false);
@@ -166,6 +251,19 @@ export function BotHomeFilesTab({
         </div>
 
         <div className="flex flex-wrap items-start justify-end gap-1.5">
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            aria-label={t('homeFiles.uploadInputAria')}
+            onChange={(event) => {
+              if (event.target.files?.length) {
+                void handleUploadFiles(event.target.files);
+                event.target.value = '';
+              }
+            }}
+          />
           <Button
             type="button"
             variant="secondary"
@@ -174,6 +272,17 @@ export function BotHomeFilesTab({
           >
             <FilePlus className="size-3.5" aria-hidden="true" />
             {t('homeFiles.newFile')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={isUploading}
+            isLoading={isUploading}
+            onClick={() => uploadInputRef.current?.click()}
+          >
+            <Upload className="size-3.5" aria-hidden="true" />
+            {isUploading ? t('homeFiles.uploading') : t('homeFiles.uploadFiles')}
           </Button>
           <Button
             type="button"
@@ -217,6 +326,24 @@ export function BotHomeFilesTab({
         </div>
       ) : null}
 
+      {uploadError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
+        >
+          {uploadError}
+        </div>
+      ) : null}
+
+      {uploadStatus ? (
+        <div
+          role="status"
+          className="rounded-md border border-[var(--border-subtle)] bg-[hsl(var(--primary)/0.08)] px-3 py-1.5 text-xs text-foreground"
+        >
+          {uploadStatus}
+        </div>
+      ) : null}
+
       {fileListQuery.error ? (
         <div
           role="alert"
@@ -226,7 +353,23 @@ export function BotHomeFilesTab({
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-[260px_minmax(0,1fr)]">
+      <div
+        data-testid="home-files-dropzone"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={cn(
+          'relative grid min-h-0 flex-1 grid-cols-1 gap-3 rounded-lg transition-colors md:grid-cols-[260px_minmax(0,1fr)]',
+          isDraggingFiles &&
+            'ring-2 ring-[var(--color-accent)] ring-offset-2 ring-offset-[var(--surface-content)]'
+        )}
+      >
+        {isDraggingFiles ? (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-[var(--color-accent)] bg-[hsl(var(--primary)/0.06)] text-xs font-medium text-foreground">
+            {t('homeFiles.uploadDropHint')}
+          </div>
+        ) : null}
+
         <aside className="min-h-[220px] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-sidebar)] p-2">
           <HomeFileTree
             entries={fileListQuery.data ?? []}

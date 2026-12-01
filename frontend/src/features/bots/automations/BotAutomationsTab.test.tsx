@@ -214,4 +214,32 @@ describe('BotAutomationsTab', () => {
       await screen.findByTestId(`${BUILTIN_LOOK_AROUND_ID}-failures`)
     ).toHaveTextContent('Auto-paused after 3 consecutive failures');
   });
+
+  it('mounts V1 Pulse BotAutomationsPanel and opens rule composer when initialCreateKind is passed', async () => {
+    await i18n.changeLanguage('en');
+    const { transport } = createAutomationsTransport(seedAutomations);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    render(
+      <BackendTransportProvider transport={transport}>
+        <QueryClientProvider client={queryClient}>
+          <BotAutomationsTab
+            botId="bot-ops"
+            botName="Ops Bot"
+            initialCreateKind="schedule"
+            createNonce={1}
+          />
+        </QueryClientProvider>
+      </BackendTransportProvider>
+    );
+
+    expect(
+      await screen.findByTestId('bot-pulse-automations-section')
+    ).toBeInTheDocument();
+  });
 });
