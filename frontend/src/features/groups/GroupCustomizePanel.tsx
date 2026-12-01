@@ -59,11 +59,17 @@ export function GroupCustomizePanel({
 
     setSaveError(null);
     setSavedNotice(false);
+    const currentTagId =
+      getGroupTagConfig(detail.group.id)?.colorId ??
+      detail.group.tagHue ??
+      '';
+    const nextTagId = tagColorId || '';
     try {
-      if (trimmed !== detail.group.name) {
+      if (trimmed !== detail.group.name || nextTagId !== currentTagId) {
         await updateGroup.mutateAsync({
           groupId: detail.group.id,
-          name: trimmed,
+          ...(trimmed !== detail.group.name ? { name: trimmed } : {}),
+          ...(nextTagId !== currentTagId ? { tagHue: nextTagId || null } : {}),
         });
       }
       saveGroupTag(detail.group.id, tagColorId || null);

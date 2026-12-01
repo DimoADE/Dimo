@@ -3,7 +3,8 @@
 use std::str::FromStr;
 
 use api_types::bot_v2::{
-    BotStatus, GroupGovernanceMode, GroupMemberRole, GroupMembershipV2Record, GroupSpaceV2Record,
+    BotStatus, GroupChatDispatchedTurn, GroupChatMessageRecord, GroupGovernanceMode,
+    GroupMemberRole, GroupMembershipV2Record, GroupSpaceV2Record,
 };
 use sqlx::{FromRow, SqlitePool};
 
@@ -16,6 +17,7 @@ pub struct NewGroupSpaceV2Row {
     pub name: String,
     pub home_path: String,
     pub governance_mode: GroupGovernanceMode,
+    pub tag_hue: Option<String>,
     pub status: BotStatus,
 }
 
@@ -23,6 +25,7 @@ pub struct NewGroupSpaceV2Row {
 pub struct UpdateGroupSpaceV2Row {
     pub name: Option<String>,
     pub governance_mode: Option<GroupGovernanceMode>,
+    pub tag_hue: Option<Option<String>>,
     pub status: Option<BotStatus>,
 }
 
@@ -33,6 +36,7 @@ struct GroupSpaceV2SqlRow {
     name: String,
     home_path: String,
     governance_mode: String,
+    tag_hue: Option<String>,
     status: String,
     created_at: String,
     updated_at: String,
@@ -60,6 +64,7 @@ impl TryFrom<GroupSpaceV2SqlRow> for GroupSpaceV2Record {
             name: row.name,
             home_path: row.home_path,
             governance_mode,
+            tag_hue: row.tag_hue,
             status,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -76,14 +81,15 @@ impl GroupSpaceV2Db {
     ) -> Result<GroupSpaceV2Record, BotV2DbError> {
         let now = now_rfc3339();
         sqlx::query(
-            "INSERT INTO group_spaces_v2 (id, slug, name, home_path, governance_mode, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO group_spaces_v2 (id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&input.id)
         .bind(&input.slug)
         .bind(&input.name)
         .bind(&input.home_path)
         .bind(input.governance_mode.as_str())
+        .bind(&input.tag_hue)
         .bind(input.status.as_str())
         .bind(&now)
         .bind(&now)
@@ -100,7 +106,7 @@ impl GroupSpaceV2Db {
         id: &str,
     ) -> Result<Option<GroupSpaceV2Record>, BotV2DbError> {
         let row = sqlx::query_as::<_, GroupSpaceV2SqlRow>(
-            "SELECT id, slug, name, home_path, governance_mode, status, created_at, updated_at
+            "SELECT id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at
              FROM group_spaces_v2 WHERE id = ?",
         )
         .bind(id)
@@ -114,7 +120,7 @@ impl GroupSpaceV2Db {
         slug: &str,
     ) -> Result<Option<GroupSpaceV2Record>, BotV2DbError> {
         let row = sqlx::query_as::<_, GroupSpaceV2SqlRow>(
-            "SELECT id, slug, name, home_path, governance_mode, status, created_at, updated_at
+            "SELECT id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at
              FROM group_spaces_v2 WHERE slug = ?",
         )
         .bind(slug)
@@ -130,7 +136,7 @@ impl GroupSpaceV2Db {
         let rows = match status {
             Some(status) => {
                 sqlx::query_as::<_, GroupSpaceV2SqlRow>(
-                    "SELECT id, slug, name, home_path, governance_mode, status, created_at, updated_at
+                    "SELECT id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at
                      FROM group_spaces_v2 WHERE status = ? ORDER BY updated_at DESC, id ASC",
                 )
                 .bind(status.as_str())
@@ -139,7 +145,7 @@ impl GroupSpaceV2Db {
             }
             None => {
                 sqlx::query_as::<_, GroupSpaceV2SqlRow>(
-                    "SELECT id, slug, name, home_path, governance_mode, status, created_at, updated_at
+                    "SELECT id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at
                      FROM group_spaces_v2 ORDER BY updated_at DESC, id ASC",
                 )
                 .fetch_all(pool)
@@ -159,16 +165,18 @@ impl GroupSpaceV2Db {
             .ok_or_else(|| BotV2DbError::NotFound(format!("group_space_v2 `{id}`")))?;
         let name = patch.name.unwrap_or(existing.name);
         let governance_mode = patch.governance_mode.unwrap_or(existing.governance_mode);
+        let tag_hue = patch.tag_hue.unwrap_or(existing.tag_hue);
         let status = patch.status.unwrap_or(existing.status);
         let now = now_rfc3339();
 
         sqlx::query(
             "UPDATE group_spaces_v2
-             SET name = ?, governance_mode = ?, status = ?, updated_at = ?
+             SET name = ?, governance_mode = ?, tag_hue = ?, status = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&name)
         .bind(governance_mode.as_str())
+        .bind(&tag_hue)
         .bind(status.as_str())
         .bind(&now)
         .bind(id)
@@ -316,5 +324,140 @@ impl GroupMembershipV2Db {
         .execute(pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NewGroupChatMessageV2Row {
+    pub id: String,
+    pub group_id: String,
+    pub sender_name: Option<String>,
+    pub content: String,
+    pub routed_bot_ids: Vec<String>,
+    pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
+}
+
+#[derive(Debug, FromRow)]
+struct GroupChatMessageV2SqlRow {
+    id: String,
+    group_id: String,
+    sender_name: Option<String>,
+    content: String,
+    routed_bot_ids_json: String,
+    dispatched_turns_json: String,
+    created_at: String,
+}
+
+impl TryFrom<GroupChatMessageV2SqlRow> for GroupChatMessageRecord {
+    type Error = BotV2DbError;
+
+    fn try_from(row: GroupChatMessageV2SqlRow) -> Result<Self, Self::Error> {
+        let routed_bot_ids: Vec<String> = serde_json::from_str(&row.routed_bot_ids_json)
+            .map_err(|err| BotV2DbError::InvalidRow {
+                column: "group_chat_messages_v2.routed_bot_ids_json",
+                reason: err.to_string(),
+            })?;
+        let dispatched_turns: Vec<GroupChatDispatchedTurn> =
+            serde_json::from_str(&row.dispatched_turns_json).map_err(|err| {
+                BotV2DbError::InvalidRow {
+                    column: "group_chat_messages_v2.dispatched_turns_json",
+                    reason: err.to_string(),
+                }
+            })?;
+        Ok(Self {
+            id: row.id,
+            group_id: row.group_id,
+            sender_name: row.sender_name,
+            content: row.content,
+            routed_bot_ids,
+            dispatched_turns,
+            created_at: row.created_at,
+        })
+    }
+}
+
+pub struct GroupChatMessageV2Db;
+
+impl GroupChatMessageV2Db {
+    pub async fn insert(
+        pool: &SqlitePool,
+        input: NewGroupChatMessageV2Row,
+    ) -> Result<GroupChatMessageRecord, BotV2DbError> {
+        let now = now_rfc3339();
+        let routed_json = serde_json::to_string(&input.routed_bot_ids).map_err(|err| {
+            BotV2DbError::InvalidRow {
+                column: "group_chat_messages_v2.routed_bot_ids_json",
+                reason: err.to_string(),
+            }
+        })?;
+        let turns_json = serde_json::to_string(&input.dispatched_turns).map_err(|err| {
+            BotV2DbError::InvalidRow {
+                column: "group_chat_messages_v2.dispatched_turns_json",
+                reason: err.to_string(),
+            }
+        })?;
+
+        sqlx::query(
+            "INSERT INTO group_chat_messages_v2 (id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&input.id)
+        .bind(&input.group_id)
+        .bind(&input.sender_name)
+        .bind(&input.content)
+        .bind(&routed_json)
+        .bind(&turns_json)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+
+        Ok(GroupChatMessageRecord {
+            id: input.id,
+            group_id: input.group_id,
+            sender_name: input.sender_name,
+            content: input.content,
+            routed_bot_ids: input.routed_bot_ids,
+            dispatched_turns: input.dispatched_turns,
+            created_at: now,
+        })
+    }
+
+    pub async fn list_by_group(
+        pool: &SqlitePool,
+        group_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<GroupChatMessageRecord>, BotV2DbError> {
+        let rows = match limit {
+            Some(limit) => {
+                // Fetch newest N rows, then reverse into chronological ASC order.
+                let mut latest = sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ?
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?",
+                )
+                .bind(group_id)
+                .bind(limit as i64)
+                .fetch_all(pool)
+                .await?;
+                latest.reverse();
+                latest
+            }
+            None => {
+                sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ?
+                     ORDER BY created_at ASC, id ASC",
+                )
+                .bind(group_id)
+                .fetch_all(pool)
+                .await?
+            }
+        };
+        rows.into_iter()
+            .map(GroupChatMessageRecord::try_from)
+            .collect()
     }
 }

@@ -95,13 +95,14 @@ function createMockTransport(initialFiles: Record<string, string>): {
   callSpy: ReturnType<typeof vi.fn>;
 } {
   const files = new Map<string, string>(Object.entries(initialFiles));
+  let entries = [...SAMPLE_ENTRIES];
   let writeSeq = 0;
 
   const callSpy = vi.fn(
     async (command: string, args?: Record<string, unknown>) => {
       switch (command) {
         case 'bot_v2.home_list_files':
-          return SAMPLE_ENTRIES;
+          return entries;
         case 'bot_v2.home_read_file': {
           const relativePath = String(args?.relativePath ?? '');
           const content = files.get(relativePath) ?? '';
@@ -118,6 +119,18 @@ function createMockTransport(initialFiles: Record<string, string>): {
           const content = String(args?.content ?? '');
           writeSeq += 1;
           files.set(relativePath, content);
+          if (!entries.some((entry) => entry.relativePath === relativePath)) {
+            entries = [
+              ...entries,
+              {
+                relativePath,
+                isDir: false,
+                sizeBytes: content.length,
+                modifiedAt: '2026-12-01T00:00:00Z',
+                sha256: `sha-${relativePath}-${writeSeq}`,
+              },
+            ];
+          }
           const result: BotHomeFileContent = {
             relativePath,
             content,
@@ -125,6 +138,14 @@ function createMockTransport(initialFiles: Record<string, string>): {
             sizeBytes: content.length,
           };
           return result;
+        }
+        case 'bot_v2.home_delete_file': {
+          const relativePath = String(args?.relativePath ?? '');
+          files.delete(relativePath);
+          entries = entries.filter(
+            (entry) => entry.relativePath !== relativePath
+          );
+          return true;
         }
         case 'reveal_in_file_manager':
           return null;
@@ -448,5 +469,51 @@ describe('BotHomeFilesTab', () => {
     expect(
       await screen.findByText(/uploaded 1 file\(s\) to collection\//i)
     ).toBeInTheDocument();
+  });
+
+  it('hides delete action for host-managed files and deletes user files after confirmation', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const { transport, callSpy } = createMockTransport({
+      'SOUL.md': '# Release Bot',
+      'AGENTS.md': '<!-- Managed by Dimo Host -->\nBootstrap.',
+      'MEMORY.md': '# Memory',
+    });
+
+    renderWithProviders(
+      <BotHomeFilesTab botId="bot-1" botSlug="release-bot" />,
+      transport
+    );
+
+    const tree = screen.getByRole('tree', { name: 'Bot files' });
+    await within(tree).findByText('SOUL.md');
+
+    // Host-managed AGENTS.md must not render a delete button
+    await user.click(within(tree).getByRole('button', { name: /AGENTS\.md/i }));
+    await screen.findByRole('textbox', { name: 'Editor for AGENTS.md' });
+    expect(
+      screen.queryByTestId('home-file-delete-btn')
+    ).not.toBeInTheDocument();
+
+    // User-editable SOUL.md shows delete button and requires confirmation
+    await user.click(within(tree).getByRole('button', { name: /SOUL\.md/i }));
+    await screen.findByRole('textbox', { name: 'Editor for SOUL.md' });
+
+    await user.click(screen.getByTestId('home-file-delete-btn'));
+    const confirmDialog = await screen.findByRole('dialog');
+    await user.click(
+      within(confirmDialog).getByTestId('home-file-delete-confirm-btn')
+    );
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith('bot_v2.home_delete_file', {
+        botId: 'bot-1',
+        relativePath: 'SOUL.md',
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(tree).queryByText('SOUL.md')).not.toBeInTheDocument();
+    });
   });
 });

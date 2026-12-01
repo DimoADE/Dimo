@@ -9,6 +9,7 @@ import {
   Pencil,
   RotateCcw,
   Save,
+  Trash2,
 } from 'lucide-react';
 import type { BotHomeFileContent } from 'shared/types';
 
@@ -21,6 +22,7 @@ import {
   detectEditorLanguage,
   formatBytes,
   getSpecialEntryMeta,
+  isDeletableHomeFile,
   isHostManagedFile,
 } from './homeFileMeta';
 
@@ -32,6 +34,9 @@ export interface HomeFileEditorProps {
   isSaving: boolean;
   saveError: Error | null;
   onSave: (relativePath: string, content: string) => Promise<void> | void;
+  isDeleting?: boolean;
+  deleteError?: Error | null;
+  onRequestDelete?: (relativePath: string) => void;
   onDirtyChange?: (isDirty: boolean) => void;
   className?: string;
 }
@@ -50,6 +55,9 @@ export function HomeFileEditor({
   isSaving,
   saveError,
   onSave,
+  isDeleting = false,
+  deleteError = null,
+  onRequestDelete,
   onDirtyChange,
   className,
 }: HomeFileEditorProps) {
@@ -87,6 +95,11 @@ export function HomeFileEditor({
   const isReadOnly = relativePath
     ? isHostManagedFile(relativePath, file?.content)
     : false;
+  const canDelete = Boolean(
+    relativePath &&
+      onRequestDelete &&
+      isDeletableHomeFile(relativePath, file?.content)
+  );
   const isDirty =
     file != null &&
     !isReadOnly &&
@@ -251,6 +264,20 @@ export function HomeFileEditor({
               {isSaving ? t('homeFiles.saving') : t('homeFiles.save')}
             </Button>
           ) : null}
+          {canDelete && relativePath ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="home-file-delete-btn"
+              disabled={isDeleting || isSaving}
+              isLoading={isDeleting}
+              onClick={() => onRequestDelete?.(relativePath)}
+            >
+              <Trash2 className="size-3.5" aria-hidden="true" />
+              {isDeleting ? t('homeFiles.deleting') : t('homeFiles.delete')}
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -284,6 +311,18 @@ export function HomeFileEditor({
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
             {t('homeFiles.saveError')}: {saveError.message}
+          </span>
+        </div>
+      ) : null}
+
+      {deleteError ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[hsl(var(--destructive)/0.1)] px-3 py-1.5 text-xs text-[var(--status-danger-text)]"
+        >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {t('homeFiles.deleteError')}: {deleteError.message}
           </span>
         </div>
       ) : null}

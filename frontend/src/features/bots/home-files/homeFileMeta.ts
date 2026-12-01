@@ -51,6 +51,17 @@ export function isHostManagedFile(
   return false;
 }
 
+export function isDeletableHomeFile(
+  relativePath: string,
+  content?: string | null
+): boolean {
+  const normalized = normalizeRelativePath(relativePath);
+  if (!normalized || normalized === 'bot.json') {
+    return false;
+  }
+  return !isHostManagedFile(normalized, content);
+}
+
 export function getSpecialEntryMeta(
   relativePath: string,
   isDir: boolean

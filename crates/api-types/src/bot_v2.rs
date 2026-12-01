@@ -62,13 +62,19 @@ pub struct BotRecord {
     pub default_agent_id: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
     pub status: BotStatus,
     pub created_at: String,
     pub updated_at: String,
 }
 
 /// Request to create a new global Bot and scaffold its `Bot Home`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct CreateBotRequest {
@@ -79,6 +85,12 @@ pub struct CreateBotRequest {
     pub default_agent_id: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
     #[serde(default)]
     pub soul_markdown: Option<String>,
     #[serde(default)]
@@ -96,6 +108,12 @@ pub struct UpdateBotRequest {
     pub default_agent_id: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub avatar_json: Option<Option<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub is_supervisor: Option<bool>,
     #[serde(default)]
     pub status: Option<BotStatus>,
 }
@@ -957,6 +975,9 @@ pub struct GroupSpaceV2Record {
     pub name: String,
     pub home_path: String,
     pub governance_mode: GroupGovernanceMode,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub tag_hue: Option<String>,
     pub status: BotStatus,
     pub created_at: String,
     pub updated_at: String,
@@ -1095,6 +1116,21 @@ pub struct BotChatSendResult {
     pub turn_id: String,
 }
 
+/// Summary of a historical or active Coordinator conversation for a Bot (`bot_v2.chat_list_sessions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotChatSessionSummary {
+    pub conversation_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub is_active: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[ts(type = "number")]
+    pub message_count: usize,
+}
+
 /// Result returned by `bot_v2.migration_status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1124,9 +1160,32 @@ pub struct GroupChatDispatchedTurn {
 pub struct GroupChatSendResult {
     pub group_id: String,
     #[serde(default)]
+    #[ts(optional = nullable)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub created_at: Option<String>,
+    #[serde(default)]
     pub routed_bot_ids: Vec<String>,
     #[serde(default)]
     pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
+}
+
+/// Persisted message record for a global `GroupSpace` (`group_chat_messages_v2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupChatMessageRecord {
+    pub id: String,
+    pub group_id: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    pub content: String,
+    #[serde(default)]
+    pub routed_bot_ids: Vec<String>,
+    #[serde(default)]
+    pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
+    pub created_at: String,
 }
 
 /// Result returned by `group_v2.charter_read` and `group_v2.charter_write`.

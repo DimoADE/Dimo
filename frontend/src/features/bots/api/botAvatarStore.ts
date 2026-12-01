@@ -355,6 +355,128 @@ export function deriveFallbackGroupAvatars(
   ];
 }
 
+export function parseBotAvatarJson(
+  raw: string | null | undefined
+): MemberBotAvatarConfig | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<MemberBotAvatarConfig> | null;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.color === 'string' &&
+      typeof parsed.shape === 'string' &&
+      typeof parsed.expression === 'string'
+    ) {
+      return {
+        color: parsed.color,
+        shape: parsed.shape,
+        expression: parsed.expression,
+      };
+    }
+  } catch {
+    // Ignore malformed JSON
+  }
+  return null;
+}
+
+export function serializeBotAvatarJson(config: MemberBotAvatarConfig): string {
+  return JSON.stringify({
+    color: config.color,
+    shape: config.shape,
+    expression: config.expression,
+  });
+}
+
+/**
+ * Synchronize backend-persisted `avatarJson` and `isSupervisor` from `BotRecord[]`
+ * into the shared local cache so UI components stay reactive across restarts/devices.
+ */
+export function hydrateBotMetaFromBackend(
+  bots: ReadonlyArray<{
+    id: string;
+    avatarJson?: string | null;
+    isSupervisor?: boolean;
+  }>
+): void {
+  if (bots.length === 0) return;
+
+  let changed = false;
+  const currentAvatars = readMemberBotAvatars();
+  const nextAvatars = { ...currentAvatars };
+  for (const bot of bots) {
+    const parsed = parseBotAvatarJson(bot.avatarJson);
+    if (!parsed) continue;
+    const prev = nextAvatars[bot.id];
+    if (
+      !prev ||
+      prev.color !== parsed.color ||
+      prev.shape !== parsed.shape ||
+      prev.expression !== parsed.expression
+    ) {
+      nextAvatars[bot.id] = parsed;
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeMemberBotAvatars(nextAvatars);
+  }
+
+  const backendSupervisor = bots.find((bot) => bot.isSupervisor === true);
+  if (backendSupervisor) {
+    const currentSupervisor = getSupervisorBotId();
+    if (currentSupervisor !== backendSupervisor.id) {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            SUPERVISOR_BOT_STORAGE_KEY,
+            backendSupervisor.id
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    emitChange();
+  }
+}
+
+/**
+ * Synchronize backend-persisted `tagHue` (preset ID or hue) from `GroupSpaceV2Record[]`
+ * into the shared local space-tag cache.
+ */
+export function hydrateGroupTagHuesFromBackend(
+  groups: ReadonlyArray<{ id: string; tagHue?: string | null }>
+): void {
+  if (groups.length === 0) return;
+  const current = readSpaceTags();
+  const next = { ...current };
+  let changed = false;
+
+  for (const group of groups) {
+    const raw = group.tagHue?.trim();
+    if (!raw) continue;
+    // Match either preset id (e.g. "indigo") or raw hue string
+    const matchedPreset = SPACE_TAG_PRESETS.find(
+      (preset) => preset.id === raw || preset.hue === raw
+    );
+    const colorId = matchedPreset?.id ?? raw;
+    if (next[group.id]?.colorId !== colorId) {
+      next[group.id] = { colorId };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    writeSpaceTags(next);
+    emitChange();
+  }
+}
+
 export {
   SPACE_TAG_PRESETS,
   deriveMemberBotAvatar,
@@ -362,3 +484,4 @@ export {
   type MemberBotAvatarConfig,
   type SpaceReaction,
 };
+

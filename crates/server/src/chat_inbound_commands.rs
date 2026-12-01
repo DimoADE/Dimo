@@ -1723,6 +1723,8 @@ mod tests {
                 home_path: "/tmp/bots/ops".into(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )
@@ -1848,6 +1850,8 @@ mod tests {
                 home_path: "/tmp/bots/other".into(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )

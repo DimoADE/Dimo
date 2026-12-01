@@ -60,6 +60,8 @@ async fn seed_bot(pool: &SqlitePool, id: &str, slug: &str) {
             home_path: format!("/tmp/dimo/bots/{slug}"),
             default_agent_id: Some("claude_code".into()),
             default_model: Some("claude-sonnet-4-5".into()),
+            avatar_json: None,
+            is_supervisor: false,
             status: BotStatus::Active,
         },
     )

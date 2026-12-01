@@ -1,4 +1,4 @@
-//! HostCommand single-seam handlers for all 46 `bot_v2.*` and `group_v2.*` commands.
+//! HostCommand single-seam handlers for all 51 `bot_v2.*` and `group_v2.*` commands.
 //!
 //! Strict `[I2]` Port Purity: this module delegates 100% of operations through `crates/bots`
 //! service traits and `BotRuntime` helpers on `domains.bots` and never touches database internals directly.
@@ -36,7 +36,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 46 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 51 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -48,6 +48,7 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2HomeListFiles
             | DomainCommand::BotV2HomeReadFile
             | DomainCommand::BotV2HomeWriteFile
+            | DomainCommand::BotV2HomeDeleteFile
             | DomainCommand::BotV2ExportBundle
             | DomainCommand::BotV2ImportBundle
             | DomainCommand::BotV2ItemsList
@@ -75,6 +76,9 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ConnectorOfferAccept
             | DomainCommand::BotV2ChatEnsure
             | DomainCommand::BotV2ChatSend
+            | DomainCommand::BotV2ChatListSessions
+            | DomainCommand::BotV2ChatNewSession
+            | DomainCommand::BotV2ChatSwitchSession
             | DomainCommand::BotV2MigrationStatus
             | DomainCommand::BotV2MigrationResolve
             | DomainCommand::GroupV2List
@@ -83,6 +87,7 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::GroupV2Update
             | DomainCommand::GroupV2Delete
             | DomainCommand::GroupV2ItemsList
+            | DomainCommand::GroupV2ChatList
             | DomainCommand::GroupV2ChatSend
             | DomainCommand::GroupV2CharterRead
             | DomainCommand::GroupV2CharterWrite
@@ -193,6 +198,15 @@ pub async fn dispatch(
                 .await
                 .map_err(map_bot_error)?;
             to_json(file)
+        }
+        DomainCommand::BotV2HomeDeleteFile => {
+            let input: HomeReadFileArgs = parse_args(args)?;
+            let deleted = bots
+                .homes
+                .delete_home_file(&input.bot_id, &input.relative_path)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(deleted)
         }
         DomainCommand::BotV2ExportBundle => {
             let input: ExportBundleArgs = parse_args(args)?;
@@ -533,6 +547,30 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(result)
         }
+        DomainCommand::BotV2ChatListSessions => {
+            let input: BotIdArgs = parse_args(args)?;
+            let sessions = bots
+                .list_bot_chat_sessions(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(sessions)
+        }
+        DomainCommand::BotV2ChatNewSession => {
+            let input: BotIdArgs = parse_args(args)?;
+            let result = bots
+                .new_bot_chat_session(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ChatSwitchSession => {
+            let input: BotChatSwitchSessionArgs = parse_args(args)?;
+            let result = bots
+                .switch_bot_chat_session(&input.bot_id, &input.conversation_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
         DomainCommand::BotV2MigrationStatus => {
             let status = bots.migration_status().await.map_err(map_bot_error)?;
             to_json(status)
@@ -605,6 +643,14 @@ pub async fn dispatch(
                 .await
                 .map_err(map_bot_error)?;
             to_json(items)
+        }
+        DomainCommand::GroupV2ChatList => {
+            let input: GroupChatListArgs = parse_args(args)?;
+            let messages = bots
+                .list_group_chat_messages(&input.group_id, input.limit)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(messages)
         }
         DomainCommand::GroupV2ChatSend => {
             let input: GroupChatSendArgs = parse_args(args)?;
@@ -945,6 +991,15 @@ struct BotChatSendArgs {
     content: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotChatSwitchSessionArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "conversation_id")]
+    conversation_id: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectorAccountsListArgs {
@@ -1006,6 +1061,15 @@ struct GroupItemsListArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct GroupChatListArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GroupChatSendArgs {
     #[serde(alias = "group_id")]
     group_id: String,
@@ -1032,7 +1096,7 @@ mod tests {
     use crate::bot_runtime::test_support::build_bot_host_test_harness;
 
     #[test]
-    fn handles_covers_all_46_bot_v2_and_group_v2_domain_commands() {
+    fn handles_covers_all_51_bot_v2_and_group_v2_domain_commands() {
         let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
             .iter()
             .copied()
@@ -1043,8 +1107,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            46,
-            "expected exactly 46 bot_v2.* + group_v2.* DomainCommands"
+            51,
+            "expected exactly 51 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -1489,4 +1553,178 @@ mod tests {
         assert_eq!(power_json["event"], "resume");
         assert_eq!(power_json["sleepDurationSecs"], 120);
     }
+
+    #[tokio::test]
+    async fn phase3_bot_and_group_host_commands_roundtrip() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        // 1. Create bot with avatarJson + isSupervisor
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Phase3 Bot",
+                        "slug": "phase3-bot",
+                        "avatarJson": "{\"shape\":\"star\",\"color\":\"#6366f1\"}",
+                        "isSupervisor": true
+                    }
+                }),
+            )
+            .await
+            .expect("bot_v2.create");
+        let bot_id = created.data["id"].as_str().expect("bot id").to_string();
+        assert_eq!(created.data["isSupervisor"], true);
+        assert_eq!(
+            created.data["avatarJson"],
+            "{\"shape\":\"star\",\"color\":\"#6366f1\"}"
+        );
+
+        // 2. Write & delete a user home file, and verify protected file deletion fails
+        harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_write_file",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "relativePath": "collection/temp.md",
+                    "content": "temporary note"
+                }),
+            )
+            .await
+            .expect("bot_v2.home_write_file");
+        let deleted = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_delete_file",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "relativePath": "collection/temp.md"
+                }),
+            )
+            .await
+            .expect("bot_v2.home_delete_file");
+        assert_eq!(deleted.data, true);
+
+        let protected_err = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.home_delete_file",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "relativePath": "AGENTS.md"
+                }),
+            )
+            .await;
+        assert!(protected_err.is_err(), "AGENTS.md must not be deletable");
+
+        // 3. Chat session lifecycle: ensure -> new -> list -> switch
+        let first = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_ensure",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.chat_ensure");
+        let first_conv_id = first.data["conversationId"]
+            .as_str()
+            .expect("first conversationId")
+            .to_string();
+
+        let second = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_new_session",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.chat_new_session");
+        let second_conv_id = second.data["conversationId"]
+            .as_str()
+            .expect("second conversationId")
+            .to_string();
+        assert_ne!(first_conv_id, second_conv_id);
+
+        let sessions = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_list_sessions",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.chat_list_sessions");
+        let session_list = sessions.data.as_array().expect("sessions array");
+        assert_eq!(session_list.len(), 2);
+        assert!(session_list.iter().any(|s| {
+            s["conversationId"].as_str() == Some(second_conv_id.as_str())
+                && s["isActive"].as_bool() == Some(true)
+        }));
+
+        let switched = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_switch_session",
+                OperationId::new(),
+                json!({ "botId": bot_id, "conversationId": first_conv_id }),
+            )
+            .await
+            .expect("bot_v2.chat_switch_session");
+        assert_eq!(
+            switched.data["conversationId"].as_str(),
+            Some(first_conv_id.as_str())
+        );
+
+        // 4. Group with tagHue + group_v2.chat_list returns empty initially
+        let group = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Phase3 Squad",
+                    "governanceMode": "peer_round_robin",
+                    "tagHue": "emerald",
+                    "members": [{ "botId": bot_id, "role": "member" }]
+                }),
+            )
+            .await
+            .expect("group_v2.create");
+        let group_id = group.data["group"]["id"]
+            .as_str()
+            .expect("group id")
+            .to_string();
+        assert_eq!(group.data["group"]["tagHue"], "emerald");
+
+        let chat_list = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.chat_list",
+                OperationId::new(),
+                json!({ "groupId": group_id }),
+            )
+            .await
+            .expect("group_v2.chat_list");
+        assert_eq!(chat_list.data.as_array().map(Vec::len), Some(0));
+    }
 }
+

@@ -17,6 +17,7 @@ import type {
 } from 'shared/types';
 
 import { useBackendTransport } from '@/lib/transport';
+import { hydrateGroupTagHuesFromBackend } from '@/features/bots/api/botAvatarStore';
 
 export interface GroupMemberAssignment {
   botId: string;
@@ -28,6 +29,7 @@ export interface CreateGroupSpaceV2Input {
   slug?: string | null;
   governanceMode: GroupGovernanceMode;
   charterMarkdown?: string | null;
+  tagHue?: string | null;
   members: GroupMemberAssignment[];
 }
 
@@ -35,6 +37,7 @@ export interface UpdateGroupSpaceV2Input {
   groupId: string;
   name?: string | null;
   governanceMode?: GroupGovernanceMode | null;
+  tagHue?: string | null;
   status?: BotStatus | null;
   members?: GroupMemberAssignment[] | null;
 }
@@ -62,8 +65,20 @@ export interface GroupDispatchedTurn {
 
 export interface GroupChatSendResult {
   groupId: string;
+  messageId?: string | null;
+  createdAt?: string | null;
   routedBotIds: string[];
   dispatchedTurns: GroupDispatchedTurn[];
+}
+
+export interface GroupChatMessageRecord {
+  id: string;
+  groupId: string;
+  senderName?: string | null;
+  content: string;
+  routedBotIds: string[];
+  dispatchedTurns: GroupDispatchedTurn[];
+  createdAt: string;
 }
 
 export const GOVERNANCE_MODE_OPTIONS: Array<{
@@ -107,6 +122,7 @@ export const globalGroupsQueryKeys = {
   detail: (groupId: string) => ['group_v2', 'detail', groupId] as const,
   items: (groupId: string, status?: BotItemStatus | null) =>
     ['group_v2', 'items', groupId, status ?? 'all'] as const,
+  chat: (groupId: string) => ['group_v2', 'chat', groupId] as const,
   charter: (groupId: string) => ['group_v2', 'charter', groupId] as const,
   availableBots: () => ['bot_v2', 'list', 'for-groups'] as const,
 };
@@ -118,7 +134,9 @@ export function useGlobalGroups(status?: BotStatus) {
     queryFn: async () => {
       const args = status ? { status } : {};
       const result = await transport.call('group_v2.list', args);
-      return (result ?? []) as GroupSpaceV2Record[];
+      const groups = (result ?? []) as GroupSpaceV2Record[];
+      hydrateGroupTagHuesFromBackend(groups);
+      return groups;
     },
   });
 }
@@ -129,8 +147,13 @@ export function useGlobalGroupDetail(groupId: string | null) {
     queryKey: globalGroupsQueryKeys.detail(groupId ?? ''),
     enabled: Boolean(groupId),
     queryFn: async () => {
-      const result = await transport.call('group_v2.get', { groupId });
-      return result as GroupSpaceV2Detail;
+      const result = (await transport.call('group_v2.get', {
+        groupId,
+      })) as GroupSpaceV2Detail;
+      if (result?.group) {
+        hydrateGroupTagHuesFromBackend([result.group]);
+      }
+      return result;
     },
   });
 }
@@ -177,6 +200,7 @@ export function useCreateGlobalGroup() {
         slug: input.slug ?? null,
         governanceMode: input.governanceMode,
         charterMarkdown: input.charterMarkdown ?? null,
+        tagHue: input.tagHue ?? null,
         members: input.members,
       };
       const result = await transport.call('group_v2.create', payload);
@@ -210,6 +234,7 @@ export function useUpdateGlobalGroup() {
         payload.governanceMode = input.governanceMode;
       }
       if (input.status !== undefined) payload.status = input.status;
+      if (input.tagHue !== undefined) payload.tagHue = input.tagHue;
       if (input.members !== undefined) payload.members = input.members;
 
       const result = await transport.call('group_v2.update', payload);
@@ -300,8 +325,25 @@ export function useSaveGroupCharter() {
   });
 }
 
+export function useGroupChatMessages(groupId: string | null, limit = 100) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.chat(groupId ?? ''),
+    enabled: Boolean(groupId),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const result = await transport.call('group_v2.chat_list', {
+        groupId,
+        limit,
+      });
+      return (result ?? []) as GroupChatMessageRecord[];
+    },
+  });
+}
+
 export function useSendGroupChat() {
   const transport = useBackendTransport();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (input: {
       groupId: string;
@@ -314,6 +356,11 @@ export function useSendGroupChat() {
         senderName: input.senderName ?? null,
       });
       return result as GroupChatSendResult;
+    },
+    onSuccess: (_result, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chat(variables.groupId),
+      });
     },
   });
 }

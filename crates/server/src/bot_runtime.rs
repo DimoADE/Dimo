@@ -13,11 +13,11 @@ use agents::{AgentId, AgentSessionConfigOverride, ConversationInputPayload};
 use api_types::{
     AgentLifecycleState,
     bot_v2::{
-        BotChatEnsureResult, BotChatSendResult, BotHostEvent, BotItemStatus,
+        BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary, BotHostEvent, BotItemStatus,
         BotMigrationStatusResult, BotStatus, BotWorktreeStrategy, ConnectorOwnerKind,
-        GroupCharterContent, GroupChatDispatchedTurn, GroupChatSendResult, UpdateBotItemRequest,
-        WorkspaceTopologyAgent, WorkspaceTopologyHost, WorkspaceTopologyProject,
-        WorkspaceTopologySnapshot,
+        GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
+        UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
+        WorkspaceTopologyProject, WorkspaceTopologySnapshot,
     },
 };
 use application::{
@@ -54,7 +54,10 @@ use db::{
         list_migration_mappings_by_kind, upsert_migration_mapping,
     },
     models::{
-        bot_v2::{BotConnectorBindingDb, BotDb, BotWorkerRunDb, ensure_bot_v2_schema},
+        bot_v2::{
+            BotConnectorBindingDb, BotDb, BotWorkerRunDb, GroupChatMessageV2Db,
+            NewGroupChatMessageV2Row, ensure_bot_v2_schema,
+        },
         project::{CreateProject, Project},
         project_repo::ProjectRepo,
         session::{CreateSession, Session},
@@ -1446,13 +1449,10 @@ impl BotRuntime {
             );
         }
 
-        let all_projects = Project::find_all(&self.pool)
-            .await
-            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
-
-        let project = if let Some(existing) = all_projects
-            .into_iter()
-            .find(|project| project.root_path == home_path)
+        let project = if let Some(existing) =
+            Project::find_any_by_root_path(&self.pool, &home_path)
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
         {
             existing
         } else {
@@ -1596,6 +1596,192 @@ impl BotRuntime {
         })
     }
 
+    /// Lists all Coordinator conversation sessions for `bot_id` (active session + historical
+    /// sessions under the bot's home workspace), ordered newest activity first.
+    pub async fn list_bot_chat_sessions(&self, bot_id: &str) -> BotResult<Vec<BotChatSessionSummary>> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
+        let active_conv_id = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|mapping| mapping.primary_conversation_id);
+
+        let mut sessions_by_id: HashMap<Uuid, Session> = HashMap::new();
+        if let Some(project) = Project::find_any_by_root_path(&self.pool, &bot.home_path)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        {
+            let workspaces = Workspace::find_by_project_id_with_status(&self.pool, project.id)
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+            for ws in workspaces {
+                let ws_sessions = Session::find_by_workspace_id(&self.pool, ws.workspace.id)
+                    .await
+                    .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+                for session in ws_sessions {
+                    sessions_by_id.insert(session.id, session);
+                }
+            }
+        }
+
+        if let Some(active_id_str) = active_conv_id.as_deref()
+            && let Ok(active_uuid) = Uuid::parse_str(active_id_str)
+            && !sessions_by_id.contains_key(&active_uuid)
+            && let Ok(Some(session)) = Session::find_by_id(&self.pool, active_uuid).await
+        {
+            sessions_by_id.insert(session.id, session);
+        }
+
+        let mut sessions: Vec<Session> = sessions_by_id.into_values().collect();
+        sessions.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+
+        let mut summaries = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let conv_id = session.id.to_string();
+            let message_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?",
+            )
+            .bind(session.id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+            summaries.push(BotChatSessionSummary {
+                is_active: active_conv_id.as_deref() == Some(conv_id.as_str()),
+                conversation_id: conv_id,
+                name: session.name,
+                created_at: session.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                updated_at: session.updated_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                message_count: message_count.max(0) as usize,
+            });
+        }
+        Ok(summaries)
+    }
+
+    /// Creates a brand-new Coordinator conversation session for `bot_id`, sets it as active,
+    /// and emits `BotHostEvent::BotChanged`.
+    pub async fn new_bot_chat_session(&self, bot_id: &str) -> BotResult<BotChatEnsureResult> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let (workspace_id, task_id) = self.ensure_bot_home_workspace(&bot).await?;
+        let agent_id = parse_worker_agent_id(bot.default_agent_id.as_deref().unwrap_or(""))?;
+        let conversation_id = Uuid::new_v4();
+        Session::create(
+            &self.pool,
+            &CreateSession {
+                executor: Some(agent_id.as_str().to_string()),
+                agent_id: Some(agent_id),
+                provider_instance_id: None,
+                task_id: Some(task_id),
+                name: Some(format!("{} Coordinator", bot.name)),
+                initial_prompt: None,
+                status: None,
+            },
+            conversation_id,
+            workspace_id,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let conv_id_str = conversation_id.to_string();
+        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
+        let metadata = json!({
+            "kind": "bot_coordinator_chat",
+            "homePath": bot.home_path,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Run,
+            &coordinator_key,
+            &bot.id,
+            Some(conv_id_str.as_str()),
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        register_bot_coordinator_session(
+            conversation_id,
+            bot.id.clone(),
+            Some(PathBuf::from(&bot.home_path)),
+        );
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot.id.clone(),
+        });
+
+        Ok(BotChatEnsureResult {
+            bot_id: bot.id,
+            session_id: Some(conv_id_str.clone()),
+            conversation_id: conv_id_str,
+        })
+    }
+
+    /// Switches the active Coordinator conversation for `bot_id` to an existing session.
+    pub async fn switch_bot_chat_session(
+        &self,
+        bot_id: &str,
+        conversation_id: &str,
+    ) -> BotResult<BotChatEnsureResult> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        let conv_uuid = Uuid::parse_str(conversation_id.trim()).map_err(|err| {
+            BotError::InvalidInput(format!("invalid conversation_id `{conversation_id}`: {err}"))
+        })?;
+        let existing = Session::find_by_id(&self.pool, conv_uuid)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        if existing.is_none() {
+            return Err(BotError::NotFound(format!(
+                "conversation `{conversation_id}`"
+            )));
+        }
+
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let conv_id_str = conv_uuid.to_string();
+        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
+        let metadata = json!({
+            "kind": "bot_coordinator_chat",
+            "homePath": bot.home_path,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Run,
+            &coordinator_key,
+            &bot.id,
+            Some(conv_id_str.as_str()),
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        register_bot_coordinator_session(
+            conv_uuid,
+            bot.id.clone(),
+            Some(PathBuf::from(&bot.home_path)),
+        );
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot.id.clone(),
+        });
+
+        Ok(BotChatEnsureResult {
+            bot_id: bot.id,
+            session_id: Some(conv_id_str.clone()),
+            conversation_id: conv_id_str,
+        })
+    }
+
     /// Returns whether legacy connector inheritance selection is required and the number
     /// of migrated Bots and Connector Accounts.
     pub async fn migration_status(&self) -> BotResult<BotMigrationStatusResult> {
@@ -1675,9 +1861,23 @@ impl BotRuntime {
         })
     }
 
+    /// Lists persisted Group chat messages (and their dispatched Bot Coordinator turns) in
+    /// chronological order.
+    pub async fn list_group_chat_messages(
+        &self,
+        group_id: &str,
+        limit: Option<usize>,
+    ) -> BotResult<Vec<GroupChatMessageRecord>> {
+        let _detail = self.groups.get_group(group_id).await?;
+        GroupChatMessageV2Db::list_by_group(&self.pool, group_id, limit)
+            .await
+            .map_err(BotError::from)
+    }
+
     /// Routes a Group chat message using `GroupRoundScheduler` (respecting `@mentions` and
     /// `group.governance_mode`), prepends concise Group Charter (`GROUP.md`) context,
-    /// dispatches turns to each selected Bot Coordinator, and emits `GroupSpaceChanged`.
+    /// dispatches turns to each selected Bot Coordinator, persists the message record,
+    /// and emits `GroupSpaceChanged`.
     pub async fn send_group_chat_message(
         &self,
         group_id: &str,
@@ -1765,12 +1965,28 @@ impl BotRuntime {
             });
         }
 
+        let persisted = GroupChatMessageV2Db::insert(
+            &self.pool,
+            NewGroupChatMessageV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: detail.group.id.clone(),
+                sender_name: Some(sender_label.to_string()),
+                content: trimmed.to_string(),
+                routed_bot_ids: routed_bot_ids.clone(),
+                dispatched_turns: dispatched_turns.clone(),
+            },
+        )
+        .await
+        .map_err(BotError::from)?;
+
         self.emit_event(BotHostEvent::GroupSpaceChanged {
             group_id: detail.group.id.clone(),
         });
 
         Ok(GroupChatSendResult {
             group_id: detail.group.id,
+            message_id: Some(persisted.id),
+            created_at: Some(persisted.created_at),
             routed_bot_ids,
             dispatched_turns,
         })

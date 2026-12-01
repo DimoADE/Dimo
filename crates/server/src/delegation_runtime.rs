@@ -2453,6 +2453,7 @@ mod official_mcp_tests {
                 default_model: Some("claude-sonnet-4-5".into()),
                 soul_markdown: Some("# Alpha Soul\nCoordinate carefully.\n".into()),
                 memory_markdown: Some("# Memory\n- Verify tests\n".into()),
+                ..Default::default()
             })
             .await
             .expect("create bot_a");

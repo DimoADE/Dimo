@@ -23,6 +23,7 @@ import { useBotTopologyQuery, useCreateBotMutation } from '../api';
 import {
   randomMemberBotAvatar,
   saveBotAvatar,
+  serializeBotAvatarJson,
 } from '../api/botAvatarStore';
 import { BotOptionSelect, type BotSelectOption } from './BotOptionSelect';
 
@@ -99,6 +100,7 @@ export function CreateBotDialog({
         slug: null,
         defaultAgentId: defaultAgentId.trim() || null,
         defaultModel: null,
+        avatarJson: serializeBotAvatarJson(avatar),
         soulMarkdown: soulMarkdown.trim() || null,
         memoryMarkdown: null,
       });

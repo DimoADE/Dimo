@@ -1146,6 +1146,8 @@ pub async fn migrate_legacy_db_with_options(
                 home_path,
                 default_agent_id: bot_snap.agent_id.clone(),
                 default_model: bot_snap.model.clone(),
+                avatar_json: None,
+                is_supervisor: Some(false),
                 status: BotStatus::Active,
                 created_at: now.clone(),
                 updated_at: now,
@@ -1160,6 +1162,8 @@ pub async fn migrate_legacy_db_with_options(
                     home_path,
                     default_agent_id: bot_snap.agent_id.clone(),
                     default_model: bot_snap.model.clone(),
+                    avatar_json: None,
+                    is_supervisor: false,
                     status: BotStatus::Active,
                 },
             )
@@ -1251,6 +1255,7 @@ pub async fn migrate_legacy_db_with_options(
                     name: group_snap.name.clone(),
                     home_path,
                     governance_mode: group_snap.governance_mode,
+                    tag_hue: None,
                     status: BotStatus::Active,
                     created_at: now.clone(),
                     updated_at: now,
@@ -1264,6 +1269,7 @@ pub async fn migrate_legacy_db_with_options(
                         name: group_snap.name.clone(),
                         home_path,
                         governance_mode: group_snap.governance_mode,
+                        tag_hue: None,
                         status: BotStatus::Active,
                     },
                 )

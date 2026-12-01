@@ -73,6 +73,13 @@
     "detailsTotalTokens": "总 Token 消耗",
     "detailsUnlabeledModel": "其他模型",
     "detailsCacheRate": "缓存 {{rate}}",
+    "detailsSessionsHistoryTitle": "会话历史",
+    "detailsNewSession": "新建对话",
+    "detailsCreatingSession": "创建中…",
+    "detailsActiveSession": "当前",
+    "detailsSessionFallbackName": "对话",
+    "detailsSessionMessages": "{{count}} 条消息",
+    "detailsSwitchSessionError": "切换会话失败",
     "customizeProfileTitle": "外观与人设",
     "customizeConnectorsTitle": "连接器",
     "customizeLifecycleTitle": "状态与生命周期",
@@ -121,7 +128,8 @@
     "selectForDeleteAria": "选择删除 {{name}}",
     "createEventTask": "创建事件任务…",
     "createScheduleTask": "创建定时任务…",
-    "renameInputAria": "重命名"
+    "renameInputAria": "重命名",
+    "newConversation": "新建对话"
   },
   "shell": {
     "statusLabel": "状态",
@@ -434,6 +442,12 @@
     "saved": "已保存",
     "revert": "还原",
     "saveError": "保存文件失败",
+    "delete": "删除",
+    "deleting": "删除中…",
+    "deleteTitle": "删除文件",
+    "deleteDescription": "确定永久删除「{{path}}」吗？此操作无法撤销。",
+    "deleteConfirm": "确认删除",
+    "deleteError": "删除文件失败",
     "unsavedTitle": "存在未保存的更改",
     "unsavedDescription": "{{path}} 中有未保存的修改，确定放弃更改并切换文件吗？",
     "unsavedDiscard": "放弃并切换",
@@ -1088,7 +1102,11 @@
       "routedTo": "已路由给 {{count}} 位助手",
       "noBotsRouted": "消息已发送，但当前路由规则下没有匹配的成员助手。",
       "openBot": "查看 {{name}}",
-      "you": "你"
+      "you": "你",
+      "repliesProgress": "{{completed}}/{{total}} 已回复",
+      "memberReplying": "正在回复…",
+      "memberWaiting": "等待回复…",
+      "loadingHistory": "正在加载群聊记录…"
     },
     "charter": {
       "title": "群组章程",

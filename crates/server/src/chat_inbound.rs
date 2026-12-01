@@ -2087,6 +2087,8 @@ mod tests {
                 home_path: "/tmp/bots/alpha".into(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )
@@ -2101,6 +2103,8 @@ mod tests {
                 home_path: "/tmp/bots/beta".into(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )
@@ -2114,6 +2118,7 @@ mod tests {
                 name: "Engineering".into(),
                 home_path: "/tmp/groups/eng".into(),
                 governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: None,
                 status: BotStatus::Active,
             },
         )
@@ -2247,6 +2252,8 @@ mod tests {
                 home_path: "/tmp/bots/sec".into(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )
@@ -2444,6 +2451,8 @@ mod tests {
                     home_path: format!("/tmp/bots/{slug}"),
                     default_agent_id: None,
                     default_model: None,
+                    avatar_json: None,
+                    is_supervisor: false,
                     status: BotStatus::Active,
                 },
             )
@@ -2458,6 +2467,7 @@ mod tests {
                 name: "Release Squad".into(),
                 home_path: "/tmp/groups/squad".into(),
                 governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: None,
                 status: BotStatus::Active,
             },
         )

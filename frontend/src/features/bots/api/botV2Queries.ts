@@ -19,6 +19,7 @@ import type {
   UpdateBotRequest,
 } from 'shared/types';
 
+import { hydrateBotMetaFromBackend } from './botAvatarStore';
 import { useBotV2Api } from './botV2Api';
 import {
   computeBotBadgeCounts,
@@ -44,6 +45,7 @@ export const botV2Keys = {
   connectorBindings: (ownerKind: string, ownerId: string) =>
     ['bot_v2', 'connector_bindings', ownerKind, ownerId] as const,
   chatEnsure: (botId: string) => ['bot_v2', 'chat_ensure', botId] as const,
+  chatSessions: (botId: string) => ['bot_v2', 'chat_sessions', botId] as const,
   migrationStatus: () => ['bot_v2', 'migration_status'] as const,
 };
 
@@ -95,7 +97,11 @@ export function useBotsQuery(status?: BotStatus | null) {
   const api = useBotV2Api();
   return useQuery({
     queryKey: botV2Keys.bots(status),
-    queryFn: () => api.listBots(status ? { status } : {}),
+    queryFn: async () => {
+      const list = await api.listBots(status ? { status } : {});
+      hydrateBotMetaFromBackend(list);
+      return list;
+    },
     staleTime: 30_000,
   });
 }
@@ -104,7 +110,11 @@ export function useBotQuery(botId: string | null | undefined) {
   const api = useBotV2Api();
   return useQuery({
     queryKey: botV2Keys.bot(botId ?? ''),
-    queryFn: () => api.getBot(botId!),
+    queryFn: async () => {
+      const bot = await api.getBot(botId!);
+      hydrateBotMetaFromBackend([bot]);
+      return bot;
+    },
     enabled: Boolean(botId),
     staleTime: 30_000,
   });
@@ -346,6 +356,51 @@ export function useBotChatEnsureQuery(botId: string | null | undefined) {
   });
 }
 
+export function useBotChatSessionsQuery(botId: string | null | undefined) {
+  const api = useBotV2Api();
+  return useQuery({
+    queryKey: botV2Keys.chatSessions(botId ?? ''),
+    queryFn: () => api.listBotChatSessions(botId!),
+    enabled: Boolean(botId),
+    staleTime: 15_000,
+    retry: false,
+  });
+}
+
+export function useNewBotChatSessionMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (botId: string) => api.newBotChatSession(botId),
+    onSuccess: (result) => {
+      queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.chatSessions(result.botId),
+      });
+    },
+  });
+}
+
+export function useSwitchBotChatSessionMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      botId,
+      conversationId,
+    }: {
+      botId: string;
+      conversationId: string;
+    }) => api.switchBotChatSession(botId, conversationId),
+    onSuccess: (result) => {
+      queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.chatSessions(result.botId),
+      });
+    },
+  });
+}
+
 export function useSendBotChatMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
@@ -355,6 +410,9 @@ export function useSendBotChatMutation() {
     onSuccess: (result) => {
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.itemsRoot(result.botId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.chatSessions(result.botId),
       });
     },
   });

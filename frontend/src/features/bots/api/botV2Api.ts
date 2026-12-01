@@ -23,6 +23,7 @@ import {
   type AcceptConnectorOfferInput,
   type BotChatEnsureResult,
   type BotChatSendResult,
+  type BotChatSessionSummary,
   type BotItemListQuery,
   type BotItemWithWorkers,
   type BotMigrationStatusResult,
@@ -103,6 +104,18 @@ export interface BotV2CommandMap {
   'bot_v2.chat_send': {
     args: { botId: string; content: string };
     result: BotChatSendResult;
+  };
+  'bot_v2.chat_list_sessions': {
+    args: { botId: string };
+    result: BotChatSessionSummary[];
+  };
+  'bot_v2.chat_new_session': {
+    args: { botId: string };
+    result: BotChatEnsureResult;
+  };
+  'bot_v2.chat_switch_session': {
+    args: { botId: string; conversationId: string };
+    result: BotChatEnsureResult;
   };
   'bot_v2.migration_status': {
     args: Record<string, never>;
@@ -273,6 +286,31 @@ export function sendBotChat(
   return callBotV2Command(transport, 'bot_v2.chat_send', { botId, content });
 }
 
+export function listBotChatSessions(
+  transport: BackendTransport,
+  botId: string
+): Promise<BotChatSessionSummary[]> {
+  return callBotV2Command(transport, 'bot_v2.chat_list_sessions', { botId });
+}
+
+export function newBotChatSession(
+  transport: BackendTransport,
+  botId: string
+): Promise<BotChatEnsureResult> {
+  return callBotV2Command(transport, 'bot_v2.chat_new_session', { botId });
+}
+
+export function switchBotChatSession(
+  transport: BackendTransport,
+  botId: string,
+  conversationId: string
+): Promise<BotChatEnsureResult> {
+  return callBotV2Command(transport, 'bot_v2.chat_switch_session', {
+    botId,
+    conversationId,
+  });
+}
+
 export function getBotMigrationStatus(
   transport: BackendTransport
 ): Promise<BotMigrationStatusResult> {
@@ -318,6 +356,11 @@ export function createBotV2Api(transport: BackendTransport) {
     ensureBotChat: (botId: string) => ensureBotChat(transport, botId),
     sendBotChat: (botId: string, content: string) =>
       sendBotChat(transport, botId, content),
+    listBotChatSessions: (botId: string) =>
+      listBotChatSessions(transport, botId),
+    newBotChatSession: (botId: string) => newBotChatSession(transport, botId),
+    switchBotChatSession: (botId: string, conversationId: string) =>
+      switchBotChatSession(transport, botId, conversationId),
     getBotMigrationStatus: () => getBotMigrationStatus(transport),
     resolveBotMigration: () => resolveBotMigration(transport),
   };

@@ -2142,6 +2142,8 @@ mod power_resume_catchup_tests {
                 home_path: home.0.to_string_lossy().into_owned(),
                 default_agent_id: Some("claude_code".into()),
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )

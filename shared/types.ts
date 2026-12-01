@@ -2571,7 +2571,7 @@ export type BotItemStatus = "open" | "working" | "needs_you" | "waiting" | "done
 
 export type BotMemorySnapshot = { botId: string, soulMarkdown: string, memoryMarkdown: string, memorySha256: string, memoryLineCount: number, topicFiles: Array<BotHomeFileEntry>, journalFiles: Array<BotHomeFileEntry>, };
 
-export type BotRecord = { id: string, slug: string, name: string, homePath: string, defaultAgentId: string | null, defaultModel: string | null, status: BotStatus, createdAt: string, updatedAt: string, };
+export type BotRecord = { id: string, slug: string, name: string, homePath: string, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, status: BotStatus, createdAt: string, updatedAt: string, };
 
 export type BotStatus = "active" | "paused" | "archived";
 
@@ -2595,7 +2595,7 @@ export type ConnectorOwnerKind = "bot" | "group";
 
 export type CreateBotItemRequest = { botId: string, groupId: string | null, parentItemId: string | null, title: string, summary: string, status: BotItemStatus, priority: BotItemPriority, sourceKind: BotItemSourceKind, sourceRef: string | null, needsYouReason: string | null, needsYouPayload: JsonValue | null, waitingUntil: string | null, waitingEventTopic: string | null, };
 
-export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, soulMarkdown: string | null, memoryMarkdown: string | null, };
+export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, soulMarkdown: string | null, memoryMarkdown: string | null, };
 
 export type DispatchWorkerRequest = { botId: string, itemId: string, prompt: string, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string | null, modelId: string | null, completionWake: BotWorkerCompletionWake, connectorGrants: Array<string>, };
 
@@ -2605,7 +2605,7 @@ export type GroupMemberRole = "supervisor" | "lead" | "member";
 
 export type GroupMembershipV2Record = { id: string, groupId: string, botId: string, role: GroupMemberRole, createdAt: string, updatedAt: string, };
 
-export type GroupSpaceV2Record = { id: string, slug: string, name: string, homePath: string, governanceMode: GroupGovernanceMode, status: BotStatus, createdAt: string, updatedAt: string, };
+export type GroupSpaceV2Record = { id: string, slug: string, name: string, homePath: string, governanceMode: GroupGovernanceMode, tagHue?: string | null, status: BotStatus, createdAt: string, updatedAt: string, };
 
 export type MemoryReaddGuardEntry = { fingerprint: string, excerpt: string, reason: string, archivedAt: string, expiresAt: string, };
 
@@ -2619,7 +2619,7 @@ export type ResolveNeedsYouRequest = { itemId: string, expectedVersion: number, 
 
 export type UpdateBotItemRequest = { itemId: string, expectedVersion: number, title: string | null, summary: string | null, status: BotItemStatus | null, priority: BotItemPriority | null, needsYouReason: string | null | null, needsYouPayload: JsonValue | null | null, waitingUntil: string | null | null, waitingEventTopic: string | null | null, };
 
-export type UpdateBotRequest = { name: string | null, defaultAgentId: string | null, defaultModel: string | null, status: BotStatus | null, };
+export type UpdateBotRequest = { name: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null | null, isSupervisor?: boolean, status: BotStatus | null, };
 
 export type WhoCanAskConfig = { policy: WhoCanAskPolicy, allowlist: Array<string>, };
 
@@ -2643,4 +2643,8 @@ export type GroupCharterContent = { content: string, path: string, };
 
 export type GroupChatDispatchedTurn = { botId: string, conversationId: string, turnId: string, };
 
-export type GroupChatSendResult = { groupId: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, };
+export type GroupChatSendResult = { groupId: string, messageId?: string | null, createdAt?: string | null, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, };
+
+export type BotChatSessionSummary = { conversationId: string, name: string | null, isActive: boolean, createdAt: string, updatedAt: string, messageCount: number, };
+
+export type GroupChatMessageRecord = { id: string, groupId: string, senderName: string | null, content: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, createdAt: string, };

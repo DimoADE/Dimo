@@ -18,10 +18,11 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use super::{
-    ARTIFACTS_DIR, AUTOMATIONS_DIR, BOT_MANIFEST_FILE, BOT_MANIFEST_SCHEMA_VERSION,
-    BotBundleExportResult, BotBundleImportRequest, BotHomeService, BotManifest, COLLECTION_DIR,
-    CONNECTORS_FILE, MEMORY_ARCHIVE_FILE, MEMORY_FILE, MEMORY_JOURNAL_DIR, MEMORY_READD_GUARD_FILE,
-    MEMORY_TOPICS_DIR, MEMORY_UNDO_DIR, RUNTIME_STATE_DIR, SKILLS_DIR, SOUL_FILE,
+    AGENTS_BOOTSTRAP_FILE, ARTIFACTS_DIR, AUTOMATIONS_DIR, BOT_MANIFEST_FILE,
+    BOT_MANIFEST_SCHEMA_VERSION, BotBundleExportResult, BotBundleImportRequest, BotHomeService,
+    BotManifest, CLAUDE_BOOTSTRAP_FILE, COLLECTION_DIR, CONNECTORS_FILE, MEMORY_ARCHIVE_FILE,
+    MEMORY_FILE, MEMORY_JOURNAL_DIR, MEMORY_READD_GUARD_FILE, MEMORY_TOPICS_DIR, MEMORY_UNDO_DIR,
+    RUNTIME_STATE_DIR, SKILLS_DIR, SOUL_FILE,
     bootstrap::{ConnectorSummary, render_bootstrap_files},
     bundle::{
         BotConnectorsManifest, connector_summaries_from_manifest, export_bot_bundle,
@@ -253,6 +254,8 @@ impl BotHomeService for FsBotHomeService {
 
         let default_agent_id = normalize_optional_field(request.default_agent_id);
         let default_model = normalize_optional_field(request.default_model);
+        let avatar_json = normalize_optional_field(request.avatar_json);
+        let is_supervisor = request.is_supervisor.unwrap_or(false);
 
         let manifest = BotManifest {
             id: bot_id.clone(),
@@ -283,6 +286,8 @@ impl BotHomeService for FsBotHomeService {
                 home_path: home_dir.to_string_lossy().to_string(),
                 default_agent_id,
                 default_model,
+                avatar_json,
+                is_supervisor,
                 status: BotStatus::Active,
             },
         )
@@ -334,6 +339,17 @@ impl BotHomeService for FsBotHomeService {
                     Some(trimmed.to_string())
                 }
             }),
+            avatar_json: request.avatar_json.map(|inner| {
+                inner.and_then(|raw| {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                })
+            }),
+            is_supervisor: request.is_supervisor,
             status: request.status,
         };
 
@@ -543,6 +559,34 @@ impl BotHomeService for FsBotHomeService {
         })
     }
 
+    async fn delete_home_file(&self, bot_id: &str, relative_path: &str) -> BotResult<bool> {
+        let bot = self.get_bot(bot_id).await?;
+        let home_dir = PathBuf::from(&bot.home_path);
+        let canonical_rel = normalize_relative_posix(relative_path)?;
+        if is_host_managed_file(&canonical_rel) {
+            return Err(BotError::GuardRejected {
+                guard: "host_managed_file".to_string(),
+                reason: format!("cannot delete host-managed file `{canonical_rel}`"),
+            });
+        }
+        let target = resolve_safe_path(&home_dir, relative_path)?;
+        if !target.exists() {
+            return Ok(false);
+        }
+        if target.is_dir() {
+            return Err(BotError::InvalidInput(format!(
+                "cannot delete directory `{canonical_rel}` via delete_home_file"
+            )));
+        }
+
+        fs::remove_file(&target)?;
+        self.emit(BotHostEvent::BotHomeFileChanged {
+            bot_id: bot.id,
+            relative_path: canonical_rel,
+        });
+        Ok(true)
+    }
+
     async fn export_bundle(
         &self,
         bot_id: &str,
@@ -650,6 +694,19 @@ fn normalize_optional_field(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+fn is_host_managed_file(canonical_rel: &str) -> bool {
+    matches!(
+        canonical_rel,
+        AGENTS_BOOTSTRAP_FILE
+            | CLAUDE_BOOTSTRAP_FILE
+            | BOT_MANIFEST_FILE
+            | MEMORY_READD_GUARD_FILE
+    ) || canonical_rel == MEMORY_UNDO_DIR
+        || canonical_rel.starts_with(&format!("{MEMORY_UNDO_DIR}/"))
+        || canonical_rel == RUNTIME_STATE_DIR
+        || canonical_rel.starts_with(&format!("{RUNTIME_STATE_DIR}/"))
 }
 
 fn default_soul_markdown(name: &str) -> String {

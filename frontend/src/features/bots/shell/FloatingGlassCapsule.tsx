@@ -60,6 +60,16 @@ export function FloatingGlassCapsule({
   const { t } = useTranslation('bots');
   const [expanded, setExpanded] = useState(false);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
+  const prevActiveSectionRef = useRef<GlassCapsuleSectionId | null>(
+    activeSection
+  );
+
+  useEffect(() => {
+    if (prevActiveSectionRef.current !== null && activeSection === null) {
+      setExpanded(false);
+    }
+    prevActiveSectionRef.current = activeSection;
+  }, [activeSection]);
 
   const isExpanded = expanded || activeSection !== null;
 

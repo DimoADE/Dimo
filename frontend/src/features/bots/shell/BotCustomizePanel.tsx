@@ -20,6 +20,7 @@ import {
 import {
   getBotAvatar,
   saveBotAvatar,
+  serializeBotAvatarJson,
   useBotAvatarVersion,
 } from '../api/botAvatarStore';
 import { BotConnectorsTab } from '../connectors';
@@ -121,6 +122,7 @@ export function BotCustomizePanel({
           name: trimmedName,
           defaultAgentId: defaultAgentId.trim() || null,
           defaultModel: defaultModel.trim() || null,
+          avatarJson: serializeBotAvatarJson(avatar),
           status: null,
         },
       });

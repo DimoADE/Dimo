@@ -20,8 +20,8 @@ pub use connector::{
     UpsertConnectorAccountRow,
 };
 pub use group::{
-    GroupMembershipV2Db, GroupSpaceV2Db, NewGroupSpaceV2Row, UpdateGroupSpaceV2Row,
-    UpsertGroupMembershipV2Row,
+    GroupChatMessageV2Db, GroupMembershipV2Db, GroupSpaceV2Db, NewGroupChatMessageV2Row,
+    NewGroupSpaceV2Row, UpdateGroupSpaceV2Row, UpsertGroupMembershipV2Row,
 };
 pub use item::{BotItemDb, BotItemListFilter, NewBotItemRow, UpdateBotItemRow};
 pub use memory_tidy::{CompleteMemoryTidyRunRow, MemoryTidyRunDb, NewMemoryTidyRunRow};
@@ -55,25 +55,78 @@ pub(crate) fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Ensures the Bot v2 core tables exist on `pool` (useful for isolated tests or lazy bootstraps).
+async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(&format!(
+        "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ? LIMIT 1"
+    ))
+    .bind(column)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// Ensures the Bot v2 core tables and Phase 3 parity schema exist on `pool`
+/// (useful for isolated tests or lazy bootstraps).
 pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let initialized: Option<i64> = sqlx::query_scalar(
+    let has_core: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    if initialized.is_some() {
+    let has_phase3: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'group_chat_messages_v2' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_core.is_some()
+        && has_phase3.is_some()
+        && has_column(pool, "bots", "avatar_json").await?
+        && has_column(pool, "bots", "is_supervisor").await?
+        && has_column(pool, "group_spaces_v2", "tag_hue").await?
+    {
         return Ok(());
     }
     let _guard = BOT_V2_SCHEMA_DDL_LOCK.lock().await;
-    let recheck: Option<i64> = sqlx::query_scalar(
+    let recheck_core: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    if recheck.is_none() {
+    if recheck_core.is_none() {
         sqlx::raw_sql(BOT_V2_MIGRATION_SQL).execute(pool).await?;
     }
+    if !has_column(pool, "bots", "avatar_json").await? {
+        sqlx::query("ALTER TABLE bots ADD COLUMN avatar_json TEXT")
+            .execute(pool)
+            .await?;
+    }
+    if !has_column(pool, "bots", "is_supervisor").await? {
+        sqlx::query(
+            "ALTER TABLE bots ADD COLUMN is_supervisor INTEGER NOT NULL DEFAULT 0 CHECK (is_supervisor IN (0, 1))",
+        )
+        .execute(pool)
+        .await?;
+    }
+    if !has_column(pool, "group_spaces_v2", "tag_hue").await? {
+        sqlx::query("ALTER TABLE group_spaces_v2 ADD COLUMN tag_hue TEXT")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS group_chat_messages_v2 (
+             id                    TEXT PRIMARY KEY NOT NULL,
+             group_id              TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
+             sender_name           TEXT,
+             content               TEXT NOT NULL,
+             routed_bot_ids_json   TEXT NOT NULL DEFAULT '[]',
+             dispatched_turns_json TEXT NOT NULL DEFAULT '[]',
+             created_at            TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+         );
+         CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_created
+             ON group_chat_messages_v2 (group_id, created_at ASC, id ASC);",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -84,8 +137,8 @@ mod tests {
     use api_types::bot_v2::{
         BotItemPriority, BotItemSourceKind, BotItemStatus, BotStatus, BotWorkerStatus,
         BotWorktreeStrategy, ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind,
-        ConnectorOwnerKind, GroupGovernanceMode, GroupMemberRole, MemoryTidyDiffSummary,
-        MemoryTidyRunStatus, WhoCanAskConfig, WhoCanAskPolicy,
+        ConnectorOwnerKind, GroupChatDispatchedTurn, GroupGovernanceMode, GroupMemberRole,
+        MemoryTidyDiffSummary, MemoryTidyRunStatus, WhoCanAskConfig, WhoCanAskPolicy,
     };
     use serde_json::json;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -121,12 +174,16 @@ mod tests {
                 home_path: "/tmp/dimo/bots/ops-bot".into(),
                 default_agent_id: Some("claude_code".into()),
                 default_model: Some("claude-sonnet-4-5".into()),
+                avatar_json: Some(r##"{"shape":"diamond","color":"#6366f1"}"##.into()),
+                is_supervisor: true,
                 status: BotStatus::Active,
             },
         )
         .await
         .expect("insert bot");
         assert_eq!(bot.slug, "ops-bot");
+        assert_eq!(bot.is_supervisor, Some(true));
+        assert!(bot.avatar_json.is_some());
         assert_eq!(
             BotDb::get_by_slug(&pool, "ops-bot")
                 .await
@@ -142,6 +199,8 @@ mod tests {
                 name: Some("Ops Bot v2".into()),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: None,
                 status: Some(BotStatus::Paused),
             },
         )
@@ -149,8 +208,9 @@ mod tests {
         .expect("update bot");
         assert_eq!(updated_bot.name, "Ops Bot v2");
         assert_eq!(updated_bot.status, BotStatus::Paused);
+        assert_eq!(updated_bot.is_supervisor, Some(true));
 
-        // 2. group_spaces_v2 & group_memberships_v2
+        // 2. group_spaces_v2 & group_memberships_v2 & group_chat_messages_v2
         let group = GroupSpaceV2Db::insert(
             &pool,
             NewGroupSpaceV2Row {
@@ -159,12 +219,38 @@ mod tests {
                 name: "Release Squad".into(),
                 home_path: "/tmp/dimo/groups/release-squad".into(),
                 governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: Some("indigo".into()),
                 status: BotStatus::Active,
             },
         )
         .await
         .expect("insert group");
         assert_eq!(group.governance_mode, GroupGovernanceMode::SupervisorLed);
+        assert_eq!(group.tag_hue.as_deref(), Some("indigo"));
+
+        let chat_msg = GroupChatMessageV2Db::insert(
+            &pool,
+            NewGroupChatMessageV2Row {
+                id: "gmsg-1".into(),
+                group_id: "grp-1".into(),
+                sender_name: Some("Alice".into()),
+                content: "Kick off release".into(),
+                routed_bot_ids: vec!["bot-1".into()],
+                dispatched_turns: vec![GroupChatDispatchedTurn {
+                    bot_id: "bot-1".into(),
+                    conversation_id: "conv-1".into(),
+                    turn_id: "turn-1".into(),
+                }],
+            },
+        )
+        .await
+        .expect("insert group chat message");
+        assert_eq!(chat_msg.dispatched_turns.len(), 1);
+        let listed_msgs = GroupChatMessageV2Db::list_by_group(&pool, "grp-1", None)
+            .await
+            .expect("list group chat messages");
+        assert_eq!(listed_msgs.len(), 1);
+        assert_eq!(listed_msgs[0].id, "gmsg-1");
 
         let membership = GroupMembershipV2Db::upsert(
             &pool,

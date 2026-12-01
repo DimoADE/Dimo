@@ -22,6 +22,7 @@ import {
   EyeOff,
   Filter,
   MessageSquare,
+  MessageSquarePlus,
   Pencil,
   Pin,
   PinOff,
@@ -78,6 +79,7 @@ import {
   useBotV2Api,
   useCreateBotMutation,
   useDeleteBotMutation,
+  useNewBotChatSessionMutation,
   useUpdateBotMutation,
 } from '@/features/bots/api';
 import {
@@ -95,6 +97,7 @@ import {
   markThreadUnread,
   saveBotAvatar,
   saveGroupTag,
+  serializeBotAvatarJson,
   setSupervisorBotId,
   useBotAvatarVersion,
   useSupervisorBotId,
@@ -274,7 +277,9 @@ export default function WorkspaceBotsDockPanel() {
   const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
   const { mutateAsync: createBotAsync } = useCreateBotMutation();
   const updateBotMutation = useUpdateBotMutation();
+  const { mutate: updateBotMutate } = updateBotMutation;
   const deleteBotMutation = useDeleteBotMutation();
+  const { mutateAsync: startNewBotSessionAsync } = useNewBotChatSessionMutation();
   const updateGroupMutation = useUpdateGlobalGroup();
   const deleteGroupMutation = useDeleteGlobalGroup();
   const userSystem = useOptionalUserSystem();
@@ -329,7 +334,7 @@ export default function WorkspaceBotsDockPanel() {
     () =>
       storedSupervisorId
         ? (bots.find((bot) => bot.id === storedSupervisorId) ?? null)
-        : null,
+        : (bots.find((bot) => bot.isSupervisor === true) ?? null),
     [bots, storedSupervisorId]
   );
 
@@ -361,6 +366,18 @@ export default function WorkspaceBotsDockPanel() {
       saveBotAvatar(existingMaster.id, DEFAULT_MASTER_BOT_AVATAR);
       if (!getSupervisorBotId()) {
         setSupervisorBotId(existingMaster.id);
+        if (!existingMaster.isSupervisor) {
+          updateBotMutate({
+            botId: existingMaster.id,
+            request: {
+              name: null,
+              defaultAgentId: null,
+              defaultModel: null,
+              isSupervisor: true,
+              status: null,
+            },
+          });
+        }
       }
       return;
     }
@@ -376,6 +393,8 @@ export default function WorkspaceBotsDockPanel() {
           slug: 'master',
           defaultAgentId,
           defaultModel: null,
+          avatarJson: serializeBotAvatarJson(DEFAULT_MASTER_BOT_AVATAR),
+          isSupervisor: true,
           soulMarkdown: DEFAULT_MASTER_BOT_PERSONA_PROMPT,
           memoryMarkdown: null,
         });
@@ -397,6 +416,7 @@ export default function WorkspaceBotsDockPanel() {
     createBotAsync,
     isBotsSuccess,
     loadingBots,
+    updateBotMutate,
     userSystem?.config?.executor_profile?.executor,
   ]);
 
@@ -503,16 +523,21 @@ export default function WorkspaceBotsDockPanel() {
       return;
     }
     if (inlineRename.kind === 'bot') {
+      const serializedAvatar = serializeBotAvatarJson(inlineRename.avatar);
       saveBotAvatar(inlineRename.id, inlineRename.avatar);
       const existing = botById.get(inlineRename.id);
-      if (existing && trimmed !== existing.name) {
+      if (
+        existing &&
+        (trimmed !== existing.name || serializedAvatar !== (existing.avatarJson ?? ''))
+      ) {
         try {
           await updateBotMutation.mutateAsync({
             botId: inlineRename.id,
             request: {
-              name: trimmed,
+              name: trimmed !== existing.name ? trimmed : null,
               defaultAgentId: null,
               defaultModel: null,
+              avatarJson: serializedAvatar,
               status: null,
             },
           });
@@ -771,6 +796,49 @@ export default function WorkspaceBotsDockPanel() {
     }
   };
 
+  const assignSupervisorBot = useCallback(
+    (nextBotId: string | null) => {
+      const previousSupervisorId = supervisorBot?.id ?? storedSupervisorId;
+      setSupervisorBotId(nextBotId);
+      if (nextBotId) {
+        updateBotMutate({
+          botId: nextBotId,
+          request: {
+            name: null,
+            defaultAgentId: null,
+            defaultModel: null,
+            isSupervisor: true,
+            status: null,
+          },
+        });
+      } else if (previousSupervisorId) {
+        updateBotMutate({
+          botId: previousSupervisorId,
+          request: {
+            name: null,
+            defaultAgentId: null,
+            defaultModel: null,
+            isSupervisor: false,
+            status: null,
+          },
+        });
+      }
+    },
+    [storedSupervisorId, supervisorBot?.id, updateBotMutate]
+  );
+
+  const handleStartNewBotConversation = useCallback(
+    async (bot: BotRecord) => {
+      try {
+        await startNewBotSessionAsync(bot.id);
+      } catch {
+        // Still open the bot chat panel if creation fails
+      }
+      openBot(bot);
+    },
+    [openBot, startNewBotSessionAsync]
+  );
+
   const handleSupervisorDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -779,7 +847,7 @@ export default function WorkspaceBotsDockPanel() {
       event.dataTransfer?.getData(BOT_DRAG_MIME) ||
       event.dataTransfer?.getData('text/plain');
     if (droppedBotId && bots.some((bot) => bot.id === droppedBotId)) {
-      setSupervisorBotId(droppedBotId);
+      assignSupervisorBot(droppedBotId);
     }
   };
 
@@ -877,6 +945,13 @@ export default function WorkspaceBotsDockPanel() {
 
     if (entry.kind === 'bot') {
       items.push(
+        { type: 'separator', id: 'sep-conversation' },
+        {
+          id: 'new-conversation',
+          label: t('sidebar.newConversation'),
+          icon: MessageSquarePlus,
+          onSelect: () => void handleStartNewBotConversation(entry.bot),
+        },
         { type: 'separator', id: 'sep-pulse' },
         {
           id: 'create-pulse-trigger',
@@ -903,7 +978,7 @@ export default function WorkspaceBotsDockPanel() {
           id: 'set-supervisor',
           label: t('sidebar.setAsSupervisor'),
           icon: Star,
-          onSelect: () => setSupervisorBotId(entry.id),
+          onSelect: () => assignSupervisorBot(entry.id),
         }
       );
     }
@@ -975,6 +1050,13 @@ export default function WorkspaceBotsDockPanel() {
           icon: Copy,
           onSelect: () => void handleCopyBotThreadId(bot),
         },
+        { type: 'separator', id: 'sep-conversation' },
+        {
+          id: 'new-conversation',
+          label: t('sidebar.newConversation'),
+          icon: MessageSquarePlus,
+          onSelect: () => void handleStartNewBotConversation(bot),
+        },
         { type: 'separator', id: 'sep-pulse' },
         {
           id: 'create-pulse-trigger',
@@ -1001,7 +1083,7 @@ export default function WorkspaceBotsDockPanel() {
           id: 'step-down-supervisor',
           label: CONTACT_ROW_MENU_COPY.stepDownSupervisor ?? t('sidebar.stepDownSupervisor'),
           icon: UserMinus,
-          onSelect: () => setSupervisorBotId(null),
+          onSelect: () => assignSupervisorBot(null),
         },
       ],
     });
@@ -1232,12 +1314,14 @@ export default function WorkspaceBotsDockPanel() {
                                 'collaboration-tag-swatch',
                                 isCurrent && 'is-selected'
                               )}
-                              onClick={() =>
-                                saveGroupTag(
-                                  group.id,
-                                  isCurrent ? null : preset.id
-                                )
-                              }
+                              onClick={() => {
+                                const nextColorId = isCurrent ? null : preset.id;
+                                saveGroupTag(group.id, nextColorId);
+                                updateGroupMutation.mutate({
+                                  groupId: group.id,
+                                  tagHue: nextColorId,
+                                });
+                              }}
                             >
                               <span
                                 className="collaboration-space-tag-dot"

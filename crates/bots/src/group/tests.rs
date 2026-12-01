@@ -48,6 +48,8 @@ async fn insert_test_bot(pool: &SqlitePool, id: &str, slug: &str, name: &str, st
             home_path: format!("/tmp/dimo/bots/{slug}"),
             default_agent_id: Some("claude_code".to_string()),
             default_model: None,
+            avatar_json: None,
+            is_supervisor: false,
             status,
         },
     )
@@ -81,6 +83,7 @@ async fn global_group_scaffold_crud_manifest_sync_and_events() {
             name: "Release Squad".to_string(),
             slug: Some("release-squad".to_string()),
             governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: Some("teal".to_string()),
             charter_markdown: Some("# Release Squad Charter\nShip safely.".to_string()),
             members: vec![
                 GroupMemberAssignment {
@@ -102,6 +105,7 @@ async fn global_group_scaffold_crud_manifest_sync_and_events() {
         created.group.governance_mode,
         GroupGovernanceMode::LeadCoordinated
     );
+    assert_eq!(created.group.tag_hue.as_deref(), Some("teal"));
     assert_eq!(created.group.status, BotStatus::Active);
     assert_eq!(created.memberships.len(), 2);
 
@@ -191,6 +195,7 @@ async fn global_group_scaffold_crud_manifest_sync_and_events() {
             UpdateGroupSpaceV2Input {
                 name: Some("Release Guild".to_string()),
                 governance_mode: Some(GroupGovernanceMode::SupervisorLed),
+                tag_hue: Some(Some("rose".to_string())),
                 status: Some(BotStatus::Paused),
                 members: Some(vec![
                     GroupMemberAssignment {
@@ -212,6 +217,7 @@ async fn global_group_scaffold_crud_manifest_sync_and_events() {
         updated.group.governance_mode,
         GroupGovernanceMode::SupervisorLed
     );
+    assert_eq!(updated.group.tag_hue.as_deref(), Some("rose"));
     assert_eq!(updated.group.status, BotStatus::Paused);
     assert_eq!(updated.memberships.len(), 2);
     assert!(updated.memberships.iter().all(|m| m.bot_id != "bot-lead"));
@@ -251,6 +257,7 @@ async fn global_group_scaffold_crud_manifest_sync_and_events() {
             name: "Escape".to_string(),
             slug: Some("../escape".to_string()),
             governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: None,
             charter_markdown: None,
             members: Vec::new(),
         })
@@ -295,6 +302,7 @@ async fn cross_bot_shared_list_group_items_projects_all_member_items() {
             name: "Core Platform".to_string(),
             slug: None,
             governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: None,
             charter_markdown: None,
             members: vec![
                 GroupMemberAssignment {
@@ -319,6 +327,7 @@ async fn cross_bot_shared_list_group_items_projects_all_member_items() {
             name: "Other Group".to_string(),
             slug: Some("other-group".to_string()),
             governance_mode: GroupGovernanceMode::PeerRoundRobin,
+            tag_hue: None,
             charter_markdown: None,
             members: vec![GroupMemberAssignment {
                 bot_id: "bot-a".to_string(),

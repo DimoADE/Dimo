@@ -2049,6 +2049,7 @@ pub(crate) mod tests {
                     "# Memory\n- Always verify tests before merge\n- [2026-11-29] Auth lives in crates/server\n"
                         .into(),
                 ),
+                ..Default::default()
             })
             .await
             .expect("create bot_a");
@@ -2060,6 +2061,7 @@ pub(crate) mod tests {
                 default_model: None,
                 soul_markdown: Some("# Beta Soul\nSecret beta notes.\n".into()),
                 memory_markdown: Some("# Memory\n- Beta private rule\n".into()),
+                ..Default::default()
             })
             .await
             .expect("create bot_b");

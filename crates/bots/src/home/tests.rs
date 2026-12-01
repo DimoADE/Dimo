@@ -75,6 +75,7 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
             default_model: Some("claude-sonnet-4-5".to_string()),
             soul_markdown: Some("# Ops Guardian\n\n## Never\n- Never deploy on Friday.\n".into()),
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -160,6 +161,7 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create second bot with auto slug");
@@ -174,6 +176,7 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect_err("duplicate explicit slug must fail");
@@ -195,6 +198,8 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
                 name: Some("Ops Guardian Prime".to_string()),
                 default_agent_id: Some("codex".to_string()),
                 default_model: Some("gpt-5".to_string()),
+                avatar_json: Some(Some(r##"{"shape":"star","color":"#f43f5e"}"##.to_string())),
+                is_supervisor: Some(true),
                 status: Some(BotStatus::Paused),
             },
         )
@@ -202,6 +207,11 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
         .expect("update_bot");
     assert_eq!(updated.name, "Ops Guardian Prime");
     assert_eq!(updated.status, BotStatus::Paused);
+    assert_eq!(updated.is_supervisor, Some(true));
+    assert_eq!(
+        updated.avatar_json.as_deref(),
+        Some(r##"{"shape":"star","color":"#f43f5e"}"##)
+    );
     let updated_manifest: BotManifest =
         serde_json::from_str(&fs::read_to_string(home.join(BOT_MANIFEST_FILE)).unwrap()).unwrap();
     assert_eq!(updated_manifest.name, "Ops Guardian Prime");
@@ -231,6 +241,7 @@ async fn rejects_path_traversal_and_symlink_escapes() {
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -306,6 +317,7 @@ async fn atomic_write_read_and_list_home_files() {
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -391,6 +403,7 @@ async fn bootstrap_regeneration_is_idempotent_and_repairs_drift() {
             default_model: Some("claude-opus-4".to_string()),
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -470,6 +483,7 @@ async fn export_bundle_aborts_when_secret_detected_and_ignores_runtime_dimo_dir(
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -568,6 +582,7 @@ async fn export_and_import_bundle_roundtrip_with_overrides_and_connector_placeho
             default_model: Some("claude-sonnet-4-5".to_string()),
             soul_markdown: Some("# Release Manager\n\nCoordinates weekly releases.\n".into()),
             memory_markdown: Some("# Memory\n\n- Always tag releases with semver.\n".into()),
+            ..Default::default()
         })
         .await
         .expect("create source bot");
@@ -850,6 +865,7 @@ async fn watcher_debounces_changes_and_ignores_runtime_and_temp_files() {
             default_model: None,
             soul_markdown: None,
             memory_markdown: None,
+            ..Default::default()
         })
         .await
         .expect("create_bot");
@@ -907,3 +923,66 @@ async fn watcher_debounces_changes_and_ignores_runtime_and_temp_files() {
         "expected burst writes to debounce into one event, got extra {extra:?}"
     );
 }
+
+#[tokio::test]
+async fn delete_home_file_deletes_user_files_and_rejects_host_managed_files() {
+    let (_temp, _pool, service, mut rx) = test_env().await;
+
+    let bot = service
+        .create_bot(CreateBotRequest {
+            name: "File Guard Bot".to_string(),
+            slug: Some("file-guard-bot".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("create_bot");
+    let _ = rx.try_recv();
+
+    // Write a user file under collection/ and delete it.
+    service
+        .write_home_file(&bot.id, "collection/note.md", "# Draft\nHello\n")
+        .await
+        .expect("write collection/note.md");
+    let _ = rx.try_recv();
+
+    let deleted = service
+        .delete_home_file(&bot.id, "collection/note.md")
+        .await
+        .expect("delete collection/note.md");
+    assert!(deleted);
+    assert!(!Path::new(&bot.home_path).join("collection/note.md").exists());
+
+    let event = rx.try_recv().expect("BotHomeFileChanged event");
+    assert_eq!(
+        event,
+        BotHostEvent::BotHomeFileChanged {
+            bot_id: bot.id.clone(),
+            relative_path: "collection/note.md".to_string(),
+        }
+    );
+
+    // Deleting an already-absent file returns Ok(false).
+    let deleted_again = service
+        .delete_home_file(&bot.id, "collection/note.md")
+        .await
+        .expect("delete missing file");
+    assert!(!deleted_again);
+
+    // Host-managed files must be rejected with GuardRejected.
+    for protected in [
+        AGENTS_BOOTSTRAP_FILE,
+        CLAUDE_BOOTSTRAP_FILE,
+        BOT_MANIFEST_FILE,
+        MEMORY_READD_GUARD_FILE,
+    ] {
+        let err = service
+            .delete_home_file(&bot.id, protected)
+            .await
+            .expect_err(&format!("expected GuardRejected for {protected}"));
+        assert!(
+            matches!(err, BotError::GuardRejected { .. }),
+            "expected GuardRejected for {protected}, got {err:?}"
+        );
+    }
+}
+

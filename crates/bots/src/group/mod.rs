@@ -2,7 +2,7 @@
 
 use api_types::bot_v2::{
     BotItemRecord, BotItemStatus, BotStatus, GroupGovernanceMode, GroupMemberRole,
-    GroupMembershipV2Record, GroupSpaceV2Record,
+    GroupMembershipV2Record, GroupSpaceV2Record, deserialize_double_option,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,8 @@ pub struct CreateGroupSpaceV2Input {
     #[serde(default)]
     pub governance_mode: GroupGovernanceMode,
     #[serde(default)]
+    pub tag_hue: Option<String>,
+    #[serde(default)]
     pub charter_markdown: Option<String>,
     #[serde(default)]
     pub members: Vec<GroupMemberAssignment>,
@@ -66,6 +68,8 @@ pub struct UpdateGroupSpaceV2Input {
     pub name: Option<String>,
     #[serde(default)]
     pub governance_mode: Option<GroupGovernanceMode>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub tag_hue: Option<Option<String>>,
     #[serde(default)]
     pub status: Option<BotStatus>,
     #[serde(default)]

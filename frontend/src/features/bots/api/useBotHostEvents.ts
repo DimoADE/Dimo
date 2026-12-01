@@ -40,6 +40,12 @@ export function applyBotHostEventToCache(
       void queryClient.invalidateQueries({ queryKey: botV2Keys.bot(event.botId) });
       void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'bots'] });
       void queryClient.invalidateQueries({
+        queryKey: botV2Keys.chatEnsure(event.botId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.chatSessions(event.botId),
+      });
+      void queryClient.invalidateQueries({
         queryKey: ['bot_v2', 'automations', event.botId],
       });
       void queryClient.invalidateQueries({

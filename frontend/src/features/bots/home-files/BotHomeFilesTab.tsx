@@ -17,7 +17,12 @@ import { HomeFileEditor } from './HomeFileEditor';
 import { HomeFileTree } from './HomeFileTree';
 import { findDefaultFilePath, normalizeRelativePath } from './homeFileMeta';
 import { NewHomeFileDialog } from './NewHomeFileDialog';
-import { useBotHomeFileContent, useBotHomeFileList, useSaveBotHomeFile } from './useBotHomeFiles';
+import {
+  useBotHomeFileContent,
+  useBotHomeFileList,
+  useDeleteBotHomeFile,
+  useSaveBotHomeFile,
+} from './useBotHomeFiles';
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
@@ -59,6 +64,9 @@ export function BotHomeFilesTab({
   const [pendingSwitchPath, setPendingSwitchPath] = useState<string | null>(
     null
   );
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(
+    null
+  );
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [openFolderError, setOpenFolderError] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -72,12 +80,14 @@ export function BotHomeFilesTab({
       : uncontrolledPath;
 
   const commitSelectedPath = useCallback(
-    (nextPath: string) => {
-      const normalized = normalizeRelativePath(nextPath);
+    (nextPath: string | null) => {
+      const normalized = nextPath ? normalizeRelativePath(nextPath) : null;
       if (controlledSelectedPath === undefined) {
         setUncontrolledPath(normalized);
       }
-      onSelectPath?.(normalized);
+      if (normalized) {
+        onSelectPath?.(normalized);
+      }
     },
     [controlledSelectedPath, onSelectPath]
   );
@@ -98,6 +108,7 @@ export function BotHomeFilesTab({
   useEffect(() => {
     setEditorDirty(false);
     setPendingSwitchPath(null);
+    setPendingDeletePath(null);
     setOpenFolderError(null);
     setUploadStatus(null);
     setUploadError(null);
@@ -112,6 +123,7 @@ export function BotHomeFilesTab({
   const fileListQuery = useBotHomeFileList(botId);
   const fileContentQuery = useBotHomeFileContent(botId, selectedPath);
   const saveMutation = useSaveBotHomeFile(botId);
+  const deleteMutation = useDeleteBotHomeFile(botId);
 
   useEffect(() => {
     if (
@@ -388,6 +400,9 @@ export function BotHomeFilesTab({
             isSaving={saveMutation.isPending}
             saveError={saveMutation.error}
             onSave={handleSaveFile}
+            isDeleting={deleteMutation.isPending}
+            deleteError={deleteMutation.error}
+            onRequestDelete={(path) => setPendingDeletePath(path)}
             onDirtyChange={setEditorDirty}
           />
         </div>
@@ -422,6 +437,77 @@ export function BotHomeFilesTab({
             </Button>
             <Button type="button" variant="destructive" size="sm" onClick={handleDiscardAndSwitch}>
               {t('homeFiles.unsavedDiscard')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDeletePath !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setPendingDeletePath(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t('homeFiles.deleteTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('homeFiles.deleteDescription', {
+                path: pendingDeletePath ?? '',
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={deleteMutation.isPending}
+              onClick={() => setPendingDeletePath(null)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              data-testid="home-file-delete-confirm-btn"
+              isLoading={deleteMutation.isPending}
+              disabled={deleteMutation.isPending}
+              onClick={() => {
+                const targetPath = pendingDeletePath;
+                if (!targetPath) return;
+                void (async () => {
+                  try {
+                    await deleteMutation.mutateAsync({
+                      relativePath: targetPath,
+                    });
+                    setEditorDirty(false);
+                    setPendingDeletePath(null);
+                    if (selectedPath === targetPath) {
+                      const remaining = (fileListQuery.data ?? []).filter(
+                        (entry) =>
+                          !entry.isDir &&
+                          normalizeRelativePath(entry.relativePath) !==
+                            targetPath
+                      );
+                      const fallback =
+                        remaining.length > 0
+                          ? findDefaultFilePath(remaining)
+                          : null;
+                      commitSelectedPath(fallback);
+                    }
+                  } catch {
+                    setPendingDeletePath(null);
+                  }
+                })();
+              }}
+            >
+              {deleteMutation.isPending
+                ? t('homeFiles.deleting')
+                : t('homeFiles.deleteConfirm')}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -50,13 +50,46 @@ const MOCK_BOTS: BotRecord[] = [
 
 function createGroupsTransport(
   initialDetails: GroupSpaceV2Detail[],
-  initialItems: BotItemRecord[]
+  initialItems: BotItemRecord[],
+  initialMessages: Record<
+    string,
+    Array<{
+      id: string;
+      groupId: string;
+      senderName: string | null;
+      content: string;
+      routedBotIds: string[];
+      dispatchedTurns: Array<{
+        botId: string;
+        conversationId: string;
+        turnId: string;
+      }>;
+      createdAt: string;
+    }>
+  > = {}
 ) {
   let details = [...initialDetails];
   const items = [...initialItems];
   const charterByGroup: Record<string, string> = {
     'grp-release': '# Release Squad Charter\n\nAlways verify checksums.',
   };
+  const chatByGroup: Record<
+    string,
+    Array<{
+      id: string;
+      groupId: string;
+      senderName: string | null;
+      content: string;
+      routedBotIds: string[];
+      dispatchedTurns: Array<{
+        botId: string;
+        conversationId: string;
+        turnId: string;
+      }>;
+      createdAt: string;
+    }>
+  > = { ...initialMessages };
+  let messageSeq = 0;
 
   const call = vi.fn(
     async (command: string, args: Record<string, unknown> = {}) => {
@@ -82,6 +115,7 @@ function createGroupsTransport(
             name,
             homePath: `~/.dimo/groups/${slug}`,
             governanceMode: args.governanceMode as GroupGovernanceMode,
+            tagHue: (args.tagHue as string | null | undefined) ?? null,
             status: 'active',
             createdAt: '2026-11-30T00:00:00Z',
             updatedAt: '2026-11-30T00:00:00Z',
@@ -111,6 +145,10 @@ function createGroupsTransport(
             governanceMode:
               (args.governanceMode as GroupGovernanceMode | undefined) ??
               current.group.governanceMode,
+            tagHue:
+              args.tagHue !== undefined
+                ? (args.tagHue as string | null)
+                : current.group.tagHue,
           };
           const updatedMemberships: GroupMembershipV2Record[] = Array.isArray(
             args.members
@@ -161,19 +199,82 @@ function createGroupsTransport(
         case 'bot_v2.connector_accounts_list':
         case 'bot_v2.connector_bindings_list':
           return [];
+        case 'group_v2.chat_list': {
+          const id = String(args.groupId ?? '');
+          return chatByGroup[id] ?? [];
+        }
         case 'group_v2.chat_send': {
           const id = String(args.groupId ?? '');
+          const content = String(args.content ?? '');
+          messageSeq += 1;
+          const messageId = `gmsg-${messageSeq}`;
+          const createdAt = '2026-12-01T00:05:00Z';
+          const dispatchedTurns = [
+            {
+              botId: 'bot-beta',
+              conversationId: 'conv-beta-1',
+              turnId: 'turn-group-9',
+            },
+          ];
+          chatByGroup[id] = [
+            ...(chatByGroup[id] ?? []),
+            {
+              id: messageId,
+              groupId: id,
+              senderName: null,
+              content,
+              routedBotIds: ['bot-beta'],
+              dispatchedTurns,
+              createdAt,
+            },
+          ];
           return {
             groupId: id,
+            messageId,
+            createdAt,
             routedBotIds: ['bot-beta'],
-            dispatchedTurns: [
-              {
-                botId: 'bot-beta',
-                conversationId: 'conv-beta-1',
-                turnId: 'turn-group-9',
-              },
-            ],
+            dispatchedTurns,
           };
+        }
+        case 'conversation_detail': {
+          if (args.conversationId === 'conv-beta-1') {
+            return {
+              timeline: {
+                rows: [
+                  {
+                    row: {
+                      kind: 'message_turn',
+                      phase: 'completed',
+                      turn: {
+                        id: 'turn-group-9:user',
+                        role: 'user',
+                        timestamp: '2026-12-01T00:05:00Z',
+                        blocks: [{ type: 'text', text: 'check hashes' }],
+                      },
+                    },
+                  },
+                  {
+                    row: {
+                      kind: 'message_turn',
+                      phase: 'completed',
+                      turn: {
+                        id: 'turn-group-9:assistant',
+                        role: 'assistant',
+                        timestamp: '2026-12-01T00:05:02Z',
+                        blocks: [
+                          {
+                            type: 'text',
+                            text: 'All SHA-256 signing hashes verified clean.',
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          return { timeline: { rows: [] } };
         }
         default:
           throw new Error(`Unexpected command: ${command}`);
@@ -538,5 +639,46 @@ describe('GlobalGroupWorkbench', () => {
       within(alphaCard).getByRole('button', { name: 'Alpha Coordinator' })
     );
     expect(alphaCard).toHaveAttribute('data-collapsed', 'true');
+  });
+
+  it('hydrates persisted group chat messages and renders live member reply turns', async () => {
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems, {
+      'grp-release': [
+        {
+          id: 'gmsg-persisted-1',
+          groupId: 'grp-release',
+          senderName: null,
+          content: '@beta-reviewer check hashes',
+          routedBotIds: ['bot-beta'],
+          dispatchedTurns: [
+            {
+              botId: 'bot-beta',
+              conversationId: 'conv-beta-1',
+              turnId: 'turn-group-9',
+            },
+          ],
+          createdAt: '2026-12-01T00:05:00Z',
+        },
+      ],
+    });
+
+    renderWorkbench(transport);
+
+    expect(await screen.findByText(/check hashes/i)).toBeInTheDocument();
+
+    const replyCard = await screen.findByTestId(
+      'group-member-reply-bot-beta-turn-group-9'
+    );
+    expect(
+      await within(replyCard).findByText(
+        'All SHA-256 signing hashes verified clean.'
+      )
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/1\/1 replied/i)).toBeInTheDocument();
+
+    expect(call).toHaveBeenCalledWith('group_v2.chat_list', {
+      groupId: 'grp-release',
+      limit: 100,
+    });
   });
 });

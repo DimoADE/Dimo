@@ -63,6 +63,23 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
       switch (command) {
         case 'bot_v2.list':
           return bots;
+        case 'bot_v2.update': {
+          const botId = String(args.botId ?? 'bot-release');
+          const req = (args.request ?? {}) as Record<string, unknown>;
+          const existing = bots.find((b) => b.id === botId) ?? MOCK_BOT;
+          return {
+            ...existing,
+            name: (req.name as string | null | undefined) ?? existing.name,
+            avatarJson:
+              req.avatarJson !== undefined
+                ? (req.avatarJson as string | null)
+                : existing.avatarJson,
+            isSupervisor:
+              req.isSupervisor !== undefined
+                ? Boolean(req.isSupervisor)
+                : existing.isSupervisor,
+          };
+        }
         case 'bot_v2.delete':
           return { deleted: true, botId: args.botId };
         case 'bot_v2.items_list':
@@ -71,7 +88,15 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
           return {
             botId: String(args.botId ?? 'bot-release'),
             conversationId: 'conv-bot-release',
-            sessionId: null,
+            sessionId: 'conv-bot-release',
+          };
+        case 'bot_v2.chat_list_sessions':
+          return [];
+        case 'bot_v2.chat_new_session':
+          return {
+            botId: String(args.botId ?? 'bot-release'),
+            conversationId: 'conv-bot-release-new',
+            sessionId: 'conv-bot-release-new',
           };
         case 'conversation_detail':
           return { timeline: { rows: [] } };
@@ -95,6 +120,7 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
           return found ? { group: found, memberships: [] } : null;
         }
         case 'group_v2.items_list':
+        case 'group_v2.chat_list':
           return [];
         default:
           return null;
@@ -420,6 +446,49 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     expect(window.localStorage.getItem('dimo.botV2.masterBootstrapped')).toBe(
       '1'
     );
+  });
+
+  it('starts a new conversation from the Bot context menu and persists supervisor flag to backend', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const botRow = await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    fireEvent.contextMenu(botRow);
+
+    await user.click(
+      await screen.findByRole('menuitem', { name: /New conversation/i })
+    );
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_new_session', {
+        botId: MOCK_BOT.id,
+      });
+    });
+    expect(openOrFocusPanelMock).toHaveBeenCalledWith(
+      PANEL_IDS.COLLABORATION_SPACE,
+      MOCK_BOT.name,
+      {
+        targetType: 'bot',
+        botId: MOCK_BOT.id,
+        spaceId: null,
+      }
+    );
+
+    // Promote bot to supervisor and assert backend persistence of isSupervisor: true
+    fireEvent.contextMenu(botRow);
+    await user.click(
+      await screen.findByRole('menuitem', { name: /Set as supervisor/i })
+    );
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.update', {
+        botId: MOCK_BOT.id,
+        request: expect.objectContaining({
+          isSupervisor: true,
+        }),
+      });
+    });
   });
 });
 

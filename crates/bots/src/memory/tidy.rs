@@ -999,6 +999,8 @@ mod tests {
                 home_path: tmp.path().to_string_lossy().into_owned(),
                 default_agent_id: None,
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )

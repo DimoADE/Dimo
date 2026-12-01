@@ -107,6 +107,39 @@ export function useSaveBotHomeFile(botId: string) {
   });
 }
 
+export function useDeleteBotHomeFile(botId: string) {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<boolean, Error, { relativePath: string }>({
+    mutationFn: async ({ relativePath }) => {
+      return Boolean(
+        await transport.call('bot_v2.home_delete_file', {
+          botId,
+          relativePath,
+        })
+      );
+    },
+    onSuccess: (_deleted, { relativePath }) => {
+      queryClient.removeQueries({
+        queryKey: botHomeFilesKeys.file(botId, relativePath),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botHomeFilesKeys.all(botId),
+      });
+      if (
+        relativePath === 'MEMORY.md' ||
+        relativePath === 'SOUL.md' ||
+        relativePath.startsWith('memory/')
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: ['bot_v2', 'memory', botId],
+        });
+      }
+    },
+  });
+}
+
 export function useExportBotBundle(botId: string) {
   const transport = useBackendTransport();
 

@@ -1,10 +1,13 @@
 import type {
+  BotChatSessionSummary,
   BotItemRecord,
   BotItemStatus,
   BotWorkerRunRecord,
   ConnectorBindingKind,
   JsonValue,
 } from 'shared/types';
+
+export type { BotChatSessionSummary };
 
 export const BOT_V2_HOST_EVENT_CHANNEL = 'bot-v2-host-event';
 

@@ -454,6 +454,8 @@ async fn finalize_imported_bot(
             home_path: home_path_str,
             default_agent_id: new_manifest.default_agent_id.clone(),
             default_model: new_manifest.default_model.clone(),
+            avatar_json: None,
+            is_supervisor: false,
             status: BotStatus::Active,
         },
     )

@@ -73,6 +73,13 @@
     "detailsTotalTokens": "Total tokens",
     "detailsUnlabeledModel": "Other model",
     "detailsCacheRate": "Cache {{rate}}",
+    "detailsSessionsHistoryTitle": "Conversation History",
+    "detailsNewSession": "New conversation",
+    "detailsCreatingSession": "Creating…",
+    "detailsActiveSession": "Active",
+    "detailsSessionFallbackName": "Conversation",
+    "detailsSessionMessages": "{{count}} msg",
+    "detailsSwitchSessionError": "Failed to switch conversation",
     "customizeProfileTitle": "Appearance & Persona",
     "customizeConnectorsTitle": "Connectors",
     "customizeLifecycleTitle": "Status & Lifecycle",
@@ -121,7 +128,8 @@
     "selectForDeleteAria": "Select {{name}} for deletion",
     "createEventTask": "Create event task…",
     "createScheduleTask": "Create scheduled task…",
-    "renameInputAria": "Rename"
+    "renameInputAria": "Rename",
+    "newConversation": "New conversation"
   },
   "shell": {
     "statusLabel": "Status",
@@ -434,6 +442,12 @@
     "saved": "Saved",
     "revert": "Revert",
     "saveError": "Failed to save file",
+    "delete": "Delete",
+    "deleting": "Deleting…",
+    "deleteTitle": "Delete file",
+    "deleteDescription": "Delete \"{{path}}\"? This cannot be undone.",
+    "deleteConfirm": "Delete file",
+    "deleteError": "Failed to delete file",
     "unsavedTitle": "Unsaved changes",
     "unsavedDescription": "You have unsaved edits in {{path}}. Discard changes and open the new file?",
     "unsavedDiscard": "Discard & switch",
@@ -1088,7 +1102,11 @@
       "routedTo": "Routed to {{count}} bot(s)",
       "noBotsRouted": "Sent, but no member bots matched the routing rules.",
       "openBot": "Open {{name}}",
-      "you": "You"
+      "you": "You",
+      "repliesProgress": "{{completed}}/{{total}} replied",
+      "memberReplying": "Replying…",
+      "memberWaiting": "Queued…",
+      "loadingHistory": "Loading chat history…"
     },
     "charter": {
       "title": "Group Charter",

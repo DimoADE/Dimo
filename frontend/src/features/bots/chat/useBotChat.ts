@@ -115,14 +115,15 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
     null
   );
 
+  const ensureQuery = useBotChatEnsureQuery(enabled ? botId : null);
+  const ensuredConversationId = ensureQuery.data?.conversationId ?? null;
+
   useEffect(() => {
     setOptimisticMessages([]);
     setSentConversationId(null);
-  }, [botId]);
+  }, [botId, ensuredConversationId]);
 
-  const ensureQuery = useBotChatEnsureQuery(enabled ? botId : null);
-  const conversationId =
-    ensureQuery.data?.conversationId ?? sentConversationId ?? null;
+  const conversationId = ensuredConversationId ?? sentConversationId ?? null;
 
   const liveTimeline = useConversationTimeline(
     enabled ? conversationId : null,

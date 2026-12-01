@@ -1851,6 +1851,8 @@ mod builtin_bot_dispatch_tests {
                 home_path: home_dir.to_string_lossy().into_owned(),
                 default_agent_id: Some("claude_code".into()),
                 default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
                 status: BotStatus::Active,
             },
         )

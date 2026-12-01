@@ -42,6 +42,8 @@ async fn insert_test_bot(pool: &SqlitePool, id: &str, slug: &str, home_dir: &std
             home_path: home_dir.to_string_lossy().into_owned(),
             default_agent_id: None,
             default_model: None,
+            avatar_json: None,
+            is_supervisor: false,
             status: BotStatus::Active,
         },
     )

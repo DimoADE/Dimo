@@ -98,6 +98,7 @@ export function CreateGroupDialog({
         slug: null,
         governanceMode: 'lead_coordinated',
         charterMarkdown: null,
+        tagHue: tagColorId || null,
         members,
       });
       if (tagColorId) {

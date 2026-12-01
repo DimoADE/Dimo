@@ -204,6 +204,11 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
         )?;
         let home_path = home_dir.to_string_lossy().into_owned();
 
+        let tag_hue = input
+            .tag_hue
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+
         let group_result = GroupSpaceV2Db::insert(
             &self.pool,
             NewGroupSpaceV2Row {
@@ -212,6 +217,7 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
                 name,
                 home_path,
                 governance_mode: input.governance_mode,
+                tag_hue,
                 status: BotStatus::Active,
             },
         )
@@ -282,12 +288,24 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
             None => None,
         };
 
+        let tag_hue = input.tag_hue.map(|inner| {
+            inner.and_then(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+        });
+
         let updated = GroupSpaceV2Db::update(
             &self.pool,
             group_id,
             UpdateGroupSpaceV2Row {
                 name,
                 governance_mode: input.governance_mode,
+                tag_hue,
                 status: input.status,
             },
         )

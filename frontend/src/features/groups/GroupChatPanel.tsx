@@ -6,9 +6,15 @@ import {
   useState,
   type MouseEvent,
 } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, AtSign, ChevronDown } from 'lucide-react';
-import type { BotRecord, GroupMembershipV2Record } from 'shared/types';
+import { ArrowUpRight, AtSign, ChevronDown, Loader2 } from 'lucide-react';
+import type {
+  BotRecord,
+  ContentBlock,
+  DbConversationDetail,
+  GroupMembershipV2Record,
+} from 'shared/types';
 
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
@@ -40,9 +46,13 @@ import {
   type MessageDeliveryTickStatus,
 } from '@/features/collaboration/SpaceMessageBody';
 import '@/features/collaboration/collaboration.css';
+import type { ConversationTimelineTurn } from '@/features/conversation/conversationStore';
+import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
+import { useBackendTransport } from '@/lib/transport';
 
 import {
+  useGroupChatMessages,
   useSendGroupChat,
   type GroupDispatchedTurn,
 } from './useGlobalGroups';
@@ -56,12 +66,244 @@ interface GroupChatEntry {
   dispatchedTurns: GroupDispatchedTurn[];
 }
 
+type MemberReplyPhase = 'waiting' | 'replying' | 'completed';
+
+interface ExtractedMemberReply {
+  text: string;
+  streaming: boolean;
+  timestamp?: string;
+}
+
 export interface GroupChatPanelProps {
   groupId: string;
   groupName: string;
   memberships: GroupMembershipV2Record[];
   availableBots: BotRecord[];
   onNavigateToBot?: (botId: string) => void;
+}
+
+function extractTextFromBlocks(blocks: readonly ContentBlock[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (block.type === 'text' && block.text.trim()) {
+      parts.push(block.text);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function findAssistantReplyInTurns(
+  turns: ReadonlyArray<{
+    id: string;
+    role: string;
+    blocks: readonly ContentBlock[];
+    timestamp?: string;
+    streaming: boolean;
+  }>,
+  targetTurnId: string
+): ExtractedMemberReply | null {
+  let matchedUserIndex = -1;
+  for (let i = 0; i < turns.length; i += 1) {
+    const item = turns[i];
+    if (
+      item.role !== 'user' &&
+      item.role !== 'system' &&
+      (item.id === targetTurnId || item.id === `${targetTurnId}:assistant`)
+    ) {
+      const text = extractTextFromBlocks(item.blocks);
+      if (text || item.streaming) {
+        return {
+          text,
+          streaming: item.streaming,
+          timestamp: item.timestamp,
+        };
+      }
+    }
+    if (
+      item.role === 'user' &&
+      (item.id === targetTurnId || item.id === `${targetTurnId}:user`)
+    ) {
+      matchedUserIndex = i;
+    }
+  }
+
+  if (matchedUserIndex >= 0) {
+    for (let i = matchedUserIndex + 1; i < turns.length; i += 1) {
+      const next = turns[i];
+      if (next.role === 'user') break;
+      if (next.role === 'system') continue;
+      const text = extractTextFromBlocks(next.blocks);
+      if (text || next.streaming) {
+        return {
+          text,
+          streaming: next.streaming,
+          timestamp: next.timestamp,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractReplyFromTimeline(
+  timeline: readonly ConversationTimelineTurn[],
+  targetTurnId: string
+): ExtractedMemberReply | null {
+  return findAssistantReplyInTurns(
+    timeline.map((entry) => ({
+      id: entry.turn.id,
+      role: entry.turn.role,
+      blocks: entry.turn.blocks,
+      timestamp: entry.turn.timestamp,
+      streaming: entry.phase === 'streaming',
+    })),
+    targetTurnId
+  );
+}
+
+function extractReplyFromDetail(
+  detail: DbConversationDetail | null | undefined,
+  targetTurnId: string
+): ExtractedMemberReply | null {
+  const rows = detail?.timeline?.rows ?? [];
+  const mapped: Array<{
+    id: string;
+    role: string;
+    blocks: readonly ContentBlock[];
+    timestamp?: string;
+    streaming: boolean;
+  }> = [];
+  for (const entry of rows) {
+    if (entry.row.kind !== 'message_turn') continue;
+    mapped.push({
+      id: entry.row.turn.id,
+      role: entry.row.turn.role,
+      blocks: entry.row.turn.blocks,
+      timestamp: entry.row.turn.timestamp,
+      streaming: entry.row.phase === 'streaming',
+    });
+  }
+  return findAssistantReplyInTurns(mapped, targetTurnId);
+}
+
+interface GroupMemberTurnReplyProps {
+  turn: GroupDispatchedTurn;
+  bot: BotRecord | undefined;
+  avatarVersion: number;
+  onNavigateToBot?: (botId: string) => void;
+  onStatusChange?: (turnKey: string, phase: MemberReplyPhase) => void;
+}
+
+function GroupMemberTurnReply({
+  turn,
+  bot,
+  avatarVersion,
+  onNavigateToBot,
+  onStatusChange,
+}: GroupMemberTurnReplyProps) {
+  const { t } = useTranslation('bots');
+  const transport = useBackendTransport();
+  const liveTimeline = useConversationTimeline(turn.conversationId, {
+    active: true,
+  });
+
+  const detailQuery = useQuery({
+    queryKey: ['group_v2', 'member_turn_detail', turn.conversationId],
+    enabled: Boolean(
+      turn.conversationId && liveTimeline.timeline.length === 0
+    ),
+    staleTime: 10_000,
+    retry: false,
+    queryFn: async () => {
+      const result = await transport.call('conversation_detail', {
+        conversationId: turn.conversationId,
+      });
+      return (result ?? null) as DbConversationDetail | null;
+    },
+  });
+
+  const reply = useMemo(() => {
+    const fromLive = extractReplyFromTimeline(
+      liveTimeline.timeline,
+      turn.turnId
+    );
+    if (fromLive) return fromLive;
+    return extractReplyFromDetail(detailQuery.data, turn.turnId);
+  }, [detailQuery.data, liveTimeline.timeline, turn.turnId]);
+
+  const isActiveTurn =
+    liveTimeline.currentTurnId === turn.turnId ||
+    Boolean(reply?.streaming) ||
+    liveTimeline.connecting;
+
+  const phase: MemberReplyPhase = reply?.text && !reply.streaming
+    ? 'completed'
+    : isActiveTurn
+      ? 'replying'
+      : 'waiting';
+
+  const turnKey = `${turn.botId}:${turn.turnId}`;
+  useEffect(() => {
+    onStatusChange?.(turnKey, phase);
+  }, [onStatusChange, phase, turnKey]);
+
+  const botLabel = bot?.name ?? turn.botId;
+  const avatar = useMemo(() => {
+    void avatarVersion;
+    return getBotAvatar(turn.botId, botLabel);
+  }, [avatarVersion, botLabel, turn.botId]);
+
+  return (
+    <div
+      className="mt-2 flex flex-col gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2"
+      data-testid={`group-member-reply-${turn.botId}-${turn.turnId}`}
+      data-reply-phase={phase}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <MemberBotAvatar
+            config={avatar}
+            animated={phase === 'replying'}
+            className="h-5 w-5 shrink-0"
+          />
+          <span className="truncate text-xs font-medium text-foreground">
+            {botLabel}
+          </span>
+          {phase !== 'completed' ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-muted-foreground">
+              {phase === 'replying' ? (
+                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              <span>
+                {phase === 'replying'
+                  ? t('groups.chat.memberReplying')
+                  : t('groups.chat.memberWaiting')}
+              </span>
+            </span>
+          ) : null}
+        </div>
+        {onNavigateToBot ? (
+          <button
+            type="button"
+            onClick={() => onNavigateToBot(turn.botId)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground"
+          >
+            <span>{t('groups.chat.openBot', { name: botLabel })}</span>
+            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+
+      {reply?.text ? (
+        <SpaceMessageBody
+          fromYou={false}
+          text={reply.text}
+          streaming={reply.streaming}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 async function copyText(value: string): Promise<void> {
@@ -98,13 +340,17 @@ export function GroupChatPanel({
   onNavigateToBot,
 }: GroupChatPanelProps) {
   const { t, i18n } = useTranslation('bots');
+  const historyQuery = useGroupChatMessages(groupId);
   const sendGroupChat = useSendGroupChat();
   const avatarVersion = useBotAvatarVersion();
   const tagHue = useGroupTagHue(groupId);
   const reactionScopeKey = `group:${groupId}`;
   const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
 
-  const [entries, setEntries] = useState<GroupChatEntry[]>([]);
+  const [pendingEntries, setPendingEntries] = useState<GroupChatEntry[]>([]);
+  const [replyPhases, setReplyPhases] = useState<
+    Record<string, MemberReplyPhase>
+  >({});
   const [sendError, setSendError] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{
     id: string;
@@ -123,13 +369,42 @@ export function GroupChatPanel({
   const stickToBottomRef = useRef(true);
 
   useEffect(() => {
-    setEntries([]);
+    setPendingEntries([]);
+    setReplyPhases({});
     setSendError(null);
     setReplyingTo(null);
     setBubbleMenu(null);
     setAtBottom(true);
     stickToBottomRef.current = true;
   }, [groupId]);
+
+  const handleTurnStatusChange = useCallback(
+    (turnKey: string, phase: MemberReplyPhase) => {
+      setReplyPhases((prev) =>
+        prev[turnKey] === phase ? prev : { ...prev, [turnKey]: phase }
+      );
+    },
+    []
+  );
+
+  const entries = useMemo<GroupChatEntry[]>(() => {
+    const persisted = (historyQuery.data ?? []).map<GroupChatEntry>((msg) => ({
+      id: msg.id,
+      content: msg.content,
+      createdAt: msg.createdAt,
+      deliveryStatus: 'delivered',
+      routedBotIds: msg.routedBotIds ?? [],
+      dispatchedTurns: msg.dispatchedTurns ?? [],
+    }));
+    if (pendingEntries.length === 0) {
+      return persisted;
+    }
+    const persistedIds = new Set(persisted.map((item) => item.id));
+    const remainingPending = pendingEntries.filter(
+      (item) => !persistedIds.has(item.id)
+    );
+    return [...persisted, ...remainingPending];
+  }, [historyQuery.data, pendingEntries]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -264,7 +539,7 @@ export function GroupChatPanel({
 
     const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const createdAt = new Date().toISOString();
-    setEntries((prev) => [
+    setPendingEntries((prev) => [
       ...prev,
       {
         id: entryId,
@@ -281,11 +556,13 @@ export function GroupChatPanel({
         groupId,
         content,
       });
-      setEntries((prev) =>
+      setPendingEntries((prev) =>
         prev.map((item) =>
           item.id === entryId
             ? {
                 ...item,
+                id: result.messageId ?? entryId,
+                createdAt: result.createdAt ?? createdAt,
                 deliveryStatus: 'delivered',
                 routedBotIds: result.routedBotIds ?? [],
                 dispatchedTurns: result.dispatchedTurns ?? [],
@@ -294,7 +571,7 @@ export function GroupChatPanel({
         )
       );
     } catch (err) {
-      setEntries((prev) => prev.filter((item) => item.id !== entryId));
+      setPendingEntries((prev) => prev.filter((item) => item.id !== entryId));
       setSendError(
         err instanceof Error ? err.message : t('groups.chat.sendError')
       );
@@ -316,7 +593,17 @@ export function GroupChatPanel({
             className="collaboration-thread-log"
             onScroll={handleLogScroll}
           >
-            {entries.length === 0 ? (
+            {historyQuery.isLoading && entries.length === 0 ? (
+              <div className="collaboration-default-space-empty">
+                <Loader2
+                  className="h-5 w-5 animate-spin text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t('groups.chat.loadingHistory')}
+                </p>
+              </div>
+            ) : entries.length === 0 ? (
               <div className="collaboration-default-space-empty">
                 <GroupAvatar
                   avatars={memberAvatars}
@@ -334,78 +621,68 @@ export function GroupChatPanel({
               </div>
             ) : (
               <div className="collaboration-thread-content">
-                {entries.map((entry) => (
-                  <article
-                    key={entry.id}
-                    className="collaboration-message"
-                    data-testid={`group-chat-msg-${entry.id}`}
-                    data-message-id={entry.id}
-                    onContextMenu={(event) => openEntryContextMenu(event, entry)}
-                  >
-                    <SpaceMessageBody
-                      fromYou
-                      text={entry.content}
-                      deliveryStatus={entry.deliveryStatus}
-                      deliveryTickTestId={`group-chat-ticks-${entry.id}`}
-                      reactions={reactionsByMessageId[entry.id] ?? null}
-                    />
+                {entries.map((entry) => {
+                  const totalTurns = entry.dispatchedTurns.length;
+                  const completedTurns = entry.dispatchedTurns.filter(
+                    (turn) =>
+                      replyPhases[`${turn.botId}:${turn.turnId}`] === 'completed'
+                  ).length;
 
-                    {entry.deliveryStatus === 'delivered' ? (
-                      <ul className="collaboration-receipts">
-                        <li className="collaboration-receipt">
-                          <span>
-                            {entry.routedBotIds.length > 0
-                              ? t('groups.chat.routedTo', {
-                                  count: entry.routedBotIds.length,
-                                })
-                              : t('groups.chat.noBotsRouted')}{' '}
-                            · {formatLocaleDateTime(entry.createdAt, i18n.language)}
-                          </span>
-                        </li>
-                      </ul>
-                    ) : null}
+                  return (
+                    <article
+                      key={entry.id}
+                      className="collaboration-message"
+                      data-testid={`group-chat-msg-${entry.id}`}
+                      data-message-id={entry.id}
+                      onContextMenu={(event) => openEntryContextMenu(event, entry)}
+                    >
+                      <SpaceMessageBody
+                        fromYou
+                        text={entry.content}
+                        deliveryStatus={entry.deliveryStatus}
+                        deliveryTickTestId={`group-chat-ticks-${entry.id}`}
+                        reactions={reactionsByMessageId[entry.id] ?? null}
+                      />
 
-                    {entry.dispatchedTurns.length > 0 && (
-                      <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-                        {entry.dispatchedTurns.map((turn) => {
-                          const bot = botsById.get(turn.botId);
-                          const botLabel = bot?.name ?? turn.botId;
-                          const avatar = getBotAvatar(turn.botId, botLabel);
-                          return onNavigateToBot ? (
-                            <button
-                              key={`${turn.botId}-${turn.turnId}`}
-                              type="button"
-                              onClick={() => onNavigateToBot(turn.botId)}
-                              className="collaboration-member-chip transition-colors hover:bg-[var(--surface-control-hover)]"
-                            >
-                              <MemberBotAvatar
-                                config={avatar}
-                                animated={false}
-                                className="h-3.5 w-3.5 shrink-0"
-                              />
-                              <span>
-                                {t('groups.chat.openBot', { name: botLabel })}
-                              </span>
-                              <ArrowUpRight className="h-3 w-3 text-muted-foreground" />
-                            </button>
-                          ) : (
-                            <span
-                              key={`${turn.botId}-${turn.turnId}`}
-                              className="collaboration-member-chip"
-                            >
-                              <MemberBotAvatar
-                                config={avatar}
-                                animated={false}
-                                className="h-3.5 w-3.5 shrink-0"
-                              />
-                              <span>{botLabel}</span>
+                      {entry.deliveryStatus === 'delivered' ? (
+                        <ul className="collaboration-receipts">
+                          <li className="collaboration-receipt">
+                            <span>
+                              {entry.routedBotIds.length > 0
+                                ? t('groups.chat.routedTo', {
+                                    count: entry.routedBotIds.length,
+                                  })
+                                : t('groups.chat.noBotsRouted')}
+                              {totalTurns > 0
+                                ? ` · ${t('groups.chat.repliesProgress', {
+                                    completed: completedTurns,
+                                    total: totalTurns,
+                                  })}`
+                                : ''}
+                              {' · '}
+                              {formatLocaleDateTime(entry.createdAt, i18n.language)}
                             </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </article>
-                ))}
+                          </li>
+                        </ul>
+                      ) : null}
+
+                      {totalTurns > 0 ? (
+                        <div className="flex flex-col gap-1 pt-1">
+                          {entry.dispatchedTurns.map((turn) => (
+                            <GroupMemberTurnReply
+                              key={`${turn.botId}-${turn.turnId}`}
+                              turn={turn}
+                              bot={botsById.get(turn.botId)}
+                              avatarVersion={avatarVersion}
+                              onNavigateToBot={onNavigateToBot}
+                              onStatusChange={handleTurnStatusChange}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>

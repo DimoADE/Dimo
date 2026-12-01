@@ -294,6 +294,43 @@ function createWorkbenchTransport() {
     [BOT_BETA.id]: { items: [], workers: [] },
   };
 
+  let activeConversationByBot: Record<string, string> = {
+    [BOT_ALPHA.id]: `conv-chat-${BOT_ALPHA.id}`,
+    [BOT_BETA.id]: `conv-chat-${BOT_BETA.id}`,
+  };
+  let sessionsByBot: Record<
+    string,
+    Array<{
+      conversationId: string;
+      name: string | null;
+      createdAt: string;
+      updatedAt: string;
+      isActive: boolean;
+      messageCount: number;
+    }>
+  > = {
+    [BOT_ALPHA.id]: [
+      {
+        conversationId: `conv-chat-${BOT_ALPHA.id}`,
+        name: 'Release Captain Coordinator',
+        createdAt: '2026-11-30T08:00:00Z',
+        updatedAt: '2026-11-30T08:30:00Z',
+        isActive: true,
+        messageCount: 4,
+      },
+      {
+        conversationId: 'conv-chat-bot-alpha-prev',
+        name: 'Previous Sprint Thread',
+        createdAt: '2026-11-29T08:00:00Z',
+        updatedAt: '2026-11-29T10:00:00Z',
+        isActive: false,
+        messageCount: 2,
+      },
+    ],
+    [BOT_BETA.id]: [],
+  };
+  let newSessionSeq = 0;
+
   const call = vi.fn(
     async (command: string, args: Record<string, unknown> = {}) => {
       switch (command) {
@@ -305,17 +342,71 @@ function createWorkbenchTransport() {
         }
         case 'bot_v2.chat_ensure': {
           const botId = String(args.botId ?? BOT_ALPHA.id);
+          const convId = activeConversationByBot[botId] ?? `conv-chat-${botId}`;
           return {
             botId,
-            conversationId: `conv-chat-${botId}`,
-            sessionId: null,
+            conversationId: convId,
+            sessionId: convId,
+          };
+        }
+        case 'bot_v2.chat_list_sessions': {
+          const botId = String(args.botId ?? BOT_ALPHA.id);
+          const activeId = activeConversationByBot[botId];
+          return (sessionsByBot[botId] ?? []).map((item) => ({
+            ...item,
+            isActive: item.conversationId === activeId,
+          }));
+        }
+        case 'bot_v2.chat_new_session': {
+          const botId = String(args.botId ?? BOT_ALPHA.id);
+          newSessionSeq += 1;
+          const convId = `conv-chat-${botId}-new-${newSessionSeq}`;
+          activeConversationByBot = {
+            ...activeConversationByBot,
+            [botId]: convId,
+          };
+          sessionsByBot = {
+            ...sessionsByBot,
+            [botId]: [
+              {
+                conversationId: convId,
+                name: `Session ${newSessionSeq}`,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+                isActive: true,
+                messageCount: 0,
+              },
+              ...(sessionsByBot[botId] ?? []).map((item) => ({
+                ...item,
+                isActive: false,
+              })),
+            ],
+          };
+          return {
+            botId,
+            conversationId: convId,
+            sessionId: convId,
+          };
+        }
+        case 'bot_v2.chat_switch_session': {
+          const botId = String(args.botId ?? BOT_ALPHA.id);
+          const convId = String(args.conversationId ?? '');
+          activeConversationByBot = {
+            ...activeConversationByBot,
+            [botId]: convId,
+          };
+          return {
+            botId,
+            conversationId: convId,
+            sessionId: convId,
           };
         }
         case 'bot_v2.chat_send': {
           const botId = String(args.botId ?? BOT_ALPHA.id);
           return {
             botId,
-            conversationId: `conv-chat-${botId}`,
+            conversationId:
+              activeConversationByBot[botId] ?? `conv-chat-${botId}`,
             turnId: 'turn-1',
           };
         }
@@ -423,6 +514,8 @@ function createWorkbenchTransport() {
             content: String(args.content ?? ''),
             path: '/home/tester/.dimo/groups/platform-release/GROUP.md',
           };
+        case 'group_v2.chat_list':
+          return [];
         case 'group_v2.chat_send':
           return {
             groupId: SAMPLE_GROUP.id,
@@ -745,5 +838,51 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     expect(
       await within(workbench).findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
+  });
+
+  it('lists Bot conversation history in Details and creates or switches sessions', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createWorkbenchTransport();
+
+    renderWithProviders(<GlobalBotsWorkbench />, transport);
+
+    const shell = await screen.findByTestId('bot-workbench-shell');
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+
+    const historySection = await screen.findByTestId(
+      'bot-sessions-history-section'
+    );
+    expect(
+      await within(historySection).findByText('Release Captain Coordinator')
+    ).toBeInTheDocument();
+    expect(
+      within(historySection).getByText('Previous Sprint Thread')
+    ).toBeInTheDocument();
+
+    // Create a brand new conversation session
+    await user.click(within(historySection).getByTestId('bot-new-session-btn'));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_new_session', {
+        botId: BOT_ALPHA.id,
+      });
+    });
+
+    // Reopen Details and switch back to the previous session
+    await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
+    await user.click(within(shell).getByTestId('bot-glass-capsule-tab-details'));
+
+    const prevSessionRow = await screen.findByTestId(
+      'bot-session-row-conv-chat-bot-alpha-prev'
+    );
+    await user.click(prevSessionRow);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
+        botId: BOT_ALPHA.id,
+        conversationId: 'conv-chat-bot-alpha-prev',
+      });
+    });
   });
 });

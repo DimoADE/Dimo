@@ -122,6 +122,8 @@ pub trait BotHomeService: Send + Sync {
         content: &str,
     ) -> BotResult<BotHomeFileContent>;
 
+    async fn delete_home_file(&self, bot_id: &str, relative_path: &str) -> BotResult<bool>;
+
     async fn export_bundle(
         &self,
         bot_id: &str,
