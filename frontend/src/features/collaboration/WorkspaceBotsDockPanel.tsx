@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 import { getAgentName } from '@/components/agents/AgentIcon';
+import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
 import {
@@ -68,6 +69,7 @@ import {
   useBotHostEvents,
   useBotsBadgeCounts,
   useBotsQuery,
+  useCreateBotMutation,
   useDeleteBotMutation,
 } from '@/features/bots/api';
 import {
@@ -75,6 +77,10 @@ import {
   deriveMemberBotAvatar,
   getBotAvatar,
   getGroupTagHue,
+  getSupervisorBotId,
+  isDefaultMasterBootstrapped,
+  markDefaultMasterBootstrapped,
+  saveBotAvatar,
   setSupervisorBotId,
   useBotAvatarVersion,
   useSupervisorBotId,
@@ -93,7 +99,14 @@ import {
   type ContactTypeFilter,
 } from '@/features/collaboration/contactChrome';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
+  DEFAULT_MASTER_BOT_AVATAR,
+  MemberBotAvatar,
+} from '@/features/collaboration/MemberBotAvatar';
+import {
+  DEFAULT_MASTER_BOT_NAME,
+  DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+} from '@/features/collaboration/spaceModel';
 import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
 import '@/features/collaboration/collaboration.css';
 import { CreateGroupDialog } from '@/features/groups/CreateGroupDialog';
@@ -101,11 +114,13 @@ import {
   useDeleteGlobalGroup,
   useGlobalGroups,
 } from '@/features/groups/useGlobalGroups';
+import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { cn } from '@/lib/utils';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 
 const DOCK_CHROME_SCOPE = 'global-bot-v2';
 const BOT_DRAG_MIME = 'application/x-dimo-bot-id';
+let masterBootstrapInFlight: Promise<void> | null = null;
 
 type ActiveDockTarget =
   | { type: 'bot'; id: string }
@@ -176,10 +191,16 @@ export default function WorkspaceBotsDockPanel() {
   const avatarVersion = useBotAvatarVersion();
   const storedSupervisorId = useSupervisorBotId();
 
-  const { data: bots = [], isLoading: loadingBots } = useBotsQuery();
+  const {
+    data: bots = [],
+    isLoading: loadingBots,
+    isSuccess: isBotsSuccess,
+  } = useBotsQuery();
   const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
+  const { mutateAsync: createBotAsync } = useCreateBotMutation();
   const deleteBotMutation = useDeleteBotMutation();
   const deleteGroupMutation = useDeleteGlobalGroup();
+  const userSystem = useOptionalUserSystem();
 
   const botIds = useMemo(() => bots.map((bot) => bot.id), [bots]);
   const countsByBotId = useBotsBadgeCounts(botIds);
@@ -229,6 +250,66 @@ export default function WorkspaceBotsDockPanel() {
       setSupervisorBotId(null);
     }
   }, [bots.length, loadingBots, storedSupervisorId, supervisorBot]);
+
+  // Auto-seed V1's default Master Supervisor Bot once per installation
+  useEffect(() => {
+    if (
+      loadingBots ||
+      !isBotsSuccess ||
+      isDefaultMasterBootstrapped() ||
+      masterBootstrapInFlight
+    ) {
+      return;
+    }
+
+    const existingMaster = bots.find(
+      (bot) =>
+        bot.slug.toLowerCase() === 'master' ||
+        bot.name.trim().toLowerCase() === DEFAULT_MASTER_BOT_NAME.toLowerCase()
+    );
+    if (existingMaster) {
+      markDefaultMasterBootstrapped();
+      saveBotAvatar(existingMaster.id, DEFAULT_MASTER_BOT_AVATAR);
+      if (!getSupervisorBotId()) {
+        setSupervisorBotId(existingMaster.id);
+      }
+      return;
+    }
+
+    const rawExecutor = userSystem?.config?.executor_profile?.executor ?? '';
+    const defaultAgentId =
+      (rawExecutor ? canonicalSessionAgentId(rawExecutor) : '') || null;
+
+    masterBootstrapInFlight = (async () => {
+      try {
+        const created = await createBotAsync({
+          name: DEFAULT_MASTER_BOT_NAME,
+          slug: 'master',
+          defaultAgentId,
+          defaultModel: null,
+          soulMarkdown: DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+          memoryMarkdown: null,
+        });
+        if (created?.id) {
+          markDefaultMasterBootstrapped();
+          saveBotAvatar(created.id, DEFAULT_MASTER_BOT_AVATAR);
+          if (!getSupervisorBotId()) {
+            setSupervisorBotId(created.id);
+          }
+        }
+      } catch {
+        // Leave unbootstrapped so the next mount can retry once backend is ready
+      } finally {
+        masterBootstrapInFlight = null;
+      }
+    })();
+  }, [
+    bots,
+    createBotAsync,
+    isBotsSuccess,
+    loadingBots,
+    userSystem?.config?.executor_profile?.executor,
+  ]);
 
   const updateChrome = useCallback(
     (updater: (prev: ContactChromeState) => ContactChromeState) => {

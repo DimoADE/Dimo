@@ -370,7 +370,7 @@ describe('GlobalGroupWorkbench', () => {
     });
   });
 
-  it('creates a new group with initial member Bot and governance mode', async () => {
+  it('creates a new group with initial member Bot', async () => {
     const user = userEvent.setup();
     const { transport, call } = createGroupsTransport(seedDetails, seedItems);
 
@@ -385,13 +385,9 @@ describe('GlobalGroupWorkbench', () => {
       within(dialog).getByLabelText('Group name'),
       'Incident Response'
     );
-    await user.click(
-      within(dialog).getByTestId('create-group-advanced-toggle')
-    );
-    await user.selectOptions(
-      within(dialog).getByLabelText('Governance mode'),
-      'peer_round_robin'
-    );
+    expect(
+      within(dialog).queryByTestId('create-group-advanced-toggle')
+    ).toBeNull();
     await user.click(
       within(dialog).getByRole('button', { name: /Alpha Coordinator/i })
     );
@@ -405,7 +401,7 @@ describe('GlobalGroupWorkbench', () => {
         expect.objectContaining({
           name: 'Incident Response',
           slug: null,
-          governanceMode: 'peer_round_robin',
+          governanceMode: 'lead_coordinated',
           members: [{ botId: 'bot-alpha', role: 'lead' }],
         })
       );

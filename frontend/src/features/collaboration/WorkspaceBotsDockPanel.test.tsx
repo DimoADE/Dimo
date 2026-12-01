@@ -141,6 +141,7 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     window.localStorage.removeItem(
       'dimo.collaboration.contactChrome.global-bot-v2'
     );
+    window.localStorage.setItem('dimo.botV2.masterBootstrapped', '1');
     setSupervisorBotId(null);
     await i18n.changeLanguage('en');
   });
@@ -357,6 +358,68 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
         deleteHomeDir: false,
       });
     });
+  });
+
+  it('auto-creates the default Master Bot and promotes it into the Supervisor slot once', async () => {
+    window.localStorage.removeItem('dimo.botV2.masterBootstrapped');
+    const createdMaster: BotRecord = {
+      id: 'bot-master',
+      slug: 'master',
+      name: 'Master',
+      homePath: '~/.dimo/bots/master',
+      defaultAgentId: 'claude_code',
+      defaultModel: null,
+      status: 'active',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const botStore: BotRecord[] = [MOCK_BOT];
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'bot_v2.list') return [...botStore];
+        if (command === 'bot_v2.create') {
+          botStore.push(createdMaster);
+          return createdMaster;
+        }
+        if (command === 'group_v2.list') return [];
+        if (command === 'bot_v2.items_list') return [];
+        if (command === 'bot_v2.migration_status') {
+          return {
+            needsConnectorInheritanceSelection: false,
+            migratedBotCount: 0,
+            migratedAccountCount: 0,
+          };
+        }
+        return args ? [] : [];
+      }
+    );
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: call as BackendTransport['call'],
+      listen: vi.fn(async () => () => {}),
+    };
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'bot_v2.create',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            name: 'Master',
+            slug: 'master',
+          }),
+        })
+      );
+    });
+
+    const supervisorButton = await screen.findByTestId(
+      'collaboration-supervisor-button'
+    );
+    expect(supervisorButton).toHaveTextContent('Master');
+    expect(window.localStorage.getItem('dimo.botV2.masterBootstrapped')).toBe(
+      '1'
+    );
   });
 });
 

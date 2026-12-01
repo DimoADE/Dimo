@@ -43,8 +43,10 @@ export interface CollaborationV2ComposerProps {
   sessionId: string;
   placeholder: string;
   sendLabel: string;
+  stopLabel?: string;
   disabled?: boolean;
   sending?: boolean;
+  isWorking?: boolean;
   error?: string | null;
   onErrorChange?: (error: string | null) => void;
   spaceMembers?: AtReferenceMember[];
@@ -61,6 +63,8 @@ export interface CollaborationV2ComposerProps {
   sessionSettingsSlot?: ReactNode;
   /** Sends the composed message text (including any uploaded attachment markdown). */
   onSend: (content: string) => Promise<void>;
+  /** Stops the currently running assistant turn when working. */
+  onStop?: () => void | Promise<void>;
   testId?: string;
 }
 
@@ -69,8 +73,10 @@ export function CollaborationV2Composer({
   sessionId,
   placeholder,
   sendLabel,
+  stopLabel,
   disabled = false,
   sending = false,
+  isWorking = false,
   error = null,
   onErrorChange,
   spaceMembers,
@@ -80,6 +86,7 @@ export function CollaborationV2Composer({
   leadingExtra,
   sessionSettingsSlot,
   onSend,
+  onStop,
   testId = 'collaboration-composer',
 }: CollaborationV2ComposerProps) {
   const { t } = useTranslation(['panels', 'bots']);
@@ -414,17 +421,25 @@ export function CollaborationV2Composer({
             name="composer.toolbar"
             slotProps={{
               isEditable: !effectiveDisabled,
-              isAttemptRunning: sending,
+              isAttemptRunning: sending || isWorking,
             }}
           />
 
-          <ComposerPrimaryActionButton
-            action="send"
-            label={sendLabel}
-            pending={sending}
-            disabled={!canSend}
-            onClick={() => void submitComposed(draft)}
-          />
+          {isWorking && onStop && !draft.trim() && attachedImages.length === 0 ? (
+            <ComposerPrimaryActionButton
+              action="stop"
+              label={stopLabel ?? sendLabel}
+              onClick={() => void onStop()}
+            />
+          ) : (
+            <ComposerPrimaryActionButton
+              action="send"
+              label={sendLabel}
+              pending={sending}
+              disabled={!canSend}
+              onClick={() => void submitComposed(draft)}
+            />
+          )}
         </div>
       </SessionComposerFrame>
     </div>

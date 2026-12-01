@@ -29,6 +29,8 @@ export interface BotChatMessage {
   role: 'user' | 'coordinator';
   content: string;
   createdAt?: string;
+  streaming?: boolean;
+  model?: string | null;
 }
 
 export interface BotChatTabProps {
@@ -89,6 +91,22 @@ export function BotChatTab({
   );
   const effectiveSend =
     onSendMessage ?? (useLiveChat ? liveChat.sendMessage : undefined);
+  const isWorking = useLiveChat && liveChat.isWorking;
+  const lastMessage = resolvedMessages[resolvedMessages.length - 1] ?? null;
+  const showWorkingBubble =
+    isWorking &&
+    !(lastMessage?.role === 'coordinator' && lastMessage.streaming);
+
+  const workingStatusLabel = useLiveChat
+    ? liveChat.activeToolName
+      ? t('chat.workingTool', { tool: liveChat.activeToolName })
+      : liveChat.isConnecting
+        ? t('chat.connecting')
+        : t('chat.thinking')
+    : t('chat.thinking');
+
+  const displayedError =
+    sendError ?? (useLiveChat ? liveChat.timelineError : null);
 
   const messageClusters = useMemo(
     () =>
@@ -111,11 +129,13 @@ export function BotChatTab({
     [resolvedMessages]
   );
 
+  const lastMessageLength = lastMessage?.content.length ?? 0;
+
   useEffect(() => {
     const el = logRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [resolvedMessages.length]);
+  }, [resolvedMessages.length, lastMessageLength, showWorkingBubble]);
 
   const itemsQuery = useBotItemsQuery(items ? null : bot.id);
   const activeItems = (items ?? itemsQuery.data ?? []).filter(
@@ -162,6 +182,7 @@ export function BotChatTab({
               {renderCoordinatorTimeline(bot)}
             </div>
           ) : resolvedMessages.length === 0 &&
+            !showWorkingBubble &&
             activeItems.length === 0 &&
             visibleOffers.length === 0 ? (
             <div className="collaboration-default-space-empty">
@@ -187,10 +208,51 @@ export function BotChatTab({
                   authorName={bot.name}
                   avatar={avatar}
                   agentId={bot.defaultAgentId}
-                  modelLabel={bot.defaultModel}
+                  modelLabel={message.model ?? bot.defaultModel}
+                  streaming={Boolean(message.streaming)}
                   onOpenWorkerTimeline={onOpenWorkerTimeline}
                 />
               ))}
+
+              {showWorkingBubble ? (
+                <article
+                  className="collaboration-message"
+                  data-testid="bot-chat-working-indicator"
+                  aria-live="polite"
+                >
+                  <div className="collaboration-message-row">
+                    <div className="collaboration-message-avatar-slot">
+                      <span className="collaboration-message-avatar">
+                        <MemberBotAvatar
+                          config={avatar}
+                          animated
+                          sessionActive
+                          className="h-10 w-10"
+                        />
+                      </span>
+                    </div>
+                    <div className="collaboration-message-main">
+                      <div className="collaboration-message-header">
+                        <p
+                          className="collaboration-message-name"
+                          style={{ color: avatar.color }}
+                        >
+                          {bot.name}
+                        </p>
+                      </div>
+                      <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
+                        <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
+                          <div className="collaboration-bubble-shell">
+                            <div className="conv-assistant-body collaboration-member-bubble text-muted-foreground animate-pulse">
+                              {workingStatusLabel}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              ) : null}
 
               {activeItems.length > 0 && (
                 <div
@@ -241,9 +303,11 @@ export function BotChatTab({
           sessionId={liveChat.conversationId ?? `bot-v2-chat-${bot.id}`}
           placeholder={t('chat.composerPlaceholder', { name: bot.name })}
           sendLabel={t('chat.send')}
+          stopLabel={t('chat.stop')}
           disabled={composerDisabled}
           sending={sending}
-          error={sendError}
+          isWorking={isWorking}
+          error={displayedError}
           onErrorChange={setSendError}
           contextMessages={promptContextMessages}
           sessionSettingsSlot={
@@ -254,6 +318,7 @@ export function BotChatTab({
             />
           }
           onSend={handleSend}
+          onStop={useLiveChat ? liveChat.cancelTurn : undefined}
           testId="bot-chat-composer"
         />
       )}

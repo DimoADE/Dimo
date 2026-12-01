@@ -14,6 +14,7 @@ import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
+import * as conversationTimelineHook from '@/features/conversation/useConversationTimeline';
 
 import { BotChatTab } from './index';
 
@@ -314,5 +315,157 @@ describe('BotChatTab', () => {
     expect(
       screen.getByTestId('session-settings-summary')
     ).toBeInTheDocument();
+  });
+
+  it('renders live streaming assistant responses, working indicator, and Stop action from useConversationTimeline', async () => {
+    await i18n.changeLanguage('en');
+    const cancelMock = vi.fn(async () => {});
+    const baseSnapshot = {
+      timeline: [
+        {
+          key: 'turn-1:user',
+          phase: 'persisted' as const,
+          revision: 1n,
+          turn: {
+            id: 'turn-1:user',
+            role: 'user' as const,
+            blocks: [{ type: 'text' as const, text: 'Hello Mina' }],
+            timestamp: '2026-12-01T00:00:00Z',
+          },
+        },
+        {
+          key: 'turn-1:assistant',
+          phase: 'streaming' as const,
+          revision: 2n,
+          turn: {
+            id: 'turn-1:assistant',
+            role: 'assistant' as const,
+            blocks: [{ type: 'thinking' as const, text: 'Reasoning...' }],
+            timestamp: '2026-12-01T00:00:01Z',
+            model: 'claude-sonnet-4',
+          },
+        },
+      ],
+      items: [],
+      sideRows: [],
+      agentId: 'claude_code',
+      controlsAgentId: 'claude_code',
+      currentTurnId: 'turn-1',
+      steeringSupported: false,
+      deliveryChannel: 'acp' as const,
+      forkSessionSupported: false,
+      loading: false,
+      error: null,
+      lastSequence: 2n,
+      sessionModes: { current: null, modes: [] },
+      sessionConfigOptions: [],
+      sessionGoal: null,
+      asyncTasks: [],
+      promptSuggestion: null,
+      goalControl: vi.fn(),
+      stopAsyncTask: vi.fn(),
+      clearPromptSuggestion: vi.fn(),
+      sendOptimisticTurn: vi.fn(),
+      removeOptimisticTurn: vi.fn(),
+      refresh: vi.fn(),
+      resetAndReload: vi.fn(),
+      reconnectAndReload: vi.fn(),
+      rebindAndReload: vi.fn(),
+      cancel: cancelMock,
+      respondPermission: vi.fn(),
+      respondQuestion: vi.fn(),
+      hasEarlier: false,
+      loadOlder: vi.fn(),
+      olderTurnsPrependEpoch: 0,
+      userTurnsBeforeOffset: 0,
+      sessionBindReady: true,
+      connecting: false,
+      connectingSince: null,
+      handoffPending: false,
+    };
+
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue(baseSnapshot as never);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-live',
+            sessionId: 'sess-live',
+          };
+        }
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      // Thinking indicator + Stop button appear while assistant is working with no text yet
+      expect(await screen.findByText('Hello Mina')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('bot-chat-working-indicator')
+      ).toHaveTextContent('Thinking…');
+      const stopBtn = screen.getByRole('button', { name: /^stop$/i });
+      fireEvent.click(stopBtn);
+      expect(cancelMock).toHaveBeenCalledTimes(1);
+
+      // Once assistant streams text and settles, assistant reply renders and working indicator disappears
+      timelineSpy.mockReturnValue({
+        ...baseSnapshot,
+        currentTurnId: null,
+        timeline: [
+          baseSnapshot.timeline[0],
+          {
+            key: 'turn-1:assistant',
+            phase: 'settled' as const,
+            revision: 3n,
+            turn: {
+              id: 'turn-1:assistant',
+              role: 'assistant' as const,
+              blocks: [
+                {
+                  type: 'text' as const,
+                  text: 'Hi! I am Mina. How can I help?',
+                },
+              ],
+              timestamp: '2026-12-01T00:00:02Z',
+              model: 'claude-sonnet-4',
+            },
+          },
+        ],
+      } as never);
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      expect(
+        await screen.findByText('Hi! I am Mina. How can I help?')
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId('bot-chat-working-indicator')).toBeNull();
+    } finally {
+      timelineSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { Button } from '@/components/ui/button';
@@ -44,9 +43,7 @@ export function CreateBotDialog({
     randomMemberBotAvatar()
   );
   const [defaultAgentId, setDefaultAgentId] = useState('');
-  const [defaultModel, setDefaultModel] = useState('');
   const [soulMarkdown, setSoulMarkdown] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const topologyQuery = useBotTopologyQuery(open);
@@ -79,9 +76,7 @@ export function CreateBotDialog({
     setName('');
     setAvatar(randomMemberBotAvatar());
     setDefaultAgentId('');
-    setDefaultModel('');
     setSoulMarkdown('');
-    setShowAdvanced(false);
     setErrorText(null);
   }, [open]);
 
@@ -103,7 +98,7 @@ export function CreateBotDialog({
         name: trimmedName,
         slug: null,
         defaultAgentId: defaultAgentId.trim() || null,
-        defaultModel: defaultModel.trim() || null,
+        defaultModel: null,
         soulMarkdown: soulMarkdown.trim() || null,
         memoryMarkdown: null,
       });
@@ -178,37 +173,6 @@ export function CreateBotDialog({
               placeholder={t('createDialog.soulPlaceholder')}
               className="min-h-[64px] px-2.5 py-1.5 text-[13px]"
             />
-          </div>
-
-          <div>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              aria-expanded={showAdvanced}
-              onClick={() => setShowAdvanced((prev) => !prev)}
-            >
-              {showAdvanced ? (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>{t('createDialog.advancedOptions')}</span>
-            </button>
-
-            {showAdvanced ? (
-              <div className="mt-2.5 space-y-1.5">
-                <Label htmlFor="bot-create-model">
-                  {t('createDialog.modelLabel')}
-                </Label>
-                <Input
-                  id="bot-create-model"
-                  value={defaultModel}
-                  onChange={(event) => setDefaultModel(event.target.value)}
-                  placeholder={t('createDialog.modelPlaceholder')}
-                  className="h-8 px-2.5 font-mono text-xs"
-                />
-              </div>
-            ) : null}
           </div>
 
           {errorText && (

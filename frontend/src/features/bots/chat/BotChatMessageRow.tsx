@@ -57,6 +57,7 @@ export interface BotChatMessageRowProps {
   avatar: MemberBotAvatarConfig;
   agentId?: string | null;
   modelLabel?: string | null;
+  streaming?: boolean;
   onOpenWorkerTimeline?: (
     conversationId: string,
     targetEnvironmentId: string | null
@@ -72,6 +73,7 @@ export function BotChatMessageRow({
   avatar,
   agentId,
   modelLabel,
+  streaming = false,
   onOpenWorkerTimeline,
 }: BotChatMessageRowProps) {
   if (fromYou) {
@@ -115,8 +117,8 @@ export function BotChatMessageRow({
             <span className="collaboration-message-avatar">
               <MemberBotAvatar
                 config={avatar}
-                animated={false}
-                sessionActive={false}
+                animated={streaming}
+                sessionActive={streaming}
                 className="h-10 w-10"
                 data-testid={`bot-chat-avatar-${id}`}
               />

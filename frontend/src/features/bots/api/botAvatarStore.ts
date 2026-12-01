@@ -154,6 +154,28 @@ export function useSupervisorBotId(): string | null {
   return useSyncExternalStore(subscribe, getSupervisorBotId, () => null);
 }
 
+const MASTER_BOOTSTRAPPED_STORAGE_KEY = 'dimo.botV2.masterBootstrapped';
+
+/** Whether the default Master Supervisor Bot has already been seeded once. */
+export function isDefaultMasterBootstrapped(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(MASTER_BOOTSTRAPPED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Mark the default Master Supervisor Bot bootstrap as completed. */
+export function markDefaultMasterBootstrapped(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MASTER_BOOTSTRAPPED_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 /** Derive fallback member avatars for a Group row when memberships are not yet loaded. */
 export function deriveFallbackGroupAvatars(
   groupId: string,
