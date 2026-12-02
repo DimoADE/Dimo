@@ -37,6 +37,8 @@ pub(crate) mod restart_continuation;
 mod start;
 #[path = "turn/steer.rs"]
 mod steer;
+#[path = "turn/workspace_switch.rs"]
+mod workspace_switch;
 
 pub use binding::remember_creation_session_controls;
 pub use commit::{
@@ -56,6 +58,11 @@ pub use start::{
     AfterTurnEvent, AsyncBeforeTurnFuture, BeforeTurnContext, RuntimeEventNotification,
     clear_turn_hooks, register_after_turn_hook, register_async_before_turn_hook,
     register_before_turn_hook, subscribe_after_turn_events, subscribe_runtime_events,
+};
+pub use workspace_switch::{
+    PendingWorkspaceSwitch, WORKSPACE_SWITCH_CONTINUATION_ORIGIN, WorkspaceSwitchOutcome,
+    clear_pending_workspace_switch, pending_workspace_switch,
+    resolve_workspace_display_working_dir,
 };
 pub(crate) use start::{
     collect_registered_async_before_turn_contributions,
@@ -299,6 +306,12 @@ pub trait ConversationEventPublisher: Send + Sync {
     async fn publish_reset(&self, _conversation_id: Uuid, _last_sequence: i64) {}
 
     async fn flush_conversation(&self, _conversation_id: Uuid) {}
+
+    async fn publish_session_workspace_switched(
+        &self,
+        _payload: crate::SessionWorkspaceSwitched,
+    ) {
+    }
 }
 
 #[derive(Debug, Default)]

@@ -54,6 +54,8 @@ impl ReachabilityOrigin {
 pub struct PairingInvitationPayload {
     pub version: u32,
     pub host_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_identity_pubkey: Option<String>,
     pub preset: String,
     pub expires_at: String,
     pub pairing_id: String,
@@ -73,6 +75,7 @@ impl PairingInvitationPayload {
         Self {
             version: Self::VERSION,
             host_id: host_id.into(),
+            host_identity_pubkey: None,
             preset: preset.as_str().to_string(),
             expires_at: challenge.expires_at.clone(),
             pairing_id: challenge.pairing_id.to_string(),
@@ -82,6 +85,12 @@ impl PairingInvitationPayload {
                 .filter(|item| !is_loopback_origin(&item.origin))
                 .collect(),
         }
+    }
+
+    pub fn with_host_identity_pubkey(mut self, pubkey: impl Into<String>) -> Self {
+        let trimmed = pubkey.into().trim().to_string();
+        self.host_identity_pubkey = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     pub fn encode(&self) -> String {
@@ -96,6 +105,8 @@ impl PairingInvitationPayload {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IssuedPairingInvitation {
     pub host_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_identity_pubkey: Option<String>,
     pub pairing_id: PairingId,
     pub pairing_token: String,
     pub expires_at: String,
@@ -110,6 +121,7 @@ impl IssuedPairingInvitation {
     pub fn from_payload(challenge: PairingChallenge, payload: PairingInvitationPayload) -> Self {
         Self {
             host_id: payload.host_id.clone(),
+            host_identity_pubkey: payload.host_identity_pubkey.clone(),
             pairing_id: challenge.pairing_id,
             pairing_token: challenge.pairing_token.clone(),
             expires_at: challenge.expires_at,
@@ -285,3 +297,51 @@ fn is_cgnat_v4(ip: std::net::Ipv4Addr) -> bool {
     let octets = ip.octets();
     octets[0] == 100 && octets[1] & 0xc0 == 64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_invitation_propagates_and_serializes_optional_host_identity_pubkey() {
+        let challenge = PairingChallenge {
+            pairing_id: PairingId::new(),
+            pairing_token: "K7M2NPQX".to_string(),
+            expires_at: "2026-08-18T06:00:00Z".to_string(),
+            requested_scopes: vec!["conversation.read".to_string()],
+        };
+        let payload = PairingInvitationPayload::from_challenge(
+            "host-1",
+            DevicePermissionPreset::Workstation,
+            &challenge,
+            [ReachabilityOrigin::lan("http://192.168.1.20:17891")],
+        )
+        .with_host_identity_pubkey("ed25519-host-pub-b64url");
+
+        let encoded = payload.encode();
+        assert!(encoded.contains("\"host_identity_pubkey\":\"ed25519-host-pub-b64url\""));
+
+        let issued = IssuedPairingInvitation::from_payload(challenge.clone(), payload);
+        assert_eq!(
+            issued.host_identity_pubkey.as_deref(),
+            Some("ed25519-host-pub-b64url")
+        );
+        let issued_json = serde_json::to_value(&issued).expect("serialize issued");
+        assert_eq!(issued_json["host_identity_pubkey"], "ed25519-host-pub-b64url");
+
+        // Without pubkey, field is omitted on serialization and defaults to None on deserialize.
+        let payload_without_key = PairingInvitationPayload::from_challenge(
+            "host-1",
+            DevicePermissionPreset::Workstation,
+            &challenge,
+            [],
+        );
+        assert!(!payload_without_key.encode().contains("host_identity_pubkey"));
+        let issued_without_key =
+            IssuedPairingInvitation::from_payload(challenge, payload_without_key);
+        assert_eq!(issued_without_key.host_identity_pubkey, None);
+        let without_json = serde_json::to_value(&issued_without_key).expect("serialize");
+        assert!(without_json.get("host_identity_pubkey").is_none());
+    }
+}
+

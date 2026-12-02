@@ -6,7 +6,7 @@ use std::{
 
 use agents::{BuiltInProfileCatalog, NativeFileMutation};
 use api_types::{
-    AgentId, AgentKind, AgentModelCatalogItemView, AgentModelCatalogSource, AgentModelCatalogView,
+    AgentId, AgentModelCatalogItemView, AgentModelCatalogSource, AgentModelCatalogView,
     CodexModelCatalogConfigRequest, CodexModelCatalogConfigView,
 };
 use futures::StreamExt;
@@ -1054,24 +1054,20 @@ async fn fetch_provider_catalog_page(
 
 fn apply_provider_auth(
     request: reqwest::RequestBuilder,
-    agent_id: &AgentId,
+    _agent_id: &AgentId,
     api_key: &str,
 ) -> reqwest::RequestBuilder {
     let request = request.header(reqwest::header::ACCEPT, "application/json");
     if api_key.is_empty() {
         return request;
     }
-    let request = request.bearer_auth(api_key);
-    if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
-        request.header("x-goog-api-key", api_key)
-    } else {
-        // A reusable provider may speak OpenAI or Anthropic depending on a
-        // field the draft probe does not carry, so send both credentials —
-        // the Bearer token is already on the request.
-        request
-            .header("x-api-key", api_key)
-            .header("anthropic-version", "2023-06-01")
-    }
+    // A reusable provider may speak OpenAI or Anthropic depending on a
+    // field the draft probe does not carry, so send both credentials —
+    // the Bearer token is already on the request.
+    request
+        .bearer_auth(api_key)
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
 }
 
 async fn read_limited_body(
@@ -1807,6 +1803,18 @@ mod tests {
     async fn cursor_cannot_probe_a_reusable_provider_catalog() {
         let error = provider(
             AgentId::parse("cursor").unwrap(),
+            "https://example.com/v1",
+            "draft-secret",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "该 Agent 不支持 Provider 模型探测");
+    }
+
+    #[tokio::test]
+    async fn antigravity_cannot_probe_a_reusable_provider_catalog() {
+        let error = provider(
+            AgentId::parse("antigravity").unwrap(),
             "https://example.com/v1",
             "draft-secret",
         )

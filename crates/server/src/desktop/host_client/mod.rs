@@ -7,9 +7,7 @@ use std::{
 
 use chrono::Utc;
 use futures::{StreamExt, stream};
-use remote_protocol::{
-    CommandResponse, DeviceCredential, OperationId, RedeemPairingRequest, ServerCapabilities,
-};
+use remote_protocol::{CommandResponse, OperationId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
@@ -20,9 +18,12 @@ pub mod probe;
 pub mod ssh;
 pub mod sync;
 
+#[cfg(test)]
+use probe::pairing_token_from_input;
+
 use super::{
     error::DesktopError,
-    remote_desktop::{RemoteDesktopRegistry, validate_base_url},
+    remote_desktop::{RemoteConnectOptions, RemoteDesktopRegistry, SecurityFloor, validate_base_url},
 };
 
 pub const ACTIVE_PROFILE_ID: &str = "active-host-client";
@@ -87,6 +88,10 @@ pub(crate) struct StoredProfile {
     pub(crate) last_good_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trust_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_identity_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) security_floor: Option<SecurityFloor>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -109,6 +114,10 @@ pub struct HostClientProfileView {
     pub endpoints: Vec<remote_protocol::ReachabilityOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_identity_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_floor: Option<SecurityFloor>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -355,9 +364,27 @@ impl HostClientRuntime {
         origin: &str,
         token: String,
     ) -> Result<String, DesktopError> {
+        let stored = self
+            .load()
+            .await
+            .ok()
+            .and_then(|state| state.profiles.into_iter().find(|p| p.id == profile_id));
+        let options = probe::build_remote_connect_options(stored.as_ref(), origin);
+        self.bind_window_with_options(registry, profile_id, origin, token, options)
+            .await
+    }
+
+    pub(super) async fn bind_window_with_options(
+        &self,
+        registry: &RemoteDesktopRegistry,
+        profile_id: &str,
+        origin: &str,
+        token: String,
+        options: RemoteConnectOptions,
+    ) -> Result<String, DesktopError> {
         let target_window = host_window_label(profile_id);
         registry
-            .connect(&target_window, ACTIVE_PROFILE_ID, origin, token)
+            .connect_with_options(&target_window, ACTIVE_PROFILE_ID, origin, token, options)
             .await?;
         self.active
             .lock()
@@ -371,15 +398,18 @@ impl HostClientRuntime {
         registry: &RemoteDesktopRegistry,
         profile_id: &str,
     ) -> Result<(), DesktopError> {
-        let Some(token) = self.access_token(profile_id).await? else {
-            return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
-        };
-        let Some(profile) = self.profile(profile_id).await? else {
+        let state = self.load().await?;
+        let Some(profile) = state.profiles.into_iter().find(|p| p.id == profile_id) else {
             return Err(DesktopError::NotFound(
                 "saved Host was not found".to_string(),
             ));
         };
-        self.bind_window(registry, profile_id, &profile.origin, token)
+        let Some(token) = profile.access_token.clone().filter(|t| !t.is_empty()) else {
+            return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
+        };
+        let origin = profile.origin.clone();
+        let options = probe::build_remote_connect_options(Some(&profile), &origin);
+        self.bind_window_with_options(registry, profile_id, &origin, token, options)
             .await?;
         Ok(())
     }
@@ -478,10 +508,25 @@ impl HostClientRuntime {
             .and_then(|profile| profile.access_token.clone())
             .filter(|value| !value.is_empty());
         let device_name = local_device_name();
+        let security = probe::HostRequestSecurity::from_profile(
+            selected.as_ref(),
+            parsed_pairing.as_ref().and_then(|p| p.host_id.as_deref()),
+            parsed_pairing
+                .as_ref()
+                .and_then(|p| p.host_identity_pubkey.as_deref()),
+        );
 
-        let credential = if let Some(token) = supplied_token {
-            match obtain_device_credential(&self.client, &origin, token, &device_name).await {
-                Ok(credential) => credential,
+        let (credential, auth_e2ee) = if let Some(token) = supplied_token {
+            match probe::obtain_device_credential(
+                &self.client,
+                &origin,
+                token,
+                &device_name,
+                &security,
+            )
+            .await
+            {
+                Ok(result) => result,
                 Err(error) if is_needs_token(&error) => {
                     if let Some(profile) = selected.as_ref() {
                         mark_needs_token(&mut state, &profile.id);
@@ -492,13 +537,16 @@ impl HostClientRuntime {
                 Err(error) => return Err(error),
             }
         } else if let Some(token) = stored_token {
-            match verify_device_token(&self.client, &origin, &token).await {
-                Ok(_) => DeviceCredentialParts {
-                    device_id: selected
-                        .as_ref()
-                        .and_then(|profile| profile.device_id.clone()),
-                    access_token: token,
-                },
+            match probe::verify_device_token(&self.client, &origin, &token, &security).await {
+                Ok((_, e2ee)) => (
+                    DeviceCredentialParts {
+                        device_id: selected
+                            .as_ref()
+                            .and_then(|profile| profile.device_id.clone()),
+                        access_token: token,
+                    },
+                    e2ee,
+                ),
                 Err(error) if is_needs_token(&error) => {
                     if let Some(profile) = selected.as_ref() {
                         mark_needs_token(&mut state, &profile.id);
@@ -512,17 +560,23 @@ impl HostClientRuntime {
             return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
         };
 
-        let capabilities = fetch_capabilities(&self.client, &origin, &credential.access_token)
-            .await
-            .map_err(|error| {
-                if is_needs_token(&error) {
-                    DesktopError::BadRequest(NEEDS_TOKEN.to_string())
-                } else {
-                    error
-                }
-            })?;
+        let (capabilities, caps_e2ee) = probe::fetch_capabilities_with_e2ee(
+            &self.client,
+            &origin,
+            &credential.access_token,
+            &security,
+        )
+        .await
+        .map_err(|error| {
+            if is_needs_token(&error) {
+                DesktopError::BadRequest(NEEDS_TOKEN.to_string())
+            } else {
+                error
+            }
+        })?;
+        let verified_e2ee = caps_e2ee.or(auth_e2ee);
         let host_id = empty_to_none(capabilities.host_id);
-        let discovered_name = discover_name(&self.client, &origin).await;
+        let discovered_name = probe::discover_name(&self.client, &origin).await;
         let name = selected
             .as_ref()
             .map(|profile| profile.name.clone())
@@ -549,6 +603,7 @@ impl HostClientRuntime {
             credential.clone(),
             now,
         );
+        let mut bound_profile = None;
         if let Some(profile) = state.profiles.iter_mut().find(|item| item.id == profile_id) {
             profile.last_good_origin = Some(origin_for_bind.clone());
             for ep in capabilities.reachability {
@@ -563,15 +618,18 @@ impl HostClientRuntime {
             if profile.trust_source.is_none() {
                 profile.trust_source = Some("paired".to_string());
             }
+            probe::apply_tofu_e2ee_pinning(profile, &origin_for_bind, verified_e2ee.as_ref());
+            bound_profile = Some(profile.clone());
         }
         state.active_profile_id = None;
         self.save(&state).await?;
 
-        self.bind_window(
+        self.bind_window_with_options(
             registry,
             &profile_id,
             &origin_for_bind,
             credential.access_token.clone(),
+            probe::build_remote_connect_options(bound_profile.as_ref(), &origin_for_bind),
         )
         .await?;
 
@@ -628,8 +686,19 @@ impl HostClientRuntime {
             state.active_profile_id = None;
         }
         self.save(&state).await?;
-        if let (Some(device_id), Some(token)) = (removed.device_id, removed.access_token) {
-            let _ = revoke_remote_device(&self.client, &removed.origin, &device_id, &token).await;
+        if let (Some(device_id), Some(token)) = (
+            removed.device_id.as_deref(),
+            removed.access_token.as_deref(),
+        ) {
+            let security = probe::HostRequestSecurity::from_profile(Some(&removed), None, None);
+            let _ = probe::revoke_remote_device(
+                &self.client,
+                &removed.origin,
+                device_id,
+                token,
+                &security,
+            )
+            .await;
         }
         Ok(bound_windows)
     }
@@ -772,7 +841,9 @@ impl HostClientRuntime {
                     .await?;
                 continue;
             };
-            match verify_device_token(&self.client, &profile.origin, &token).await {
+            let security = probe::HostRequestSecurity::from_profile(Some(&profile), None, None);
+            match probe::verify_device_token(&self.client, &profile.origin, &token, &security).await
+            {
                 Ok(_) => {}
                 Err(error) if is_needs_token(&error) => {
                     mark_needs_token(&mut state, &profile_id);
@@ -939,6 +1010,8 @@ fn views_with_active_windows(
                 provision: profile.provision.clone(),
                 endpoints: profile.endpoints.clone(),
                 trust_source: profile.trust_source.clone(),
+                host_identity_pubkey: profile.host_identity_pubkey.clone(),
+                security_floor: profile.security_floor,
             }
         })
         .collect();
@@ -1263,7 +1336,7 @@ pub(crate) fn is_loopback_http_origin(origin: &str) -> bool {
             url.host_str()
                 .map(|host| host.to_ascii_lowercase())
                 .as_deref(),
-            Some("127.0.0.1" | "localhost" | "::1")
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
         ),
         Err(_) => false,
     }
@@ -1317,116 +1390,6 @@ pub(crate) fn normalize_origin(value: &str) -> Result<String, DesktopError> {
             .map_err(|_| DesktopError::BadRequest("invalid Host address".to_string()))?;
     }
     validate_base_url(url.as_str())
-}
-
-async fn obtain_device_credential(
-    client: &reqwest::Client,
-    origin: &str,
-    token: &str,
-    device_name: &str,
-) -> Result<DeviceCredentialParts, DesktopError> {
-    let pairing_token = pairing_token_from_input(token);
-    if !remote_protocol::is_connection_code(&pairing_token) {
-        return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
-    }
-    redeem(client, origin, &pairing_token, device_name).await
-}
-
-fn pairing_token_from_input(token: &str) -> String {
-    probe::parse_pairing_input(token).pairing_token
-}
-
-async fn redeem(
-    client: &reqwest::Client,
-    origin: &str,
-    pairing_token: &str,
-    device_name: &str,
-) -> Result<DeviceCredentialParts, DesktopError> {
-    let payload = serde_json::to_vec(&RedeemPairingRequest {
-        pairing_token: pairing_token.to_string(),
-        device_name: device_name.to_string(),
-        public_key_ed25519: None,
-        client_kind: Some("desktop".to_string()),
-        replace_existing_mobile: false,
-    })
-    .map_err(internal)?;
-    let (status, body_bytes) = probe::send_host_http_request(
-        client,
-        reqwest::Method::POST,
-        origin,
-        "/api/v1/auth/pairings/redeem",
-        None,
-        Some(&payload),
-    )
-    .await?;
-    if !status.is_success() {
-        return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
-    }
-    let credential = serde_json::from_slice::<DeviceCredential>(&body_bytes).map_err(internal)?;
-    Ok(DeviceCredentialParts {
-        device_id: Some(credential.device_id.to_string()),
-        access_token: credential.access_token,
-    })
-}
-
-async fn verify_device_token(
-    client: &reqwest::Client,
-    origin: &str,
-    token: &str,
-) -> Result<ServerCapabilities, DesktopError> {
-    fetch_capabilities(client, origin, token).await
-}
-
-async fn fetch_capabilities(
-    client: &reqwest::Client,
-    origin: &str,
-    token: &str,
-) -> Result<ServerCapabilities, DesktopError> {
-    let (status, body_bytes) = probe::send_host_http_request(
-        client,
-        reqwest::Method::GET,
-        origin,
-        "/api/v1/capabilities",
-        Some(token),
-        None,
-    )
-    .await?;
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(DesktopError::BadRequest(NEEDS_TOKEN.to_string()));
-    }
-    if !status.is_success() {
-        return Err(DesktopError::Internal(format!(
-            "remote Server returned HTTP {status}"
-        )));
-    }
-    serde_json::from_slice(&body_bytes).map_err(internal)
-}
-
-async fn discover_name(client: &reqwest::Client, origin: &str) -> Option<String> {
-    let response = client.get(format!("{origin}/health")).send().await.ok()?;
-    let body = response.json::<HealthBody>().await.ok()?;
-    empty_to_none(body.name.unwrap_or_default())
-}
-
-async fn revoke_remote_device(
-    client: &reqwest::Client,
-    origin: &str,
-    device_id: &str,
-    token: &str,
-) -> Result<(), DesktopError> {
-    let (status, _) = probe::send_host_http_request(
-        client,
-        reqwest::Method::DELETE,
-        origin,
-        &format!("/api/v1/auth/devices/{device_id}"),
-        Some(token),
-        None,
-    )
-    .await?;
-    if status.is_success() || status.as_u16() == 401 {
-        return Ok(());
-    }
-    Ok(())
 }
 
 fn local_device_name() -> String {

@@ -6,11 +6,23 @@ import {
   encryptRequestBody,
   encryptWsFrame,
   handshakeWebE2ee,
-  isRelayOrigin,
+  hasSubtleCrypto,
+  HEADER_E2EE,
+  isE2eeMandatory,
+  isE2eeVerificationError,
+  isLoopbackOrigin,
   shouldUseWebE2ee,
   wsE2eeSubprotocol,
+  type SecurityFloor,
   type WebE2eeSession,
 } from '@/lib/connectivity/webE2ee';
+import {
+  classifyRouteKind,
+  normalizeRemoteOrigin,
+  selectBestEndpoint,
+  type EndpointCandidate,
+  type ReachabilityEndpoint,
+} from '@/lib/connectivity/happyEyeballs';
 import type {
   BackendTransport,
   CreateDevicePairingRequest,
@@ -32,11 +44,24 @@ const SLOW_ISOLATED_COMMANDS = new Set([
   'conversation_rebind_session',
 ]);
 
+export type RouteKind = 'direct' | 'lan' | 'relay';
+
+export interface RouteChangeInfo {
+  baseUrl: string;
+  routeKind: RouteKind;
+}
+
 export interface WebTransportOptions {
   baseUrl: string;
   token: string;
   onAuthError?: (error: WebTransportError) => void;
   requestTimeoutMs?: number;
+  endpoints?: ReadonlyArray<EndpointCandidate>;
+  hostId?: string;
+  hostIdentityPubkey?: string;
+  securityFloor?: SecurityFloor;
+  onRouteChange?: (info: RouteChangeInfo) => void;
+  onHostIdentityPinned?: (pubkey: string) => void;
 }
 
 type CommandResponse = {
@@ -190,7 +215,13 @@ export class WebTransport implements BackendTransport {
   readonly environment = 'web' as const;
   private baseUrl: string;
   private token: string;
+  private endpoints: ReachabilityEndpoint[];
+  private hostId: string | undefined;
+  private hostIdentityPubkey: string | undefined;
+  private securityFloor: SecurityFloor;
   private readonly onAuthError?: (error: WebTransportError) => void;
+  private readonly onRouteChange?: (info: RouteChangeInfo) => void;
+  private readonly onHostIdentityPinned?: (pubkey: string) => void;
   private readonly requestTimeoutMs: number | null;
   private socket: WebSocket | undefined;
   private socketE2eeSession: WebE2eeSession | undefined;
@@ -201,9 +232,12 @@ export class WebTransport implements BackendTransport {
   private e2eeSession: WebE2eeSession | undefined;
   private e2eeHandshakePromise: Promise<WebE2eeSession | null> | undefined;
   private e2eeUnsupported = false;
+  private wsTicketUnsupported = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private reconnectAttempts = 0;
+  private consecutiveWsFailures = 0;
+  private failoverPromise: Promise<void> | undefined;
   private awaitingPong = false;
   private destroyed = false;
   private visibilityListener: (() => void) | undefined;
@@ -221,7 +255,20 @@ export class WebTransport implements BackendTransport {
   constructor(options: WebTransportOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.token = options.token;
+    this.hostId = options.hostId?.trim() || undefined;
+    this.hostIdentityPubkey = options.hostIdentityPubkey?.trim() || undefined;
+    this.securityFloor =
+      options.securityFloor === 'e2ee_required' ||
+      Boolean(this.hostIdentityPubkey)
+        ? 'e2ee_required'
+        : (options.securityFloor ?? 'plaintext_allowed');
+    this.endpoints = normalizeEndpointCandidates(
+      this.baseUrl,
+      options.endpoints
+    );
     this.onAuthError = options.onAuthError;
+    this.onRouteChange = options.onRouteChange;
+    this.onHostIdentityPinned = options.onHostIdentityPinned;
     this.requestTimeoutMs = options.requestTimeoutMs ?? null;
   }
 
@@ -229,7 +276,26 @@ export class WebTransport implements BackendTransport {
     return this.baseUrl;
   }
 
-  reconfigure(options: { baseUrl: string; token: string }): void {
+  getPinnedHostIdentityPubkey(): string | undefined {
+    return this.hostIdentityPubkey;
+  }
+
+  getVerifiedHostId(): string | undefined {
+    return this.e2eeSession?.hostId ?? this.hostId;
+  }
+
+  getSecurityFloor(): SecurityFloor {
+    return this.securityFloor;
+  }
+
+  reconfigure(options: {
+    baseUrl: string;
+    token: string;
+    endpoints?: ReadonlyArray<EndpointCandidate>;
+    hostId?: string;
+    hostIdentityPubkey?: string;
+    securityFloor?: SecurityFloor;
+  }): void {
     if (this.destroyed) {
       return;
     }
@@ -240,15 +306,38 @@ export class WebTransport implements BackendTransport {
     }
     this.baseUrl = nextBaseUrl;
     this.token = nextToken;
+    if (options.hostId !== undefined) {
+      this.hostId = options.hostId.trim() || undefined;
+    }
+    if (options.hostIdentityPubkey !== undefined) {
+      this.hostIdentityPubkey = options.hostIdentityPubkey.trim() || undefined;
+    }
+    if (options.securityFloor !== undefined) {
+      this.securityFloor =
+        this.securityFloor === 'e2ee_required' ||
+        options.securityFloor === 'e2ee_required' ||
+        Boolean(this.hostIdentityPubkey)
+          ? 'e2ee_required'
+          : options.securityFloor;
+    }
+    if (options.endpoints !== undefined) {
+      this.endpoints = normalizeEndpointCandidates(
+        nextBaseUrl,
+        options.endpoints
+      );
+    }
     this.e2eeSession = undefined;
     this.e2eeHandshakePromise = undefined;
     this.e2eeUnsupported = false;
+    this.wsTicketUnsupported = false;
     this.socketE2eeSession = undefined;
     this.socketGeneration += 1;
     this.socketOpening = false;
     this.capabilitiesCache = undefined;
     this.capabilitiesPromise = undefined;
     this.reconnectAttempts = 0;
+    this.consecutiveWsFailures = 0;
+    this.failoverPromise = undefined;
     this.stopKeepalive();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -462,6 +551,7 @@ export class WebTransport implements BackendTransport {
     this.e2eeSession = undefined;
     this.e2eeHandshakePromise = undefined;
     this.socketE2eeSession = undefined;
+    this.failoverPromise = undefined;
     this.stopKeepalive();
     this.detachLifecycleListeners();
     if (this.reconnectTimer) {
@@ -524,21 +614,38 @@ export class WebTransport implements BackendTransport {
     }
   }
 
+  private isE2eeMandatoryFor(origin: string): boolean {
+    return isE2eeMandatory(origin, {
+      securityFloor: this.securityFloor,
+      hostIdentityPubkey: this.hostIdentityPubkey,
+    });
+  }
+
+  private shouldAttemptE2eeFor(origin: string): boolean {
+    return shouldUseWebE2ee(origin) || this.isE2eeMandatoryFor(origin);
+  }
+
+  private hasFailoverCandidates(): boolean {
+    return this.endpoints.length > 1;
+  }
+
   private async ensureE2eeSession(
     forceRefresh = false,
     signal?: AbortSignal
   ): Promise<WebE2eeSession | null> {
-    if (!shouldUseWebE2ee(this.baseUrl)) {
-      if (isRelayOrigin(this.baseUrl)) {
-        throw new WebTransportError(
-          'Relay connections require WebCrypto E2EE in a secure browser context',
-          'e2ee_required',
-          false
-        );
-      }
+    const targetBaseUrl = this.baseUrl;
+    const mandatory = this.isE2eeMandatoryFor(targetBaseUrl);
+    if (mandatory && !hasSubtleCrypto()) {
+      throw new WebTransportError(
+        'E2EE is required for this Host, but WebCrypto is unavailable in this browser context',
+        'e2ee_required',
+        false
+      );
+    }
+    if (!this.shouldAttemptE2eeFor(targetBaseUrl)) {
       return null;
     }
-    if (!forceRefresh && this.e2eeUnsupported) {
+    if (!forceRefresh && this.e2eeUnsupported && !mandatory) {
       return null;
     }
     if (!forceRefresh && this.e2eeSession) {
@@ -547,19 +654,32 @@ export class WebTransport implements BackendTransport {
     if (!forceRefresh && this.e2eeHandshakePromise) {
       return this.e2eeHandshakePromise;
     }
-    const targetBaseUrl = this.baseUrl;
-    const pending = handshakeWebE2ee(targetBaseUrl, { signal })
+    const pending = handshakeWebE2ee(targetBaseUrl, {
+      signal,
+      expectedHostId: this.hostId,
+      expectedHostPubkey: this.hostIdentityPubkey,
+    })
       .then((session) => {
         if (this.baseUrl === targetBaseUrl && !this.destroyed) {
           this.e2eeSession = session;
           this.e2eeUnsupported = false;
+          if (!isLoopbackOrigin(targetBaseUrl)) {
+            this.securityFloor = 'e2ee_required';
+            if (session.hostIdentityPubkey && !this.hostIdentityPubkey) {
+              this.hostIdentityPubkey = session.hostIdentityPubkey;
+              this.onHostIdentityPinned?.(session.hostIdentityPubkey);
+            }
+          }
         }
         return session;
       })
       .catch((err) => {
-        if (isRelayOrigin(targetBaseUrl)) {
+        if (isE2eeVerificationError(err)) {
+          throw new WebTransportError(err.message, err.code, false);
+        }
+        if (this.isE2eeMandatoryFor(targetBaseUrl)) {
           throw new WebTransportError(
-            `E2EE handshake required for relay connection: ${
+            `E2EE handshake required for this connection: ${
               err instanceof Error ? err.message : String(err)
             }`,
             'e2ee_handshake_failed',
@@ -585,6 +705,17 @@ export class WebTransport implements BackendTransport {
     init: Omit<RequestInit, 'headers'> = {},
     timeoutMs: number | null = this.requestTimeoutMs
   ): Promise<Response> {
+    const result = await this.requestInternal(path, init, timeoutMs);
+    return result.response;
+  }
+
+  private async requestInternal(
+    path: string,
+    init: Omit<RequestInit, 'headers' | 'body'> & {
+      body?: BodyInit | null | ((session: WebE2eeSession | null) => string);
+    } = {},
+    timeoutMs: number | null = this.requestTimeoutMs
+  ): Promise<{ response: Response; session: WebE2eeSession | null }> {
     const effectiveTimeoutMs =
       typeof timeoutMs === 'number' &&
       Number.isFinite(timeoutMs) &&
@@ -616,21 +747,31 @@ export class WebTransport implements BackendTransport {
     let response: Response | undefined;
     let activeSession: WebE2eeSession | null = null;
     try {
-      const useE2ee = shouldUseWebE2ee(this.baseUrl);
-      if (!useE2ee && isRelayOrigin(this.baseUrl)) {
+      const mandatory = this.isE2eeMandatoryFor(this.baseUrl);
+      if (mandatory && !hasSubtleCrypto()) {
         throw new WebTransportError(
-          'Relay connections require WebCrypto E2EE in a secure browser context',
+          'E2EE is required for this Host, but WebCrypto is unavailable in this browser context',
           'e2ee_required',
           false
         );
       }
+      const attemptE2ee = this.shouldAttemptE2eeFor(this.baseUrl);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         activeSession =
-          useE2ee && !this.e2eeUnsupported
+          attemptE2ee && (!this.e2eeUnsupported || mandatory)
             ? await this.ensureE2eeSession(attempt > 0, controller.signal)
             : null;
+        if (this.isE2eeMandatoryFor(this.baseUrl) && !activeSession) {
+          throw new WebTransportError(
+            'E2EE session required; refusing plaintext request',
+            'e2ee_required',
+            false
+          );
+        }
+        const resolvedBody =
+          typeof init.body === 'function' ? init.body(activeSession) : init.body;
         let headers: Record<string, string>;
-        let body = init.body;
+        let body: BodyInit | null | undefined = resolvedBody;
         if (activeSession) {
           const encHeaders = await buildEncryptedRequestHeaders(
             activeSession,
@@ -640,8 +781,8 @@ export class WebTransport implements BackendTransport {
             ...encHeaders,
             'X-Dimo-Protocol-Version': PROTOCOL_VERSION,
           };
-          if (typeof init.body === 'string') {
-            body = await encryptRequestBody(activeSession, init.body);
+          if (typeof resolvedBody === 'string') {
+            body = await encryptRequestBody(activeSession, resolvedBody);
           }
         } else {
           headers = {
@@ -689,9 +830,10 @@ export class WebTransport implements BackendTransport {
       );
     }
 
+    const respE2eeHeader = response.headers?.get(HEADER_E2EE)?.toLowerCase();
     if (
       activeSession &&
-      response.headers.get('x-dimo-e2ee')?.toLowerCase() === 'v1'
+      (respE2eeHeader === 'v1' || respE2eeHeader === 'v2')
     ) {
       const decryptedText = await decryptResponseBodyText(
         activeSession,
@@ -724,7 +866,83 @@ export class WebTransport implements BackendTransport {
       }
       throw err;
     }
-    return response;
+    return { response, session: activeSession };
+  }
+
+  private async acquireWsAuthSubprotocol(
+    initialSession: WebE2eeSession | null
+  ): Promise<{ session: WebE2eeSession | null; authSubprotocol: string }> {
+    if (this.wsTicketUnsupported) {
+      return {
+        session: initialSession,
+        authSubprotocol: `dimo.token.${base64UrlEncode(this.token)}`,
+      };
+    }
+    try {
+      const { response, session } = await this.requestInternal(
+        '/api/v1/auth/ws-ticket',
+        {
+          method: 'POST',
+          body: (activeSession) =>
+            JSON.stringify(
+              activeSession ? { e2ee_session_id: activeSession.sessionId } : {}
+            ),
+        },
+        this.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
+      );
+      const raw = (await response.json()) as {
+        ticket?: unknown;
+        expires_at_ms?: unknown;
+        data?: { ticket?: unknown; expires_at_ms?: unknown };
+      };
+      const ticket =
+        typeof raw?.ticket === 'string' && raw.ticket.trim()
+          ? raw.ticket.trim()
+          : typeof raw?.data?.ticket === 'string' && raw.data.ticket.trim()
+            ? raw.data.ticket.trim()
+            : '';
+      if (!ticket) {
+        throw new WebTransportError(
+          'Host returned an invalid WebSocket ticket payload',
+          'ws_ticket_invalid',
+          true
+        );
+      }
+      return {
+        session: session ?? initialSession,
+        authSubprotocol: `dimo.ticket.${ticket}`,
+      };
+    } catch (err) {
+      if (
+        err instanceof WebTransportError &&
+        (err.status === 404 || err.status === 405)
+      ) {
+        // Backward-compatible fallback ONLY for legacy servers lacking /api/v1/auth/ws-ticket.
+        this.wsTicketUnsupported = true;
+        return {
+          session: this.e2eeSession ?? initialSession,
+          authSubprotocol: `dimo.token.${base64UrlEncode(this.token)}`,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private isNonRetryableWsSetupError(err: unknown): boolean {
+    if (!(err instanceof WebTransportError)) {
+      return false;
+    }
+    if (err.status === 401 || err.status === 403) {
+      return true;
+    }
+    return (
+      err.code === 'unauthorized' ||
+      err.code === 'forbidden' ||
+      err.code === 'e2ee_required' ||
+      err.code === 'e2ee_host_identity_mismatch' ||
+      err.code === 'e2ee_signature_invalid' ||
+      err.code === 'e2ee_downgrade_blocked'
+    );
   }
 
   private connectSocket(): void {
@@ -736,46 +954,79 @@ export class WebTransport implements BackendTransport {
     ) {
       return;
     }
-    if (!shouldUseWebE2ee(this.baseUrl)) {
-      if (isRelayOrigin(this.baseUrl)) {
-        return;
-      }
-      this.openSocketWithSession(null);
+    if (this.isE2eeMandatoryFor(this.baseUrl) && !hasSubtleCrypto()) {
       return;
     }
-    if (this.e2eeUnsupported && !isRelayOrigin(this.baseUrl)) {
-      this.openSocketWithSession(null);
-      return;
-    }
+    this.attachLifecycleListeners();
     const generation = ++this.socketGeneration;
     this.socketOpening = true;
-    void this.ensureE2eeSession()
-      .then((session) => {
-        if (
-          this.destroyed ||
-          this.socketGeneration !== generation ||
-          this.subscriptions.size === 0
-        ) {
-          return;
-        }
-        this.socketOpening = false;
-        this.openSocketWithSession(session);
-      })
-      .catch(() => {
-        if (this.socketGeneration === generation) {
-          this.socketOpening = false;
-          if (!this.destroyed && this.subscriptions.size > 0) {
-            this.scheduleReconnect();
-          }
-        }
-      });
+    void this.establishSocket(generation);
   }
 
-  private openSocketWithSession(session: WebE2eeSession | null): void {
+  private async establishSocket(generation: number): Promise<void> {
+    try {
+      let session: WebE2eeSession | null = null;
+      if (this.shouldAttemptE2eeFor(this.baseUrl)) {
+        session = await this.ensureE2eeSession();
+      }
+      if (this.isE2eeMandatoryFor(this.baseUrl) && !session) {
+        throw new WebTransportError(
+          'E2EE session required; refusing plaintext WebSocket',
+          'e2ee_required',
+          false
+        );
+      }
+      if (
+        this.destroyed ||
+        this.socketGeneration !== generation ||
+        this.subscriptions.size === 0
+      ) {
+        return;
+      }
+
+      const { session: activeSession, authSubprotocol } =
+        await this.acquireWsAuthSubprotocol(session);
+
+      if (
+        this.destroyed ||
+        this.socketGeneration !== generation ||
+        this.subscriptions.size === 0
+      ) {
+        return;
+      }
+      if (this.isE2eeMandatoryFor(this.baseUrl) && !activeSession) {
+        throw new WebTransportError(
+          'E2EE session required; refusing plaintext WebSocket',
+          'e2ee_required',
+          false
+        );
+      }
+
+      this.socketOpening = false;
+      this.openSocketWithSession(activeSession, authSubprotocol);
+    } catch (err) {
+      if (this.socketGeneration !== generation) {
+        return;
+      }
+      this.socketOpening = false;
+      if (this.destroyed || this.subscriptions.size === 0) {
+        return;
+      }
+      if (this.isNonRetryableWsSetupError(err)) {
+        return;
+      }
+      this.handleWsFailure();
+    }
+  }
+
+  private openSocketWithSession(
+    session: WebE2eeSession | null,
+    authSubprotocol: string
+  ): void {
     if (this.destroyed || this.socket || this.subscriptions.size === 0) {
       return;
     }
-    const protocols = ['dimo.v1', `dimo.token.${base64UrlEncode(this.token)}`];
+    const protocols = ['dimo.v1', authSubprotocol];
     if (session) {
       protocols.push(wsE2eeSubprotocol(session));
     }
@@ -792,6 +1043,7 @@ export class WebTransport implements BackendTransport {
       }
       opened = true;
       this.reconnectAttempts = 0;
+      this.consecutiveWsFailures = 0;
       this.awaitingPong = false;
       this.startKeepalive();
       for (const subscription of this.subscriptions.values()) {
@@ -851,7 +1103,7 @@ export class WebTransport implements BackendTransport {
         this.e2eeSession = undefined;
       }
       if (!this.destroyed && this.subscriptions.size > 0) {
-        this.scheduleReconnect();
+        this.handleWsFailure();
       }
     };
   }
@@ -1112,10 +1364,10 @@ export class WebTransport implements BackendTransport {
     }
     this.visibilityListener = () => {
       if (document.visibilityState === 'visible') {
-        this.probeOrReconnect();
+        this.probeOrReconnect(false);
       }
     };
-    this.onlineListener = () => this.probeOrReconnect();
+    this.onlineListener = () => this.probeOrReconnect(true);
     document.addEventListener('visibilitychange', this.visibilityListener);
     window.addEventListener('online', this.onlineListener);
   }
@@ -1131,7 +1383,7 @@ export class WebTransport implements BackendTransport {
     }
   }
 
-  private probeOrReconnect(): void {
+  private probeOrReconnect(fromOnlineEvent = false): void {
     if (this.destroyed || this.subscriptions.size === 0) {
       return;
     }
@@ -1149,8 +1401,113 @@ export class WebTransport implements BackendTransport {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
       }
+      if (fromOnlineEvent && this.hasFailoverCandidates()) {
+        void this.attemptRouteFailover();
+        return;
+      }
       this.connectSocket();
     }
+  }
+
+  private handleWsFailure(): void {
+    if (this.destroyed || this.subscriptions.size === 0) {
+      return;
+    }
+    this.consecutiveWsFailures += 1;
+    if (this.consecutiveWsFailures >= 2 && this.hasFailoverCandidates()) {
+      void this.attemptRouteFailover();
+      return;
+    }
+    this.scheduleReconnect();
+  }
+
+  private attemptRouteFailover(): Promise<void> {
+    if (this.failoverPromise) {
+      return this.failoverPromise;
+    }
+    if (this.destroyed || !this.hasFailoverCandidates()) {
+      return Promise.resolve();
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    const generation = ++this.socketGeneration;
+    this.socketOpening = false;
+    const candidates = this.endpoints.slice();
+
+    const run = (async () => {
+      try {
+        const winner = await selectBestEndpoint(candidates, {
+          expectedHostId: this.hostId,
+          expectedHostPubkey: this.hostIdentityPubkey,
+          securityFloor: this.securityFloor,
+        });
+        if (this.destroyed || this.socketGeneration !== generation) {
+          return;
+        }
+        if (!winner) {
+          if (this.subscriptions.size > 0) {
+            this.scheduleReconnect();
+          }
+          return;
+        }
+        const previousBaseUrl = this.baseUrl;
+        const nextBaseUrl = normalizeRemoteOrigin(winner.origin);
+        this.baseUrl = nextBaseUrl;
+        this.e2eeSession = undefined;
+        this.e2eeHandshakePromise = undefined;
+        this.e2eeUnsupported = false;
+        this.wsTicketUnsupported = false;
+        this.socketE2eeSession = undefined;
+        this.capabilitiesCache = undefined;
+        this.capabilitiesPromise = undefined;
+        this.consecutiveWsFailures = 0;
+        this.reconnectAttempts = 0;
+
+        if (this.shouldAttemptE2eeFor(nextBaseUrl)) {
+          try {
+            await this.ensureE2eeSession(true);
+          } catch (e2eeErr) {
+            if (this.isNonRetryableWsSetupError(e2eeErr)) {
+              this.baseUrl = previousBaseUrl;
+            }
+            throw e2eeErr;
+          }
+        }
+        if (this.destroyed || this.socketGeneration !== generation) {
+          return;
+        }
+
+        const matchedEndpoint = this.endpoints.find(
+          (ep) => ep.origin === nextBaseUrl
+        );
+        const routeKind = classifyRouteKind(nextBaseUrl, matchedEndpoint?.kind);
+        if (nextBaseUrl !== previousBaseUrl) {
+          this.onRouteChange?.({ baseUrl: nextBaseUrl, routeKind });
+        }
+        if (!this.destroyed && this.subscriptions.size > 0) {
+          this.connectSocket();
+        }
+      } catch (err) {
+        if (this.destroyed || this.socketGeneration !== generation) {
+          return;
+        }
+        if (this.isNonRetryableWsSetupError(err)) {
+          return;
+        }
+        if (this.subscriptions.size > 0) {
+          this.scheduleReconnect();
+        }
+      }
+    })().finally(() => {
+      if (this.failoverPromise === run) {
+        this.failoverPromise = undefined;
+      }
+    });
+
+    this.failoverPromise = run;
+    return run;
   }
 
   private scheduleReconnect(): void {
@@ -1215,7 +1572,7 @@ export class WebTransport implements BackendTransport {
       // Ignore secondary close errors on a broken socket.
     }
     if (!this.destroyed && this.subscriptions.size > 0) {
-      this.scheduleReconnect();
+      this.handleWsFailure();
     }
   }
 
@@ -1229,6 +1586,32 @@ export class WebTransport implements BackendTransport {
   private webSocketUrl(): string {
     return `${this.baseUrl.replace(/^http/, 'ws')}/api/v1/ws`;
   }
+}
+
+function normalizeEndpointCandidates(
+  baseUrl: string,
+  endpoints?: ReadonlyArray<EndpointCandidate>
+): ReachabilityEndpoint[] {
+  if (!endpoints || endpoints.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: ReachabilityEndpoint[] = [];
+  const push = (origin: string, kind?: string) => {
+    const clean = normalizeRemoteOrigin(origin);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    normalized.push(kind ? { origin: clean, kind } : { origin: clean });
+  };
+  for (const item of endpoints) {
+    if (typeof item === 'string') {
+      push(item);
+    } else {
+      push(item.origin, item.kind);
+    }
+  }
+  push(baseUrl);
+  return normalized;
 }
 
 function applyBackoffJitter(baseDelayMs: number): number {

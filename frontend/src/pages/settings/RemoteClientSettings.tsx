@@ -20,7 +20,6 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/dialogs/shared/ConfirmDialog';
-import { resolveCloudRelayTargetOrigin } from '@/components/layout/HostSelector';
 import { SshHostConnectPanel } from '@/components/remote/SshHostConnectPanel';
 import { extractSshTargetFromProfile } from '@/components/remote/sshHostModel';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -31,7 +30,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
 import {
   reconcileRemoteHostAccount,
@@ -44,7 +42,6 @@ import {
   type SavedHostUpdateView,
   type SshTargetInput,
 } from '@/lib/api';
-import { getSiteUrl } from '@/lib/branding';
 import {
   type AccountDirectoryHost,
   listAccountDirectoryHosts,
@@ -212,12 +209,7 @@ function useLocalProvisioners() {
 
 export function RemoteClientSettings() {
   const { t } = useTranslation(['settings', 'common']);
-  const { isSignedIn, overview } = useDimoAccount();
-  const hasRelayPermission = Boolean(
-    isSignedIn && overview?.relayPermission !== false
-  );
-  const relayPublicOrigin =
-    overview?.assignedRelayServer?.publicOrigin?.trim() || getSiteUrl();
+  const { isSignedIn } = useDimoAccount();
   const locationContext = useContext(UNSAFE_LocationContext);
   const rawSearch =
     locationContext?.location.search ??
@@ -243,10 +235,6 @@ export function RemoteClientSettings() {
   );
   const [manualOrigin, setManualOrigin] = useState('');
   const [manualCode, setManualCode] = useState('');
-  const [manualUseRelay, setManualUseRelay] = useState(false);
-  const [savedUseRelayById, setSavedUseRelayById] = useState<
-    Record<string, boolean>
-  >({});
   const [hostUpdates, setHostUpdates] = useState<SavedHostUpdateView[]>([]);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [sshOpen, setSshOpen] = useState(() => requestedAction === 'ssh');
@@ -432,6 +420,7 @@ export function RemoteClientSettings() {
       origin?: string;
       token?: string;
       profile_id?: string;
+      endpoints?: Array<{ origin: string; kind?: string }>;
       key: string;
     }) => {
       setConnectingKey(request.key);
@@ -445,13 +434,17 @@ export function RemoteClientSettings() {
           request.origin?.trim() ||
           parsedInvitation?.endpoints[0]?.origin ||
           undefined;
+        const endpoints =
+          parsedInvitation && parsedInvitation.endpoints.length > 0
+            ? parsedInvitation.endpoints
+            : request.endpoints && request.endpoints.length > 0
+              ? request.endpoints
+              : undefined;
         const result = await hostClientApi.connect({
           origin: resolvedOrigin,
           token: request.token,
           profile_id: request.profile_id,
-          ...(parsedInvitation && parsedInvitation.endpoints.length > 0
-            ? { endpoints: parsedInvitation.endpoints }
-            : {}),
+          ...(endpoints ? { endpoints } : {}),
         });
         if (result.profile?.connected) {
           void reconcileRemoteHostAccount(result.profile);
@@ -515,17 +508,6 @@ export function RemoteClientSettings() {
     async (profile: HostClientProfile) => {
       const source = savedHostSource(profile.provision_kind);
       let origin = savedHostOrigin(profile);
-      const useRelay =
-        hasRelayPermission &&
-        source !== 'ssh' &&
-        Boolean(savedUseRelayById[profile.id] ?? origin.includes('/t/'));
-      if (useRelay) {
-        origin = resolveCloudRelayTargetOrigin(
-          origin,
-          relayPublicOrigin,
-          profile.host_id
-        );
-      }
       if (source === 'ssh') {
         setConnectingKey(profile.id);
         try {
@@ -596,6 +578,10 @@ export function RemoteClientSettings() {
           return;
         }
       }
+      const profileEndpoints =
+        profile.endpoints && profile.endpoints.length > 0
+          ? profile.endpoints
+          : undefined;
       if (
         profile.has_credential &&
         !profile.needs_token &&
@@ -604,6 +590,7 @@ export function RemoteClientSettings() {
         await connect({
           profile_id: profile.id,
           origin,
+          endpoints: profileEndpoints,
           key: profile.id,
         });
         return;
@@ -617,19 +604,11 @@ export function RemoteClientSettings() {
         profile_id: profile.id,
         origin,
         token: token.trim(),
+        endpoints: profileEndpoints,
         key: profile.id,
       });
     },
-    [
-      connect,
-      hasRelayPermission,
-      provisioners,
-      relayPublicOrigin,
-      savedUseRelayById,
-      t,
-      token,
-      tokenFor,
-    ]
+    [connect, provisioners, t, token, tokenFor]
   );
 
   const connectManual = useCallback(async () => {
@@ -656,18 +635,12 @@ export function RemoteClientSettings() {
     const saved = rawOrigin
       ? profiles.find((profile) => profile.origin === rawOrigin)
       : undefined;
-    const origin =
-      rawOrigin && hasRelayPermission && manualUseRelay
-        ? resolveCloudRelayTargetOrigin(
-            rawOrigin,
-            relayPublicOrigin,
-            saved?.host_id
-          )
-        : rawOrigin || undefined;
+    const origin = rawOrigin || undefined;
     if (saved?.has_credential && !effectiveCode) {
       const ok = await connect({
         origin,
         profile_id: saved.id,
+        endpoints: saved.endpoints,
         key: 'manual',
       });
       if (ok) {
@@ -688,16 +661,7 @@ export function RemoteClientSettings() {
     if (ok) {
       setManualOpen(false);
     }
-  }, [
-    connect,
-    hasRelayPermission,
-    manualCode,
-    manualOrigin,
-    manualUseRelay,
-    profiles,
-    relayPublicOrigin,
-    t,
-  ]);
+  }, [connect, manualCode, manualOrigin, profiles, t]);
 
   const disconnectHost = useCallback(async () => {
     try {
@@ -899,27 +863,6 @@ export function RemoteClientSettings() {
                       </p>
                     ) : null}
                   </div>
-                  {hasRelayPermission ? (
-                    <div
-                      data-testid="manual-connect-cloud-relay-row"
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5"
-                    >
-                      <Label
-                        htmlFor="manual-connect-use-cloud-relay"
-                        className="text-xs font-medium"
-                      >
-                        {t('webService.useCloudRelayService')}
-                      </Label>
-                      <Switch
-                        id="manual-connect-use-cloud-relay"
-                        aria-label={t('webService.useCloudRelayService')}
-                        checked={manualUseRelay}
-                        onCheckedChange={(checked: boolean) =>
-                          setManualUseRelay(checked)
-                        }
-                      />
-                    </div>
-                  ) : null}
                   <Button
                     type="submit"
                     size="sm"
@@ -1160,7 +1103,6 @@ export function RemoteClientSettings() {
                 const expanded = expandedId === profile.id;
                 const asking = tokenFor === profile.id;
                 const busy = connectingKey === profile.id;
-                const isSsh = savedHostSource(profile.provision_kind) === 'ssh';
                 const update = hostUpdates.find(
                   (item) =>
                     item.profile_id === profile.id && item.update_available
@@ -1234,33 +1176,6 @@ export function RemoteClientSettings() {
                     {expanded ? (
                       <div className="settings-host-row__detail">
                         <SavedHostFacts profile={profile} />
-                        {hasRelayPermission && !isSsh && !profile.connected ? (
-                          <div
-                            data-testid={`saved-host-cloud-relay-row-${profile.id}`}
-                            className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5"
-                          >
-                            <Label
-                              htmlFor={`saved-host-use-cloud-relay-${profile.id}`}
-                              className="text-xs font-medium"
-                            >
-                              {t('webService.useCloudRelayService')}
-                            </Label>
-                            <Switch
-                              id={`saved-host-use-cloud-relay-${profile.id}`}
-                              aria-label={t('webService.useCloudRelayService')}
-                              checked={Boolean(
-                                savedUseRelayById[profile.id] ??
-                                  profile.origin.includes('/t/')
-                              )}
-                              onCheckedChange={(checked: boolean) =>
-                                setSavedUseRelayById((prev) => ({
-                                  ...prev,
-                                  [profile.id]: checked,
-                                }))
-                              }
-                            />
-                          </div>
-                        ) : null}
                         {asking ? (
                           <TextInput
                             label={t('webService.clientCodeLabel')}

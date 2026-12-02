@@ -131,6 +131,10 @@ export function clearSessionTabDropPreview(): void {
   ghost = null;
 }
 
+const GHOST_CURSOR_OFFSET_PX = 10;
+const GHOST_VIEWPORT_MARGIN_PX = 8;
+const SESSION_GHOST_HEIGHT_PX = 32;
+
 export function moveSessionTabGhost(title: string, x: number, y: number): void {
   if (!ghost) {
     ghost = document.createElement('div');
@@ -139,12 +143,32 @@ export function moveSessionTabGhost(title: string, x: number, y: number): void {
     const surface = document.createElement('div');
     surface.className = 'workspace-tab-surface';
     ghost.appendChild(surface);
-    document.body.appendChild(ghost);
+    (document.querySelector('.legacy-design') ?? document.body).appendChild(
+      ghost
+    );
   }
   const surface = ghost.querySelector('.workspace-tab-surface');
   if (surface) surface.textContent = title;
-  ghost.style.left = `${Math.round(x + 8)}px`;
-  ghost.style.top = `${Math.round(y + 8)}px`;
+  const width = ghost.offsetWidth || TAB_STRIP_DEFAULT_WIDTH;
+  const height = ghost.offsetHeight || SESSION_GHOST_HEIGHT_PX;
+  const rawLeft = Math.round(x + GHOST_CURSOR_OFFSET_PX);
+  const rawTop = Math.round(y + GHOST_CURSOR_OFFSET_PX);
+  const left =
+    window.innerWidth > width + GHOST_VIEWPORT_MARGIN_PX * 2
+      ? Math.min(
+          Math.max(rawLeft, GHOST_VIEWPORT_MARGIN_PX),
+          window.innerWidth - width - GHOST_VIEWPORT_MARGIN_PX
+        )
+      : rawLeft;
+  const top =
+    window.innerHeight > height + GHOST_VIEWPORT_MARGIN_PX * 2
+      ? Math.min(
+          Math.max(rawTop, GHOST_VIEWPORT_MARGIN_PX),
+          window.innerHeight - height - GHOST_VIEWPORT_MARGIN_PX
+        )
+      : rawTop;
+  ghost.style.left = `${Math.round(left)}px`;
+  ghost.style.top = `${Math.round(top)}px`;
 }
 
 function splitPosition(

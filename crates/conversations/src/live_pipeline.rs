@@ -45,6 +45,20 @@ pub struct WorkspaceSessionsChanged {
     pub conversation_id: Uuid,
 }
 
+/// Emitted when a session is reassigned to a different workspace/worktree
+/// (whether initiated manually in the UI or by an Agent via MCP).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionWorkspaceSwitched {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub from_workspace_id: Uuid,
+    pub to_workspace_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub branch: Option<String>,
+    pub use_worktree: bool,
+    pub working_dir: Option<String>,
+}
+
 /// Transport adapter. The pipeline computes the batch; the sink broadcasts it.
 ///
 /// Implementations must be cheap to call (non-blocking) — the pipeline runs inside
@@ -59,6 +73,9 @@ pub trait ConversationEventSink: Send + Sync + 'static {
 
     /// Notify listeners that a session's workbench state changed.
     fn emit_workspaces_sessions_changed(&self, payload: WorkspaceSessionsChanged);
+
+    /// Notify listeners that a session switched to a different workspace/worktree.
+    fn emit_session_workspace_switched(&self, _payload: SessionWorkspaceSwitched) {}
 }
 
 /// The unified conversation live pipeline. Both Tauri desktop and headless server
@@ -92,6 +109,22 @@ impl ConversationLivePipeline {
     /// Flush any buffered streaming row ops for `conversation_id` immediately.
     pub fn flush_conversation(&self, conversation_id: Uuid) {
         self.coalescer.flush_conversation(conversation_id);
+    }
+
+    /// Broadcast that a session switched workspaces/worktrees, along with
+    /// invalidations for both source and target workspace session lists.
+    pub fn publish_session_workspace_switched(&self, payload: SessionWorkspaceSwitched) {
+        let from_ws = payload.from_workspace_id;
+        let to_ws = payload.to_workspace_id;
+        let session_id = payload.session_id;
+        self.coalescer.emit_session_workspace_switched(payload);
+        for workspace_id in [from_ws, to_ws] {
+            self.coalescer
+                .emit_workspaces_sessions_changed(WorkspaceSessionsChanged {
+                    workspace_id,
+                    conversation_id: session_id,
+                });
+        }
     }
 
     /// Emit a `reset: true` barrier batch after truncation/edit/rollback so live clients

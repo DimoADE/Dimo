@@ -630,6 +630,69 @@
     }
   },
   {
+    "name": "worktree_status",
+    "description": "Inspect this conversation's current workspace/worktree binding, git branch, working directory, any pending workspace switch, and other active workspaces/worktrees available in the same project.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "worktree_switch",
+    "description": "Switch this calling conversation to a newly created isolated git worktree (`strategy: \"new_worktree\"`), an existing worktree of the same project (`strategy: \"existing_worktree\"`), or the project root checkout (`strategy: \"root\"`). Prepares the target workspace immediately and commits the switch cleanly as soon as the current turn ends (avoiding mid-turn stream teardown), then optionally runs `continuation_prompt` in the new workspace.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "new_worktree",
+            "existing_worktree",
+            "root"
+          ],
+          "description": "Target workspace strategy for this conversation."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Optional new git branch name when strategy='new_worktree'."
+        },
+        "base_ref": {
+          "type": "string",
+          "description": "Optional base git ref/branch (e.g. 'main' or 'origin/main') when strategy='new_worktree'."
+        },
+        "start_from_origin": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fetch origin before creating the worktree when strategy='new_worktree'."
+        },
+        "include_uncommitted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Carry over uncommitted working tree changes into the new worktree when strategy='new_worktree'."
+        },
+        "title": {
+          "type": "string",
+          "description": "Optional display label for a newly created worktree workspace."
+        },
+        "workspace_id": {
+          "type": "string",
+          "description": "Existing Dimo workspace UUID from `worktree_status` when strategy='existing_worktree'."
+        },
+        "worktree_path": {
+          "type": "string",
+          "description": "Existing registered git worktree path (verified via `git worktree list`) when strategy='existing_worktree'."
+        },
+        "continuation_prompt": {
+          "type": "string",
+          "description": "Optional prompt to enqueue and run automatically in the target workspace right after the switch commits."
+        }
+      }
+    }
+  },
+  {
     "name": "check_user_feedback",
     "description": "IMPORTANT: This tool gives you the ability to receive the user's real-time guidance while you work, preventing you from going down the wrong path and wasting effort. The user can type corrections, new requirements, or hints at any time during your turn — but you will NEVER see them unless you call this tool. Without it, you could spend minutes on work the user has already tried to redirect.\n\nWhen to call:\n- After thinking through your approach but BEFORE starting implementation — the user may have clarified requirements.\n- Before making a significant decision (choosing an architecture, picking which files to modify, deciding on an approach) — the user may prefer a different direction.\n- After completing a sub-task and before moving to the next step — the user may want to adjust priorities.\n- When you pause to plan or organize your next steps — a natural checkpoint to read any pending guidance.\n\nThis is a quick, non-blocking snapshot that returns instantly. It either returns the user's messages (treat as HIGH-PRIORITY steering and adjust immediately) or an empty result (continue your current plan). Call it proactively — do not wait to be asked.",
     "inputSchema": {

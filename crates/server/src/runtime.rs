@@ -48,6 +48,7 @@ pub(crate) struct ServerState<R> {
     pub(crate) plugin_control_plane: Option<Arc<plugins::PluginControlPlane>>,
     pub(crate) idempotency_ledger: Option<crate::SqliteIdempotencyLedger>,
     pub(crate) desktop: Option<crate::desktop::DesktopRuntimeState>,
+    pub(crate) ws_tickets: crate::ws_ticket::WsTicketStore,
 }
 
 impl<R> ServerState<R> {
@@ -183,11 +184,15 @@ where
         adapter: application::AdapterCapabilities,
     ) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let host_identity_pubkey = Some(
+            crate::host::connectivity::host_identity::global_host_identity().public_key_b64url(),
+        );
         let capabilities = ServerCapabilities {
             server_version: config.server_version.clone(),
             protocol_version: remote_protocol::PROTOCOL_VERSION.to_string(),
             minimum_client_version: config.minimum_client_version.clone(),
             host_id: config.host_id.clone(),
+            host_identity_pubkey,
             reachability: config.reachability.clone(),
             capabilities: application::DomainCommand::derived_capability_scopes(adapter)
                 .into_iter()
@@ -211,6 +216,7 @@ where
                 plugin_control_plane: None,
                 idempotency_ledger: None,
                 desktop: None,
+                ws_tickets: crate::ws_ticket::WsTicketStore::new(),
             }),
         }
     }
@@ -224,11 +230,15 @@ impl ServerRuntime<application::SqliteConversationRepository> {
         pty: PtyService,
     ) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let host_identity_pubkey = Some(
+            crate::host::connectivity::host_identity::global_host_identity().public_key_b64url(),
+        );
         let capabilities = ServerCapabilities {
             server_version: config.server_version.clone(),
             protocol_version: remote_protocol::PROTOCOL_VERSION.to_string(),
             minimum_client_version: config.minimum_client_version.clone(),
             host_id: config.host_id.clone(),
+            host_identity_pubkey,
             reachability: config.reachability.clone(),
             capabilities: host
                 .remote_capability_scopes()
@@ -252,6 +262,7 @@ impl ServerRuntime<application::SqliteConversationRepository> {
                 plugin_control_plane: Some(host.plugin_control_plane.clone()),
                 idempotency_ledger: None,
                 desktop: None,
+                ws_tickets: crate::ws_ticket::WsTicketStore::new(),
             }),
         }
     }
@@ -296,6 +307,7 @@ where
                 post(application_call::<R>).layer(DefaultBodyLimit::max(MAX_COMMAND_BODY_BYTES)),
             )
             .route("/mcp", post(crate::product_mcp::remote_mcp_jsonrpc))
+            .route("/auth/ws-ticket", post(issue_ws_ticket::<R>))
             .route("/auth/pairings", post(create_pairing::<R>))
             .route(
                 "/auth/connect-requests/pending",
@@ -374,11 +386,14 @@ where
                 crate::desktop::routes::desktop_router(desktop),
             );
         }
-        app.layer(middleware::from_fn(crate::e2ee::e2ee_middleware))
-            .layer(middleware::from_fn_with_state(
-                Arc::clone(&self.state),
-                enforce_origin::<R>,
-            ))
+        app.layer(middleware::from_fn_with_state(
+            Arc::<str>::from(self.config.host_id.as_str()),
+            crate::e2ee::e2ee_middleware_with_host_id,
+        ))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&self.state),
+            enforce_origin::<R>,
+        ))
     }
 
     pub fn preview_proxy_registry(&self) -> crate::PreviewProxyRegistry {
@@ -715,12 +730,14 @@ fn apply_cors_headers(headers: &mut HeaderMap, origin: &str) {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(
-            "authorization, content-type, x-dimo-protocol-version, x-dimo-window-label, x-dimo-e2ee, x-dimo-e2ee-client-pub, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-auth",
+            "authorization, content-type, x-dimo-protocol-version, x-dimo-window-label, x-dimo-e2ee, x-dimo-e2ee-version, x-dimo-e2ee-client-pub, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-auth",
         ),
     );
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static("x-dimo-e2ee, x-dimo-e2ee-server-pub, x-dimo-e2ee-session"),
+        HeaderValue::from_static(
+            "x-dimo-e2ee, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-version, x-dimo-e2ee-host-id, x-dimo-e2ee-host-pub, x-dimo-e2ee-ts, x-dimo-e2ee-server-sig",
+        ),
     );
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
 }
@@ -777,6 +794,7 @@ where
         "version": state.config.server_version,
         "release": !cfg!(debug_assertions),
         "e2ee": true,
+        "host_identity_pubkey": crate::host::connectivity::host_identity::global_host_identity().public_key_b64url(),
     });
     if !state.config.host_id.is_empty() {
         body["host_id"] = json!(state.config.host_id);
@@ -889,38 +907,85 @@ fn should_record_device_connection(device_id: DeviceId, ip: Option<&str>) -> boo
     true
 }
 
+fn unauthorized_response(message: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(ErrorEnvelope::new(
+            ErrorCode::Unauthorized,
+            message,
+            false,
+            OperationId::new(),
+        )),
+    )
+        .into_response()
+}
+
+async fn record_authenticated_device<R>(
+    state: &ServerState<R>,
+    credential: &AuthenticatedCredential,
+    headers: &HeaderMap,
+) {
+    if let Some(device_id) = credential.device_id {
+        let ip_address = extract_client_ip(headers, state.config.listen_addr);
+        if should_record_device_connection(device_id, ip_address.as_deref()) {
+            let _ = state
+                .auth
+                .record_device_connection(device_id, None, ip_address.as_deref())
+                .await;
+        }
+    }
+}
+
 pub(crate) async fn require_token<R>(
     State(state): State<Arc<ServerState<R>>>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    let ws_protocols = request
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    if request.uri().path() == "/ws"
+        && let Some(ticket) = ws_protocols
+            .as_deref()
+            .and_then(crate::ws_ticket::ws_ticket_from_protocols)
+    {
+        let presented_e2ee_session = ws_protocols
+            .as_deref()
+            .and_then(crate::ws_ticket::ws_e2ee_session_from_protocols);
+        let Ok(credential) = state.ws_tickets.consume_credential(
+            &ticket,
+            presented_e2ee_session.as_deref(),
+            crate::ws_ticket::now_ms(),
+        ) else {
+            return unauthorized_response("invalid, expired, or mismatched WebSocket ticket");
+        };
+        match state.is_credential_active(&credential).await {
+            Ok(true) => {
+                record_authenticated_device(&state, &credential, request.headers()).await;
+                request.extensions_mut().insert(credential);
+                return next.run(request).await;
+            }
+            Ok(false) => return unauthorized_response("credential is no longer active"),
+            Err(error) => return auth_error_response(error),
+        }
+    }
+
     let candidate = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(bearer_token)
-        .or_else(|| {
-            request
-                .headers()
-                .get("sec-websocket-protocol")
-                .and_then(|value| value.to_str().ok())
-                .and_then(ws_token_from_protocols)
-        });
+        .or_else(|| ws_protocols.as_deref().and_then(ws_token_from_protocols));
     if let Some(candidate) = candidate {
         match state
             .authenticate_bearer_token(&candidate, request.headers())
             .await
         {
             Ok(Some(credential)) => {
-                if let Some(device_id) = credential.device_id {
-                    let ip_address = extract_client_ip(request.headers(), state.config.listen_addr);
-                    if should_record_device_connection(device_id, ip_address.as_deref()) {
-                        let _ = state
-                            .auth
-                            .record_device_connection(device_id, None, ip_address.as_deref())
-                            .await;
-                    }
-                }
+                record_authenticated_device(&state, &credential, request.headers()).await;
                 request.extensions_mut().insert(credential);
                 return next.run(request).await;
             }
@@ -929,16 +994,27 @@ pub(crate) async fn require_token<R>(
         }
     }
 
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(ErrorEnvelope::new(
-            ErrorCode::Unauthorized,
-            "invalid or missing bearer token",
-            false,
-            OperationId::new(),
-        )),
-    )
-        .into_response()
+    unauthorized_response("invalid or missing bearer token")
+}
+
+async fn issue_ws_ticket<R>(
+    State(state): State<Arc<ServerState<R>>>,
+    Extension(credential): Extension<AuthenticatedCredential>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let request = match crate::ws_ticket::parse_ws_ticket_request(&body) {
+        Ok(request) => request,
+        Err(message) => return bad_request(&message),
+    };
+    let e2ee_session_id =
+        crate::ws_ticket::resolve_requested_e2ee_session_id(&request, &headers);
+    let issued = state.ws_tickets.issue_with_credential(
+        credential,
+        e2ee_session_id,
+        crate::ws_ticket::now_ms(),
+    );
+    Json(issued).into_response()
 }
 
 async fn create_pairing<R>(
@@ -959,6 +1035,10 @@ async fn create_pairing<R>(
                 preset,
                 &challenge,
                 live_reachability(&state.config.reachability).await,
+            )
+            .with_host_identity_pubkey(
+                crate::host::connectivity::host_identity::global_host_identity()
+                    .public_key_b64url(),
             );
             let issued = IssuedPairingInvitation::from_payload(challenge, payload);
             if !cfg!(test) {
@@ -1558,4 +1638,171 @@ mod origin_allowed_tests {
         assert_ne!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn ws_ticket_and_e2ee_v2_runtime_integration() {
+        use std::str::FromStr;
+
+        use application::{ApplicationCore, SqliteConversationRepository};
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use tower::ServiceExt;
+
+        use super::{ServerRuntime, ServerToken};
+
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory database");
+        let core = ApplicationCore::new(SqliteConversationRepository::new(pool));
+        let token = "ws-ticket-test-secret-with-32-bytes";
+        let config = ServerConfig::default()
+            .with_host_identity("host-ws-ticket-test", Vec::new())
+            .with_allowed_origins(["https://web.example"]);
+        let app = ServerRuntime::new(config, ServerToken::new(token), core).router();
+
+        // 1. /health exposes host_identity_pubkey and CORS exposes all 5 E2EE v2 headers.
+        let health_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header("origin", "https://web.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        let exposed = health_resp
+            .headers()
+            .get("access-control-expose-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        for hdr in [
+            crate::e2ee::HEADER_E2EE_VERSION,
+            crate::e2ee::HEADER_E2EE_HOST_ID,
+            crate::e2ee::HEADER_E2EE_HOST_PUB,
+            crate::e2ee::HEADER_E2EE_TS,
+            crate::e2ee::HEADER_E2EE_SERVER_SIG,
+        ] {
+            assert!(exposed.contains(hdr), "CORS must expose {hdr}");
+        }
+        let health_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(health_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let expected_pub =
+            crate::host::connectivity::host_identity::global_host_identity().public_key_b64url();
+        assert_eq!(health_json["host_identity_pubkey"], expected_pub);
+
+        // 2. /api/v1/capabilities exposes host_identity_pubkey.
+        let caps_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/capabilities")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(caps_resp.status(), StatusCode::OK);
+        let caps: remote_protocol::ServerCapabilities = serde_json::from_slice(
+            &to_bytes(caps_resp.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            caps.host_identity_pubkey.as_deref(),
+            Some(expected_pub.as_str())
+        );
+
+        // 3. Issue a single-use WS ticket with empty body.
+        let ticket_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/ws-ticket")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ticket_resp.status(), StatusCode::OK);
+        let issued: crate::ws_ticket::IssuedWsTicket = serde_json::from_slice(
+            &to_bytes(ticket_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!issued.ticket.is_empty());
+
+        // 4. First use on /api/v1/ws authenticates (reaches ws_handler -> 400 missing upgrade headers, not 401).
+        let first_ws = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ws")
+                    .header(
+                        "sec-websocket-protocol",
+                        format!("dimo.v1, dimo.ticket.{}", issued.ticket),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(first_ws.status(), StatusCode::UNAUTHORIZED);
+
+        // 5. Replaying the same ticket is rejected with 401, even if a valid dimo.token.* is also present.
+        let valid_token_b64 = URL_SAFE_NO_PAD.encode(token.as_bytes());
+        let replay_ws = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ws")
+                    .header(
+                        "sec-websocket-protocol",
+                        format!(
+                            "dimo.v1, dimo.ticket.{}, dimo.token.{valid_token_b64}",
+                            issued.ticket
+                        ),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay_ws.status(), StatusCode::UNAUTHORIZED);
+
+        // 6. Legacy dimo.token.* without dimo.ticket.* still authenticates.
+        let legacy_ws = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ws")
+                    .header(
+                        "sec-websocket-protocol",
+                        format!("dimo.v1, dimo.token.{valid_token_b64}"),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(legacy_ws.status(), StatusCode::UNAUTHORIZED);
+    }
 }
+

@@ -211,6 +211,15 @@ impl ConversationEventPublisher for ChatDeliveryPublisher {
     async fn flush_conversation(&self, conversation_id: uuid::Uuid) {
         self.inner.flush_conversation(conversation_id).await;
     }
+
+    async fn publish_session_workspace_switched(
+        &self,
+        payload: conversations::SessionWorkspaceSwitched,
+    ) {
+        self.inner
+            .publish_session_workspace_switched(payload)
+            .await;
+    }
 }
 
 pub async fn notify_conversation_event(envelope: &ConversationEventEnvelope) {

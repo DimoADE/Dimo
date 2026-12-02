@@ -490,15 +490,23 @@
     --text-faint: #525252;
     --surface-shell: #1b1b1b;
     --surface-topbar: var(--surface-shell);
-    --surface-tabbar: color-mix(in srgb, var(--surface-topbar) 78%, #ffffff);
+    --surface-tabbar: var(--surface-topbar);
     --surface-sidebar: var(--surface-topbar);
-    --surface-right-panel: var(--surface-topbar);
-    --surface-composer: var(--surface-content);
+    --surface-right-panel: var(--surface-content);
+    --surface-composer: color-mix(
+      in srgb,
+      var(--surface-content) 94%,
+      var(--text-strong)
+    );
     --surface-glass: var(--surface-shell);
     --surface-glass-solid: var(--surface-shell);
     --surface-popover: #262626;
     --surface-dialog: var(--surface-popover);
-    --surface-subtle: var(--surface-topbar);
+    --surface-subtle: color-mix(
+      in srgb,
+      var(--surface-content) 95%,
+      var(--text-strong)
+    );
     --welcome-page: var(--surface-shell);
     --welcome-canvas: var(--surface-shell);
     --surface-content: #262626;
@@ -579,13 +587,9 @@
     --usage-red-border: hsl(6 36% 64% / 0.22);
     --usage-red-fg: hsl(6 62% 74%);
     /* Markdown typography & semantic link / alert tokens (dark). */
-    --md-inline-code-bg: color-mix(
-      in srgb,
-      var(--text-strong) 10%,
-      transparent
-    );
-    --md-link: hsl(210 92% 68%);
-    --md-link-hover: hsl(210 95% 76%);
+    --md-inline-code-bg: color-mix(in srgb, var(--text-strong) 7%, transparent);
+    --md-link: hsl(210 92% 72%);
+    --md-link-hover: hsl(210 96% 80%);
     --md-file-link: oklch(0.75 0.11 215);
     --md-file-link-hover: oklch(0.82 0.11 215);
     --md-alert-note: hsl(210 92% 68%);
@@ -2228,6 +2232,16 @@ html.dark {
   button.composer-primary-action.astryx-button[aria-disabled='true'] {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+.dark.legacy-design button.composer-primary-action.astryx-button:disabled,
+.dark .legacy-design button.composer-primary-action.astryx-button:disabled,
+.dark.legacy-design
+  button.composer-primary-action.astryx-button[aria-disabled='true'],
+.dark
+  .legacy-design
+  button.composer-primary-action.astryx-button[aria-disabled='true'] {
+  opacity: 0.34;
 }
 
 .legacy-design
@@ -5498,13 +5512,7 @@ html.dark {
 
   .workspace-right-panel {
     position: relative;
-    background:
-      linear-gradient(
-        180deg,
-        var(--surface-right-panel),
-        hsl(var(--background))
-      ),
-      var(--surface-right-panel);
+    background: var(--surface-right-panel);
     border-left: 1px solid var(--border-subtle);
   }
 
@@ -7439,6 +7447,18 @@ html.dark {
     transition:
       border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
       box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dark .composer-shell {
+    border-color: color-mix(in srgb, var(--text-strong) 14%, transparent);
+    background: var(--surface-composer);
+    box-shadow:
+      inset 0 1px 0 var(--highlight-edge),
+      var(--shadow-composer);
+  }
+
+  .dark .composer-shell:focus-within {
+    border-color: color-mix(in srgb, var(--text-strong) 26%, transparent);
   }
 
   .agent-question-composer-stack {
@@ -18248,6 +18268,7 @@ html[data-gpu-mode='software']
 
 .canvas-surface {
   --canvas-dot-color: color-mix(in oklab, var(--text-muted) 22%, transparent);
+  --canvas-card-surface: var(--surface-tabbar);
   --xy-background-color: transparent;
   --xy-minimap-background-color: var(--surface-card-strong);
   --xy-minimap-mask-background-color: color-mix(
@@ -18264,6 +18285,10 @@ html[data-gpu-mode='software']
   --xy-selection-border-default: 1px solid hsl(var(--primary) / 0.45);
   --xy-node-border-radius: var(--radius);
   background-color: var(--surface-content);
+}
+
+.dark .canvas-surface {
+  --canvas-card-surface: var(--surface-subtle);
 }
 
 .canvas-board-units {
@@ -18370,7 +18395,7 @@ html[data-gpu-mode='software']
   height: 100%;
   align-items: center;
   padding: 0.375rem 0.625rem;
-  background: var(--surface-tabbar);
+  background: var(--canvas-card-surface);
   border-style: solid;
   border-width: 1.5px;
   border-color: color-mix(
@@ -18393,7 +18418,11 @@ html[data-gpu-mode='software']
     .canvas-session-card .session-hub-card:hover,
     .canvas-session-card.session-hub-card:hover
   ) {
-  background: color-mix(in srgb, var(--surface-tabbar) 94%, var(--text-strong));
+  background: color-mix(
+    in srgb,
+    var(--canvas-card-surface) 94%,
+    var(--text-strong)
+  );
   border-color: color-mix(
     in oklab,
     var(--text-strong) 68%,
@@ -18406,7 +18435,7 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-card-missing {
-  background: var(--surface-tabbar);
+  background: var(--canvas-card-surface);
   border: 1.5px dashed
     color-mix(in oklab, var(--text-strong) 36%, var(--border-strong));
   box-shadow: 0 1px 3px hsl(var(--shadow-ink) / 0.08);
@@ -18536,7 +18565,7 @@ html[data-gpu-mode='software']
     .react-flow__node.selected .canvas-session-card .session-hub-card:hover,
     .react-flow__node.selected .canvas-session-card.session-hub-card:hover
   ) {
-  background: var(--surface-tabbar);
+  background: var(--canvas-card-surface);
   border-width: 2px;
   border-color: var(--text-strong);
   animation: none;
@@ -18696,7 +18725,7 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-group.is-collapsed {
-  background: var(--surface-tabbar);
+  background: var(--canvas-card-surface);
   border-color: color-mix(
     in oklab,
     var(--text-strong) 42%,
@@ -18709,7 +18738,11 @@ html[data-gpu-mode='software']
 }
 
 .canvas-surface .canvas-session-group.is-collapsed:not(.is-selected):hover {
-  background: color-mix(in srgb, var(--surface-tabbar) 94%, var(--text-strong));
+  background: color-mix(
+    in srgb,
+    var(--canvas-card-surface) 94%,
+    var(--text-strong)
+  );
   border-color: color-mix(
     in oklab,
     var(--text-strong) 68%,

@@ -321,15 +321,11 @@ impl ConversationLaunchService {
 
         let deadline_at =
             Utc::now() + ChronoDuration::milliseconds(spec.deadline_ms.min(86_400_000) as i64);
-        let initial_status = if needs_async_worktree {
-            "preparing"
-        } else {
-            "running"
-        };
+        let initial_status = "preparing";
         let initial_stage = if needs_async_worktree {
             Some("creating_worktree")
         } else {
-            Some("ready")
+            Some("connecting_agent")
         };
 
         ConversationDelegationRecord::create(
@@ -431,6 +427,12 @@ impl ConversationLaunchService {
                     Some(&message),
                 )
                 .await;
+                let effective_async = mode_bg == "async"
+                    || ConversationDelegationRecord::find_by_run_id(pool, &run_id_bg)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|record| record.mode == "async");
                 if status == "cancelled" || !local_parent_exists {
                     let _ = ConversationDelegationRecord::mark_delivered(
                         pool,
@@ -456,8 +458,8 @@ impl ConversationLaunchService {
                         )
                         .await;
                 }
-                // Wake async parents immediately when Phase 2 fails so they never hang.
-                if local_parent_exists && status != "cancelled" && mode_bg == "async" {
+                // Wake async parents (including wait runs promoted to async) immediately when Phase 2 fails so they never hang.
+                if local_parent_exists && status != "cancelled" && effective_async {
                     super::reactors::deliver_coalesced_completions(
                         &launcher.context,
                         parent_conv_bg,
@@ -668,6 +670,23 @@ impl ConversationLaunchService {
         })
     }
 
+    async fn cleanup_aborted_child_launch(
+        &self,
+        child_conversation_id: Uuid,
+        created_worktree_workspace_id: Option<Uuid>,
+    ) {
+        if let Some(conn_id) = self
+            .runtime
+            .live_connection_id(AgentSessionId(child_conversation_id))
+            .await
+        {
+            let _ = self.runtime.discard_connection(conn_id).await;
+        }
+        if let Some(ws_id) = created_worktree_workspace_id {
+            let _ = rollback_prepared_workspace(&self.context, ws_id).await;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_delegation_phase2(
         &self,
@@ -687,7 +706,7 @@ impl ConversationLaunchService {
     ) -> Result<(), (&'static str, &'static str, String)> {
         let pool = &self.context.deployment.db().pool;
         let mut working_dir = initial_working_dir;
-        let mut created_workspace_id: Option<Uuid> = None;
+        let mut created_worktree_workspace_id: Option<Uuid> = None;
 
         if needs_async_worktree {
             if cancel_token.is_cancelled() {
@@ -727,12 +746,16 @@ impl ConversationLaunchService {
                     res.map_err(|err| ("failed", "worktree_prepare_failed", err.to_string()))?
                 }
             };
-            created_workspace_id = Some(prepared.workspace_id);
+            if prepared.created_worktree {
+                created_worktree_workspace_id = Some(prepared.workspace_id);
+            }
 
             if cancel_token.is_cancelled() {
-                if prepared.created_worktree {
-                    let _ = rollback_prepared_workspace(&self.context, prepared.workspace_id).await;
-                }
+                self.cleanup_aborted_child_launch(
+                    child_conversation_id,
+                    created_worktree_workspace_id,
+                )
+                .await;
                 return Err((
                     "cancelled",
                     "cancelled",
@@ -761,8 +784,8 @@ impl ConversationLaunchService {
             let _ = ConversationDelegationRecord::update_preparation(
                 pool,
                 run_id,
-                "running",
-                Some("ready"),
+                "preparing",
+                Some("connecting_agent"),
                 Some(prepared.workspace_id),
                 wt_str.as_deref(),
                 prepared.branch.as_deref(),
@@ -772,9 +795,8 @@ impl ConversationLaunchService {
         }
 
         if cancel_token.is_cancelled() {
-            if let Some(ws_id) = created_workspace_id {
-                let _ = rollback_prepared_workspace(&self.context, ws_id).await;
-            }
+            self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
+                .await;
             return Err((
                 "cancelled",
                 "cancelled",
@@ -782,19 +804,80 @@ impl ConversationLaunchService {
             ));
         }
 
+        let _ = ConversationDelegationRecord::update_preparation(
+            pool,
+            run_id,
+            "preparing",
+            Some("connecting_agent"),
+            None,
+            None,
+            None,
+        )
+        .await;
+
         let service = ConversationSessionService::new(self.context.clone());
-        service
-            .ensure_session_controls_with_working_dir(child_conversation_id, working_dir)
-            .await
-            .map_err(|err| ("failed", "session_bind_failed", err.to_string()))?;
+        let bind_result = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id).await;
+                return Err(("cancelled", "cancelled", "cancelled while connecting agent".into()));
+            }
+            res = service.ensure_session_controls_with_working_dir(child_conversation_id, working_dir) => res,
+        };
+        if let Err(err) = bind_result {
+            let message = err.to_string();
+            let code = classify_session_bind_error(&message);
+            self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
+                .await;
+            return Err(("failed", code, message));
+        }
+
+        if cancel_token.is_cancelled() {
+            self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
+                .await;
+            return Err((
+                "cancelled",
+                "cancelled",
+                "cancelled before starting turn".into(),
+            ));
+        }
+
+        let _ = ConversationDelegationRecord::update_preparation(
+            pool,
+            run_id,
+            "preparing",
+            Some("starting_turn"),
+            None,
+            None,
+            None,
+        )
+        .await;
 
         let overrides = build_config_overrides(model, options);
         let mode_override = mode_limit.preferred_mode_id();
 
-        service
-            .start_delegated_turn(child_conversation_id, task, mode_override, overrides)
-            .await
-            .map_err(|err| ("failed", "turn_start_failed", err.to_string()))?;
+        let turn_result = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id).await;
+                return Err(("cancelled", "cancelled", "cancelled while starting turn".into()));
+            }
+            res = service.start_delegated_turn(child_conversation_id, task, mode_override, overrides) => res,
+        };
+        if let Err(err) = turn_result {
+            self.cleanup_aborted_child_launch(child_conversation_id, created_worktree_workspace_id)
+                .await;
+            return Err(("failed", "turn_start_failed", err.to_string()));
+        }
+
+        let _ = ConversationDelegationRecord::update_preparation(
+            pool,
+            run_id,
+            "running",
+            Some("ready"),
+            None,
+            None,
+            None,
+        )
+        .await;
 
         Ok(())
     }
@@ -817,6 +900,7 @@ impl ConversationLaunchService {
     ) -> Result<(), String> {
         let pool = &self.context.deployment.db().pool;
         let mut working_dir = initial_working_dir;
+        let mut created_worktree_workspace_id: Option<Uuid> = None;
 
         if needs_async_worktree {
             if cancel_token.is_cancelled() {
@@ -833,10 +917,12 @@ impl ConversationLaunchService {
                     title.unwrap_or_else(|| format!("Thread · {agent_id}")),
                 ) => res.map_err(|err| err.to_string())?
             };
+            if prepared.created_worktree {
+                created_worktree_workspace_id = Some(prepared.workspace_id);
+            }
             if cancel_token.is_cancelled() {
-                if prepared.created_worktree {
-                    let _ = rollback_prepared_workspace(&self.context, prepared.workspace_id).await;
-                }
+                self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id)
+                    .await;
                 return Err("cancelled".into());
             }
             let task_id = Workspace::find_by_id(pool, prepared.workspace_id)
@@ -851,21 +937,39 @@ impl ConversationLaunchService {
         }
 
         if cancel_token.is_cancelled() {
+            self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id)
+                .await;
             return Err("cancelled".into());
         }
 
         if let Some(prompt) = message.filter(|m| !m.trim().is_empty()) {
             let service = ConversationSessionService::new(self.context.clone());
-            service
-                .ensure_session_controls_with_working_dir(conversation_id, working_dir)
-                .await
-                .map_err(|err| err.to_string())?;
+            let bind_result = tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id).await;
+                    return Err("cancelled".into());
+                }
+                res = service.ensure_session_controls_with_working_dir(conversation_id, working_dir) => res,
+            };
+            if let Err(err) = bind_result {
+                self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id)
+                    .await;
+                return Err(err.to_string());
+            }
             let overrides = build_config_overrides(model, options);
             let mode_override = mode_limit.preferred_mode_id();
-            service
-                .start_delegated_turn(conversation_id, prompt, mode_override, overrides)
-                .await
-                .map_err(|err| err.to_string())?;
+            let turn_result = tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id).await;
+                    return Err("cancelled".into());
+                }
+                res = service.start_delegated_turn(conversation_id, prompt, mode_override, overrides) => res,
+            };
+            if let Err(err) = turn_result {
+                self.cleanup_aborted_child_launch(conversation_id, created_worktree_workspace_id)
+                    .await;
+                return Err(err.to_string());
+            }
         }
         Ok(())
     }
@@ -1036,4 +1140,69 @@ pub async fn resolve_conversation_project_id(
         .await
         .ok()??;
     Some(workspace.project_id)
+}
+
+pub(crate) fn classify_session_bind_error(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("authentication required")
+        || lower.contains("auth_required")
+        || lower.contains("not authenticated")
+        || lower.contains("sign in required")
+        || lower.contains("login required")
+    {
+        return "agent_auth_required";
+    }
+    if lower.contains("not installed") || lower.contains("agent_not_installed") {
+        return "agent_not_installed";
+    }
+    if lower.contains("handshake timed out") || lower.contains("initialize timed out") {
+        return "agent_handshake_timeout";
+    }
+    if lower.contains("session preparation timed out") || lower.contains("timed out") {
+        return "agent_session_prep_timeout";
+    }
+    if lower.contains("process exited")
+        || lower.contains("connection closed")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("command channel closed")
+    {
+        return "agent_process_exited";
+    }
+    "session_bind_failed"
+}
+
+#[cfg(test)]
+mod launch_error_tests {
+    use super::classify_session_bind_error;
+
+    #[test]
+    fn classifies_common_agent_bind_failures_into_actionable_codes() {
+        assert_eq!(
+            classify_session_bind_error("ACP handshake timed out after 180s. No stderr captured."),
+            "agent_handshake_timeout"
+        );
+        assert_eq!(
+            classify_session_bind_error("ACP session preparation timed out after 120s"),
+            "agent_session_prep_timeout"
+        );
+        assert_eq!(
+            classify_session_bind_error("agent authentication required: sign in to Antigravity"),
+            "agent_auth_required"
+        );
+        assert_eq!(
+            classify_session_bind_error("Antigravity is not installed on this machine"),
+            "agent_not_installed"
+        );
+        assert_eq!(
+            classify_session_bind_error(
+                "agent connection closed: ACP agent process exited (exit status: 1)"
+            ),
+            "agent_process_exited"
+        );
+        assert_eq!(
+            classify_session_bind_error("unexpected internal validation mismatch"),
+            "session_bind_failed"
+        );
+    }
 }

@@ -710,6 +710,8 @@ pub fn advertised_mcp_tools(product: &str, features: u8) -> Vec<PluginMcpToolSta
             tool("project_create", "delegation"),
             tool("project_clone", "delegation"),
             tool("pending_request", "delegation"),
+            tool("worktree_status", "delegation"),
+            tool("worktree_switch", "delegation"),
             tool("get_session_info", "collaboration"),
             tool("list_conversations", "collaboration"),
             tool("send_session_input", "collaboration"),

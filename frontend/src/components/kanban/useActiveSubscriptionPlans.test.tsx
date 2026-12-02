@@ -55,11 +55,11 @@ describe('useActiveSubscriptionPlans', () => {
             credential_present: true,
           };
         }
-        if (agentId === 'kimi_code') {
+        if (agentId === 'antigravity') {
           return {
-            agent_id: 'kimi_code',
-            mode: 'official_subscription',
-            modes: ['official_subscription'],
+            agent_id: 'antigravity',
+            mode: 'oauth-personal',
+            modes: ['oauth-personal'],
             options: [],
             credential_env: '',
             credential_present: true,
@@ -111,7 +111,6 @@ describe('useActiveSubscriptionPlans', () => {
 
     const agents = [
       makeAgent({ agent_id: 'claude_code', display_name: 'Claude Code' }),
-      makeAgent({ agent_id: 'kimi_code', display_name: 'Kimi Code' }),
       makeAgent({ agent_id: 'antigravity', display_name: 'Antigravity' }),
       makeAgent({
         agent_id: 'codex',
@@ -134,12 +133,8 @@ describe('useActiveSubscriptionPlans', () => {
     });
 
     expect(agentManagementApi.authMode).toHaveBeenCalledTimes(2);
-    expect(agentManagementApi.authMode).not.toHaveBeenCalledWith('antigravity');
     expect(agentManagementApi.planUsage).toHaveBeenCalledWith('claude_code');
-    expect(agentManagementApi.planUsage).toHaveBeenCalledWith('kimi_code');
-    expect(agentManagementApi.planUsage).not.toHaveBeenCalledWith(
-      'antigravity'
-    );
+    expect(agentManagementApi.planUsage).toHaveBeenCalledWith('antigravity');
     expect(result.current.planUsagesByAgentId).toEqual({
       claude_code: {
         planType: 'pro',

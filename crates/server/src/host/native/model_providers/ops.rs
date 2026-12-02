@@ -9,7 +9,7 @@ use api_types::{
 };
 
 use super::{
-    ProviderNativeHomes, claude::*, codex::*, common::*, gemini::*, grok::*, kimi::*, list,
+    ProviderNativeHomes, claude::*, codex::*, common::*, grok::*, kimi::*, list,
     list_with_native, load_store_with_natives, muse::*, native_import_drafts, pi::*, save,
 };
 use crate::host::native::{
@@ -125,9 +125,6 @@ fn resolve_environment_api_key(
         "kiro" => keys.push("KIRO_API_KEY"),
         "muse_code" => keys.push("META_API_KEY"),
         "mimo_code" => keys.extend(["MIMO_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]),
-        id if api_types::AgentKind::Antigravity.matches_id(id) || id == "gemini" => {
-            keys.extend(["GEMINI_API_KEY", "GOOGLE_GEMINI_API_KEY", "GOOGLE_API_KEY"]);
-        }
         _ => {}
     }
     keys.into_iter().find_map(|key| {
@@ -319,12 +316,6 @@ async fn resolve_native_fallback_api_key(
             (!key.is_empty()).then_some(key)
         }
         "muse_code" => native_muse_draft(&homes.muse)
-            .await
-            .ok()
-            .flatten()
-            .map(|draft| draft.api_key)
-            .filter(|value| !value.is_empty()),
-        _ if is_antigravity(agent_id) => native_gemini_draft(&homes.gemini, agent_id)
             .await
             .ok()
             .flatten()
@@ -916,12 +907,6 @@ async fn resolve_fallback_api_url(
             .flatten()
             .map(|draft| draft.api_url)
             .filter(|url| !url.is_empty()),
-        _ if is_antigravity(agent_id) => native_gemini_draft(&homes.gemini, agent_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|draft| draft.api_url)
-            .filter(|url| !url.is_empty()),
         _ => None,
     };
     if let Some(url) = native_url {
@@ -931,8 +916,6 @@ async fn resolve_fallback_api_url(
     for env_key in [
         "ANTHROPIC_BASE_URL",
         "OPENAI_BASE_URL",
-        "GEMINI_BASE_URL",
-        "GOOGLE_GEMINI_BASE_URL",
         "DEEPSEEK_BASE_URL",
         "CODEBUDDY_BASE_URL",
         "AUGMENT_API_URL",
@@ -1006,13 +989,6 @@ pub(super) async fn capture_projection(
             )
             .await?;
         }
-        id if is_antigravity(agent_id) => {
-            if id == "gemini" {
-                capture_gemini_state(&homes.gemini, &mut backup).await?;
-            } else {
-                capture_antigravity_state(&homes.gemini, &mut backup).await?;
-            }
-        }
         "grok" => capture_grok_toml(&homes.grok.join("config.toml"), &mut backup).await?,
         "kimi_code" => {
             capture_files(
@@ -1063,27 +1039,10 @@ pub(super) fn empty_projection_backup(agent_id: &AgentId) -> ProviderProjectionB
     let mut backup = ProviderProjectionBackup::default();
     let json_keys: &[&str] = match agent_id.as_str() {
         "claude_code" => CLAUDE_ENV_KEYS,
-        "gemini" => GEMINI_ENV_KEYS,
         _ => &[],
     };
     for key in json_keys {
         backup.json_values.insert((*key).to_string(), None);
-    }
-    if agent_id.as_str() == "gemini" {
-        backup
-            .json_values
-            .insert(GEMINI_SECURITY_AUTH_TYPE_KEY.to_string(), None);
-        backup
-            .json_values
-            .insert(GEMINI_MODEL_NAME_KEY.to_string(), None);
-        backup.file_values.insert(GEMINI_ENV_FILE.to_string(), None);
-    } else if is_antigravity(agent_id) {
-        backup
-            .json_values
-            .insert(ANTIGRAVITY_AUTH_TYPE_BACKUP_KEY.to_string(), None);
-        backup
-            .file_values
-            .insert(ANTIGRAVITY_ENV_FILE.to_string(), None);
     }
     if agent_id.as_str() == "codex" {
         for key in CODEX_CONFIG_KEYS {
@@ -1139,13 +1098,6 @@ pub(super) async fn restore_projection(
             .await
         }
         "codex" => restore_codex_projection(&homes.codex, backup).await,
-        id if is_antigravity(agent_id) => {
-            if id == "gemini" {
-                restore_gemini_state(&homes.gemini, backup).await
-            } else {
-                restore_antigravity_state(&homes.gemini, backup).await
-            }
-        }
         "grok" => restore_grok_projection(&homes.grok, backup).await,
         "kimi_code" => {
             restore_files(

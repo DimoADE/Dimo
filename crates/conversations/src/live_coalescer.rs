@@ -338,6 +338,13 @@ impl LiveRowOpCoalescer {
         self.sink.emit_workspaces_sessions_changed(payload);
     }
 
+    pub fn emit_session_workspace_switched(
+        &self,
+        payload: crate::live_pipeline::SessionWorkspaceSwitched,
+    ) {
+        self.sink.emit_session_workspace_switched(payload);
+    }
+
     fn emit_now(&self, conversation_id: Uuid, batch: &ConversationRowOpBatch, emit_global: bool) {
         self.sink.emit_conversation_batch(conversation_id, batch);
         if emit_global {

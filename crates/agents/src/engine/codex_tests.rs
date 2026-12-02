@@ -722,13 +722,32 @@ fn mcp_tool_approval_elicitation_becomes_a_permission_card() {
 }
 
 #[test]
-fn filled_form_and_url_elicitations_stay_unhandled() {
+fn filled_form_elicitation_becomes_question_while_url_and_empty_input_stay_unhandled() {
     let mut form = approval_params(json!("session"));
     form["requestedSchema"]["properties"] = json!({
-        "confirmed": { "type": "boolean" }
+        "confirmed": { "type": "boolean", "title": "Confirm" }
     });
-    assert!(
-        parse_codex_server_request("mcpServer/elicitation/request", &json!(1), &form).is_none()
+    let (request_id, record, event) =
+        parse_codex_server_request("mcpServer/elicitation/request", &json!(1), &form)
+            .expect("form elicitation should become a QuestionRequested event");
+    assert_eq!(request_id, "codex-mcp-form-1");
+    match event {
+        EngineEvent::QuestionRequested { questions, .. } => {
+            assert_eq!(questions["elicitationForm"], json!(true));
+            assert_eq!(
+                questions["requestedSchema"]["properties"]["confirmed"]["type"],
+                json!("boolean")
+            );
+        }
+        other => panic!("expected QuestionRequested, got {other:?}"),
+    }
+    assert_eq!(
+        build_codex_question_result(&record, &json!({ "confirmed": true }), false),
+        json!({ "action": "accept", "content": { "confirmed": true } })
+    );
+    assert_eq!(
+        build_codex_question_result(&record, &json!({}), true),
+        json!({ "action": "cancel" })
     );
 
     let url = json!({

@@ -39,6 +39,7 @@ public struct ServerCapabilities: Codable {
     public let minimum_client_version: String
     public let capabilities: [CapabilityId]
     public let host_id: String?
+    public let host_identity_pubkey: String?
     public let reachability: [ReachabilityOrigin]?
 }
 

@@ -1,283 +1,107 @@
-//! Antigravity subscription quota.
+//! Antigravity subscription quota via the official `agy` CLI.
 //!
-//! The ACP server stores the Google OAuth client and refresh token in
-//! `$GEMINI_HOME/antigravity-acp/acp_token.json` when Settings login finishes.
-//! Quota is then the same Cloud Code summary the Antigravity app reads. This
-//! probe does not spawn the Antigravity CLI and does not start a second login.
+//! Invokes `agy -p /usage --output-format json --print-timeout 20s` (with
+//! `AGY_CLI_DISABLE_AUTO_UPDATE=true`) after verifying `agy --version >= 1.1.11`
+//! so `/usage` executes as a zero-token built-in slash command instead of a
+//! billed prompt. Does not read OAuth tokens or call internal Google endpoints
+//! directly.
 
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
+};
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use tokio::time::timeout;
+use workspace_utils::process::new_hidden_tokio_command;
 
 use crate::{
-    antigravity_auth::antigravity_acp_dir,
+    antigravity_auth::{antigravity_acp_dir, resolve_gemini_home},
     plan_usage::{
         AgentPlanUsage, PlanProbeContext, PlanUsageResult, PlanUsageUnavailableReason,
         PlanUsageWindow,
     },
 };
 
-const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const DAILY_BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
-const PROD_BASE: &str = "https://cloudcode-pa.googleapis.com";
-/// Cloud Code omits the `Gemini Models` group from `retrieveUserQuotaSummary`
-/// when the User-Agent lacks a modern Antigravity client version (such as bare
-/// `antigravity/acp`). Match the desktop hub client User-Agent prefix.
-const USER_AGENT: &str = "antigravity/hub/2.28.2";
-const TIMEOUT: Duration = Duration::from_secs(15);
+type Semver = (u64, u64, u64);
+type VersionCache = HashMap<BinaryFingerprint, Option<Semver>>;
+
+const MIN_HEADLESS_USAGE_VERSION: Semver = (1, 1, 11);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const USAGE_PRINT_TIMEOUT_ARG: &str = "20s";
+const USAGE_PROCESS_TIMEOUT: Duration = Duration::from_secs(25);
+const FORWARDED_ENV_KEYS: &[&str] = &[
+    "GEMINI_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BinaryFingerprint {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn version_cache() -> &'static Mutex<VersionCache> {
+    static CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(crate) async fn probe_antigravity_plan_usage(context: &PlanProbeContext) -> PlanUsageResult {
+    if !subscription_env_allowed(context) {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
+    }
+
     let home = dirs::home_dir();
-    let acp_dir = match antigravity_acp_dir(&context.environment, home.as_deref()) {
-        Ok(dir) => dir,
-        Err(_) => {
+    if let Ok(acp_dir) = antigravity_acp_dir(&context.environment, home.as_deref())
+        && !subscription_auth_allowed(&acp_dir.join("settings.json"))
+    {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
+    }
+    if let Ok(gemini_home) = resolve_gemini_home(&context.environment, home.as_deref()) {
+        if !subscription_auth_allowed(&gemini_home.join("antigravity-cli").join("settings.json")) {
             return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
         }
-    };
-    if !subscription_auth_allowed(&acp_dir.join("settings.json")) {
-        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
-    }
-    let token_path = acp_dir.join("acp_token.json");
-    let Ok(raw) = std::fs::read_to_string(&token_path) else {
-        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
-    };
-    let Ok(mut token) = serde_json::from_str::<Value>(&raw) else {
-        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
-    };
-    let Some(refresh_token) = text_field(&token, "refresh_token") else {
-        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
-    };
-    let client_id = text_field(&token, "client_id").unwrap_or_default();
-    let client_secret = text_field(&token, "client_secret").unwrap_or_default();
-    if client_id.is_empty() || refresh_token.is_empty() {
-        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
-    }
-
-    let client = match reqwest::Client::builder().timeout(TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => return PlanUsageResult::error(error.to_string()),
-    };
-    let token_uri = text_field(&token, "token_uri").unwrap_or_else(|| TOKEN_URL.to_string());
-    let access = match refresh_access_token(
-        &client,
-        &token_uri,
-        &client_id,
-        &client_secret,
-        &refresh_token,
-    )
-    .await
-    {
-        Ok(access) => access,
-        Err(result) => return result,
-    };
-    if let Some(rotated) = access.refresh_token.as_deref()
-        && rotated != refresh_token
-    {
-        token["refresh_token"] = json!(rotated);
-        let _ = write_token(&token_path, &token);
-    }
-
-    let project = text_field(&token, "project_id").unwrap_or_default();
-    let load = match cloud_code(
-        &client,
-        PROD_BASE,
-        "/v1internal:loadCodeAssist",
-        &access.access_token,
-        &json!({ "metadata": { "ideType": "ANTIGRAVITY" } }),
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(result) => return result,
-    };
-    let project = if project.is_empty() {
-        project_id_from(&load)
-    } else {
-        project
-    };
-    let project_body = if project.is_empty() {
-        json!({})
-    } else {
-        json!({ "project": project })
-    };
-
-    // The daily host is what the Antigravity CLI reads, but it can omit a model
-    // group that production still returns. Keep the daily window when both
-    // answer the same group, and keep a group that only one host returned.
-    let mut windows: Vec<PlanUsageWindow> = Vec::new();
-    let mut last_error = None;
-    for base in [DAILY_BASE, PROD_BASE] {
-        match cloud_code(
-            &client,
-            base,
-            "/v1internal:retrieveUserQuotaSummary",
-            &access.access_token,
-            &project_body,
-        )
-        .await
-        {
-            Ok(summary) => {
-                for window in windows_from_quota_summary(&summary) {
-                    if windows.iter().any(|existing| existing.id == window.id) {
-                        continue;
-                    }
-                    windows.push(window);
-                }
-                if windows
-                    .iter()
-                    .any(|window| window.id.starts_with("gemini_"))
-                    && windows
-                        .iter()
-                        .any(|window| window.id.starts_with("claude_gpt_"))
-                {
-                    break;
-                }
-            }
-            Err(result) => {
-                if matches!(
-                    result,
-                    PlanUsageResult::Unavailable {
-                        reason: PlanUsageUnavailableReason::TokenExpired
-                    }
-                ) {
-                    return result;
-                }
-                last_error = Some(result);
-            }
+        if !has_local_antigravity_state(&gemini_home) {
+            return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
         }
-    }
-    if !windows.is_empty() {
-        windows.sort_by(|left, right| window_rank(&left.id).cmp(&window_rank(&right.id)));
-        return PlanUsageResult::Ok {
-            usage: AgentPlanUsage {
-                plan_type: plan_name_from_load(&load),
-                windows,
-                credits: None,
-            },
-        };
+    } else {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
     }
 
-    match cloud_code(
-        &client,
-        PROD_BASE,
-        "/v1internal:retrieveUserQuota",
-        &access.access_token,
-        &project_body,
-    )
-    .await
-    {
-        Ok(quota) => {
-            let windows = windows_from_model_buckets(&quota);
-            if windows.is_empty() {
-                last_error.unwrap_or_else(|| {
-                    PlanUsageResult::error("Antigravity returned no quota windows.")
-                })
-            } else {
-                PlanUsageResult::Ok {
-                    usage: AgentPlanUsage {
-                        plan_type: plan_name_from_load(&load),
-                        windows,
-                        credits: None,
-                    },
-                }
-            }
-        }
-        Err(result) => last_error.unwrap_or(result),
-    }
-}
-
-struct AccessToken {
-    access_token: String,
-    refresh_token: Option<String>,
-}
-
-async fn refresh_access_token(
-    client: &reqwest::Client,
-    token_uri: &str,
-    client_id: &str,
-    client_secret: &str,
-    refresh_token: &str,
-) -> Result<AccessToken, PlanUsageResult> {
-    let body = format!(
-        "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
-        form_encode(client_id),
-        form_encode(client_secret),
-        form_encode(refresh_token)
-    );
-    let response = client
-        .post(token_uri)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .map_err(|error| {
-            PlanUsageResult::error(format!("Antigravity token refresh failed: {error}"))
-        })?;
-    let status = response.status();
-    let payload = response.json::<Value>().await.unwrap_or(Value::Null);
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::BAD_REQUEST {
-        return Err(PlanUsageResult::unavailable(
-            PlanUsageUnavailableReason::TokenExpired,
-        ));
-    }
-    if !status.is_success() {
-        return Err(PlanUsageResult::error(format!(
-            "Antigravity token refresh failed ({status})"
-        )));
-    }
-    let Some(access_token) = text_field(&payload, "access_token") else {
-        return Err(PlanUsageResult::unavailable(
-            PlanUsageUnavailableReason::TokenExpired,
-        ));
+    let Some(agy_path) = resolve_agy_command_path(context) else {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::CliNotFound);
     };
-    Ok(AccessToken {
-        access_token,
-        refresh_token: text_field(&payload, "refresh_token"),
-    })
+
+    if let Err(result) = ensure_agy_supports_headless_usage(&agy_path, context).await {
+        return result;
+    }
+
+    run_agy_usage_command(&agy_path, context).await
 }
 
-async fn cloud_code(
-    client: &reqwest::Client,
-    base: &str,
-    path: &str,
-    access_token: &str,
-    body: &Value,
-) -> Result<Value, PlanUsageResult> {
-    let response = client
-        .post(format!("{base}{path}"))
-        .bearer_auth(access_token)
-        .header("user-agent", USER_AGENT)
-        .header("accept", "*/*")
-        .json(body)
-        .send()
-        .await
-        .map_err(|error| {
-            PlanUsageResult::error(format!("Antigravity quota request failed: {error}"))
-        })?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(PlanUsageResult::unavailable(
-            PlanUsageUnavailableReason::TokenExpired,
-        ));
+fn subscription_env_allowed(context: &PlanProbeContext) -> bool {
+    match context
+        .environment
+        .get("AGY_AUTH_METHOD")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None | Some("oauth-personal" | "oauth-business") => true,
+        Some(_) => false,
     }
-    if status == reqwest::StatusCode::FORBIDDEN && text.contains("accounts.google.com") {
-        return Err(PlanUsageResult::error(
-            "Antigravity needs account verification before quota can be read.",
-        ));
-    }
-    if status == reqwest::StatusCode::FORBIDDEN {
-        return Err(PlanUsageResult::error(
-            "Antigravity quota endpoint rejected the ACP login.",
-        ));
-    }
-    if !status.is_success() {
-        return Err(PlanUsageResult::error(format!(
-            "Antigravity quota request failed ({status})"
-        )));
-    }
-    serde_json::from_str(&text)
-        .map_err(|_| PlanUsageResult::error("Antigravity quota response was not JSON."))
 }
 
 fn subscription_auth_allowed(settings_path: &Path) -> bool {
@@ -298,15 +122,418 @@ fn subscription_auth_allowed(settings_path: &Path) -> bool {
     }
 }
 
-fn write_token(path: &Path, token: &Value) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(token).unwrap_or_default();
-    let tmp = path.with_extension("json.dimo-tmp");
-    std::fs::write(&tmp, bytes)?;
-    if std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path)?;
+/// Guard against spawning `agy -p /usage` on a completely unsigned-in machine
+/// where `agy` could fall back to launching an interactive OAuth browser window.
+fn has_local_antigravity_state(gemini_home: &Path) -> bool {
+    let acp_token = gemini_home.join("antigravity-acp").join("acp_token.json");
+    if acp_token.is_file() {
+        return true;
+    }
+    let cli_dir = gemini_home.join("antigravity-cli");
+    if cli_dir.join("installation_id").is_file()
+        || cli_dir.join("settings.json").is_file()
+        || cli_dir.join("antigravity-oauth-token").is_file()
+    {
+        return true;
+    }
+    false
+}
+
+fn existing_file(path: impl Into<PathBuf>) -> Option<PathBuf> {
+    let path = path.into();
+    path.is_file().then_some(path)
+}
+
+fn context_env(context: &PlanProbeContext, key: &str) -> Option<String> {
+    context
+        .environment
+        .get(key)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn standard_agy_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    #[cfg(windows)]
+    {
+        if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
+            let bin = PathBuf::from(local_app_data).join("agy").join("bin");
+            candidates.push(bin.join("agy.exe"));
+            candidates.push(bin.join("agy.cmd"));
+        }
+        if let Some(profile) = env::var_os("USERPROFILE") {
+            let profile = PathBuf::from(profile);
+            let local_bin = profile
+                .join("AppData")
+                .join("Local")
+                .join("agy")
+                .join("bin");
+            candidates.push(local_bin.join("agy.exe"));
+            candidates.push(local_bin.join("agy.cmd"));
+            candidates.push(profile.join(".agy").join("bin").join("agy.exe"));
+            candidates.push(profile.join(".local").join("bin").join("agy.exe"));
+        }
+        if let Some(app_data) = env::var_os("APPDATA") {
+            let npm = PathBuf::from(app_data).join("npm");
+            candidates.push(npm.join("agy.exe"));
+            candidates.push(npm.join("agy.cmd"));
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("agy"));
+            candidates.push(home.join(".agy").join("bin").join("agy"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        candidates.push(PathBuf::from("/usr/local/bin/agy"));
+    }
+
+    candidates
+}
+
+fn resolve_agy_command_path(context: &PlanProbeContext) -> Option<PathBuf> {
+    if let Some(path) = context.antigravity_executable.clone().and_then(existing_file) {
+        return Some(path);
+    }
+    if let Some(path) = context_env(context, "AGY_BIN")
+        .map(PathBuf::from)
+        .and_then(existing_file)
+    {
+        return Some(path);
+    }
+
+    let names: &[&str] = if cfg!(windows) {
+        &["agy.exe", "agy.cmd", "agy"]
+    } else {
+        &["agy"]
+    };
+    for name in names {
+        if let Ok(path) = which::which(name) {
+            return Some(path);
+        }
+    }
+
+    standard_agy_candidates()
+        .into_iter()
+        .find_map(existing_file)
+}
+
+fn apply_agy_child_env(command: &mut tokio::process::Command, context: &PlanProbeContext) {
+    // Must be lowercase "true" — `agy` ignores "1" and would spawn its
+    // background updater (causing bandwidth spikes and Windows console flashes).
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    for key in FORWARDED_ENV_KEYS {
+        if let Some(value) = context
+            .environment
+            .get(*key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            command.env(key, value);
+        }
+    }
+}
+
+fn binary_fingerprint(path: &Path) -> Option<BinaryFingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(BinaryFingerprint {
+        path: path.to_path_buf(),
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+async fn ensure_agy_supports_headless_usage(
+    agy_path: &Path,
+    context: &PlanProbeContext,
+) -> Result<(), PlanUsageResult> {
+    let fingerprint = binary_fingerprint(agy_path);
+    if let Some(fp) = &fingerprint
+        && let Ok(cache) = version_cache().lock()
+        && let Some(cached) = cache.get(fp)
+    {
+        return validate_agy_version(*cached);
+    }
+
+    let mut command = new_hidden_tokio_command(agy_path, ["--version"]);
+    apply_agy_child_env(&mut command, context);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = match timeout(VERSION_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            return Err(PlanUsageResult::error(format!(
+                "Failed to run {} --version: {error}",
+                agy_path.display()
+            )));
+        }
+        Err(_) => {
+            return Err(PlanUsageResult::error(
+                "Timed out checking Antigravity CLI version.",
+            ));
+        }
+    };
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed = parse_semver(&combined);
+
+    if let Some(fp) = fingerprint
+        && let Ok(mut cache) = version_cache().lock()
+    {
+        cache.insert(fp, parsed);
+    }
+
+    validate_agy_version(parsed)
+}
+
+fn validate_agy_version(version: Option<(u64, u64, u64)>) -> Result<(), PlanUsageResult> {
+    let Some(version) = version else {
+        return Err(PlanUsageResult::error(
+            "Could not determine Antigravity CLI version; agy >= 1.1.11 is required for /usage.",
+        ));
+    };
+    if version < MIN_HEADLESS_USAGE_VERSION {
+        return Err(PlanUsageResult::error(format!(
+            "Antigravity CLI {}.{}.{} is too old for headless /usage (requires >= {}.{}.{}).",
+            version.0,
+            version.1,
+            version.2,
+            MIN_HEADLESS_USAGE_VERSION.0,
+            MIN_HEADLESS_USAGE_VERSION.1,
+            MIN_HEADLESS_USAGE_VERSION.2
+        )));
     }
     Ok(())
+}
+
+fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
+    for token in text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ')') {
+        let trimmed = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.');
+        let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+        let core = trimmed
+            .split(['-', '+'])
+            .next()
+            .unwrap_or(trimmed);
+        let mut parts = core.split('.');
+        let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if parts.next().is_some() {
+            continue;
+        }
+        if let (Ok(major), Ok(minor), Ok(patch)) = (
+            major.parse::<u64>(),
+            minor.parse::<u64>(),
+            patch.parse::<u64>(),
+        ) {
+            return Some((major, minor, patch));
+        }
+    }
+    None
+}
+
+async fn run_agy_usage_command(
+    agy_path: &Path,
+    context: &PlanProbeContext,
+) -> PlanUsageResult {
+    let mut command = new_hidden_tokio_command(
+        agy_path,
+        [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--print-timeout",
+            USAGE_PRINT_TIMEOUT_ARG,
+        ],
+    );
+    apply_agy_child_env(&mut command, context);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = match timeout(USAGE_PROCESS_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            return PlanUsageResult::error(format!(
+                "Failed to run {} -p /usage: {error}",
+                agy_path.display()
+            ));
+        }
+        Err(_) => {
+            return PlanUsageResult::error("Timed out waiting for agy -p /usage.");
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if !output.status.success() {
+        return classify_cli_failure(&stdout, &stderr, output.status.code());
+    }
+
+    parse_agy_usage_stdout(&stdout, &stderr)
+}
+
+fn parse_agy_usage_stdout(stdout: &str, stderr: &str) -> PlanUsageResult {
+    let Some(payload) = extract_json_value(stdout) else {
+        return classify_cli_failure(stdout, stderr, None);
+    };
+
+    if let Some(status) = text_field(&payload, "status")
+        && !status.eq_ignore_ascii_case("success")
+    {
+        let detail = text_field(&payload, "error")
+            .or_else(|| text_field(&payload, "message"))
+            .or_else(|| text_field(&payload, "response"))
+            .unwrap_or_else(|| format!("agy -p /usage returned status {status}"));
+        return classify_error_text(&detail);
+    }
+
+    let data = payload
+        .pointer("/command/data")
+        .or_else(|| payload.get("data"))
+        .unwrap_or(&payload);
+
+    let windows = windows_from_quota_summary(data);
+    if windows.is_empty() {
+        if let Some(detail) = text_field(&payload, "error")
+            .or_else(|| text_field(&payload, "message"))
+            .or_else(|| {
+                text_field(&payload, "response")
+                    .filter(|text| !text.contains('\t') && text.len() < 300)
+            })
+        {
+            return classify_error_text(&detail);
+        }
+        return PlanUsageResult::error("Antigravity CLI returned no quota windows.");
+    }
+
+    let plan_type = plan_type_from_payload(&payload, data);
+    PlanUsageResult::Ok {
+        usage: AgentPlanUsage {
+            plan_type,
+            windows,
+            credits: None,
+        },
+    }
+}
+
+fn extract_json_value(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        && value.is_object()
+    {
+        return Some(value);
+    }
+    // Fallback if diagnostic lines were printed before or after the JSON object.
+    for line in trimmed.lines().rev() {
+        let candidate = line.trim();
+        if candidate.starts_with('{')
+            && candidate.ends_with('}')
+            && let Ok(value) = serde_json::from_str::<Value>(candidate)
+            && value.is_object()
+        {
+            return Some(value);
+        }
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&trimmed[start..=end])
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn classify_cli_failure(stdout: &str, stderr: &str, exit_code: Option<i32>) -> PlanUsageResult {
+    if let Some(payload) = extract_json_value(stdout)
+        && let Some(detail) = text_field(&payload, "error")
+            .or_else(|| text_field(&payload, "message"))
+            .or_else(|| text_field(&payload, "response"))
+    {
+        return classify_error_text(&detail);
+    }
+
+    let detail = first_meaningful_line(stderr)
+        .or_else(|| first_meaningful_line(stdout))
+        .unwrap_or_else(|| match exit_code {
+            Some(code) => format!("agy -p /usage exited with code {code}."),
+            None => "Antigravity CLI returned invalid /usage output.".to_string(),
+        });
+    classify_error_text(&detail)
+}
+
+fn classify_error_text(detail: &str) -> PlanUsageResult {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("token expired")
+        || lower.contains("expired token")
+        || lower.contains("invalid_grant")
+        || lower.contains("re-authenticate")
+        || lower.contains("reauthenticate")
+        || lower.contains("401")
+    {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::TokenExpired);
+    }
+    if lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("sign in")
+        || lower.contains("login required")
+        || lower.contains("unauthenticated")
+        || lower.contains("no credentials")
+    {
+        return PlanUsageResult::unavailable(PlanUsageUnavailableReason::NotLoggedIn);
+    }
+    PlanUsageResult::error(detail.trim().to_string())
+}
+
+fn first_meaningful_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            if line.len() > 240 {
+                format!("{}...", &line[..240])
+            } else {
+                line.to_string()
+            }
+        })
+}
+
+fn plan_type_from_payload(payload: &Value, data: &Value) -> Option<String> {
+    for container in [data, payload] {
+        for key in ["plan_type", "planType", "plan_name", "planName", "tier"] {
+            if let Some(plan) = text_field(container, key) {
+                return Some(plan);
+            }
+        }
+    }
+    None
 }
 
 fn text_field(value: &Value, key: &str) -> Option<String> {
@@ -318,90 +545,27 @@ fn text_field(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn form_encode(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char);
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
-}
-
-fn project_id_from(value: &Value) -> String {
-    for container in [value, value.get("response").unwrap_or(&Value::Null)] {
-        for key in ["cloudaicompanionProject", "projectId", "project"] {
-            let Some(project) = container.get(key) else {
-                continue;
-            };
-            if let Some(id) = project.as_str().map(str::trim).filter(|id| !id.is_empty()) {
-                return id.to_string();
-            }
-            for nested in ["value", "id", "projectId"] {
-                if let Some(id) = project
-                    .get(nested)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                {
-                    return id.to_string();
-                }
-            }
-        }
-    }
-    String::new()
-}
-
-fn plan_name_from_load(response: &Value) -> Option<String> {
-    if let Some(plan) = text_field(response, "planType").or_else(|| {
-        response
-            .get("planInfo")
-            .and_then(|info| text_field(info, "planType"))
-    }) {
-        return Some(plan);
-    }
-    let paid = response.get("paidTier")?;
-    let paid_id = text_field(paid, "id")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if paid_id == "g1-pro-tier" {
-        return Some("Pro".to_string());
-    }
-    text_field(paid, "name").or_else(|| {
-        let current = response.get("currentTier")?;
-        match text_field(current, "id").unwrap_or_default().as_str() {
-            "standard-tier" => Some("Paid".to_string()),
-            "legacy-tier" => Some("Legacy".to_string()),
-            "free-tier" => Some("Free".to_string()),
-            _ => text_field(current, "name"),
-        }
-    })
-}
-
 fn windows_from_quota_summary(payload: &Value) -> Vec<PlanUsageWindow> {
     let summary = payload
         .get("response")
-        .or_else(|| payload.get("summary"))
+        .filter(|value| value.is_object())
+        .or_else(|| payload.get("summary").filter(|value| value.is_object()))
         .unwrap_or(payload);
     let Some(groups) = summary.get("groups").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let mut windows = Vec::new();
+    let mut windows: Vec<PlanUsageWindow> = Vec::new();
     for group in groups {
         let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
             continue;
         };
-        let group_name = quota_group_name(
-            group
-                .get("displayName")
-                .or_else(|| group.get("display_name"))
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-            buckets,
-        );
+        let group_display = group
+            .get("name")
+            .or_else(|| group.get("displayName"))
+            .or_else(|| group.get("display_name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let group_name = quota_group_name(group_display, buckets);
         for bucket in buckets {
             let Some(kind) = quota_bucket_kind(bucket) else {
                 continue;
@@ -412,12 +576,17 @@ fn windows_from_quota_summary(payload: &Value) -> Vec<PlanUsageWindow> {
             let Some(remaining) = remaining_fraction(bucket) else {
                 continue;
             };
+            let effective_group = bucket_group_override(bucket).unwrap_or(group_name.as_str());
+            let id = window_id(effective_group, kind);
+            if windows.iter().any(|existing| existing.id == id) {
+                continue;
+            }
             windows.push(PlanUsageWindow {
-                id: window_id(&group_name, kind),
+                id,
                 used_percent: Some(used_percent(remaining)),
                 window_minutes: Some(if kind == "session" { 300 } else { 10_080 }),
                 resets_at_ms: reset_millis(
-                    bucket.get("resetTime").or_else(|| bucket.get("reset_time")),
+                    bucket.get("reset_time").or_else(|| bucket.get("resetTime")),
                 ),
             });
         }
@@ -426,50 +595,17 @@ fn windows_from_quota_summary(payload: &Value) -> Vec<PlanUsageWindow> {
     windows
 }
 
-fn windows_from_model_buckets(payload: &Value) -> Vec<PlanUsageWindow> {
-    let buckets = payload
-        .get("buckets")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut pools: Vec<(&str, f64, Option<i64>)> = Vec::new();
-    for bucket in &buckets {
-        let model_id = bucket
-            .get("modelId")
-            .or_else(|| bucket.get("model_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if model_id.is_empty() {
-            continue;
-        }
-        let Some(remaining) = remaining_fraction(bucket) else {
+fn bucket_group_override(bucket: &Value) -> Option<&'static str> {
+    for key in ["id", "bucketId", "bucket_id", "name", "displayName", "display_name"] {
+        let Some(raw) = bucket.get(key).and_then(Value::as_str) else {
             continue;
         };
-        let pool = pool_for_model(model_id);
-        let reset = reset_millis(bucket.get("resetTime").or_else(|| bucket.get("reset_time")));
-        if let Some(existing) = pools.iter_mut().find(|(name, _, _)| *name == pool) {
-            if remaining < existing.1 {
-                *existing = (pool, remaining, reset);
-            }
-        } else {
-            pools.push((pool, remaining, reset));
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.contains("argon") {
+            return Some("Gemini 4 Argon");
         }
     }
-    let order = ["gemini_pro", "gemini_flash", "claude_pool", "argon_pool"];
-    order
-        .iter()
-        .filter_map(|id| {
-            pools
-                .iter()
-                .find(|(name, _, _)| name == id)
-                .map(|(_, remaining, reset)| PlanUsageWindow {
-                    id: (*id).to_string(),
-                    used_percent: Some(used_percent(*remaining)),
-                    window_minutes: None,
-                    resets_at_ms: *reset,
-                })
-        })
-        .collect()
+    None
 }
 
 fn quota_group_name(display_name: &str, buckets: &[Value]) -> String {
@@ -485,12 +621,16 @@ fn quota_group_name(display_name: &str, buckets: &[Value]) -> String {
     }
     for bucket in buckets {
         let bucket_id = bucket
-            .get("bucketId")
+            .get("id")
+            .or_else(|| bucket.get("bucketId"))
             .or_else(|| bucket.get("bucket_id"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        if bucket_id.contains("argon") {
+            return "Gemini 4 Argon".to_string();
+        }
         if bucket_id.starts_with("gemini") {
             return "Gemini".to_string();
         }
@@ -507,12 +647,12 @@ fn quota_group_name(display_name: &str, buckets: &[Value]) -> String {
 }
 
 fn quota_bucket_kind(bucket: &Value) -> Option<&'static str> {
-    // Cloud Code labels the buckets "Weekly Limit Remaining" and
-    // "Five Hour Limit Remaining". Matching only the bare word drops them.
     for key in [
         "window",
+        "id",
         "bucketId",
         "bucket_id",
+        "name",
         "displayName",
         "display_name",
     ] {
@@ -561,26 +701,16 @@ fn window_rank(id: &str) -> u8 {
     }
 }
 
-fn pool_for_model(model_id: &str) -> &'static str {
-    let lower = model_id.to_ascii_lowercase();
-    if lower.contains("argon") {
-        "argon_pool"
-    } else if lower.contains("gemini") && lower.contains("pro") {
-        "gemini_pro"
-    } else if lower.contains("gemini") && lower.contains("flash") {
-        "gemini_flash"
-    } else {
-        "claude_pool"
-    }
-}
-
 fn remaining_fraction(bucket: &Value) -> Option<f64> {
-    number_value(bucket.get("remainingFraction"))
-        .or_else(|| number_value(bucket.get("remaining_fraction")))
+    number_value(bucket.get("remaining_fraction"))
+        .or_else(|| number_value(bucket.get("remainingFraction")))
         .or_else(|| {
             bucket
                 .get("remaining")
-                .and_then(|remaining| number_value(remaining.get("remainingFraction")))
+                .and_then(|remaining| {
+                    number_value(remaining.get("remaining_fraction"))
+                        .or_else(|| number_value(remaining.get("remainingFraction")))
+                })
         })
         .map(|value| value.clamp(0.0, 1.0))
 }
@@ -606,17 +736,19 @@ fn reset_millis(value: Option<&Value>) -> Option<i64> {
         } else {
             number * 1000.0
         };
-        return Some(millis as i64);
+        let millis = millis as i64;
+        return (millis > 0).then_some(millis);
     }
     if let Some(number) = value.as_i64() {
-        return Some(if number > 20_000_000_000 {
+        let millis = if number > 20_000_000_000 {
             number
         } else {
             number * 1000
-        });
+        };
+        return (millis > 0).then_some(millis);
     }
     let text = value.as_str()?;
-    chrono_millis(text)
+    chrono_millis(text).filter(|millis| *millis > 0)
 }
 
 fn chrono_millis(text: &str) -> Option<i64> {
@@ -629,106 +761,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ultra_plan_and_grouped_windows_come_from_the_quota_summary() {
-        let load = json!({
-            "currentTier": { "id": "free-tier", "name": "Free" },
-            "paidTier": { "id": "g1-ultra-tier", "name": "Google AI Ultra" }
-        });
-        assert_eq!(
-            plan_name_from_load(&load).as_deref(),
-            Some("Google AI Ultra")
-        );
-
-        let summary = json!({
-            "groups": [
-                {
-                    "displayName": "Claude and GPT models",
-                    "buckets": [
+    fn parses_live_agy_print_usage_json_and_ignores_epoch_reset() {
+        let raw = r#"{
+            "conversation_id": "",
+            "status": "SUCCESS",
+            "response": "Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-07T03:13:21Z\n",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0 },
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
                         {
-                            "displayName": "Weekly Limit Remaining",
-                            "remainingFraction": 0.4,
-                            "resetTime": "2026-10-27T00:00:00Z"
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.8259992599487305,
+                                    "reset_time": "2026-12-07T03:13:21Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.85,
+                                    "reset_time": "2026-12-01T06:00:37Z"
+                                }
+                            ]
                         },
                         {
-                            "displayName": "Five Hour Limit Remaining",
-                            "remainingFraction": 1,
-                            "resetTime": "2026-10-20T12:00:00Z"
-                        }
-                    ]
-                },
-                {
-                    "displayName": "Gemini Models",
-                    "buckets": [
-                        {
-                            "displayName": "Five Hour Limit Remaining",
-                            "remainingFraction": 0.9,
-                            "resetTime": "2026-10-20T12:00:00Z"
-                        },
-                        { "displayName": "Weekly Limit", "remainingFraction": 0.5, "disabled": true }
-                    ]
-                }
-            ]
-        });
-        let windows = windows_from_quota_summary(&summary);
-        assert_eq!(
-            windows
-                .iter()
-                .map(|window| window.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "gemini_five_hour",
-                "claude_gpt_five_hour",
-                "claude_gpt_weekly"
-            ]
-        );
-        assert_eq!(windows[0].used_percent, Some(10.0));
-        assert_eq!(windows[0].window_minutes, Some(300));
-        assert_eq!(windows[1].used_percent, Some(0.0));
-        assert_eq!(windows[2].used_percent, Some(60.0));
-        assert_eq!(windows[2].window_minutes, Some(10_080));
-        assert!(windows[2].resets_at_ms.is_some());
-
-        let live_shape = json!({
-            "groups": [
-                {
-                    "displayName": "Gemini Models",
-                    "buckets": [
-                        {
-                            "window": "weekly",
-                            "bucketId": "gemini-weekly",
-                            "displayName": "Weekly Limit Remaining",
-                            "remainingFraction": 0.92
-                        },
-                        {
-                            "window": "5h",
-                            "bucketId": "gemini-5h",
-                            "displayName": "Five Hour Limit Remaining",
-                            "remainingFraction": 0.87
-                        }
-                    ]
-                },
-                {
-                    "displayName": "Claude and GPT models",
-                    "buckets": [
-                        {
-                            "window": "weekly",
-                            "bucketId": "3p-weekly",
-                            "displayName": "Weekly Limit Remaining",
-                            "remainingFraction": 0.5
-                        },
-                        {
-                            "window": "5h",
-                            "bucketId": "3p-5h",
-                            "displayName": "Five Hour Limit Remaining",
-                            "remainingFraction": 1
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.845,
+                                    "reset_time": "2026-12-07T13:39:56Z"
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
                         }
                     ]
                 }
-            ]
-        });
-        let live_windows = windows_from_quota_summary(&live_shape);
+            }
+        }"#;
+
+        let PlanUsageResult::Ok { usage } = parse_agy_usage_stdout(raw, "") else {
+            panic!("expected Ok plan usage");
+        };
         assert_eq!(
-            live_windows
+            usage
+                .windows
                 .iter()
                 .map(|window| window.id.as_str())
                 .collect::<Vec<_>>(),
@@ -739,27 +832,106 @@ mod tests {
                 "claude_gpt_weekly"
             ]
         );
-        assert!(
-            USER_AGENT.starts_with("antigravity/hub/2.")
-                || USER_AGENT.starts_with("antigravity/2."),
-            "Cloud Code omits Gemini Models unless User-Agent carries a modern client version"
-        );
+        assert_eq!(usage.windows[0].used_percent, Some(15.0));
+        assert_eq!(usage.windows[0].window_minutes, Some(300));
+        assert!(usage.windows[0].resets_at_ms.is_some());
+        assert_eq!(usage.windows[1].used_percent, Some(17.4));
+        assert_eq!(usage.windows[1].window_minutes, Some(10_080));
+        assert_eq!(usage.windows[2].used_percent, Some(0.0));
+        assert_eq!(usage.windows[2].resets_at_ms, None);
+        assert_eq!(usage.windows[3].used_percent, Some(15.5));
+        assert!(usage.windows[3].resets_at_ms.is_some());
     }
 
     #[test]
-    fn legacy_model_buckets_collapse_into_pools() {
-        let quota = json!({
-            "buckets": [
-                { "modelId": "gemini-3-pro", "remainingFraction": 0.2 },
-                { "modelId": "gemini-3-flash", "remainingFraction": 0.8 },
-                { "modelId": "claude-sonnet", "remainingFraction": 0.1 }
-            ]
-        });
-        let windows = windows_from_model_buckets(&quota);
-        assert_eq!(windows[0].id, "gemini_pro");
-        assert_eq!(windows[0].used_percent, Some(80.0));
-        assert_eq!(windows[1].id, "gemini_flash");
-        assert_eq!(windows[2].id, "claude_pool");
+    fn maps_argon_bucket_even_inside_gemini_group() {
+        let raw = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.9
+                                },
+                                {
+                                    "id": "gemini-argon-wtu-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.65
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let PlanUsageResult::Ok { usage } = parse_agy_usage_stdout(raw, "") else {
+            panic!("expected Ok plan usage");
+        };
+        assert_eq!(
+            usage
+                .windows
+                .iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["gemini_weekly", "argon_weekly"]
+        );
+        assert_eq!(usage.windows[0].used_percent, Some(10.0));
+        assert_eq!(usage.windows[1].used_percent, Some(35.0));
+    }
+
+    #[test]
+    fn parses_json_envelope_with_surrounding_cli_noise() {
+        let raw = "checking update...\n{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.75}]}]}}}\n";
+        let PlanUsageResult::Ok { usage } = parse_agy_usage_stdout(raw, "") else {
+            panic!("expected Ok plan usage");
+        };
+        assert_eq!(usage.windows.len(), 1);
+        assert_eq!(usage.windows[0].id, "gemini_five_hour");
+        assert_eq!(usage.windows[0].used_percent, Some(25.0));
+    }
+
+    #[test]
+    fn version_gate_requires_agy_1_1_11_or_newer() {
+        assert_eq!(parse_semver("1.5.15\n"), Some((1, 5, 15)));
+        assert_eq!(parse_semver("agy version v1.1.11-rc.1"), Some((1, 1, 11)));
+        assert_eq!(parse_semver("no version here"), None);
+
+        assert!(validate_agy_version(Some((1, 1, 11))).is_ok());
+        assert!(validate_agy_version(Some((1, 5, 15))).is_ok());
+        assert!(validate_agy_version(Some((1, 1, 10))).is_err());
+        assert!(validate_agy_version(None).is_err());
+    }
+
+    #[test]
+    fn classifies_auth_and_eligibility_cli_errors() {
+        assert_eq!(
+            classify_cli_failure("", "Error: user is not logged in", Some(1)),
+            PlanUsageResult::Unavailable {
+                reason: PlanUsageUnavailableReason::NotLoggedIn
+            }
+        );
+        assert_eq!(
+            classify_cli_failure("", "HTTP 401 token expired", Some(1)),
+            PlanUsageResult::Unavailable {
+                reason: PlanUsageUnavailableReason::TokenExpired
+            }
+        );
+        let eligibility = classify_cli_failure(
+            "",
+            "Eligibility check failed: Your current account is not eligible for Antigravity.",
+            Some(1),
+        );
+        assert!(matches!(
+            eligibility,
+            PlanUsageResult::Error { message } if message.contains("Eligibility check failed")
+        ));
     }
 
     #[test]

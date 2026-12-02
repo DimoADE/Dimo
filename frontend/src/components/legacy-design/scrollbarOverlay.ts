@@ -5,6 +5,12 @@ const HIDE_DELAY_MS = 700;
 
 const SKIP =
   '.monaco-editor, .monaco-scrollable-element, .dv-tabs-and-actions-container, .dv-scrollable, .composer-at-reference-tabs, [data-overlay-scrollbar="off"]';
+// Containers that hide their own scrollbar via CSS (e.g. max-height: 100lh
+// nested message-stream regions or the right-gutter nav list) must never bind
+// an overlay thumb, while still letting pointer events fall through to an
+// outer scrollable ancestor such as [data-panel="conversation-logs"].
+const SKIP_SELF =
+  '[data-overlay-scrollbar="skip"], [data-nested-scroll], .conv-nested-scroll, .conv-thinking-content, .astryx-chat-tool-calls [role="button"][aria-expanded="true"] + div, .conv-message-nav-list';
 const SKIP_X = '[data-overlay-scrollbar-x="off"]';
 
 export function thumbGeometry(input: {
@@ -55,7 +61,13 @@ export function findScroller(
   if (axis === 'x' && target.closest(SKIP_X)) return null;
   let node: Element | null = target;
   while (node) {
-    if (node instanceof HTMLElement && canScroll(node, axis)) return node;
+    if (
+      node instanceof HTMLElement &&
+      !node.matches(SKIP_SELF) &&
+      canScroll(node, axis)
+    ) {
+      return node;
+    }
     node = node.parentElement;
   }
   return null;
@@ -388,7 +400,11 @@ export function attachOverlayScrollbars(
 
   const onScroll = (event: Event) => {
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target.closest(SKIP)) {
+    if (
+      !(target instanceof HTMLElement) ||
+      target.closest(SKIP) ||
+      target.matches(SKIP_SELF)
+    ) {
       if (
         target instanceof Element &&
         ((activeVertical && target.contains(activeVertical)) ||

@@ -629,7 +629,7 @@
       "kimiTitle": "Kimi 套餐",
       "kimiSource": "读取 Kimi Code 订阅凭据与官方用量接口",
       "antigravityTitle": "Antigravity 套餐",
-      "antigravitySource": "读取设置里的 Antigravity 订阅凭据",
+      "antigravitySource": "通过本机已安装的 agy CLI（/usage）读取 Antigravity 额度",
       "planLabel": "{{plan}} 套餐",
       "refresh": "刷新",
       "loading": "正在读取额度…",

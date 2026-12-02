@@ -723,7 +723,10 @@ pub(in crate::manager) fn is_session_contention_error(message: &str) -> bool {
         "FS_PERMISSION_DENIED",
         "Permission denied",
         "os error 5",
+        "os error 32",
         "拒绝访问",
+        "database is locked",
+        "SQLITE_BUSY",
     ];
     MARKERS.iter().any(|marker| message.contains(marker))
 }

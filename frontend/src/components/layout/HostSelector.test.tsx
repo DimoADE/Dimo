@@ -11,7 +11,9 @@ const mocks = vi.hoisted(() => ({
   isTauri: true,
   status: vi.fn(),
   discover: vi.fn(),
+  identity: vi.fn(),
   connect: vi.fn(),
+  connectWithGrant: vi.fn(),
   disconnect: vi.fn(),
   sshLoad: vi.fn(),
   sshEnsure: vi.fn(),
@@ -44,7 +46,9 @@ vi.mock('@/lib/api', () => ({
   hostClientApi: {
     status: (...args: unknown[]) => mocks.status(...args),
     discover: (...args: unknown[]) => mocks.discover(...args),
+    identity: (...args: unknown[]) => mocks.identity(...args),
     connect: (...args: unknown[]) => mocks.connect(...args),
+    connectWithGrant: (...args: unknown[]) => mocks.connectWithGrant(...args),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
     sshLoad: (...args: unknown[]) => mocks.sshLoad(...args),
     sshEnsure: (...args: unknown[]) => mocks.sshEnsure(...args),
@@ -85,7 +89,9 @@ describe('HostSelector', () => {
     mocks.isTauri = true;
     mocks.status.mockReset();
     mocks.discover.mockReset();
+    mocks.identity.mockReset();
     mocks.connect.mockReset();
+    mocks.connectWithGrant.mockReset();
     mocks.disconnect.mockReset();
     mocks.sshLoad.mockReset();
     mocks.sshEnsure.mockReset();
@@ -436,6 +442,331 @@ describe('HostSelector', () => {
       expect(
         screen.queryByTestId('host-selector-account-local-machine-id')
       ).not.toBeInTheDocument();
+    } finally {
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    }
+  });
+
+  it('shows signed-out Account Hosts state in ConnectHostDialog and renders no client cloud relay toggle', async () => {
+    const user = userEvent.setup();
+    renderHostSelector();
+
+    await user.click(screen.getByTestId('toolbar-host-selector'));
+    await user.click(await screen.findByTestId('host-selector-connect-host'));
+
+    const dialog = await screen.findByTestId('connect-host-dialog');
+    expect(
+      await within(dialog).findByTestId('connect-host-account-signed-out')
+    ).toBeVisible();
+    expect(
+      within(dialog).queryByTestId('connect-host-cloud-relay-row')
+    ).not.toBeInTheDocument();
+  });
+
+  it('lists online account hosts with route badges in ConnectHostDialog and connects via one-click grant without any cloud relay toggle', async () => {
+    const user = userEvent.setup();
+    const { ACCOUNT_TOKEN_STORAGE_KEY } = await import(
+      '@/features/model-router'
+    );
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'tok_dialog_hosts');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/hosts/remote-workstation/access-grant')) {
+          return new Response(
+            JSON.stringify({
+              grantToken: 'grant.payload.sig',
+              expiresAt: 1999999999,
+              kid: 'k1',
+              hostId: 'remote-workstation',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/api/account/hosts')) {
+          return new Response(
+            JSON.stringify({
+              hosts: [
+                {
+                  hostId: 'local-self',
+                  hostName: 'This Machine',
+                  online: true,
+                  endpoints: [
+                    {
+                      origin: 'https://relay.dimo-ai.com/t/local-self',
+                      kind: 'official_relay',
+                    },
+                  ],
+                },
+                {
+                  hostId: 'remote-workstation',
+                  hostName: 'Studio Workstation',
+                  hostIdentityPubkey: 'ed25519-pub-123',
+                  online: true,
+                  endpoints: [
+                    { origin: 'http://192.168.1.42:17891', kind: 'lan' },
+                    {
+                      origin: 'https://relay.dimo-ai.com/t/remote-workstation',
+                      kind: 'official_relay',
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            user: { id: 'u1', username: 'alice', displayName: 'Alice' },
+            relayPermission: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+    try {
+      mocks.status.mockResolvedValue({
+        profiles: [],
+        local_host_id: 'local-self',
+      });
+      mocks.identity.mockResolvedValue({
+        publicKeyEd25519: 'PUBKEY_B64',
+      });
+      mocks.connectWithGrant.mockResolvedValue({
+        profile: {
+          id: 'p-remote-ws',
+          origin: 'https://relay.dimo-ai.com/t/remote-workstation',
+          host_id: 'remote-workstation',
+          name: 'Studio Workstation',
+          connected: true,
+          has_credential: true,
+          needs_token: false,
+        },
+        stopped_host: false,
+      });
+
+      renderHostSelector();
+      await user.click(screen.getByTestId('toolbar-host-selector'));
+      await user.click(await screen.findByTestId('host-selector-connect-host'));
+
+      const dialog = await screen.findByTestId('connect-host-dialog');
+      expect(
+        within(dialog).queryByTestId('connect-host-cloud-relay-row')
+      ).not.toBeInTheDocument();
+
+      const item = await within(dialog).findByTestId(
+        'connect-host-account-item-remote-workstation'
+      );
+      expect(item).toBeVisible();
+      expect(
+        within(dialog).queryByTestId('connect-host-account-item-local-self')
+      ).not.toBeInTheDocument();
+      expect(
+        within(item).getByTestId(
+          'connect-host-route-badge-remote-workstation-lan'
+        )
+      ).toBeVisible();
+      expect(
+        within(item).getByTestId(
+          'connect-host-route-badge-remote-workstation-relay'
+        )
+      ).toBeVisible();
+
+      await user.click(
+        within(item).getByTestId(
+          'connect-host-account-connect-remote-workstation'
+        )
+      );
+
+      await waitFor(() => {
+        expect(mocks.connectWithGrant).toHaveBeenCalledWith({
+          hostId: 'remote-workstation',
+          name: 'Studio Workstation',
+          endpoints: [
+            { origin: 'http://192.168.1.42:17891', kind: 'lan' },
+            {
+              origin: 'https://relay.dimo-ai.com/t/remote-workstation',
+              kind: 'official_relay',
+            },
+          ],
+          grantToken: 'grant.payload.sig',
+        });
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    }
+  });
+
+  it('shows loading, error + retry, and empty Account Hosts states in ConnectHostDialog', async () => {
+    const user = userEvent.setup();
+    const { ACCOUNT_TOKEN_STORAGE_KEY } = await import(
+      '@/features/model-router'
+    );
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'tok_dialog_states');
+
+    let hostsCallCount = 0;
+    const deferred: { resolve: ((resp: Response) => void) | null } = {
+      resolve: null,
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/hosts')) {
+          hostsCallCount += 1;
+          if (hostsCallCount === 1) {
+            // Dropdown initial load
+            return new Response(JSON.stringify({ hosts: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (hostsCallCount === 2) {
+            // Dialog initial load: stay pending to verify loading state, then fail
+            return new Promise<Response>((resolve) => {
+              deferred.resolve = resolve;
+            });
+          }
+          // Dialog retry: succeed with empty list
+          return new Response(JSON.stringify({ hosts: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            user: { id: 'u1', username: 'alice', displayName: 'Alice' },
+            relayPermission: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+    try {
+      renderHostSelector();
+      await user.click(screen.getByTestId('toolbar-host-selector'));
+      await user.click(await screen.findByTestId('host-selector-connect-host'));
+
+      const dialog = await screen.findByTestId('connect-host-dialog');
+      expect(
+        await within(dialog).findByTestId('connect-host-account-loading')
+      ).toBeVisible();
+
+      deferred.resolve?.(
+        new Response(JSON.stringify({ error: 'server_down' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      expect(
+        await within(dialog).findByTestId('connect-host-account-error')
+      ).toBeVisible();
+
+      await user.click(
+        within(dialog).getByTestId('connect-host-account-retry')
+      );
+
+      expect(
+        await within(dialog).findByTestId('connect-host-account-empty')
+      ).toBeVisible();
+    } finally {
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    }
+  });
+
+  it('shows explicit error + retry in HostSelector dropdown when Account Hosts fetch fails and displays read-only route badge for connected remote Host', async () => {
+    const user = userEvent.setup();
+    const { ACCOUNT_TOKEN_STORAGE_KEY } = await import(
+      '@/features/model-router'
+    );
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'tok_dropdown_err');
+
+    let hostsCallCount = 0;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/hosts')) {
+          hostsCallCount += 1;
+          if (hostsCallCount === 1) {
+            return new Response(JSON.stringify({ error: 'temporary_error' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              hosts: [
+                {
+                  hostId: 'recovered-host',
+                  hostName: 'Recovered Box',
+                  online: true,
+                  endpoints: [
+                    {
+                      origin: 'https://box.example.com',
+                      kind: 'custom_public',
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            user: { id: 'u1', username: 'alice', displayName: 'Alice' },
+            relayPermission: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+    try {
+      mocks.status.mockResolvedValue({
+        profiles: [
+          {
+            id: 'p-relay',
+            name: 'Cloud GPU',
+            origin: 'https://relay.dimo-ai.com/t/gpu-1',
+            host_id: 'gpu-1',
+            connected: true,
+            has_credential: true,
+            needs_token: false,
+          },
+        ],
+      });
+
+      renderHostSelector();
+
+      const activeRouteBadge = await screen.findByTestId(
+        'host-selector-active-route-badge'
+      );
+      expect(activeRouteBadge).toBeVisible();
+      expect(activeRouteBadge.textContent).toBe('云中继');
+
+      await user.click(screen.getByTestId('toolbar-host-selector'));
+
+      const profileRouteBadge = await screen.findByTestId(
+        'host-selector-profile-route-p-relay'
+      );
+      expect(profileRouteBadge.textContent).toBe('云中继');
+
+      expect(
+        await screen.findByTestId('host-selector-account-error')
+      ).toBeVisible();
+
+      await user.click(screen.getByTestId('host-selector-account-retry'));
+      expect(
+        await screen.findByTestId('host-selector-account-recovered-host')
+      ).toBeVisible();
     } finally {
       fetchSpy.mockRestore();
       window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);

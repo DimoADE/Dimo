@@ -170,15 +170,9 @@ describe('officialModelBaseUrl', () => {
     expect(officialModelBaseUrl('codex', 'not a url')).toBe('not a url');
   });
 
-  it('uses the model host root for Claude and Gemini and /v1 for OpenAI clients', () => {
+  it('uses the model host root for Claude and /v1 for OpenAI clients', () => {
     expect(
       officialModelBaseUrl('claude_code', 'https://model.xforever.xin')
-    ).toBe(MODEL_GATEWAY_ORIGIN);
-    expect(officialModelBaseUrl('gemini', 'https://model.dimo-ai.com/v1')).toBe(
-      MODEL_GATEWAY_ORIGIN
-    );
-    expect(
-      officialModelBaseUrl('antigravity', 'https://model.xforever.xin/v1')
     ).toBe(MODEL_GATEWAY_ORIGIN);
     expect(officialModelBaseUrl('codex', 'https://model.xforever.xin')).toBe(
       `${MODEL_GATEWAY_ORIGIN}/v1`
@@ -307,8 +301,8 @@ describe('supportsModelRouter', () => {
     expect(supportsModelRouter('command_code')).toBe(true);
     expect(supportsModelRouter('mimo_code')).toBe(true);
     expect(supportsModelRouter('deepseek_harness')).toBe(true);
-    expect(supportsModelRouter('gemini')).toBe(true);
-    expect(supportsModelRouter('antigravity')).toBe(true);
+    expect(supportsModelRouter('gemini')).toBe(false);
+    expect(supportsModelRouter('antigravity')).toBe(false);
     expect(supportsModelRouter('cursor')).toBe(false);
     expect(supportsModelRouter('kiro')).toBe(false);
   });

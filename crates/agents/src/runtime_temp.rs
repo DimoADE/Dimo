@@ -209,6 +209,29 @@ fn sweep_runtime_temp_bases_in(base: &Path) -> u32 {
     removed
 }
 
+static RUNTIME_TEMP_SWEEP_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct SweepInFlightGuard;
+
+impl Drop for SweepInFlightGuard {
+    fn drop(&mut self) {
+        RUNTIME_TEMP_SWEEP_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn try_begin_background_temp_sweep() -> Option<SweepInFlightGuard> {
+    RUNTIME_TEMP_SWEEP_IN_FLIGHT
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .ok()
+        .map(|_| SweepInFlightGuard)
+}
+
 fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSession> {
     #[cfg(test)]
     sweep_agent_runtime_temp(parent);
@@ -222,13 +245,18 @@ fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSess
                     return Err(error);
                 }
                 #[cfg(not(test))]
-                {
+                if let Some(sweep_guard) = try_begin_background_temp_sweep() {
                     let sweep_parent = parent.to_path_buf();
-                    let _ = std::thread::Builder::new()
+                    if std::thread::Builder::new()
                         .name("dimo-acp-tmp-sweep".to_string())
                         .spawn(move || {
+                            let _guard = sweep_guard;
                             sweep_agent_runtime_temp(&sweep_parent);
-                        });
+                        })
+                        .is_err()
+                    {
+                        // Guard drops if spawn failed, releasing the in-flight flag.
+                    }
                 }
                 return Ok(AgentRuntimeTempSession { dir });
             }
@@ -893,5 +921,17 @@ mod tests {
         drop(lock);
         assert_eq!(sweep_agent_runtime_temp(&parent), 1);
         assert!(!mei.exists());
+    }
+
+    #[test]
+    fn background_sweep_guard_prevents_overlapping_sweeps() {
+        let first = try_begin_background_temp_sweep().expect("first sweep acquires guard");
+        assert!(
+            try_begin_background_temp_sweep().is_none(),
+            "concurrent launch must skip spawning an overlapping sweep thread"
+        );
+        drop(first);
+        let second = try_begin_background_temp_sweep().expect("guard releases on drop");
+        drop(second);
     }
 }

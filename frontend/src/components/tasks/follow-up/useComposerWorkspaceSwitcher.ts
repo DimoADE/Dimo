@@ -1,5 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useContext, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   UNSAFE_LocationContext,
@@ -15,6 +22,10 @@ import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { useProjectWorktrees } from '@/hooks/useProjectWorktrees';
 import { attemptsApi, sessionsApi } from '@/lib/api';
 import { paths } from '@/lib/paths';
+import {
+  SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+  type SessionWorkspaceSwitchedPayload,
+} from '@/lib/sessionQueryCache';
 import {
   buildBranchSegment,
   orderWorkspacesForSelector,
@@ -345,6 +356,100 @@ export function useComposerWorkspaceSwitcher({
       worktree,
     ]
   );
+
+  useEffect(() => {
+    if (!sessionId || typeof window === 'undefined') {
+      return;
+    }
+
+    const handleSessionWorkspaceSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<SessionWorkspaceSwitchedPayload>)
+        .detail;
+      if (!detail || detail.session_id !== sessionId) {
+        return;
+      }
+      const targetWorkspaceId = detail.to_workspace_id?.trim();
+      if (!targetWorkspaceId) {
+        return;
+      }
+
+      const pathname = locationContext?.location?.pathname ?? '';
+      const activeRightSessionId =
+        kanbanSession?.rightSession?.sessionId ?? null;
+      const isForeground = activeRightSessionId
+        ? activeRightSessionId === sessionId
+        : pathname.includes('/sessions/')
+          ? pathname.includes(`/sessions/${sessionId}`)
+          : Boolean(
+              currentWorkspaceId &&
+                (worktree?.activeWorktreeId === currentWorkspaceId ||
+                  pathname.includes(`/workspaces/${currentWorkspaceId}`))
+            );
+
+      if (!isForeground) {
+        return;
+      }
+
+      if (worktree && worktree.activeWorktreeId !== targetWorkspaceId) {
+        worktree.setActiveWorktree(targetWorkspaceId, detail.task_id ?? null);
+      }
+
+      if (
+        kanbanSession &&
+        (kanbanSession.rightSession?.sessionId !== sessionId ||
+          kanbanSession.rightSession?.workspaceId !== targetWorkspaceId)
+      ) {
+        kanbanSession.replaceRightSession({
+          sessionId,
+          workspaceId: targetWorkspaceId,
+        });
+      }
+
+      const nextRootPath = detail.working_dir?.trim();
+      if (nextRootPath) {
+        const fileTreeState = useFileTreeStore.getState();
+        if (fileTreeState.rootPath !== nextRootPath) {
+          fileTreeState.setRootPath(nextRootPath);
+          fileTreeState.setSelectedFilePath(null);
+          fileTreeState.setDiffFilePath(null);
+        }
+      }
+
+      if (
+        projectId &&
+        navContext?.navigator &&
+        pathname.includes('/workspaces/')
+      ) {
+        const nextPath = paths.projectSession(
+          projectId,
+          targetWorkspaceId,
+          sessionId
+        );
+        if (pathname !== nextPath) {
+          navContext.navigator.replace(nextPath);
+        }
+      }
+    };
+
+    window.addEventListener(
+      SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+      handleSessionWorkspaceSwitched
+    );
+    return () => {
+      window.removeEventListener(
+        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+        handleSessionWorkspaceSwitched
+      );
+    };
+  }, [
+    currentWorkspaceId,
+    kanbanSession,
+    locationContext?.location?.pathname,
+    navContext?.navigator,
+    projectId,
+    sessionId,
+    worktree,
+  ]);
 
   const handleSelectWorkspace = useCallback(
     async (targetWorkspace: Workspace) => {

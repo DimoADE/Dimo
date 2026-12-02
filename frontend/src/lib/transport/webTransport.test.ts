@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { invokeAsResult } from '@/lib/api/base';
+import {
+  AAD_REQ,
+  AAD_RESP,
+  AAD_WS,
+  base64ToBytes,
+  buildE2eeV2Transcript,
+  bytesToBase64,
+  bytesToBase64Url,
+  decryptE2eePayload,
+  deriveAesGcmKeyFromSharedSecret,
+  encryptE2eePayload,
+  HEADER_E2EE,
+  HEADER_E2EE_CLIENT_PUB,
+  HEADER_E2EE_HOST_ID,
+  HEADER_E2EE_HOST_PUB,
+  HEADER_E2EE_SERVER_PUB,
+  HEADER_E2EE_SERVER_SIG,
+  HEADER_E2EE_SESSION,
+  HEADER_E2EE_TS,
+  HEADER_E2EE_VERSION,
+} from '@/lib/connectivity/webE2ee';
 import { mountBackendTransport } from './transportRegistry';
 import {
   MAX_CONCURRENT_PLUGIN_CALLS,
@@ -8,6 +29,48 @@ import {
   WebTransport,
   WebTransportError,
 } from './webTransport';
+
+function createWsTicketFetchMock(
+  fallback?: (input: RequestInfo | URL, init?: RequestInit) => Promise<unknown>
+) {
+  let ticketCounter = 0;
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/auth/ws-ticket')) {
+      ticketCounter += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          ticket: `ws-ticket-${ticketCounter}`,
+          expires_at_ms: Date.now() + 30_000,
+        }),
+        text: async () =>
+          JSON.stringify({
+            ticket: `ws-ticket-${ticketCounter}`,
+            expires_at_ms: Date.now() + 30_000,
+          }),
+      };
+    }
+    if (fallback) {
+      return fallback(input, init);
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ operation_id: 'op-default', data: {} }),
+      text: async () => JSON.stringify({ operation_id: 'op-default', data: {} }),
+    };
+  });
+}
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
 
 class MockWebSocket {
   static readonly OPEN = 1;
@@ -217,6 +280,7 @@ describe('WebTransport', () => {
   it('multiplexes subscriptions and reconnects from each durable cursor', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -239,6 +303,7 @@ describe('WebTransport', () => {
       [Symbol.asyncIterator]();
     const firstEvent = first.next();
     const secondEvent = second.next();
+    await flushMicrotasks();
 
     expect(MockWebSocket.instances).toHaveLength(1);
     const socket = MockWebSocket.instances[0]!;
@@ -246,7 +311,7 @@ describe('WebTransport', () => {
     expect(socket.url).not.toContain('remote-secret');
     expect(socket.protocols).toEqual([
       'dimo.v1',
-      expect.stringMatching(/^dimo\.token\./),
+      expect.stringMatching(/^dimo\.ticket\./),
     ]);
     socket.open();
     const attaches = socket.sent.map((frame) => JSON.parse(frame));
@@ -290,6 +355,7 @@ describe('WebTransport', () => {
 
     socket.drop();
     await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
     expect(MockWebSocket.instances).toHaveLength(2);
     const reconnected = MockWebSocket.instances[1]!;
     reconnected.open();
@@ -313,6 +379,7 @@ describe('WebTransport', () => {
   it('receives Host invalidations and notifications after the Host restarts', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -327,6 +394,7 @@ describe('WebTransport', () => {
       'plugin-updates-available',
       available
     );
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
     const attachments = socket.sent.map((frame) => JSON.parse(frame));
@@ -342,6 +410,7 @@ describe('WebTransport', () => {
     expect(available).toHaveBeenCalledWith('before');
     socket.drop();
     await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
     const reconnected = MockWebSocket.instances[1]!;
     reconnected.open();
     reconnected.message({
@@ -369,6 +438,7 @@ describe('WebTransport', () => {
   it('resets patch_stream cursor on reconnect so post-restart patches are not dropped', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -383,6 +453,7 @@ describe('WebTransport', () => {
       [Symbol.asyncIterator]();
 
     const firstEvent = stream.next();
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
     const attach = JSON.parse(socket.sent[0]!);
@@ -406,6 +477,7 @@ describe('WebTransport', () => {
 
     socket.drop();
     await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
     const reconnected = MockWebSocket.instances[1]!;
     reconnected.open();
     const reattach = JSON.parse(reconnected.sent[0]!);
@@ -418,6 +490,7 @@ describe('WebTransport', () => {
   it('keeps an idle socket alive and reconnects after a missed pong', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -431,6 +504,7 @@ describe('WebTransport', () => {
       })
       [Symbol.asyncIterator]();
     const pending = iterator.next();
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
 
@@ -443,6 +517,7 @@ describe('WebTransport', () => {
     vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
     expect(socket.readyState).toBe(3);
     await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
     expect(MockWebSocket.instances).toHaveLength(2);
     MockWebSocket.instances[1]!.open();
 
@@ -468,14 +543,14 @@ describe('WebTransport', () => {
     });
 
     try {
-      const fetchMock = vi.fn().mockResolvedValue({
+      const fetchMock = createWsTicketFetchMock(async () => ({
         ok: true,
         status: 200,
         json: async () => ({
           operation_id: '0195d6f4-8c37-7b28-a982-6a9e60142f55',
           data: [{ id: 'proj-1', name: 'Demo' }],
         }),
-      });
+      }));
       vi.stubGlobal('fetch', fetchMock);
       vi.stubGlobal('WebSocket', MockWebSocket);
 
@@ -496,6 +571,7 @@ describe('WebTransport', () => {
         'browser-screenshot-request',
         () => {}
       );
+      await flushMicrotasks();
       const socket = MockWebSocket.instances[0]!;
       socket.open();
       const subFrame = JSON.parse(socket.sent[0] ?? '{}');
@@ -526,6 +602,7 @@ describe('WebTransport', () => {
 
   it('rejects awaiting subscription next() when server sends error or detached', async () => {
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -550,6 +627,7 @@ describe('WebTransport', () => {
 
     const pendingErr = errIter.next();
     const pendingDetach = detachIter.next();
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
 
@@ -582,6 +660,7 @@ describe('WebTransport', () => {
   it('surfaces and reconnects listenHostEvent when the subscription errors', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
@@ -592,6 +671,7 @@ describe('WebTransport', () => {
     const stop = await transport.listen('projects-changed', (payload) => {
       received.push(payload);
     });
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
     const firstSubId = JSON.parse(socket.sent[0]!).request.subscription_id;
@@ -659,11 +739,11 @@ describe('WebTransport', () => {
   it('rotates baseUrl and token on reconfigure() and immediately reconnects active subscriptions', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
-    const fetchMock = vi.fn().mockResolvedValue({
+    const fetchMock = createWsTicketFetchMock(async () => ({
       ok: true,
       status: 200,
       json: async () => ({ operation_id: 'op-1', data: { ok: true } }),
-    });
+    }));
     vi.stubGlobal('fetch', fetchMock);
 
     const transport = new WebTransport({
@@ -674,6 +754,7 @@ describe('WebTransport', () => {
     const stop = await transport.listen('projects-changed', (payload) => {
       received.push(payload);
     });
+    await flushMicrotasks();
 
     expect(MockWebSocket.instances).toHaveLength(1);
     const initialSocket = MockWebSocket.instances[0]!;
@@ -685,6 +766,7 @@ describe('WebTransport', () => {
       baseUrl: 'http://127.0.0.1:4200/',
       token: 'new-token',
     });
+    await flushMicrotasks();
 
     expect(transport.origin).toBe('http://127.0.0.1:4200');
     expect(initialSocket.readyState).toBe(3);
@@ -728,6 +810,7 @@ describe('WebTransport', () => {
   it('resets pingTimer in probeOrReconnect() so an imminent keepalive tick does not false-disconnect a healthy socket', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -741,6 +824,7 @@ describe('WebTransport', () => {
       })
       [Symbol.asyncIterator]();
     const pending = iterator.next();
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
 
@@ -774,6 +858,7 @@ describe('WebTransport', () => {
   it('recovers cleanly when socket.send() throws InvalidStateError', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
     const transport = new WebTransport({
       baseUrl: 'http://127.0.0.1:17891',
       token: 'remote-secret',
@@ -787,6 +872,7 @@ describe('WebTransport', () => {
       })
       [Symbol.asyncIterator]();
     const pending = iterator.next();
+    await flushMicrotasks();
     const socket = MockWebSocket.instances[0]!;
     socket.open();
 
@@ -800,6 +886,7 @@ describe('WebTransport', () => {
     expect(socket.readyState).toBe(3);
 
     await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
     expect(MockWebSocket.instances).toHaveLength(2);
 
     transport.destroy();
@@ -1063,5 +1150,600 @@ describe('WebTransport', () => {
         })
       )
     );
+  });
+
+  async function createMockE2eeV2Host(hostId: string) {
+    const edKeyPair = (await globalThis.crypto.subtle.generateKey(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+    const hostPubRaw = new Uint8Array(
+      await globalThis.crypto.subtle.exportKey('raw', edKeyPair.publicKey)
+    );
+    const hostPubB64Url = bytesToBase64Url(hostPubRaw);
+    const sessions = new Map<string, CryptoKey>();
+    let sessionSeq = 0;
+
+    async function handleHandshake(init?: RequestInit): Promise<Response> {
+      const reqHeaders = new Headers(init?.headers);
+      const clientPubB64 = reqHeaders.get(HEADER_E2EE_CLIENT_PUB) ?? '';
+      const clientPubBytes = base64ToBytes(clientPubB64);
+      const serverEcdh = (await globalThis.crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      )) as CryptoKeyPair;
+      const serverPubRaw = new Uint8Array(
+        await globalThis.crypto.subtle.exportKey('raw', serverEcdh.publicKey)
+      );
+      const serverPubB64 = bytesToBase64(serverPubRaw);
+      const clientPubKey = await globalThis.crypto.subtle.importKey(
+        'raw',
+        clientPubBytes.buffer.slice(
+          clientPubBytes.byteOffset,
+          clientPubBytes.byteOffset + clientPubBytes.byteLength
+        ) as ArrayBuffer,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      );
+      const sharedBits = await globalThis.crypto.subtle.deriveBits(
+        { name: 'ECDH', public: clientPubKey },
+        serverEcdh.privateKey,
+        256
+      );
+      const aesKey = await deriveAesGcmKeyFromSharedSecret(sharedBits);
+      sessionSeq += 1;
+      const sessionId = `sess-${hostId}-${sessionSeq}`;
+      sessions.set(sessionId, aesKey);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const transcript = buildE2eeV2Transcript({
+        hostId,
+        sessionId,
+        clientPubB64,
+        serverPubB64,
+        unixTs: nowSec,
+      });
+      const msgBytes = new TextEncoder().encode(transcript);
+      const sigBuf = await globalThis.crypto.subtle.sign(
+        { name: 'Ed25519' } as AlgorithmIdentifier,
+        edKeyPair.privateKey,
+        msgBytes.buffer.slice(
+          msgBytes.byteOffset,
+          msgBytes.byteOffset + msgBytes.byteLength
+        ) as ArrayBuffer
+      );
+      const sigB64Url = bytesToBase64Url(new Uint8Array(sigBuf));
+
+      return new Response(null, {
+        status: 204,
+        headers: {
+          [HEADER_E2EE_SESSION]: sessionId,
+          [HEADER_E2EE_SERVER_PUB]: serverPubB64,
+          [HEADER_E2EE_VERSION]: 'v2',
+          [HEADER_E2EE_HOST_ID]: hostId,
+          [HEADER_E2EE_HOST_PUB]: hostPubB64Url,
+          [HEADER_E2EE_TS]: String(nowSec),
+          [HEADER_E2EE_SERVER_SIG]: sigB64Url,
+        },
+      });
+    }
+
+    async function decryptRequest(
+      init?: RequestInit
+    ): Promise<{ sessionId: string; key: CryptoKey; body: string }> {
+      const headers = new Headers(init?.headers);
+      const sessionId = headers.get(HEADER_E2EE_SESSION) ?? '';
+      const key = sessions.get(sessionId);
+      if (!key) {
+        throw new Error(`Unknown E2EE session: ${sessionId}`);
+      }
+      const cipherText = typeof init?.body === 'string' ? init.body : '';
+      const plainBytes = cipherText
+        ? await decryptE2eePayload(key, AAD_REQ, cipherText)
+        : new Uint8Array();
+      return {
+        sessionId,
+        key,
+        body: new TextDecoder().decode(plainBytes),
+      };
+    }
+
+    async function encryptJsonResponse(
+      key: CryptoKey,
+      payload: unknown,
+      status = 200
+    ): Promise<Response> {
+      const encoded = await encryptE2eePayload(
+        key,
+        AAD_RESP,
+        new TextEncoder().encode(JSON.stringify(payload))
+      );
+      return new Response(encoded, {
+        status,
+        headers: {
+          [HEADER_E2EE]: 'v1',
+          'content-type': 'text/plain; charset=utf-8',
+        },
+      });
+    }
+
+    return {
+      hostPubB64Url,
+      sessions,
+      handleHandshake,
+      decryptRequest,
+      encryptJsonResponse,
+    };
+  }
+
+  it('exchanges POST /api/v1/auth/ws-ticket over E2EE v2, pins hostIdentityPubkey, and opens WS with dimo.ticket.*', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const host = await createMockE2eeV2Host('host_secure_1');
+    const pinned: string[] = [];
+    let receivedTicketReqBody: Record<string, unknown> | null = null;
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/e2ee/handshake')) {
+          return host.handleHandshake(init);
+        }
+        if (url.endsWith('/api/v1/auth/ws-ticket')) {
+          const decrypted = await host.decryptRequest(init);
+          receivedTicketReqBody = JSON.parse(decrypted.body) as Record<
+            string,
+            unknown
+          >;
+          return host.encryptJsonResponse(decrypted.key, {
+            ticket: 'one-time-ws-ticket-xyz',
+            expires_at_ms: Date.now() + 30_000,
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new WebTransport({
+      baseUrl: 'https://secure.example.com/dimo',
+      token: 'device-token-secret',
+      hostId: 'host_secure_1',
+      onHostIdentityPinned: (pubkey) => pinned.push(pubkey),
+    });
+
+    const iter = transport
+      .subscribe({
+        subscription_id: 'sub-e2ee-ticket-1',
+        resource: 'conversation',
+        conversation_id: 'conv-e2ee-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iter.next();
+
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    expect(pinned).toEqual([host.hostPubB64Url]);
+    expect(transport.getPinnedHostIdentityPubkey()).toBe(host.hostPubB64Url);
+    expect(transport.getSecurityFloor()).toBe('e2ee_required');
+    expect(receivedTicketReqBody).toEqual({
+      e2ee_session_id: 'sess-host_secure_1-1',
+    });
+
+    const socket = MockWebSocket.instances[0]!;
+    expect(socket.url).toBe('wss://secure.example.com/dimo/api/v1/ws');
+    expect(socket.protocols).toEqual([
+      'dimo.v1',
+      'dimo.ticket.one-time-ws-ticket-xyz',
+      'dimo.e2ee.sess-host_secure_1-1',
+    ]);
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('falls back to dimo.token.* ONLY when /api/v1/auth/ws-ticket returns HTTP 404 or 405', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+
+    for (const status of [404, 405] as const) {
+      MockWebSocket.instances = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: false,
+          status,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            code: 'not_found',
+            message: 'Legacy server without ws-ticket',
+            retryable: false,
+          }),
+          text: async () =>
+            JSON.stringify({
+              code: 'not_found',
+              message: 'Legacy server without ws-ticket',
+              retryable: false,
+            }),
+        }))
+      );
+
+      const transport = new WebTransport({
+        baseUrl: 'http://127.0.0.1:17891',
+        token: 'legacy-token',
+      });
+      const iter = transport
+        .subscribe({
+          subscription_id: `sub-legacy-${status}`,
+          resource: 'conversation',
+          conversation_id: 'conv-legacy',
+          after_sequence: 0n,
+        })
+        [Symbol.asyncIterator]();
+      const pending = iter.next();
+      await flushMicrotasks();
+
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(MockWebSocket.instances[0]!.protocols).toEqual([
+        'dimo.v1',
+        expect.stringMatching(/^dimo\.token\./),
+      ]);
+
+      transport.destroy();
+      await pending;
+    }
+  });
+
+  it('does NOT fall back to dimo.token.* when /api/v1/auth/ws-ticket returns HTTP 401 or 403', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+
+    for (const status of [401, 403] as const) {
+      MockWebSocket.instances = [];
+      const onAuthError = vi.fn();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: false,
+          status,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            code: status === 401 ? 'unauthorized' : 'forbidden',
+            message: status === 401 ? 'Expired credential' : 'Forbidden',
+            retryable: false,
+          }),
+          text: async () =>
+            JSON.stringify({
+              code: status === 401 ? 'unauthorized' : 'forbidden',
+              message: status === 401 ? 'Expired credential' : 'Forbidden',
+              retryable: false,
+            }),
+        }))
+      );
+
+      const transport = new WebTransport({
+        baseUrl: 'http://127.0.0.1:17891',
+        token: 'revoked-token',
+        onAuthError,
+      });
+      const iter = transport
+        .subscribe({
+          subscription_id: `sub-auth-${status}`,
+          resource: 'conversation',
+          conversation_id: 'conv-auth',
+          after_sequence: 0n,
+        })
+        [Symbol.asyncIterator]();
+      const pending = iter.next();
+      await flushMicrotasks();
+
+      expect(MockWebSocket.instances).toHaveLength(0);
+      if (status === 401) {
+        expect(onAuthError).toHaveBeenCalledTimes(1);
+      }
+
+      transport.destroy();
+      await pending;
+    }
+  });
+
+  it('triggers Active Route Failover after 2 consecutive WS failures, notifies onRouteChange, and preserves cursors', async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const host = await createMockE2eeV2Host('host_failover');
+    const routeChanges: Array<{ baseUrl: string; routeKind: string }> = [];
+    let primaryHealthy = true;
+
+    const yieldToEventLoop = async () => {
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+      await flushMicrotasks();
+    };
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        // Primary LAN endpoint (becomes dead after first drop)
+        if (url.startsWith('http://192.168.1.20:17891')) {
+          if (url.endsWith('/health')) {
+            return new Response('unreachable', { status: 503 });
+          }
+          if (url.endsWith('/api/v1/e2ee/handshake')) {
+            if (!primaryHealthy) {
+              throw new TypeError('Failed to fetch');
+            }
+            return host.handleHandshake(init);
+          }
+          if (url.endsWith('/api/v1/auth/ws-ticket')) {
+            if (!primaryHealthy) {
+              throw new TypeError('Failed to fetch');
+            }
+            const decrypted = await host.decryptRequest(init);
+            return host.encryptJsonResponse(decrypted.key, {
+              ticket: 'ticket-lan-1',
+              expires_at_ms: Date.now() + 30_000,
+            });
+          }
+        }
+        // Fallback direct HTTPS endpoint (healthy)
+        if (url.startsWith('https://box.example.com/dimo')) {
+          if (url.endsWith('/health')) {
+            return new Response(
+              JSON.stringify({
+                status: 'ok',
+                host_id: 'host_failover',
+                name: 'Box',
+                host_identity_pubkey: host.hostPubB64Url,
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              }
+            );
+          }
+          if (url.endsWith('/api/v1/e2ee/handshake')) {
+            return host.handleHandshake(init);
+          }
+          if (url.endsWith('/api/v1/auth/ws-ticket')) {
+            const decrypted = await host.decryptRequest(init);
+            return host.encryptJsonResponse(decrypted.key, {
+              ticket: 'ticket-direct-2',
+              expires_at_ms: Date.now() + 30_000,
+            });
+          }
+        }
+        return new Response('not found', { status: 404 });
+      }
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new WebTransport({
+      baseUrl: 'http://192.168.1.20:17891',
+      token: 'failover-token',
+      hostId: 'host_failover',
+      endpoints: [
+        'http://192.168.1.20:17891',
+        'https://box.example.com/dimo',
+      ],
+      onRouteChange: (info) => routeChanges.push(info),
+    });
+
+    const iter = transport
+      .subscribe({
+        subscription_id: 'sub-failover-1',
+        resource: 'conversation',
+        conversation_id: 'conv-failover-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const firstEventPromise = iter.next();
+
+    for (let i = 0; i < 50 && MockWebSocket.instances.length < 1; i += 1) {
+      await yieldToEventLoop();
+    }
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const firstSocket = MockWebSocket.instances[0]!;
+    expect(firstSocket.url).toBe('ws://192.168.1.20:17891/api/v1/ws');
+    firstSocket.open();
+
+    // Deliver an encrypted event on the primary socket so cursor advances to 3.
+    const firstKey = host.sessions.get('sess-host_failover-1')!;
+    const encryptedEvent = await encryptE2eePayload(
+      firstKey,
+      AAD_WS,
+      new TextEncoder().encode(
+        JSON.stringify({
+          type: 'event',
+          subscription_id: 'sub-failover-1',
+          event: { sequence: 3, kind: 'delta', payload: { text: 'hi' } },
+        })
+      )
+    );
+    firstSocket.onmessage?.({
+      data: JSON.stringify({ type: 'e2ee', d: encryptedEvent }),
+    });
+    await expect(firstEventPromise).resolves.toEqual({
+      done: false,
+      value: { sequence: 3n, kind: 'delta', payload: { text: 'hi' } },
+    });
+
+    // Primary LAN dies: failure #1 (socket drops), then reconnect backoff fires and failure #2 occurs -> triggers failover!
+    primaryHealthy = false;
+    firstSocket.drop();
+    for (let i = 0; i < 60 && MockWebSocket.instances.length < 2; i += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      await yieldToEventLoop();
+    }
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    expect(transport.origin).toBe('https://box.example.com/dimo');
+    expect(routeChanges).toEqual([
+      { baseUrl: 'https://box.example.com/dimo', routeKind: 'direct' },
+    ]);
+
+    const secondSocket = MockWebSocket.instances[1]!;
+    expect(secondSocket.url).toBe('wss://box.example.com/dimo/api/v1/ws');
+    expect(secondSocket.protocols).toEqual([
+      'dimo.v1',
+      'dimo.ticket.ticket-direct-2',
+      'dimo.e2ee.sess-host_failover-2',
+    ]);
+    secondSocket.open();
+    for (let i = 0; i < 40 && secondSocket.sent.length < 1; i += 1) {
+      await yieldToEventLoop();
+    }
+    expect(secondSocket.sent.length).toBeGreaterThanOrEqual(1);
+
+    // Decrypt the re-attach frame and verify cursor 3 was preserved across route failover!
+    const secondKey = host.sessions.get('sess-host_failover-2')!;
+    const encryptedEnvelope = JSON.parse(secondSocket.sent[0]!) as {
+      type: string;
+      d: string;
+    };
+    expect(encryptedEnvelope.type).toBe('e2ee');
+    const decryptedAttachBytes = await decryptE2eePayload(
+      secondKey,
+      AAD_WS,
+      encryptedEnvelope.d
+    );
+    const reattach = JSON.parse(new TextDecoder().decode(decryptedAttachBytes));
+    expect(reattach).toMatchObject({
+      type: 'attach',
+      request: {
+        subscription_id: 'sub-failover-1',
+        after_sequence: 3,
+      },
+    });
+
+    transport.destroy();
+  });
+
+  it('triggers Active Route Failover when browser online event fires while disconnected', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const routeChanges: Array<{ baseUrl: string; routeKind: string }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'http://127.0.0.1:17891/api/v1/auth/ws-ticket') {
+        return new Response(
+          JSON.stringify({ ticket: 't-1', expires_at_ms: Date.now() + 30_000 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'http://127.0.0.1:17891/health') {
+        return new Response('down', { status: 503 });
+      }
+      if (url === 'http://127.0.0.1:17892/health') {
+        return new Response(
+          JSON.stringify({ status: 'ok', host_id: 'host_local' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'http://127.0.0.1:17892/api/v1/auth/ws-ticket') {
+        return new Response(
+          JSON.stringify({ ticket: 't-2', expires_at_ms: Date.now() + 30_000 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'local-token',
+      endpoints: ['http://127.0.0.1:17891', 'http://127.0.0.1:17892'],
+      onRouteChange: (info) => routeChanges.push(info),
+    });
+
+    const iter = transport
+      .subscribe({
+        subscription_id: 'sub-online-1',
+        resource: 'conversation',
+        conversation_id: 'conv-online-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iter.next();
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const sock1 = MockWebSocket.instances[0]!;
+    sock1.open();
+    // Drop once (only 1 failure, so waiting on reconnect timer)
+    sock1.drop();
+
+    // Browser fires 'online' while disconnected -> triggers immediate failover!
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+
+    expect(transport.origin).toBe('http://127.0.0.1:17892');
+    expect(routeChanges).toEqual([
+      { baseUrl: 'http://127.0.0.1:17892', routeKind: 'direct' },
+    ]);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1]!.url).toBe(
+      'ws://127.0.0.1:17892/api/v1/ws'
+    );
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('blocks plaintext fallback when securityFloor is e2ee_required or origin is a relay', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith('/api/v1/e2ee/handshake')) {
+          return new Response('e2ee unavailable', { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({ operation_id: 'op-1', data: 'leaked-plaintext' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      })
+    );
+
+    const floorTransport = new WebTransport({
+      baseUrl: 'https://secure.example.com/dimo',
+      token: 'secret-token',
+      securityFloor: 'e2ee_required',
+    });
+
+    await expect(floorTransport.call('get_projects', {})).rejects.toMatchObject(
+      {
+        name: 'WebTransportError',
+        code: 'e2ee_handshake_failed',
+      }
+    );
+    expect(
+      requestedUrls.some((u) => u.includes('/api/v1/call/get_projects'))
+    ).toBe(false);
+
+    requestedUrls.length = 0;
+    const relayTransport = new WebTransport({
+      baseUrl: 'https://relay.dimo-ai.com/t/host_1',
+      token: 'secret-token',
+    });
+
+    await expect(relayTransport.call('get_projects', {})).rejects.toMatchObject(
+      {
+        name: 'WebTransportError',
+        code: 'e2ee_handshake_failed',
+      }
+    );
+    expect(
+      requestedUrls.some((u) => u.includes('/api/v1/call/get_projects'))
+    ).toBe(false);
   });
 });

@@ -7,13 +7,13 @@
 
 use std::{
     collections::HashMap,
-    sync::{OnceLock, RwLock},
-    time::Instant,
+    sync::{Arc, OnceLock, RwLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     body::Body,
-    extract::Request,
+    extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -35,7 +35,13 @@ pub const HEADER_E2EE_CLIENT_PUB: &str = "x-dimo-e2ee-client-pub";
 pub const HEADER_E2EE_SERVER_PUB: &str = "x-dimo-e2ee-server-pub";
 pub const HEADER_E2EE_SESSION: &str = "x-dimo-e2ee-session";
 pub const HEADER_E2EE_AUTH: &str = "x-dimo-e2ee-auth";
+pub const HEADER_E2EE_VERSION: &str = "x-dimo-e2ee-version";
+pub const HEADER_E2EE_HOST_ID: &str = "x-dimo-e2ee-host-id";
+pub const HEADER_E2EE_HOST_PUB: &str = "x-dimo-e2ee-host-pub";
+pub const HEADER_E2EE_TS: &str = "x-dimo-e2ee-ts";
+pub const HEADER_E2EE_SERVER_SIG: &str = "x-dimo-e2ee-server-sig";
 pub const E2EE_VERSION: &str = "v1";
+pub const E2EE_HANDSHAKE_VERSION_V2: &str = "v2";
 
 pub const HKDF_SALT: &[u8] = b"dimo-e2ee-v1-salt";
 pub const HKDF_INFO: &[u8] = b"dimo-e2ee-v1-aes256gcm";
@@ -247,26 +253,90 @@ fn ws_session_from_protocols(protocols: &str) -> Option<E2eeSession> {
         .and_then(lookup_session_by_id)
 }
 
-fn attach_handshake_headers(headers: &mut axum::http::HeaderMap, session: &E2eeSession) {
+static E2EE_HOST_ID: OnceLock<RwLock<String>> = OnceLock::new();
+
+pub fn set_e2ee_host_id(host_id: impl Into<String>) {
+    let lock = E2EE_HOST_ID.get_or_init(|| RwLock::new(String::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = host_id.into();
+    }
+}
+
+pub fn current_e2ee_host_id() -> String {
+    E2EE_HOST_ID
+        .get()
+        .and_then(|lock| lock.read().ok())
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+fn attach_handshake_headers(
+    headers: &mut axum::http::HeaderMap,
+    session: &E2eeSession,
+    host_id: &str,
+) {
     if let Ok(val) = HeaderValue::from_str(&session.session_id) {
         headers.insert(HEADER_E2EE_SESSION, val);
     }
     if let Ok(val) = HeaderValue::from_str(&session.server_pub_b64) {
         headers.insert(HEADER_E2EE_SERVER_PUB, val);
     }
+
+    let identity = crate::host::connectivity::host_identity::global_host_identity();
+    let unix_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let sig = identity.sign_e2ee_v2_handshake(
+        host_id,
+        &session.session_id,
+        &session.client_pub_b64,
+        &session.server_pub_b64,
+        unix_ts,
+    );
+
+    headers.insert(
+        HEADER_E2EE_VERSION,
+        HeaderValue::from_static(E2EE_HANDSHAKE_VERSION_V2),
+    );
+    if let Ok(val) = HeaderValue::from_str(host_id) {
+        headers.insert(HEADER_E2EE_HOST_ID, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&identity.public_key_b64url()) {
+        headers.insert(HEADER_E2EE_HOST_PUB, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&unix_ts.to_string()) {
+        headers.insert(HEADER_E2EE_TS, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&sig) {
+        headers.insert(HEADER_E2EE_SERVER_SIG, val);
+    }
 }
 
-fn precondition_failed_rekey(session: &E2eeSession) -> Response {
+fn precondition_failed_rekey(session: &E2eeSession, host_id: &str) -> Response {
     let mut response = (
         StatusCode::PRECONDITION_FAILED,
         "E2EE session key out of sync; re-key using response headers",
     )
         .into_response();
-    attach_handshake_headers(response.headers_mut(), session);
+    attach_handshake_headers(response.headers_mut(), session, host_id);
     response
 }
 
-pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
+pub async fn e2ee_middleware(request: Request, next: Next) -> Response {
+    let host_id = current_e2ee_host_id();
+    e2ee_middleware_inner(&host_id, request, next).await
+}
+
+pub async fn e2ee_middleware_with_host_id(
+    State(host_id): State<Arc<str>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    e2ee_middleware_inner(host_id.as_ref(), request, next).await
+}
+
+async fn e2ee_middleware_inner(host_id: &str, mut request: Request, next: Next) -> Response {
     let requested_session_id = request
         .headers()
         .get(HEADER_E2EE_SESSION)
@@ -338,7 +408,7 @@ pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
         if let Some(req_id) = requested_session_id.as_deref()
             && req_id != active_session.session_id
         {
-            return precondition_failed_rekey(active_session);
+            return precondition_failed_rekey(active_session, host_id);
         }
 
         let mut verified_e2ee_proof = false;
@@ -351,10 +421,10 @@ pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
         {
             let Ok(decrypted_auth) = decrypt_payload(&active_session.key, AAD_AUTH, &enc_auth)
             else {
-                return precondition_failed_rekey(active_session);
+                return precondition_failed_rekey(active_session, host_id);
             };
             let Ok(auth_str) = String::from_utf8(decrypted_auth) else {
-                return precondition_failed_rekey(active_session);
+                return precondition_failed_rekey(active_session, host_id);
             };
             verified_e2ee_proof = true;
             let normalized = if auth_str.starts_with("Bearer ") || auth_str.starts_with("bearer ") {
@@ -376,12 +446,12 @@ pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
 
         if !body_bytes.is_empty() {
             let Ok(encoded_str) = std::str::from_utf8(&body_bytes) else {
-                return precondition_failed_rekey(active_session);
+                return precondition_failed_rekey(active_session, host_id);
             };
             let Ok(plaintext_bytes) =
                 decrypt_payload(&active_session.key, AAD_REQ, encoded_str.trim())
             else {
-                return precondition_failed_rekey(active_session);
+                return precondition_failed_rekey(active_session, host_id);
             };
             verified_e2ee_proof = true;
             parts.headers.insert(
@@ -406,7 +476,7 @@ pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
     } else if let Some(ref existing_session) = session
         && existing_session.active_e2ee
     {
-        return precondition_failed_rekey(existing_session);
+        return precondition_failed_rekey(existing_session, host_id);
     }
 
     if let Some(ref active_session) = session {
@@ -416,7 +486,7 @@ pub async fn e2ee_middleware(mut request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
 
     if let Some(ref active_session) = session {
-        attach_handshake_headers(response.headers_mut(), active_session);
+        attach_handshake_headers(response.headers_mut(), active_session, host_id);
 
         let is_ws_upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
         let is_sse = response
@@ -722,4 +792,101 @@ mod tests {
             .unwrap();
         assert_eq!(ws_unknown_resp.status(), StatusCode::PRECONDITION_FAILED);
     }
+
+    #[tokio::test]
+    async fn e2ee_v2_handshake_emits_verifiable_ed25519_signed_headers() {
+        use axum::{
+            Json, Router,
+            body::Body,
+            http::{Request, StatusCode},
+            middleware,
+            routing::get,
+        };
+        use tower::ServiceExt;
+
+        use crate::host::connectivity::host_identity::{
+            build_e2ee_v2_transcript, global_host_identity, verify_e2ee_v2_signature,
+        };
+
+        let expected_host_id = "host-v2-signed-test";
+        let app = Router::new()
+            .route(
+                "/api/v1/e2ee/handshake",
+                get(|| async { Json(serde_json::json!({ "status": "ok", "e2ee": true })) }),
+            )
+            .layer(middleware::from_fn_with_state(
+                Arc::<str>::from(expected_host_id),
+                e2ee_middleware_with_host_id,
+            ));
+
+        let rng = SystemRandom::new();
+        let client_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).expect("client key");
+        let client_pub = client_priv.compute_public_key().expect("client pub");
+        let client_pub_b64 = STANDARD.encode(client_pub.as_ref());
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/e2ee/handshake")
+                    .header(HEADER_E2EE_CLIENT_PUB, &client_pub_b64)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("handshake response");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let headers = resp.headers();
+        assert_eq!(
+            headers
+                .get(HEADER_E2EE_VERSION)
+                .and_then(|v| v.to_str().ok()),
+            Some(E2EE_HANDSHAKE_VERSION_V2)
+        );
+        let host_id = headers
+            .get(HEADER_E2EE_HOST_ID)
+            .and_then(|v| v.to_str().ok())
+            .expect("host id header");
+        assert_eq!(host_id, expected_host_id);
+
+        let host_pub = headers
+            .get(HEADER_E2EE_HOST_PUB)
+            .and_then(|v| v.to_str().ok())
+            .expect("host pub header");
+        assert_eq!(host_pub, global_host_identity().public_key_b64url());
+
+        let session_id = headers
+            .get(HEADER_E2EE_SESSION)
+            .and_then(|v| v.to_str().ok())
+            .expect("session header");
+        let server_pub = headers
+            .get(HEADER_E2EE_SERVER_PUB)
+            .and_then(|v| v.to_str().ok())
+            .expect("server pub header");
+        let unix_ts: u64 = headers
+            .get(HEADER_E2EE_TS)
+            .and_then(|v| v.to_str().ok())
+            .expect("ts header")
+            .parse()
+            .expect("numeric unix_ts");
+        let sig = headers
+            .get(HEADER_E2EE_SERVER_SIG)
+            .and_then(|v| v.to_str().ok())
+            .expect("sig header");
+
+        let transcript =
+            build_e2ee_v2_transcript(host_id, session_id, &client_pub_b64, server_pub, unix_ts);
+        verify_e2ee_v2_signature(host_pub, &transcript, sig)
+            .expect("handshake v2 signature must verify");
+
+        let tampered_transcript = build_e2ee_v2_transcript(
+            host_id,
+            session_id,
+            &client_pub_b64,
+            "BMitmTamperedServerKey==",
+            unix_ts,
+        );
+        assert!(verify_e2ee_v2_signature(host_pub, &tampered_transcript, sig).is_err());
+    }
 }
+

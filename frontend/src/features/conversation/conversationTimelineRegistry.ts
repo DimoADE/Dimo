@@ -1167,6 +1167,10 @@ function loadDetail(
             },
           }
         : resolved;
+      if (!forceReplaceWindow && controller.pendingBatches.length > 0) {
+        flushPendingBatches(conversationId, controller, { silent: true });
+        if (controller.stopped || controller.loadEpoch !== epoch) return;
+      }
       dispatch({
         type: 'load_success',
         conversationId,
@@ -1234,7 +1238,8 @@ function loadDetail(
 
 function flushPendingBatches(
   conversationId: string,
-  controller: Controller
+  controller: Controller,
+  options?: { silent?: boolean }
 ): void {
   cancelScheduledFlush(controller);
   if (controller.stopped) return;
@@ -1253,7 +1258,9 @@ function flushPendingBatches(
     });
     watchGap(conversationId, controller);
   }
-  notify(conversationId);
+  if (!options?.silent) {
+    notify(conversationId);
+  }
   if (shouldResetResync && !controller.stopped) {
     void loadDetail(conversationId, controller, { forceReplaceWindow: true });
   }

@@ -167,6 +167,13 @@
   color: var(--text-primary);
 }
 
+.dark .collaboration-back-to-bottom-btn {
+  background: var(--surface-composer);
+  border: 1px solid color-mix(in srgb, var(--text-strong) 16%, transparent);
+  box-shadow: var(--shadow-popover);
+  transform: translate(-50%, calc(-100% - 0.625rem));
+}
+
 .collaboration-thread-overlay {
   background: color-mix(
     in srgb,
@@ -766,10 +773,17 @@
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
+    transparent 1.75rem,
     #000 3.5rem,
     #000 100%
   );
-  mask-image: linear-gradient(to bottom, transparent 0, #000 3.5rem, #000 100%);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 1.75rem,
+    #000 3.5rem,
+    #000 100%
+  );
 }
 
 .collaboration-thread[data-header-member-bar='external']
@@ -1052,6 +1066,28 @@
   max-width: 100%;
   background: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
+}
+
+.dark .collaboration-message .conv-user-msg {
+  --conv-user-bg: color-mix(
+    in srgb,
+    var(--surface-subtle) 90%,
+    hsl(var(--primary))
+  );
+  --conv-user-text: var(--text-strong);
+  --conv-user-code-bg: color-mix(in srgb, var(--text-strong) 10%, transparent);
+  --conv-user-code-border: color-mix(
+    in srgb,
+    var(--text-strong) 16%,
+    transparent
+  );
+  --conv-tool-icon: var(--text-strong);
+}
+
+.dark .collaboration-message .dimo-user-message .conv-user-bubble {
+  background: var(--conv-user-bg);
+  color: var(--conv-user-text);
+  border: 1px solid color-mix(in srgb, var(--text-strong) 12%, transparent);
 }
 
 .collaboration-bubble-collapsible {
@@ -1579,6 +1615,10 @@
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.3;
+}
+
+.dark .collaboration-message-name {
+  filter: saturate(0.78) brightness(1.12);
 }
 
 .collaboration-message-lead-badge {
@@ -2217,6 +2257,15 @@ body.is-dragging-collaboration-member * {
   --workspace-session-row-bg: var(--surface-control-hover);
   background: var(--surface-control-hover);
   border-color: transparent;
+}
+
+.dark .collaboration-shell .collaboration-member-row:hover,
+.dark .collaboration-shell .collaboration-space-row:hover,
+.dark .collaboration-bots-dock .collaboration-member-row:hover,
+.dark .collaboration-bots-dock .collaboration-space-row:hover,
+.dark .collaboration-dialog-member-picker .collaboration-member-row:hover {
+  --workspace-session-row-bg: var(--surface-control);
+  background: var(--surface-control);
 }
 
 .collaboration-shell

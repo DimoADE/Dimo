@@ -2,10 +2,12 @@ import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionsApi } from '@/lib/api';
 import {
+  SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
   findCachedSessionReviewState,
   invalidateWorkspaceSessions,
   markReviewSessionViewed,
   removeSessionsFromWorkspaceCaches,
+  syncSessionWorkspaceInCaches,
 } from './sessionQueryCache';
 
 describe('removeSessionsFromWorkspaceCaches', () => {
@@ -232,5 +234,78 @@ describe('markReviewSessionViewed', () => {
       queryClient.getQueryData<{ status: string }>(['session', 'session-err'])
         ?.status
     ).toBe('inreview');
+  });
+});
+
+describe('syncSessionWorkspaceInCaches', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('updates cached session workspace_id, invalidates workspace/worktree queries, and dispatches DOM event', () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(['session', 'session-1'], {
+      id: 'session-1',
+      workspace_id: 'ws-root',
+      task_id: 'task-root',
+      status: 'inprogress',
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const received: unknown[] = [];
+    const listener = (event: Event) => {
+      received.push((event as CustomEvent).detail);
+    };
+    window.addEventListener(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, listener);
+
+    try {
+      const payload = {
+        session_id: 'session-1',
+        project_id: 'proj-1',
+        from_workspace_id: 'ws-root',
+        to_workspace_id: 'ws-wt',
+        task_id: 'task-wt',
+        branch: 'feat/agent-switch',
+        use_worktree: true,
+        working_dir: '/repo/.worktrees/feat-agent-switch',
+      };
+
+      syncSessionWorkspaceInCaches(queryClient, payload);
+
+      expect(
+        queryClient.getQueryData<{ workspace_id: string; task_id: string }>([
+          'session',
+          'session-1',
+        ])
+      ).toMatchObject({
+        workspace_id: 'ws-wt',
+        task_id: 'task-wt',
+      });
+
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['projectWorktrees', 'proj-1'],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['workspaceSessions', 'ws-root'],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['workspaceSessions', 'ws-wt'],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['taskAttempt', 'ws-wt'],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['attemptBranch', 'ws-wt'],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['workspaceBranchStatus', 'ws-wt'],
+      });
+      expect(received).toEqual([payload]);
+    } finally {
+      window.removeEventListener(
+        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+        listener
+      );
+    }
   });
 });

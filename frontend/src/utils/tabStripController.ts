@@ -426,6 +426,9 @@ export function installTabStripLayout(root: HTMLElement): {
   };
 }
 
+const GAP_HORIZONTAL_INSET = 6;
+const compressedPreviewHeaders = new WeakMap<HTMLElement, number[]>();
+
 function holdHeaderForDrag(header: HTMLElement): void {
   const state = headerStates.get(header);
   if (!state || state.mode === 'dragging') return;
@@ -444,6 +447,19 @@ function releaseHeldHeader(
   header: HTMLElement,
   sourceHeader: HTMLElement | null
 ): void {
+  const savedPreview = compressedPreviewHeaders.get(header);
+  if (savedPreview) {
+    compressedPreviewHeaders.delete(header);
+    const live = tabsOf(header).filter(
+      (tab) => !tab.classList.contains(DRAG_SOURCE_CLASS)
+    );
+    if (live.length === savedPreview.length) {
+      live.forEach((tab, index) => {
+        const w = savedPreview[index];
+        if (w !== undefined) applyWidth(tab, w);
+      });
+    }
+  }
   if (header === sourceHeader) return;
   const state = headerStates.get(header);
   if (state?.mode === 'dragging') state.mode = 'frozen';
@@ -511,7 +527,8 @@ function ensureGapWidth(width: number): HTMLElement {
     activeGap.setAttribute(GAP_ATTR, 'true');
     activeGap.className = 'workspace-tab-drop-gap';
   }
-  activeGap.style.width = `${Math.round(width)}px`;
+  const visualWidth = Math.max(24, Math.round(width) - GAP_HORIZONTAL_INSET);
+  activeGap.style.width = `${visualWidth}px`;
   activeGap.style.flex = '0 0 auto';
   return activeGap;
 }
@@ -529,7 +546,36 @@ function placeGapAt(
   }
   holdHeaderForDrag(header);
   gapHeader = header;
-  const gap = ensureGapWidth(width);
+
+  let effectiveGapWidth = width;
+  if (header !== sourceHeader) {
+    const budget = measureInnerWidth(header);
+    const live = tabsOf(header).filter(
+      (tab) => !tab.classList.contains(DRAG_SOURCE_CLASS)
+    );
+    if (budget > 0 && live.length > 0) {
+      const state = headerStates.get(header);
+      const baseline =
+        compressedPreviewHeaders.get(header) ??
+        (state && state.widths.length === live.length
+          ? state.widths
+          : readWidths(live));
+      const baselineTotal = baseline.reduce((sum, item) => sum + item, 0);
+      if (baselineTotal + width > budget) {
+        if (!compressedPreviewHeaders.has(header)) {
+          compressedPreviewHeaders.set(header, [...baseline]);
+        }
+        const fitted = steadyTabWidths(live.length + 1, budget);
+        live.forEach((tab, index) => {
+          const fittedWidth = fitted[index];
+          if (fittedWidth !== undefined) applyWidth(tab, fittedWidth);
+        });
+        effectiveGapWidth = fitted[live.length] ?? width;
+      }
+    }
+  }
+
+  const gap = ensureGapWidth(effectiveGapWidth);
   if (insertBefore && insertBefore.parentElement === list) {
     if (gap.parentElement === list && gap.nextSibling === insertBefore) return;
     list.insertBefore(gap, insertBefore);

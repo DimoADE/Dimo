@@ -762,4 +762,126 @@ describe('RemoteClientSettings', () => {
       window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
     }
   });
+
+  it('omits client cloud-relay switches for both manual and saved Hosts and passes unmodified origin and profile endpoints', async () => {
+    const user = userEvent.setup();
+    const { ACCOUNT_TOKEN_STORAGE_KEY } = await import(
+      '@/features/model-router'
+    );
+    window.localStorage.setItem(ACCOUNT_TOKEN_STORAGE_KEY, 'tok_no_relay_ui');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/hosts')) {
+          return new Response(JSON.stringify({ hosts: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            user: { id: 'u1', username: 'alice', displayName: 'Alice' },
+            relayPermission: true,
+            assignedRelayServer: {
+              id: 'relay-1',
+              name: 'SG Relay',
+              region: 'ap-southeast',
+              relayHost: 'relay.dimo-ai.com',
+              relayPort: 443,
+              publicOrigin: 'https://relay.dimo-ai.com',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+    try {
+      const savedWithEndpoints = {
+        ...otherHost,
+        endpoints: [
+          { origin: 'http://192.168.1.8:17891', kind: 'lan' },
+          {
+            origin: 'https://relay.dimo-ai.com/t/host-a',
+            kind: 'official_relay',
+          },
+        ],
+      };
+      hostClientApiMock.status.mockResolvedValue({
+        connected: false,
+        profile: null,
+        profiles: [savedWithEndpoints],
+      });
+      hostClientApiMock.connect.mockResolvedValueOnce({
+        profile: {
+          id: 'manual-new',
+          origin: 'http://10.0.0.42:17891',
+          host_id: 'host-manual',
+          name: 'Manual Host',
+          last_connected_at: '2026-08-20T00:00:00Z',
+          needs_token: false,
+          has_credential: true,
+          connected: true,
+        },
+        stopped_host: false,
+      });
+
+      render(<RemoteClientSettings />);
+
+      // Verify manual connect popover has no cloud-relay toggle and submits unmodified origin
+      await user.click(await screen.findByRole('button', { name: '手动连接' }));
+      const manualPopover = document.querySelector(
+        '.settings-manual-connect'
+      ) as HTMLElement;
+      expect(manualPopover).toBeTruthy();
+      expect(
+        within(manualPopover).queryByTestId('manual-connect-cloud-relay-row')
+      ).not.toBeInTheDocument();
+
+      await user.type(
+        within(manualPopover).getByLabelText('Host 地址'),
+        'http://10.0.0.42:17891'
+      );
+      await user.type(
+        within(manualPopover).getByLabelText('连接码'),
+        'ABCDEF23'
+      );
+      await user.click(
+        within(manualPopover).getByRole('button', { name: '连接' })
+      );
+
+      await waitFor(() =>
+        expect(hostClientApiMock.connect).toHaveBeenCalledWith({
+          origin: 'http://10.0.0.42:17891',
+          token: 'ABCDEF23',
+          profile_id: undefined,
+        })
+      );
+
+      // Verify saved host detail has no cloud-relay toggle and forwards unmodified origin + endpoints
+      hostClientApiMock.connect.mockClear();
+      const saved = screen
+        .getByRole('heading', { name: '已保存 Host' })
+        .closest('.settings-section') as HTMLElement;
+      await user.click(within(saved).getByText('Alpha'));
+      expect(
+        screen.queryByTestId('saved-host-cloud-relay-row-other')
+      ).not.toBeInTheDocument();
+
+      await user.click(within(saved).getByRole('button', { name: '连接' }));
+
+      await waitFor(() =>
+        expect(hostClientApiMock.connect).toHaveBeenCalledWith({
+          origin: 'http://192.168.1.8:17891',
+          token: undefined,
+          profile_id: 'other',
+          endpoints: savedWithEndpoints.endpoints,
+        })
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(ACCOUNT_TOKEN_STORAGE_KEY);
+    }
+  });
 });

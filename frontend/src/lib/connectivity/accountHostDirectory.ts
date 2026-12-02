@@ -22,12 +22,23 @@ import { extractHostGrantJti, signWebHostGrantPop } from './webHostStore';
 export interface AccountDirectoryHost {
   hostId: string;
   hostName: string;
+  hostIdentityPubkey?: string | null;
   osType?: string | null;
   osArch?: string | null;
   version?: string | null;
   online: boolean;
   lastSeenAt?: string | null;
   endpoints: ReachabilityEndpoint[];
+}
+
+export type AccountDirectoryFetchResult =
+  | { status: 'ok'; hosts: AccountDirectoryHost[] }
+  | { status: 'signed_out' }
+  | { status: 'unsupported'; reason?: string }
+  | { status: 'error'; message: string };
+
+export interface FetchAccountDirectoryOptions {
+  signal?: AbortSignal;
 }
 
 export interface HostAccessGrantResult {
@@ -37,86 +48,137 @@ export interface HostAccessGrantResult {
   hostId: string;
 }
 
-export async function listAccountDirectoryHosts(): Promise<
-  AccountDirectoryHost[]
-> {
+function parseAccountDirectoryHosts(rawHosts: unknown[]): AccountDirectoryHost[] {
+  return rawHosts
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object'
+    )
+    .map((item) => {
+      const hostId =
+        typeof item.hostId === 'string'
+          ? item.hostId.trim()
+          : typeof item.host_id === 'string'
+            ? item.host_id.trim()
+            : '';
+      const hostName =
+        typeof item.hostName === 'string' && item.hostName.trim()
+          ? item.hostName.trim()
+          : typeof item.host_name === 'string' && item.host_name.trim()
+            ? item.host_name.trim()
+            : hostId;
+      const hostIdentityPubkey =
+        typeof item.hostIdentityPubkey === 'string' &&
+        item.hostIdentityPubkey.trim()
+          ? item.hostIdentityPubkey.trim()
+          : typeof item.host_identity_pubkey === 'string' &&
+              item.host_identity_pubkey.trim()
+            ? item.host_identity_pubkey.trim()
+            : null;
+      const endpoints: ReachabilityEndpoint[] = [];
+      const addEndpoint = (origin: unknown, kind?: string) => {
+        if (typeof origin !== 'string' || !origin.trim()) return;
+        const clean = normalizeRemoteOrigin(origin);
+        if (!endpoints.some((e) => e.origin === clean)) {
+          endpoints.push({ origin: clean, kind });
+        }
+      };
+      if (Array.isArray(item.endpoints)) {
+        for (const ep of item.endpoints) {
+          if (ep && typeof ep === 'object') {
+            const obj = ep as { origin?: unknown; kind?: unknown };
+            addEndpoint(
+              obj.origin,
+              typeof obj.kind === 'string' ? obj.kind : undefined
+            );
+          }
+        }
+      }
+      if (Array.isArray(item.customPublicOrigins)) {
+        for (const origin of item.customPublicOrigins) {
+          addEndpoint(origin, 'custom_public');
+        }
+      }
+      if (Array.isArray(item.customRelayOrigins)) {
+        for (const origin of item.customRelayOrigins) {
+          addEndpoint(origin, 'custom_relay');
+        }
+      }
+      if (typeof item.officialRelayOrigin === 'string') {
+        addEndpoint(item.officialRelayOrigin, 'official_relay');
+      }
+      const osType =
+        typeof item.osType === 'string'
+          ? item.osType
+          : typeof item.os_type === 'string'
+            ? item.os_type
+            : null;
+      const osArch =
+        typeof item.osArch === 'string'
+          ? item.osArch
+          : typeof item.os_arch === 'string'
+            ? item.os_arch
+            : null;
+      const lastSeenAt =
+        typeof item.lastSeenAt === 'string'
+          ? item.lastSeenAt
+          : typeof item.last_seen_at === 'string'
+            ? item.last_seen_at
+            : null;
+      return {
+        hostId,
+        hostName,
+        hostIdentityPubkey,
+        osType,
+        osArch,
+        version: typeof item.version === 'string' ? item.version : null,
+        online: Boolean(item.online),
+        lastSeenAt,
+        endpoints,
+      };
+    })
+    .filter((item) => Boolean(item.hostId));
+}
+
+export async function fetchAccountDirectoryHosts(
+  options?: FetchAccountDirectoryOptions
+): Promise<AccountDirectoryFetchResult> {
+  if (options?.signal?.aborted) {
+    return { status: 'error', message: 'aborted' };
+  }
   try {
     const response = await accountApi.listDirectoryHosts();
     const rawHosts = Array.isArray(response?.hosts) ? response.hosts : [];
-    return rawHosts
-      .filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === 'object'
-      )
-      .map((item) => {
-        const hostId =
-          typeof item.hostId === 'string'
-            ? item.hostId.trim()
-            : typeof item.host_id === 'string'
-              ? item.host_id.trim()
-              : '';
-        const hostName =
-          typeof item.hostName === 'string' && item.hostName.trim()
-            ? item.hostName.trim()
-            : typeof item.host_name === 'string' && item.host_name.trim()
-              ? item.host_name.trim()
-              : hostId;
-        const endpoints: ReachabilityEndpoint[] = [];
-        const addEndpoint = (origin: unknown, kind?: string) => {
-          if (typeof origin !== 'string' || !origin.trim()) return;
-          const clean = normalizeRemoteOrigin(origin);
-          if (!endpoints.some((e) => e.origin === clean)) {
-            endpoints.push({ origin: clean, kind });
-          }
-        };
-        if (Array.isArray(item.endpoints)) {
-          for (const ep of item.endpoints) {
-            if (ep && typeof ep === 'object') {
-              const obj = ep as { origin?: unknown; kind?: unknown };
-              addEndpoint(
-                obj.origin,
-                typeof obj.kind === 'string' ? obj.kind : undefined
-              );
-            }
-          }
-        }
-        if (Array.isArray(item.customPublicOrigins)) {
-          for (const origin of item.customPublicOrigins) {
-            addEndpoint(origin, 'custom_public');
-          }
-        }
-        if (Array.isArray(item.customRelayOrigins)) {
-          for (const origin of item.customRelayOrigins) {
-            addEndpoint(origin, 'custom_relay');
-          }
-        }
-        if (typeof item.officialRelayOrigin === 'string') {
-          addEndpoint(item.officialRelayOrigin, 'official_relay');
-        }
-        return {
-          hostId,
-          hostName,
-          osType: typeof item.osType === 'string' ? item.osType : null,
-          osArch: typeof item.osArch === 'string' ? item.osArch : null,
-          version: typeof item.version === 'string' ? item.version : null,
-          online: Boolean(item.online),
-          lastSeenAt:
-            typeof item.lastSeenAt === 'string' ? item.lastSeenAt : null,
-          endpoints,
-        };
-      })
-      .filter((item) => Boolean(item.hostId));
+    return {
+      status: 'ok',
+      hosts: parseAccountDirectoryHosts(rawHosts),
+    };
   } catch (error) {
-    if (
-      error instanceof AccountError &&
-      (error.code === 'signed_out' ||
+    if (error instanceof AccountError) {
+      if (error.code === 'signed_out') {
+        return { status: 'signed_out' };
+      }
+      if (
         error.code === 'unsupported' ||
-        error.code === 'network')
-    ) {
-      return [];
+        error.code === 'not_configured' ||
+        error.code === 'relay_not_configured'
+      ) {
+        return { status: 'unsupported', reason: error.code };
+      }
+      return { status: 'error', message: error.message || error.code };
     }
-    return [];
+    return {
+      status: 'error',
+      message: error instanceof Error ? error.message : String(error),
+    };
   }
+}
+
+export async function listAccountDirectoryHosts(): Promise<
+  AccountDirectoryHost[]
+> {
+  const result = await fetchAccountDirectoryHosts();
+  return result.status === 'ok' ? result.hosts : [];
 }
 
 export async function requestHostAccessGrant(input: {

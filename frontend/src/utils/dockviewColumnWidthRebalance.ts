@@ -246,7 +246,12 @@ function summarizeHorizontalBranchGeometries(
 
 function groupMinimumWidth(group: DockviewGroup): number {
   const min = (group as { minimumWidth?: number }).minimumWidth;
-  return typeof min === 'number' && Number.isFinite(min) && min > 0 ? min : 100;
+  if (typeof min === 'number' && Number.isFinite(min) && min > 0) {
+    return min;
+  }
+  if (isLeftGroup(group)) return 200;
+  if (isSessionGroup(group)) return 240;
+  return 120;
 }
 
 function branchMinimumWidth(branch: BranchGeometrySummary): number {
@@ -675,10 +680,11 @@ function isUnassignedDockviewGroupId(id: string): boolean {
 
 /**
  * Dockview gives a removed view's size to every flexible sibling, so closing
- * any Zone B tab bar (editor or session) also resizes Zone A shell-nav columns.
- * Lock Zone A widths verbatim and distribute the closed column's width across
- * remaining Zone B columns (preferring same-kind siblings first, then any
- * remaining Zone B columns).
+ * a Zone B tab bar (editor or session) or removing a horizontal shell-nav
+ * column also resizes surviving shell-nav columns. Lock surviving shell-nav
+ * widths verbatim and distribute the freed width across remaining Zone B
+ * columns (preferring same-kind Zone B siblings for editor/session removals,
+ * and editor columns first for shell-nav removals).
  */
 function rebalanceZoneColumnsAfterRemoval(
   api: DockviewApi,
@@ -688,7 +694,12 @@ function rebalanceZoneColumnsAfterRemoval(
   const removed = snapshot.find(
     (column) => column.group === removedGroup || column.id === removedGroup.id
   );
-  if (!removed || (removed.kind !== 'editor' && removed.kind !== 'session')) {
+  if (
+    !removed ||
+    (removed.kind !== 'editor' &&
+      removed.kind !== 'session' &&
+      removed.kind !== 'shellNav')
+  ) {
     return;
   }
 
@@ -765,13 +776,24 @@ function rebalanceZoneColumnsAfterRemoval(
     }
   }
 
-  const sameKindBranches = branches.filter(
-    (branch) => branch.kind === removed.kind
-  );
   const recipientBranches =
-    sameKindBranches.length > 0
-      ? sameKindBranches
-      : branches.filter((branch) => isZoneBKind(branch.kind));
+    removed.kind === 'shellNav'
+      ? (() => {
+          const editorBranches = branches.filter(
+            (branch) => branch.kind === 'editor'
+          );
+          return editorBranches.length > 0
+            ? editorBranches
+            : branches.filter((branch) => isZoneBKind(branch.kind));
+        })()
+      : (() => {
+          const sameKindBranches = branches.filter(
+            (branch) => branch.kind === removed.kind
+          );
+          return sameKindBranches.length > 0
+            ? sameKindBranches
+            : branches.filter((branch) => isZoneBKind(branch.kind));
+        })();
 
   if (recipientBranches.length === 0) return;
 

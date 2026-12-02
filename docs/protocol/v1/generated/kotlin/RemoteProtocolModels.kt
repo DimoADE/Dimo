@@ -153,6 +153,7 @@ data class ServerCapabilities(
     val minimum_client_version: String,
     val capabilities: List<CapabilityId>,
     val host_id: String? = null,
+    val host_identity_pubkey: String? = null,
     val reachability: List<ReachabilityOrigin> = emptyList(),
 )
 

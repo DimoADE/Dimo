@@ -116,10 +116,10 @@ async fn seed_parent_and_child(pool: &SqlitePool) -> (Uuid, Uuid, Uuid, Uuid) {
 }
 
 #[test]
-fn advertises_all_eighteen_orchestration_tools() {
+fn advertises_all_twenty_orchestration_tools() {
     let schemas = orchestration_tool_schemas();
-    assert_eq!(schemas.len(), 18);
-    assert_eq!(ORCHESTRATION_TOOL_NAMES.len(), 18);
+    assert_eq!(schemas.len(), 20);
+    assert_eq!(ORCHESTRATION_TOOL_NAMES.len(), 20);
     for name in ORCHESTRATION_TOOL_NAMES {
         assert!(is_orchestration_tool(name), "missing tool {name}");
         assert!(
@@ -130,6 +130,8 @@ fn advertises_all_eighteen_orchestration_tools() {
         );
     }
     assert!(is_orchestration_tool("environment_links"));
+    assert!(is_orchestration_tool("worktree_status"));
+    assert!(is_orchestration_tool("worktree_switch"));
     assert!(!is_orchestration_tool("delegate_to_agent"));
     assert!(!is_orchestration_tool("list_spaces"));
 }

@@ -45,7 +45,6 @@ const ANTIGRAVITY_MODES: &[&str] = &[
     "oauth-business",
     "gemini-api-key",
     "agent-platform",
-    "model_provider",
 ];
 const ANTIGRAVITY_CREDENTIAL_MODES: &[&str] = &["gemini-api-key", "agent-platform"];
 const ANTIGRAVITY_ALL_AUTH_ENV: &[&str] = &[
@@ -510,6 +509,10 @@ pub fn apply_built_in_auth_mode_policy(agent_id: &AgentId, env: &mut HashMap<Str
     if agent_id.as_str() == "cursor" {
         env.remove("CURSOR_API_BASE_URL");
     }
+    if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
+        env.remove("GOOGLE_GEMINI_BASE_URL");
+        env.remove("GEMINI_MODEL");
+    }
     if mode == "official_api" {
         match agent_id.as_str() {
             "qoder" => {
@@ -619,7 +622,7 @@ fn auth_mode_scrubbed_env_keys(agent_id: &AgentId, mode: &str) -> &'static [&'st
         (id, "oauth-personal" | "oauth-business") if AgentKind::Antigravity.matches_id(id) => {
             ANTIGRAVITY_ALL_AUTH_ENV
         }
-        (id, "gemini-api-key" | "model_provider") if AgentKind::Antigravity.matches_id(id) => &[
+        (id, "gemini-api-key") if AgentKind::Antigravity.matches_id(id) => &[
             "GOOGLE_API_KEY",
             "GOOGLE_CLOUD_PROJECT",
             "GOOGLE_CLOUD_LOCATION",
@@ -738,7 +741,16 @@ pub fn apply_built_in_launch_policy_for_program(
 ) {
     apply_built_in_auth_mode_policy(agent_id, env);
     if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
-        let _ = crate::apply_antigravity_launch_env(env);
+        let report = crate::apply_antigravity_launch_env(env);
+        if report.status == crate::AntigravitySyncStatus::Skipped
+            && let Some(reason) = report.reason
+        {
+            tracing::warn!(
+                path = %report.path.display(),
+                reason = %reason,
+                "antigravity auth settings sync skipped on launch"
+            );
+        }
     }
     match agent_id.as_str() {
         "codex" => {

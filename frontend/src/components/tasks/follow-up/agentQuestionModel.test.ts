@@ -136,6 +136,83 @@ describe('agentQuestionModel', () => {
     ).toBe(true);
   });
 
+  it('does not misclassify agy-ask commands, Claude non-question tools, or standard tool kinds as user questions', () => {
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_bash_1',
+        tool_name: '用 agy-ask 让 Gemini 4 Carbon 审查 PRD',
+        kind: 'execute',
+        input_preview: '{"command":"agy-ask --prompt review"}',
+        meta: { claudeCode: { toolName: 'Bash' } },
+      })
+    ).toBe(false);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_skill_1',
+        tool_name: 'agy-ask',
+        kind: 'other',
+        input_preview: '{"skill":"agy-ask"}',
+        meta: { claudeCode: { toolName: 'Skill' } },
+      })
+    ).toBe(false);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_read_1',
+        tool_name: 'Read frontend/src/components/AskQuestionToolCard.tsx',
+        kind: 'read',
+        input_preview: '{"file_path":"AskQuestionToolCard.tsx"}',
+        meta: { claudeCode: { toolName: 'Read' } },
+      })
+    ).toBe(false);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_grep_1',
+        tool_name: 'Grep ask_user_question',
+        kind: 'search',
+        input_preview: '{"pattern":"ask_user_question"}',
+        meta: null,
+      })
+    ).toBe(false);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_agy_no_meta',
+        tool_name: 'agy-ask',
+        kind: 'other',
+        input_preview: '{}',
+        meta: null,
+      })
+    ).toBe(false);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_claude_ask',
+        tool_name: 'AskUserQuestion',
+        kind: 'other',
+        input_preview: '{}',
+        meta: { claudeCode: { toolName: 'AskUserQuestion' } },
+      })
+    ).toBe(true);
+    expect(
+      isAskQuestionTool({
+        type: 'tool_use',
+        tool_use_id: 'toolu_claude_mcp_ask',
+        tool_name: 'mcp__Dimo-superagent-mcp__ask_user_question',
+        kind: 'other',
+        input_preview: '{}',
+        meta: {
+          claudeCode: {
+            toolName: 'mcp__Dimo-superagent-mcp__ask_user_question',
+          },
+        },
+      })
+    ).toBe(true);
+  });
+
   it('builds question tabs and titles from Grok tool input', () => {
     const request = questionRequestFromToolUse({
       type: 'tool_use',

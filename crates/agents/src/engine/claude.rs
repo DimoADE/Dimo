@@ -123,6 +123,7 @@ struct PendingSidecarServerRequest {
     raw_rpc_id: Value,
     prompt_id: Option<String>,
     session_id: Option<String>,
+    input: Value,
 }
 
 /// Live JSON-RPC 2.0 connection to a `claude-native-driver.mjs` Node sidecar process.
@@ -594,6 +595,34 @@ impl ClaudeSidecarClient {
         answers: Value,
         cancelled: bool,
     ) -> Result<(), EngineError> {
+        let server_req = self
+            .server_requests
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id));
+        if let Some(pending) = server_req {
+            let result = if cancelled {
+                json!({
+                    "behavior": "deny",
+                    "message": "User cancelled question",
+                })
+            } else {
+                let mut updated = pending.input.as_object().cloned().unwrap_or_default();
+                updated.insert("answers".to_string(), answers);
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": Value::Object(updated),
+                })
+            };
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": pending.raw_rpc_id,
+                "result": result,
+            });
+            super::write_jsonrpc_frame(&self.writer, &reply).await?;
+            return Ok(());
+        }
+
         let params = json!({
             "requestId": request_id,
             "answers": answers,
@@ -684,32 +713,64 @@ async fn run_sidecar_reader_loop<R>(
         if let (Some(id_val), Some(method_name)) = (raw_id, method) {
             let params = msg.get("params").unwrap_or(&Value::Null);
             if matches!(method_name, "permission/request" | "canUseTool") {
-                let permission_id =
-                    str_opt(params, "permissionId").unwrap_or_else(|| match &id_val {
-                        Value::Number(n) => format!("claude-perm-{n}"),
-                        Value::String(s) => s.clone(),
-                        other => format!("claude-perm-{other}"),
-                    });
                 let prompt_id = str_opt(params, "promptId");
                 let session_id = str_opt(params, "sessionId");
-                if let Ok(mut map) = server_requests.lock() {
-                    map.insert(
-                        permission_id.clone(),
-                        PendingSidecarServerRequest {
-                            raw_rpc_id: id_val,
-                            prompt_id: prompt_id.clone(),
-                            session_id: session_id.clone(),
-                        },
-                    );
-                }
-                let event = EngineEvent::PermissionRequested {
-                    permission_id,
-                    prompt_id,
-                    session_id,
-                    tool_name: str_or(params, "toolName", "unknown"),
-                    input: params.get("input").cloned().unwrap_or_else(|| json!({})),
-                    decision_reason: str_opt(params, "decisionReason"),
-                    options: default_claude_permission_options(),
+                let tool_name = str_or(params, "toolName", "unknown");
+                let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
+                let event = if tool_name == "AskUserQuestion" {
+                    let request_id = str_opt(params, "requestId")
+                        .or_else(|| str_opt(params, "permissionId"))
+                        .unwrap_or_else(|| match &id_val {
+                            Value::Number(n) => format!("claude-question-{n}"),
+                            Value::String(s) => s.clone(),
+                            other => format!("claude-question-{other}"),
+                        });
+                    if let Ok(mut map) = server_requests.lock() {
+                        map.insert(
+                            request_id.clone(),
+                            PendingSidecarServerRequest {
+                                raw_rpc_id: id_val,
+                                prompt_id: prompt_id.clone(),
+                                session_id: session_id.clone(),
+                                input: input.clone(),
+                            },
+                        );
+                    }
+                    EngineEvent::QuestionRequested {
+                        request_id,
+                        prompt_id,
+                        session_id,
+                        tool_call_id: str_opt(params, "toolCallId")
+                            .or_else(|| str_opt(params, "toolUseID")),
+                        questions: input.get("questions").cloned().unwrap_or_else(|| json!([])),
+                    }
+                } else {
+                    let permission_id =
+                        str_opt(params, "permissionId").unwrap_or_else(|| match &id_val {
+                            Value::Number(n) => format!("claude-perm-{n}"),
+                            Value::String(s) => s.clone(),
+                            other => format!("claude-perm-{other}"),
+                        });
+                    if let Ok(mut map) = server_requests.lock() {
+                        map.insert(
+                            permission_id.clone(),
+                            PendingSidecarServerRequest {
+                                raw_rpc_id: id_val,
+                                prompt_id: prompt_id.clone(),
+                                session_id: session_id.clone(),
+                                input: input.clone(),
+                            },
+                        );
+                    }
+                    EngineEvent::PermissionRequested {
+                        permission_id,
+                        prompt_id,
+                        session_id,
+                        tool_name,
+                        input,
+                        decision_reason: str_opt(params, "decisionReason"),
+                        options: default_claude_permission_options(),
+                    }
                 };
                 turn_router.publish(&event);
                 let _ = event_tx.send(event);

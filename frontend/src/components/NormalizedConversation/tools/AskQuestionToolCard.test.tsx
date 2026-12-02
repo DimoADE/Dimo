@@ -275,4 +275,21 @@ describe('AskQuestionToolCard', () => {
         .closest('.ask-question-tool-badges')
     ).not.toBeNull();
   });
+
+  it('renders nothing instead of a bare title-only box when input has no questions and no answer or declined state', () => {
+    const { container } = render(
+      <AskQuestionToolCard
+        use={{
+          type: 'tool_use',
+          tool_use_id: 'call-empty-pending',
+          tool_name: 'ask_user_question',
+          kind: 'other',
+          input_preview: '{}',
+          meta: null,
+        }}
+        result={null}
+      />
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
 });

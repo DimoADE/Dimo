@@ -6,6 +6,8 @@ import {
   getRightPanelHostConsumerCount,
   RightPanelSlotContext,
 } from '@/contexts/RightPanelSlotContext';
+import { SESSION_WORKSPACE_SWITCHED_DOM_EVENT } from '@/lib/sessionQueryCache';
+import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import DockviewAIChatPanel, {
   type SessionTabPanelParams,
 } from './DockviewAIChatPanel';
@@ -633,5 +635,133 @@ describe('DockviewAIChatPanel', () => {
     await waitFor(() => {
       expect(tab.closeSpy).toHaveBeenCalled();
     });
+  });
+
+  it('syncs active tab params, BranchInfoHeader, WorktreeContext, and FileTree on session-workspace-switched', () => {
+    useFileTreeStore.setState({
+      rootPath: '/repo/dimo',
+      selectedFilePath: '/repo/dimo/README.md',
+      diffFilePath: '/repo/dimo/README.md',
+    });
+    const tab = createPanelApi('ai-chat:sess-active-switch', {
+      isVisible: true,
+      isActive: true,
+    });
+    kanbanSessionsStore.setSessions([
+      {
+        id: 'sess-active-switch',
+        name: 'Active Switch Session',
+        executor: 'codex',
+        taskId: 'task-root',
+      },
+    ]);
+
+    renderChatPanel(tab, {
+      sessionId: 'sess-active-switch',
+      workspaceId: 'workspace-initial',
+    });
+
+    replaceRightSessionMock.mockClear();
+    setActiveWorktreeMock.mockClear();
+    tab.updateParametersSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, {
+          detail: {
+            session_id: 'sess-active-switch',
+            project_id: 'project-1',
+            from_workspace_id: 'workspace-initial',
+            to_workspace_id: 'workspace-wt-2',
+            task_id: 'task-wt-2',
+            branch: 'feat/wt-2',
+            use_worktree: true,
+            working_dir: '/repo/.worktrees/feat-wt-2',
+          },
+        })
+      );
+    });
+
+    expect(tab.updateParametersSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-active-switch',
+        workspaceId: 'workspace-wt-2',
+      })
+    );
+    expect(screen.getByTestId('branch-header-workspace-wt-2')).toHaveAttribute(
+      'data-workspace-id',
+      'workspace-wt-2'
+    );
+    expect(replaceRightSessionMock).toHaveBeenCalledWith({
+      sessionId: 'sess-active-switch',
+      workspaceId: 'workspace-wt-2',
+    });
+    expect(setActiveWorktreeMock).toHaveBeenCalledWith(
+      'workspace-wt-2',
+      'task-wt-2'
+    );
+    expect(useFileTreeStore.getState().rootPath).toBe(
+      '/repo/.worktrees/feat-wt-2'
+    );
+    expect(useFileTreeStore.getState().selectedFilePath).toBeNull();
+  });
+
+  it('updates inactive background tab params without stealing active worktree or FileTree focus', () => {
+    useFileTreeStore.setState({
+      rootPath: '/repo/dimo',
+      selectedFilePath: '/repo/dimo/README.md',
+      diffFilePath: '/repo/dimo/README.md',
+    });
+    const tab = createPanelApi('ai-chat:sess-bg-switch', {
+      isVisible: false,
+      isActive: false,
+    });
+    kanbanSessionsStore.setSessions([
+      {
+        id: 'sess-bg-switch',
+        name: 'Background Switch Session',
+        executor: 'codex',
+        taskId: 'task-root',
+      },
+    ]);
+
+    renderChatPanel(tab, {
+      sessionId: 'sess-bg-switch',
+      workspaceId: 'workspace-initial',
+    });
+
+    replaceRightSessionMock.mockClear();
+    setActiveWorktreeMock.mockClear();
+    tab.updateParametersSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, {
+          detail: {
+            session_id: 'sess-bg-switch',
+            project_id: 'project-1',
+            from_workspace_id: 'workspace-initial',
+            to_workspace_id: 'workspace-bg-wt',
+            task_id: 'task-bg-wt',
+            branch: 'feat/bg-wt',
+            use_worktree: true,
+            working_dir: '/repo/.worktrees/feat-bg-wt',
+          },
+        })
+      );
+    });
+
+    expect(tab.updateParametersSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-bg-switch',
+        workspaceId: 'workspace-bg-wt',
+      })
+    );
+    expect(replaceRightSessionMock).not.toHaveBeenCalled();
+    expect(setActiveWorktreeMock).not.toHaveBeenCalled();
+    expect(useFileTreeStore.getState().rootPath).toBe('/repo/dimo');
+    expect(useFileTreeStore.getState().selectedFilePath).toBe(
+      '/repo/dimo/README.md'
+    );
   });
 });

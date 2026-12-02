@@ -21,6 +21,8 @@ pub const ORCHESTRATION_TOOL_NAMES: &[&str] = &[
     "project_create",
     "project_clone",
     "pending_request",
+    "worktree_status",
+    "worktree_switch",
 ];
 
 pub fn is_orchestration_tool(name: &str) -> bool {
@@ -323,6 +325,63 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "option_id": { "type": "string", "description": "Optional explicit permission option_id." },
                     "answers": { "type": "object", "description": "Answers object when responding to ask_user_question." },
                     "environment_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "worktree_status",
+            "description": "Inspect this conversation's current workspace/worktree binding, git branch, working directory, any pending workspace switch, and other active workspaces/worktrees available in the same project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "worktree_switch",
+            "description": "Switch this calling conversation to a newly created isolated git worktree (`strategy: \"new_worktree\"`), an existing worktree of the same project (`strategy: \"existing_worktree\"`), or the project root checkout (`strategy: \"root\"`). Prepares the target workspace immediately and commits the switch cleanly as soon as the current turn ends (avoiding mid-turn stream teardown), then optionally runs `continuation_prompt` in the new workspace.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["strategy"],
+                "properties": {
+                    "strategy": {
+                        "type": "string",
+                        "enum": ["new_worktree", "existing_worktree", "root"],
+                        "description": "Target workspace strategy for this conversation."
+                    },
+                    "branch": {
+                        "type": "string",
+                        "description": "Optional new git branch name when strategy='new_worktree'."
+                    },
+                    "base_ref": {
+                        "type": "string",
+                        "description": "Optional base git ref/branch (e.g. 'main' or 'origin/main') when strategy='new_worktree'."
+                    },
+                    "start_from_origin": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Fetch origin before creating the worktree when strategy='new_worktree'."
+                    },
+                    "include_uncommitted": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Carry over uncommitted working tree changes into the new worktree when strategy='new_worktree'."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional display label for a newly created worktree workspace."
+                    },
+                    "workspace_id": {
+                        "type": "string",
+                        "description": "Existing Dimo workspace UUID from `worktree_status` when strategy='existing_worktree'."
+                    },
+                    "worktree_path": {
+                        "type": "string",
+                        "description": "Existing registered git worktree path (verified via `git worktree list`) when strategy='existing_worktree'."
+                    },
+                    "continuation_prompt": {
+                        "type": "string",
+                        "description": "Optional prompt to enqueue and run automatically in the target workspace right after the switch commits."
+                    }
                 }
             }
         }),

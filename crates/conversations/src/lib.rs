@@ -90,12 +90,14 @@ pub use input::{
 };
 pub use isolated_workspace::{
     IsolatedWorkspaceError, PreparedProjectWorkspace, WorkspaceLaunchStrategy,
-    ensure_orchestration_scratch_workspace, prepare_project_workspace, rollback_prepared_workspace,
+    ensure_orchestration_scratch_workspace, prepare_project_workspace,
+    prepare_project_workspace_with_options, rollback_prepared_workspace,
     validate_existing_worktree_path,
 };
 pub use live_coalescer::{COALESCE_WINDOW, LiveRowOpCoalescer, MAX_PENDING_UPDATES};
 pub use live_pipeline::{
-    ConversationEventSink, ConversationLivePipeline, WorkspaceSessionsChanged,
+    ConversationEventSink, ConversationLivePipeline, SessionWorkspaceSwitched,
+    WorkspaceSessionsChanged,
 };
 pub use projection::{
     BatchAppendResult, BatchConversationEvent, CONVERSATION_PROJECTION_VERSION, CachedRowProjector,
@@ -133,13 +135,15 @@ pub use service::{
     ConversationStartTurnInput, ConversationSteerInput, ConversationSteeringReceipt,
     ConversationSteeringStatus, ConversationTurnSnapshot, CreateDelegatedConversation,
     CreateForkConversation, CreateOrchestratedConversation, CreateWorkflowConversation,
-    ForkVisibleConversation, NoopConversationEventPublisher, PreparedCheckpointFileChanges,
-    QueuedConversationInputClaim, RuntimeEventNotification, clear_turn_hooks,
-    commit_checkpoint_metadata_on_connection, continuation_key_instance_id,
+    ForkVisibleConversation, NoopConversationEventPublisher, PendingWorkspaceSwitch,
+    PreparedCheckpointFileChanges, QueuedConversationInputClaim, RuntimeEventNotification,
+    WORKSPACE_SWITCH_CONTINUATION_ORIGIN, WorkspaceSwitchOutcome, clear_pending_workspace_switch,
+    clear_turn_hooks, commit_checkpoint_metadata_on_connection, continuation_key_instance_id,
     create_delegated_conversation, create_fork_conversation, create_orchestrated_conversation,
     create_workflow_conversation, finalize_checkpoint_file_changes, fork_visible_conversation,
-    prepare_checkpoint_file_changes, preview_checkpoint_file_changes, register_after_turn_hook,
-    register_async_before_turn_hook, register_before_turn_hook, remember_creation_session_controls,
+    pending_workspace_switch, prepare_checkpoint_file_changes, preview_checkpoint_file_changes,
+    register_after_turn_hook, register_async_before_turn_hook, register_before_turn_hook,
+    remember_creation_session_controls, resolve_workspace_display_working_dir,
     subscribe_after_turn_events, subscribe_runtime_events,
 };
 pub use session_info::{

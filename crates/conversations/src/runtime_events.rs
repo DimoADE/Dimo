@@ -883,17 +883,29 @@ impl ConversationAgentEventRecorder {
                 let _ =
                     crate::collaboration::release_member_write(&pool_for_collab, conversation_id)
                         .await;
-                if should_drain_queue
-                    && let Some(context) = next_input_context
-                    && let Err(error) = ConversationSessionService::new(context)
-                        .dispatch_next_queued_input(conversation_id)
+                if let Some(context) = next_input_context {
+                    let session_service = ConversationSessionService::new(context);
+                    if let Err(error) = session_service
+                        .apply_pending_workspace_switch_after_turn(conversation_id, is_completed)
                         .await
-                {
-                    tracing::warn!(
-                        %conversation_id,
-                        %error,
-                        "failed to dispatch the next durable conversation input"
-                    );
+                    {
+                        tracing::warn!(
+                            %conversation_id,
+                            %error,
+                            "failed to apply pending workspace switch after turn end"
+                        );
+                    }
+                    if should_drain_queue
+                        && let Err(error) = session_service
+                            .dispatch_next_queued_input(conversation_id)
+                            .await
+                    {
+                        tracing::warn!(
+                            %conversation_id,
+                            %error,
+                            "failed to dispatch the next durable conversation input"
+                        );
+                    }
                 }
                 if let Err(error) =
                     crate::collaboration::redeliver_deferred(&pool_for_collab, &delivery_ctx).await

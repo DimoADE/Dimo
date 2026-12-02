@@ -14,6 +14,7 @@ export interface ServerCapabilities {
   minimum_client_version: string;
   capabilities: CapabilityId[];
   host_id?: string;
+  host_identity_pubkey?: string | null;
   reachability?: ReachabilityOrigin[];
 }
 

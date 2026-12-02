@@ -1295,6 +1295,7 @@ export const HOST_EVENT_CHANNELS = [
   { prefix: 'conversation-events', durability: 'best_effort', scope: 'conversation.read' },
   { prefix: 'conversation-rate-limit', durability: 'best_effort', scope: 'conversation.read' },
   { prefix: 'workspace-sessions-changed', durability: 'invalidation', scope: 'conversation.read' },
+  { prefix: 'session-workspace-switched', durability: 'invalidation', scope: 'conversation.read' },
   { prefix: 'workspace-focus-conversation', durability: 'best_effort', scope: 'application.call' },
   { prefix: 'agent-management-event', durability: 'invalidation', scope: 'application.call' },
   { prefix: 'agent-management-snapshot-invalidated', durability: 'invalidation', scope: 'application.call' },

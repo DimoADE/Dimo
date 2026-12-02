@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session, Workspace } from 'shared/types';
+import { SESSION_WORKSPACE_SWITCHED_DOM_EVENT } from '@/lib/sessionQueryCache';
 import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import { useComposerWorkspaceSwitcher } from './useComposerWorkspaceSwitcher';
 
@@ -37,8 +38,11 @@ vi.mock('@/contexts/WorktreeContext', () => ({
   }),
 }));
 
+let mockRightSession: { sessionId: string; workspaceId: string } | null = null;
+
 vi.mock('@/contexts/KanbanSessionContext', () => ({
   useOptionalKanbanSessionContext: () => ({
+    rightSession: mockRightSession,
     replaceRightSession: mockReplaceRightSession,
   }),
 }));
@@ -137,6 +141,7 @@ function makeWrapper() {
 describe('useComposerWorkspaceSwitcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRightSession = null;
     useFileTreeStore.setState({
       rootPath: null,
       selectedFilePath: '/repo/dimo/README.md',
@@ -441,6 +446,108 @@ describe('useComposerWorkspaceSwitcher', () => {
       'ws-wt',
       'repo-1',
       'develop'
+    );
+  });
+
+  it('syncs WorktreeContext, KanbanSession, and FileTree when the foreground session switches workspace via agent event', () => {
+    mockRightSession = { sessionId: SESSION.id, workspaceId: ROOT_WORKSPACE.id };
+    const { wrapper } = makeWrapper();
+
+    renderHook(
+      () =>
+        useComposerWorkspaceSwitcher({
+          projectId: 'proj-1',
+          projectName: 'Dimo',
+          session: SESSION,
+          sessionId: SESSION.id,
+          workspace: ROOT_WORKSPACE,
+          workspaceId: ROOT_WORKSPACE.id,
+          primaryRepoBranches: [],
+          workspaceRepoNames: [{ name: 'dimo', path: '/repo/dimo' }],
+          mainDirectoryBranch: 'master',
+          currentBranchName: 'master',
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, {
+          detail: {
+            session_id: SESSION.id,
+            project_id: 'proj-1',
+            from_workspace_id: ROOT_WORKSPACE.id,
+            to_workspace_id: WT_WORKSPACE.id,
+            task_id: WT_WORKSPACE.task_id,
+            branch: WT_WORKSPACE.branch,
+            use_worktree: true,
+            working_dir: '/repo/.worktrees/feat-ui',
+          },
+        })
+      );
+    });
+
+    expect(mockSetActiveWorktree).toHaveBeenCalledWith(
+      WT_WORKSPACE.id,
+      WT_WORKSPACE.task_id
+    );
+    expect(mockReplaceRightSession).toHaveBeenCalledWith({
+      sessionId: SESSION.id,
+      workspaceId: WT_WORKSPACE.id,
+    });
+    expect(useFileTreeStore.getState().rootPath).toBe(
+      '/repo/.worktrees/feat-ui'
+    );
+    expect(useFileTreeStore.getState().selectedFilePath).toBeNull();
+    expect(useFileTreeStore.getState().diffFilePath).toBeNull();
+  });
+
+  it('does not steal focus, active worktree, or FileTree when a background session on the same root workspace switches', () => {
+    mockRightSession = {
+      sessionId: 'sess-other-active',
+      workspaceId: ROOT_WORKSPACE.id,
+    };
+    const { wrapper } = makeWrapper();
+
+    renderHook(
+      () =>
+        useComposerWorkspaceSwitcher({
+          projectId: 'proj-1',
+          projectName: 'Dimo',
+          session: SESSION,
+          sessionId: SESSION.id,
+          workspace: ROOT_WORKSPACE,
+          workspaceId: ROOT_WORKSPACE.id,
+          primaryRepoBranches: [],
+          workspaceRepoNames: [{ name: 'dimo', path: '/repo/dimo' }],
+          mainDirectoryBranch: 'master',
+          currentBranchName: 'master',
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_WORKSPACE_SWITCHED_DOM_EVENT, {
+          detail: {
+            session_id: SESSION.id,
+            project_id: 'proj-1',
+            from_workspace_id: ROOT_WORKSPACE.id,
+            to_workspace_id: WT_WORKSPACE.id,
+            task_id: WT_WORKSPACE.task_id,
+            branch: WT_WORKSPACE.branch,
+            use_worktree: true,
+            working_dir: '/repo/.worktrees/feat-ui',
+          },
+        })
+      );
+    });
+
+    expect(mockSetActiveWorktree).not.toHaveBeenCalled();
+    expect(mockReplaceRightSession).not.toHaveBeenCalled();
+    expect(useFileTreeStore.getState().rootPath).toBeNull();
+    expect(useFileTreeStore.getState().selectedFilePath).toBe(
+      '/repo/dimo/README.md'
     );
   });
 });

@@ -3,15 +3,25 @@
  * HTTPS Mixed Content filter, and relay pairing beacon lookup.
  */
 
-import { isLoopbackOrigin, isRelayOrigin } from './webE2ee';
+import {
+  hasSubtleCrypto,
+  hostPubkeysEqual,
+  isE2eeMandatory,
+  isLoopbackOrigin,
+  isRelayOrigin,
+  type SecurityFloor,
+} from './webE2ee';
 
 export interface ReachabilityEndpoint {
   origin: string;
   kind?: string;
 }
 
+export type EndpointCandidate = ReachabilityEndpoint | string;
+
 export interface ParsedPairingInvitation {
   hostId?: string;
+  hostIdentityPubkey?: string;
   preset?: string;
   pairingId?: string;
   pairingToken: string;
@@ -22,12 +32,63 @@ export interface ParsedPairingInvitation {
 export interface ProbedEndpoint {
   origin: string;
   hostId?: string;
+  hostIdentityPubkey?: string;
   name?: string;
   version?: string;
   latencyMs: number;
 }
 
 const PAIRING_CODE_PATTERN = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/;
+
+function toReachabilityEndpoint(item: EndpointCandidate): ReachabilityEndpoint {
+  return typeof item === 'string' ? { origin: item } : item;
+}
+
+function isPrivateLanHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.endsWith('.local') || host.endsWith('.lan')) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+  }
+  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+    return true;
+  }
+  return false;
+}
+
+export function classifyRouteKind(
+  origin: string,
+  kind?: string
+): 'direct' | 'lan' | 'relay' {
+  const normalizedKind = kind?.toLowerCase();
+  if (
+    normalizedKind === 'official_relay' ||
+    normalizedKind === 'custom_relay' ||
+    isRelayOrigin(origin)
+  ) {
+    return 'relay';
+  }
+  if (normalizedKind === 'lan') {
+    return 'lan';
+  }
+  try {
+    const url = new URL(normalizeRemoteOrigin(origin));
+    if (isPrivateLanHostname(url.hostname)) {
+      return 'lan';
+    }
+  } catch {
+    // Default to direct when URL parsing fails.
+  }
+  return 'direct';
+}
 
 export function normalizeRemoteOrigin(raw: string): string {
   const trimmed = raw.trim();
@@ -48,6 +109,8 @@ export function parsePairingInvitation(
     try {
       const payload = JSON.parse(raw.slice('dimo-pairing:'.length)) as {
         host_id?: unknown;
+        host_identity_pubkey?: unknown;
+        hostIdentityPubkey?: unknown;
         preset?: unknown;
         pairing_id?: unknown;
         pairing_token?: unknown;
@@ -86,11 +149,20 @@ export function parsePairingInvitation(
           }
         }
       }
+      const rawPubkey =
+        typeof payload.host_identity_pubkey === 'string' &&
+        payload.host_identity_pubkey.trim()
+          ? payload.host_identity_pubkey.trim()
+          : typeof payload.hostIdentityPubkey === 'string' &&
+              payload.hostIdentityPubkey.trim()
+            ? payload.hostIdentityPubkey.trim()
+            : undefined;
       return {
         hostId:
           typeof payload.host_id === 'string' && payload.host_id.trim()
             ? payload.host_id.trim()
             : undefined,
+        ...(rawPubkey ? { hostIdentityPubkey: rawPubkey } : {}),
         preset:
           typeof payload.preset === 'string' && payload.preset.trim()
             ? payload.preset.trim()
@@ -124,7 +196,7 @@ export function parsePairingInvitation(
  * HTTPS WebUI cleanly prefers custom HTTPS origins and relays.
  */
 export function filterReachableEndpointsForPage(
-  endpoints: ReachabilityEndpoint[],
+  endpoints: ReadonlyArray<EndpointCandidate>,
   pageProtocol: string = typeof window !== 'undefined'
     ? window.location.protocol
     : 'http:'
@@ -132,7 +204,8 @@ export function filterReachableEndpointsForPage(
   const isHttpsPage = pageProtocol === 'https:';
   const seen = new Set<string>();
   const filtered: ReachabilityEndpoint[] = [];
-  for (const item of endpoints) {
+  for (const rawItem of endpoints) {
+    const item = toReachabilityEndpoint(rawItem);
     const origin = normalizeRemoteOrigin(item.origin);
     if (!origin || seen.has(origin)) continue;
     if (
@@ -190,12 +263,25 @@ export async function probeHostHealth(
   origin: string,
   options?: {
     expectedHostId?: string | null;
+    expectedHostPubkey?: string | null;
+    securityFloor?: SecurityFloor;
     timeoutMs?: number;
     signal?: AbortSignal;
     fetchImpl?: typeof fetch;
   }
 ): Promise<ProbedEndpoint> {
   const cleanOrigin = normalizeRemoteOrigin(origin);
+  if (
+    isE2eeMandatory(cleanOrigin, {
+      securityFloor: options?.securityFloor,
+      hostIdentityPubkey: options?.expectedHostPubkey,
+    }) &&
+    !hasSubtleCrypto()
+  ) {
+    throw new Error(
+      'E2EE is required for this Host, but WebCrypto is unavailable in this browser context'
+    );
+  }
   const fetchFn = options?.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const timeoutMs = options?.timeoutMs ?? 4_000;
   const controller = new AbortController();
@@ -220,6 +306,9 @@ export async function probeHostHealth(
       status?: unknown;
       ok?: unknown;
       host_id?: unknown;
+      hostId?: unknown;
+      host_identity_pubkey?: unknown;
+      hostIdentityPubkey?: unknown;
       name?: unknown;
       version?: unknown;
     };
@@ -230,7 +319,9 @@ export async function probeHostHealth(
     const hostId =
       typeof body.host_id === 'string' && body.host_id.trim()
         ? body.host_id.trim()
-        : undefined;
+        : typeof body.hostId === 'string' && body.hostId.trim()
+          ? body.hostId.trim()
+          : undefined;
     if (
       options?.expectedHostId &&
       hostId &&
@@ -238,12 +329,28 @@ export async function probeHostHealth(
     ) {
       throw new Error('Host ID mismatch');
     }
+    const hostIdentityPubkey =
+      typeof body.host_identity_pubkey === 'string' &&
+      body.host_identity_pubkey.trim()
+        ? body.host_identity_pubkey.trim()
+        : typeof body.hostIdentityPubkey === 'string' &&
+            body.hostIdentityPubkey.trim()
+          ? body.hostIdentityPubkey.trim()
+          : undefined;
+    if (
+      options?.expectedHostPubkey?.trim() &&
+      hostIdentityPubkey &&
+      !hostPubkeysEqual(options.expectedHostPubkey.trim(), hostIdentityPubkey)
+    ) {
+      throw new Error('Host identity public key mismatch');
+    }
     const elapsed =
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) -
       startedAt;
     return {
       origin: cleanOrigin,
       hostId,
+      ...(hostIdentityPubkey ? { hostIdentityPubkey } : {}),
       name:
         typeof body.name === 'string' && body.name.trim()
           ? body.name.trim()
@@ -261,25 +368,62 @@ export async function probeHostHealth(
 }
 
 export async function selectBestEndpoint(
-  endpoints: ReachabilityEndpoint[],
+  endpoints: ReadonlyArray<EndpointCandidate>,
   options?: {
     expectedHostId?: string | null;
+    expectedHostPubkey?: string | null;
+    hostIdentityPubkey?: string | null;
+    securityFloor?: SecurityFloor;
     lastGoodOrigin?: string | null;
     pageProtocol?: string;
     timeoutMs?: number;
     fetchImpl?: typeof fetch;
   }
 ): Promise<ProbedEndpoint> {
-  const candidates = filterReachableEndpointsForPage(
-    endpoints,
+  const expectedHostPubkey =
+    options?.expectedHostPubkey?.trim() ||
+    options?.hostIdentityPubkey?.trim() ||
+    undefined;
+
+  if (
+    (options?.securityFloor === 'e2ee_required' ||
+      Boolean(expectedHostPubkey)) &&
+    !hasSubtleCrypto()
+  ) {
+    throw new Error(
+      'E2EE is required for this Host, but WebCrypto is unavailable in this browser context'
+    );
+  }
+
+  const normalizedInput = endpoints.map(toReachabilityEndpoint);
+  let candidates = filterReachableEndpointsForPage(
+    normalizedInput,
     options?.pageProtocol
   );
+
+  // When probing an explicit remote host (expectedHostId set and caller is not
+  // targeting loopback itself), drop loopback candidates so we never probe or
+  // accidentally connect to a local process on 127.0.0.1 / localhost / [::1].
+  const hasExplicitRemoteHostId = Boolean(options?.expectedHostId?.trim());
+  const targetingLoopback = Boolean(
+    options?.lastGoodOrigin && isLoopbackOrigin(options.lastGoodOrigin)
+  );
+  const hasNonLoopbackInput = normalizedInput.some((ep) => {
+    const clean = normalizeRemoteOrigin(ep.origin);
+    return Boolean(clean) && !isLoopbackOrigin(clean);
+  });
+  if (hasExplicitRemoteHostId && !targetingLoopback && hasNonLoopbackInput) {
+    candidates = candidates.filter((ep) => !isLoopbackOrigin(ep.origin));
+  }
+
   if (candidates.length === 0) {
     throw new Error('No reachable endpoints available for this Host');
   }
   if (candidates.length === 1) {
     return probeHostHealth(candidates[0]!.origin, {
       expectedHostId: options?.expectedHostId,
+      expectedHostPubkey,
+      securityFloor: options?.securityFloor,
       timeoutMs: options?.timeoutMs,
       fetchImpl: options?.fetchImpl,
     });
@@ -330,6 +474,8 @@ export async function selectBestEndpoint(
         if (settled) return;
         void probeHostHealth(endpoint.origin, {
           expectedHostId: options?.expectedHostId,
+          expectedHostPubkey,
+          securityFloor: options?.securityFloor,
           timeoutMs: options?.timeoutMs ?? 4_500,
           signal: raceController.signal,
           fetchImpl: options?.fetchImpl,

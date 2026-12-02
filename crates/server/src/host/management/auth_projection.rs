@@ -449,9 +449,6 @@ fn auth_mode_translation_keys(agent_id: &AgentId, mode: &str) -> (&'static str, 
             "agents.authModeAntigravityPlatform",
             "agents.authDescAntigravityPlatform",
         ),
-        ("antigravity" | "gemini", "model_provider") => {
-            ("agents.authModeProvider", "agents.authDescGeminiProvider")
-        }
         ("codex", "chatgpt_subscription") => {
             ("agents.authModeChatGpt", "agents.authDescCodexSubscription")
         }

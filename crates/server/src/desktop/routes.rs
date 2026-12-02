@@ -22,7 +22,9 @@ use super::{
     },
     host_tunnel::{self, AccountRelayLease},
     launcher::{self, OpenEditorRequest},
-    remote_desktop::{HostFamilyEventEmitter, RemoteDesktopProfileInput, RemoteEventSink},
+    remote_desktop::{
+        HostFamilyEventEmitter, RemoteConnectOptions, RemoteDesktopProfileInput, RemoteEventSink,
+    },
     web_service::{
         self, CreateHostPairingRequest, RespondHostConnectRequest, RevokeHostDeviceRequest,
         WebServiceConfig,
@@ -35,6 +37,9 @@ const REMOTE_HOST_EVENT_CHANNEL: &str = "dimo://remote-host-event";
 const REMOTE_SUBSCRIPTION_EVENT_CHANNEL: &str = "dimo://remote-subscription-event";
 
 pub fn desktop_router(state: DesktopRuntimeState) -> Router {
+    state
+        .remote_desktop
+        .attach_event_bus(state.events.clone());
     Router::new()
         .route("/health", get(desktop_health))
         .route("/shutdown", post(desktop_shutdown))
@@ -689,13 +694,22 @@ async fn invoke_desktop_command(
         // Remote desktop proxy
         "remote_desktop_connect" => {
             let parsed: RemoteConnectArg = parse_args(args)?;
+            let options = RemoteConnectOptions {
+                candidate_endpoints: parsed.profile.endpoints,
+                expected_host_id: parsed.profile.host_id,
+                expected_host_pubkey: parsed.profile.host_identity_pubkey,
+                security_floor: parsed.profile.security_floor.unwrap_or_default(),
+                is_ssh: false,
+                active_route_kind: None,
+            };
             state
                 .remote_desktop
-                .connect(
+                .connect_with_options(
                     &caller,
                     &parsed.profile.profile_id,
                     &parsed.profile.base_url,
                     parsed.profile.token,
+                    options,
                 )
                 .await?;
             Value::Null

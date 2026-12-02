@@ -156,7 +156,9 @@ fn tools_list_reflects_features() {
     assert!(names.contains(&"thread_launch"));
     assert!(names.contains(&"project_list"));
     assert!(names.contains(&"pending_request"));
-    assert_eq!(names.len(), 18);
+    assert!(names.contains(&"worktree_status"));
+    assert!(names.contains(&"worktree_switch"));
+    assert_eq!(names.len(), 20);
     assert!(!names.contains(&"check_user_feedback"));
     assert!(!names.contains(&"ask_user_question"));
     assert!(!names.contains(&"plugin_dev_link_request"));
@@ -311,7 +313,7 @@ fn all_features_expose_orchestration_feedback_and_ask_tools() {
         "delegation,feedback,ask",
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
     ));
-    assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 22);
 }
 
 #[test]

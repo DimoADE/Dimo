@@ -122,6 +122,11 @@ impl OrchestrationService {
         // Cross-machine forwarding when a non-local `environment_id` is specified.
         let env_id = extract_environment_id(&args);
         if let Some(env_id) = env_id {
+            if matches!(name, "worktree_status" | "worktree_switch") {
+                return Err(OrchestrationError::BadRequest(format!(
+                    "tool '{name}' only operates on the calling local conversation and does not accept environment_id"
+                )));
+            }
             let Some(forwarder) = self.current_remote_forwarder() else {
                 return Err(OrchestrationError::Unavailable(format!(
                     "remote Host forwarding is not configured for environment_id '{env_id}'"
@@ -163,6 +168,8 @@ impl OrchestrationService {
             "project_create" => self.project_create(args).await,
             "project_clone" => self.project_clone(args).await,
             "pending_request" => self.pending_request(ctx, args).await,
+            "worktree_status" => self.worktree_status(ctx).await,
+            "worktree_switch" => self.worktree_switch(ctx, args).await,
             other => Err(OrchestrationError::BadRequest(format!(
                 "unknown orchestration tool '{other}'"
             ))),
@@ -449,8 +456,9 @@ impl OrchestrationService {
             })
             .await?;
 
+        const WAIT_MODE_MAX_MS: u64 = 180_000;
         let response = if mode == "wait" {
-            self.wait_for_delegation(&run_id, timeout_ms.min(60_000))
+            self.wait_for_delegation(&run_id, timeout_ms.min(WAIT_MODE_MAX_MS))
                 .await?
         } else {
             json!({
@@ -868,11 +876,32 @@ impl OrchestrationService {
                 .await
                 .map_err(|e| OrchestrationError::Internal(e.to_string()))?
                 .ok_or_else(|| OrchestrationError::NotFound(format!("run '{run_id}' not found")))?;
-            if record.is_terminal()
-                || record.status == "waiting_for_input"
-                || Instant::now() >= deadline
-            {
+            if record.is_terminal() || record.status == "waiting_for_input" {
                 return Ok(self.serialize_delegation_record(&record).await);
+            }
+            if Instant::now() >= deadline {
+                // Promote to async so the completion reactor delivers results
+                // automatically when the still-running child eventually settles.
+                let _ = ConversationDelegationRecord::promote_to_async(pool, run_id).await;
+                let latest = ConversationDelegationRecord::find_by_run_id(pool, run_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(record);
+                let mut payload = self.serialize_delegation_record(&latest).await;
+                if !latest.is_terminal()
+                    && latest.status != "waiting_for_input"
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("timed_out".to_string(), json!(true));
+                    obj.insert(
+                        "next".to_string(),
+                        json!(
+                            "Wait timed out while the delegated agent is still running; promoted to async completion delivery. Wait for automatic completion delivery, or inspect with task_status / cancel with task_cancel."
+                        ),
+                    );
+                }
+                return Ok(payload);
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -1993,6 +2022,7 @@ fn requires_delegation_permission(name: &str) -> bool {
             | "project_create"
             | "project_clone"
             | "pending_request"
+            | "worktree_switch"
     )
 }
 

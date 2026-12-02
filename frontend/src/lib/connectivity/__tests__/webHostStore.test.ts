@@ -10,6 +10,7 @@ import {
   removeSavedWebHost,
   setLastActiveWebHostId,
   setWebRememberHosts,
+  updateSavedWebHostSecurity,
   upsertSavedWebHost,
 } from '../webHostStore';
 
@@ -58,6 +59,77 @@ describe('webHostStore', () => {
     await removeSavedWebHost('host_1');
     expect(await listSavedWebHosts()).toHaveLength(0);
     expect(await getLastActiveWebHostId()).toBeNull();
+  });
+
+  it('persists and loads hostIdentityPubkey and securityFloor without allowing downgrade', async () => {
+    const pubkey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    await upsertSavedWebHost({
+      id: 'host_v2',
+      hostId: 'host_v2',
+      name: 'Secure Box',
+      origin: 'https://secure.example.com/dimo',
+      endpoints: [
+        { origin: 'https://secure.example.com/dimo', kind: 'custom_public' },
+      ],
+      accessToken: 'tok_v2',
+      trustSource: 'paired',
+      lastConnectedAt: '2026-12-01T10:00:00Z',
+      hostIdentityPubkey: pubkey,
+      securityFloor: 'e2ee_required',
+    });
+
+    let hosts = await listSavedWebHosts();
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0].hostIdentityPubkey).toBe(pubkey);
+    expect(hosts[0].securityFloor).toBe('e2ee_required');
+
+    // Subsequent upsert attempting to omit or downgrade securityFloor must preserve pinned floor & pubkey.
+    await upsertSavedWebHost({
+      id: 'host_v2',
+      hostId: 'host_v2',
+      name: 'Secure Box',
+      origin: 'https://secure.example.com/dimo',
+      endpoints: [
+        { origin: 'https://secure.example.com/dimo', kind: 'custom_public' },
+      ],
+      accessToken: 'tok_v2_refreshed',
+      trustSource: 'paired',
+      lastConnectedAt: '2026-12-01T11:00:00Z',
+      securityFloor: 'plaintext_allowed',
+    });
+
+    hosts = await listSavedWebHosts();
+    expect(hosts[0].hostIdentityPubkey).toBe(pubkey);
+    expect(hosts[0].securityFloor).toBe('e2ee_required');
+
+    // Legacy host without security fields upgrades cleanly via updateSavedWebHostSecurity.
+    await upsertSavedWebHost({
+      id: 'host_legacy',
+      hostId: 'host_legacy',
+      name: 'Legacy Box',
+      origin: 'https://legacy.example.com/dimo',
+      endpoints: [
+        { origin: 'https://legacy.example.com/dimo', kind: 'custom_public' },
+      ],
+      accessToken: 'tok_legacy',
+      trustSource: 'paired',
+      lastConnectedAt: '2026-12-01T09:00:00Z',
+    });
+    const updated = await updateSavedWebHostSecurity('host_legacy', {
+      hostIdentityPubkey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+      securityFloor: 'e2ee_required',
+    });
+    expect(updated?.hostIdentityPubkey).toBe(
+      'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+    );
+    expect(updated?.securityFloor).toBe('e2ee_required');
+
+    const reloaded = await listSavedWebHosts();
+    const legacy = reloaded.find((h) => h.id === 'host_legacy');
+    expect(legacy?.hostIdentityPubkey).toBe(
+      'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+    );
+    expect(legacy?.securityFloor).toBe('e2ee_required');
   });
 
   it('clears account_linked hosts on sign-out while preserving manually paired hosts', async () => {

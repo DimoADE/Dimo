@@ -10,9 +10,7 @@ pub mod acp_transcript;
 mod air_contract;
 mod antigravity_auth;
 mod antigravity_login;
-// Temporarily disabled: Google Antigravity ToS prohibits third-party OAuth reuse and private
-// Cloud Code quota polling. Re-enable only if Google exposes an official public/ACP quota API.
-// mod antigravity_plan;
+mod antigravity_plan;
 pub mod async_tasks;
 mod auth_mode;
 pub mod auth_status;

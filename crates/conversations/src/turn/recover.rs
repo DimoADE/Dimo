@@ -1133,6 +1133,7 @@ impl ConversationSessionService {
     }
 
     pub(super) async fn forget_conversation_runtime(&self, conversation_id: Uuid) {
+        super::clear_pending_workspace_switch(conversation_id);
         self.prune_turn_lock(conversation_id).await;
         self.ctx
             .runtime_states
@@ -1311,6 +1312,7 @@ impl ConversationSessionService {
             ));
         }
 
+        super::workspace_switch::clear_pending_workspace_switch(conversation_id);
         self.release_agent_session_for_switch(conversation_id)
             .await?;
 

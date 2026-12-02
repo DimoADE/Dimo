@@ -1977,7 +1977,7 @@ export type OperationId = string;
 
 export type RemoteEvent = { sequence: bigint, kind: string, payload: JsonValue, };
 
-export type ServerCapabilities = { server_version: string, protocol_version: string, minimum_client_version: string, capabilities: Array<CapabilityId>, host_id?: string, reachability?: Array<ReachabilityOrigin>, };
+export type ServerCapabilities = { server_version: string, protocol_version: string, minimum_client_version: string, capabilities: Array<CapabilityId>, host_id?: string, host_identity_pubkey?: string | null, reachability?: Array<ReachabilityOrigin>, };
 
 export type SubscriptionBootstrap = { subscription_id: SubscriptionId, ready: boolean, snapshot?: SubscriptionSnapshot | null, replay: Array<RemoteEvent>, high_water_mark: bigint, durability: EventDurability, };
 

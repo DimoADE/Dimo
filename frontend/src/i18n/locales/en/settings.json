@@ -1624,7 +1624,6 @@
     "headlessTunnelConnecting": "Connecting…",
     "headlessTunnelDisconnected": "Disconnected",
     "headlessTunnelDisabled": "Disabled",
-    "useCloudRelayService": "Use Cloud Relay",
     "pairingDetected": "Endpoints detected from pairing code"
   },
   "instructions": {
@@ -2497,12 +2496,10 @@
     "authDescAntigravityApiKey": "Authenticate with GEMINI_API_KEY.",
     "authDescAntigravityPlatform": "Use GOOGLE_API_KEY or a Google Cloud project and location.",
     "authDescGeminiGoogle": "Run Gemini and complete the official Google OAuth login.",
-    "authDescGeminiCustom": "Use GOOGLE_GEMINI_BASE_URL, GEMINI_API_KEY, and the configured model.",
     "authDescGeminiKey": "Authenticate with GEMINI_API_KEY.",
     "authDescGeminiAdc": "Use gcloud Application Default Credentials for Vertex AI.",
     "authDescGeminiServiceAccount": "Use the GOOGLE_APPLICATION_CREDENTIALS JSON file for Vertex AI.",
     "authDescGeminiVertexKey": "Authenticate to Vertex AI with GOOGLE_API_KEY.",
-    "authDescGeminiProvider": "Use the Model Provider bound below; bind a Provider first.",
     "authModeDeepseekApi": "DeepSeek API",
     "authDescDeepseekApi": "Use the official DeepSeek API key with https://api.deepseek.com.",
     "authDescDeepseekCustom": "Use a custom OpenAI-compatible endpoint and API key.",

@@ -51,8 +51,10 @@ import {
   parseBackgroundPollTaskId,
 } from '@/lib/asyncTasks';
 import {
+  answerStateFromToolResult,
   firstQuestionTitle,
   isAskQuestionTool,
+  isQuestionDeclined,
   isQuestionToolName,
   questionRequestFromToolUse,
   questionTabsFromRequest,
@@ -581,6 +583,19 @@ export function TurnActivity({
     () => entries.filter((entry) => entry.isGoal),
     [entries]
   );
+  const isRenderableAskQuestionEntry = useCallback(
+    (entry: (typeof entries)[number]) => {
+      if (!entry.isAskQuestion) return false;
+      const matched = matchTimelineQuestion(entry.use, questions);
+      if (matched) return true;
+      const tabs = questionTabsFromRequest(questionRequestFromToolUse(entry.use));
+      if (tabs.length > 0) return true;
+      const answers = answerStateFromToolResult(tabs, entry.result);
+      if (answers !== null) return true;
+      return isQuestionDeclined(null, entry.result);
+    },
+    [questions]
+  );
   const regularEntries = useMemo(
     () =>
       entries.filter((entry) => {
@@ -596,7 +611,7 @@ export function TurnActivity({
           return false;
         }
         if (entry.isSubagent) return false;
-        if (entry.isAskQuestion) return false;
+        if (isRenderableAskQuestionEntry(entry)) return false;
         if (entry.toolUseId && folded.hiddenToolUseIds.has(entry.toolUseId)) {
           return false;
         }
@@ -608,16 +623,21 @@ export function TurnActivity({
           lifecycleIndex.spawnBindingIds
         );
       }),
-    [entries, folded.hiddenToolUseIds, lifecycleIndex.spawnBindingIds]
+    [
+      entries,
+      folded.hiddenToolUseIds,
+      isRenderableAskQuestionEntry,
+      lifecycleIndex.spawnBindingIds,
+    ]
   );
   const askQuestionEntries = useMemo(
     () =>
       entries.filter((entry) => {
-        if (!entry.isAskQuestion) return false;
+        if (!isRenderableAskQuestionEntry(entry)) return false;
         const matched = matchTimelineQuestion(entry.use, questions);
         return !(matched && !matched.response && !entry.result);
       }),
-    [entries, questions]
+    [entries, isRenderableAskQuestionEntry, questions]
   );
   const hostDelegationEntries = useMemo(
     () => entries.filter((entry) => entry.isHostDelegation),
@@ -1348,8 +1368,8 @@ export function findMatchingAskQuestionToolInUses(
     const use = askToolUses[i]!;
     if (doesToolUseMatchQuestionRequest(use, request)) return use;
   }
-  for (let i = askToolUses.length - 1; i >= 0; i -= 1) {
-    const use = askToolUses[i]!;
+  if (askToolUses.length === 1) {
+    const use = askToolUses[0]!;
     if (
       !firstQuestionTitle(
         questionTabsFromRequest(questionRequestFromToolUse(use))
@@ -1387,6 +1407,7 @@ function matchTimelineQuestion(
     doesToolUseMatchQuestionRequest(use, item.request)
   );
   if (exact) return exact;
+  if (questions.length !== 1) return null;
   const title = firstQuestionTitle(
     questionTabsFromRequest(questionRequestFromToolUse(use))
   );
