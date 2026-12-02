@@ -363,13 +363,13 @@ describe('AgentSettings', () => {
         acp_version: null,
         active_operation: null,
         rollback_available: false,
-        settings_features: ['authentication_mode', 'reusable_model_providers'],
+        settings_features: ['authentication_mode'],
       },
     ]);
     api.readConfig.mockResolvedValue({
       agent_id: 'antigravity',
       available: true,
-      settings_features: ['authentication_mode', 'reusable_model_providers'],
+      settings_features: ['authentication_mode'],
       path: null,
       paths: [],
       fields: [],

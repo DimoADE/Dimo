@@ -161,4 +161,121 @@ describe('happyEyeballs', () => {
       origin: 'https://relay.dimo-ai.com/t/host_xyz',
     });
   });
+
+  it('parses hostIdentityPubkey from dimo-pairing URIs and /health responses', async () => {
+    const pubkey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const inv = parsePairingInvitation(
+      'dimo-pairing:' +
+        JSON.stringify({
+          host_id: 'host_v2',
+          host_identity_pubkey: pubkey,
+          pairing_token: 'abcd-efgh',
+          reachability: [
+            { origin: 'https://box.example.com/dimo', kind: 'custom_public' },
+          ],
+        })
+    );
+    expect(inv?.hostIdentityPubkey).toBe(pubkey);
+
+    const invCamel = parsePairingInvitation(
+      'dimo-pairing:' +
+        JSON.stringify({
+          host_id: 'host_v2',
+          hostIdentityPubkey: pubkey,
+          pairing_token: 'abcd-efgh',
+          reachability: [],
+        })
+    );
+    expect(invCamel?.hostIdentityPubkey).toBe(pubkey);
+
+    const fetchImpl: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'ok',
+          host_id: 'host_v2',
+          name: 'V2 Box',
+          host_identity_pubkey: pubkey,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+
+    const selected = await selectBestEndpoint(
+      ['https://box.example.com/dimo'],
+      {
+        expectedHostId: 'host_v2',
+        expectedHostPubkey: pubkey,
+        fetchImpl,
+      }
+    );
+    expect(selected?.hostIdentityPubkey).toBe(pubkey);
+
+    await expect(
+      selectBestEndpoint(['https://box.example.com/dimo'], {
+        expectedHostId: 'host_v2',
+        expectedHostPubkey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        fetchImpl,
+      })
+    ).rejects.toThrow(/Host identity public key mismatch/);
+  });
+
+  it('filters out loopback candidates when probing an explicit remote host', async () => {
+    const probedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      probedUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          host_id: 'host_remote',
+          name: 'Remote Box',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const selected = await selectBestEndpoint(
+      [
+        { origin: 'http://127.0.0.1:17891', kind: 'lan' },
+        { origin: 'http://localhost:17891', kind: 'lan' },
+        { origin: 'http://[::1]:17891', kind: 'lan' },
+        { origin: 'https://remote.example.com/dimo', kind: 'custom_public' },
+      ],
+      {
+        expectedHostId: 'host_remote',
+        pageProtocol: 'http:',
+        fetchImpl,
+      }
+    );
+
+    expect(selected?.origin).toBe('https://remote.example.com/dimo');
+    expect(probedUrls).toEqual(['https://remote.example.com/dimo/health']);
+  });
+
+  it('keeps loopback candidate when explicitly targeting loopback itself', async () => {
+    const probedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      probedUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          host_id: 'host_local',
+          name: 'Local Box',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const selected = await selectBestEndpoint(
+      [{ origin: 'http://127.0.0.1:17891', kind: 'lan' }],
+      {
+        expectedHostId: 'host_local',
+        pageProtocol: 'http:',
+        fetchImpl,
+      }
+    );
+
+    expect(selected?.origin).toBe('http://127.0.0.1:17891');
+    expect(probedUrls).toEqual(['http://127.0.0.1:17891/health']);
+  });
 });

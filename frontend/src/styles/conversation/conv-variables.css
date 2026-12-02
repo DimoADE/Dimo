@@ -55,12 +55,12 @@
   --conv-terminal-text: hsl(var(--console-foreground));
 }
 
-/* The night topbar is the page color, so the bubble moves to the raised
-   surface to stay distinct from the page. */
+/* In dark mode workspace panes use the lifted content surface, so user bubbles
+   step one level higher via --surface-subtle to stay clearly distinct. */
 .dark,
 .legacy-design.dark,
 .dark .legacy-design {
-  --conv-user-bg: var(--surface-raised-control);
+  --conv-user-bg: var(--surface-subtle);
   --conv-tool-chip-text: color-mix(
     in srgb,
     var(--conv-text-secondary) 72%,

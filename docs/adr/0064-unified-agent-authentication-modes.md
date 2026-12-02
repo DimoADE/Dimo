@@ -27,13 +27,14 @@ Sonnet / Opus 三个默认模型。OpenCode 现有 `models.dev` 连接器是它�
 
 **供应商** — 第三方或自定义端点。卡片列表、启用即绑定、新建/编辑子页、测连、
 复制、从原生配置或 CC Switch 导入。接入方式对齐该 Agent 已适配的原生字段；
-CC Switch 覆盖的 Claude Code、Codex、Gemini/Antigravity、OpenCode、OpenClaw、
+CC Switch 覆盖的 Claude Code、Codex、OpenCode、OpenClaw、
 Hermes 按各自原生存储投影。不搬协议转换代理、不搬 ChatGPT→Claude 反向代理。
 
 ## 组合由档案声明
 
-DeepSeek Harness 没有官方订阅，只出现官方 API 与供应商。Cursor 官方 API 不接受
-自定义 Base URL，因此没有供应商。OpenClaw 没有独立的第一方模型套餐，鉴权落在
+DeepSeek Harness 没有官方订阅，只出现官方 API 与供应商。Cursor 与 Antigravity
+官方运行时均不接受自定义 Base URL / 第三方供应商，因此只保留官方订阅与官方 API，
+没有供应商模式。OpenClaw 没有独立的第一方模型套餐，鉴权落在
 Gateway 供应商上。缺能力不能用邻近模式顶上。
 
 ## 为何分开官方 API 与供应商

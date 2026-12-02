@@ -314,6 +314,12 @@
           "host_id": {
             "type": "string"
           },
+          "host_identity_pubkey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reachability": {
             "type": "array",
             "items": {

@@ -1,9 +1,11 @@
 /**
- * Browser WebCrypto E2EE v1 client matching `crates/server/src/e2ee.rs`
+ * Browser WebCrypto E2EE v1/v2 client matching `crates/server/src/e2ee.rs`
  * and `crates/server/src/host/connectivity/e2ee_client.rs`.
  *
  * Uses ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM so relays and
  * untrusted network intermediaries only observe opaque AEAD ciphertexts.
+ * E2EE v2 authenticates the ephemeral handshake transcript with the Host's
+ * long-term Ed25519 identity key to prevent relay/MITM key substitution.
  */
 
 export const HEADER_E2EE = 'x-dimo-e2ee';
@@ -11,7 +13,53 @@ export const HEADER_E2EE_CLIENT_PUB = 'x-dimo-e2ee-client-pub';
 export const HEADER_E2EE_SERVER_PUB = 'x-dimo-e2ee-server-pub';
 export const HEADER_E2EE_SESSION = 'x-dimo-e2ee-session';
 export const HEADER_E2EE_AUTH = 'x-dimo-e2ee-auth';
+export const HEADER_E2EE_VERSION = 'x-dimo-e2ee-version';
+export const HEADER_E2EE_HOST_ID = 'x-dimo-e2ee-host-id';
+export const HEADER_E2EE_HOST_PUB = 'x-dimo-e2ee-host-pub';
+export const HEADER_E2EE_TS = 'x-dimo-e2ee-ts';
+export const HEADER_E2EE_SERVER_SIG = 'x-dimo-e2ee-server-sig';
 export const E2EE_VERSION = 'v1';
+export const E2EE_V2_VERSION = 'v2';
+export const E2EE_V2_MAX_SKEW_SECONDS = 120;
+
+export type SecurityFloor = 'plaintext_allowed' | 'e2ee_required';
+
+export class E2eeHostIdentityMismatchError extends Error {
+  readonly code = 'e2ee_host_identity_mismatch' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'E2eeHostIdentityMismatchError';
+  }
+}
+
+export class E2eeSignatureError extends Error {
+  readonly code = 'e2ee_signature_invalid' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'E2eeSignatureError';
+  }
+}
+
+export class E2eeDowngradeError extends Error {
+  readonly code = 'e2ee_downgrade_blocked' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'E2eeDowngradeError';
+  }
+}
+
+export function isE2eeVerificationError(
+  err: unknown
+): err is
+  | E2eeHostIdentityMismatchError
+  | E2eeSignatureError
+  | E2eeDowngradeError {
+  return (
+    err instanceof E2eeHostIdentityMismatchError ||
+    err instanceof E2eeSignatureError ||
+    err instanceof E2eeDowngradeError
+  );
+}
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
@@ -29,6 +77,17 @@ export interface WebE2eeSession {
   key: CryptoKey;
   clientPubB64: string;
   serverPubB64: string;
+  version?: 'v1' | 'v2';
+  hostId?: string;
+  hostIdentityPubkey?: string;
+}
+
+export interface WebE2eeHandshakeOptions {
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  expectedHostId?: string;
+  expectedHostPubkey?: string;
+  nowSec?: number;
 }
 
 export function hasSubtleCrypto(): boolean {
@@ -69,6 +128,20 @@ export function isRelayOrigin(origin: string): boolean {
   } catch {
     return origin.includes('/t/');
   }
+}
+
+export function isE2eeMandatory(
+  origin: string,
+  options?: {
+    securityFloor?: SecurityFloor;
+    hostIdentityPubkey?: string | null;
+  }
+): boolean {
+  return (
+    isRelayOrigin(origin) ||
+    options?.securityFloor === 'e2ee_required' ||
+    Boolean(options?.hostIdentityPubkey?.trim())
+  );
 }
 
 export function shouldUseWebE2ee(origin: string): boolean {
@@ -188,9 +261,38 @@ export async function decryptE2eePayload(
   return new Uint8Array(plainBuffer);
 }
 
+export function buildE2eeV2Transcript(params: {
+  hostId: string;
+  sessionId: string;
+  clientPubB64: string;
+  serverPubB64: string;
+  unixTs: number | string;
+}): string {
+  return `dimo-e2ee-v2.${params.hostId}.${params.sessionId}.${params.clientPubB64}.${params.serverPubB64}.${params.unixTs}`;
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
+export function hostPubkeysEqual(a: string, b: string): boolean {
+  try {
+    const aBytes = base64ToBytes(a);
+    const bBytes = base64ToBytes(b);
+    return aBytes.length === 32 && constantTimeEqual(aBytes, bBytes);
+  } catch {
+    return false;
+  }
+}
+
 export async function handshakeWebE2ee(
   baseUrl: string,
-  options?: { fetchImpl?: typeof fetch; signal?: AbortSignal }
+  options?: WebE2eeHandshakeOptions
 ): Promise<WebE2eeSession> {
   if (!hasSubtleCrypto()) {
     throw new Error('WebCrypto subtle API unavailable in this browser context');
@@ -232,6 +334,150 @@ export async function handshakeWebE2ee(
     throw new Error('Invalid server P-256 public key');
   }
 
+  const versionHeader =
+    response.headers.get(HEADER_E2EE_VERSION)?.trim().toLowerCase() ?? '';
+  const serverSigHeader =
+    response.headers.get(HEADER_E2EE_SERVER_SIG)?.trim() ?? '';
+  const isV2 =
+    versionHeader === E2EE_V2_VERSION || Boolean(serverSigHeader);
+
+  let version: 'v1' | 'v2' = 'v1';
+  let verifiedHostId: string | undefined;
+  let verifiedHostPubkey: string | undefined;
+
+  if (isV2) {
+    const hostId = response.headers.get(HEADER_E2EE_HOST_ID)?.trim() ?? '';
+    const hostPubHeader =
+      response.headers.get(HEADER_E2EE_HOST_PUB)?.trim() ?? '';
+    const tsRaw = response.headers.get(HEADER_E2EE_TS)?.trim() ?? '';
+    const serverSig = serverSigHeader;
+
+    if (!hostPubHeader || !tsRaw || !serverSig) {
+      throw new E2eeSignatureError(
+        'E2EE v2 handshake response missing required authentication headers'
+      );
+    }
+
+    if (!/^-?\d+$/.test(tsRaw)) {
+      throw new E2eeSignatureError(
+        `Invalid E2EE v2 handshake timestamp "${tsRaw}"`
+      );
+    }
+    const ts = Number(tsRaw);
+    if (!Number.isSafeInteger(ts)) {
+      throw new E2eeSignatureError(
+        `Invalid E2EE v2 handshake timestamp "${tsRaw}"`
+      );
+    }
+    const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - ts) > E2EE_V2_MAX_SKEW_SECONDS) {
+      throw new E2eeSignatureError(
+        `E2EE v2 handshake timestamp skew (${Math.abs(nowSec - ts)}s) exceeds ${E2EE_V2_MAX_SKEW_SECONDS}s`
+      );
+    }
+
+    const expectedHostId = options?.expectedHostId?.trim();
+    if (expectedHostId && hostId && hostId !== expectedHostId) {
+      throw new E2eeHostIdentityMismatchError(
+        `E2EE v2 host ID mismatch: expected "${expectedHostId}", got "${hostId}"`
+      );
+    }
+
+    let hostPubBytes: Uint8Array;
+    try {
+      hostPubBytes = base64ToBytes(hostPubHeader);
+    } catch {
+      throw new E2eeSignatureError(
+        'Invalid base64 encoding for E2EE v2 host public key'
+      );
+    }
+    if (hostPubBytes.length !== 32) {
+      throw new E2eeSignatureError(
+        `Invalid E2EE v2 Ed25519 host public key length (${hostPubBytes.length})`
+      );
+    }
+
+    const expectedHostPubkey = options?.expectedHostPubkey?.trim();
+    if (expectedHostPubkey) {
+      let expectedPubBytes: Uint8Array;
+      try {
+        expectedPubBytes = base64ToBytes(expectedHostPubkey);
+      } catch {
+        throw new E2eeHostIdentityMismatchError(
+          'Invalid expected host identity public key'
+        );
+      }
+      if (
+        expectedPubBytes.length !== 32 ||
+        !constantTimeEqual(expectedPubBytes, hostPubBytes)
+      ) {
+        throw new E2eeHostIdentityMismatchError(
+          'E2EE v2 host identity public key mismatch (possible MITM)'
+        );
+      }
+    }
+
+    let sigBytes: Uint8Array;
+    try {
+      sigBytes = base64ToBytes(serverSig);
+    } catch {
+      throw new E2eeSignatureError(
+        'Invalid base64 encoding for E2EE v2 server signature'
+      );
+    }
+    if (sigBytes.length !== 64) {
+      throw new E2eeSignatureError(
+        `Invalid E2EE v2 Ed25519 signature length (${sigBytes.length})`
+      );
+    }
+
+    const transcript = buildE2eeV2Transcript({
+      hostId,
+      sessionId,
+      clientPubB64,
+      serverPubB64,
+      unixTs: tsRaw,
+    });
+    const msgBytes = TEXT_ENCODER.encode(transcript);
+
+    let signatureValid = false;
+    try {
+      const verifyKey = await globalThis.crypto.subtle.importKey(
+        'raw',
+        toArrayBuffer(hostPubBytes),
+        { name: 'Ed25519' } as AlgorithmIdentifier,
+        false,
+        ['verify']
+      );
+      signatureValid = await globalThis.crypto.subtle.verify(
+        { name: 'Ed25519' } as AlgorithmIdentifier,
+        verifyKey,
+        toArrayBuffer(sigBytes),
+        toArrayBuffer(msgBytes)
+      );
+    } catch (err) {
+      throw new E2eeSignatureError(
+        `E2EE v2 Ed25519 verification error: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+
+    if (!signatureValid) {
+      throw new E2eeSignatureError(
+        'E2EE v2 Ed25519 handshake signature verification failed'
+      );
+    }
+
+    version = 'v2';
+    verifiedHostId = hostId || undefined;
+    verifiedHostPubkey = bytesToBase64Url(hostPubBytes);
+  } else if (options?.expectedHostPubkey?.trim()) {
+    throw new E2eeDowngradeError(
+      'Cannot downgrade pinned E2EE v2 Host to unsigned E2EE v1 handshake'
+    );
+  }
+
   const serverPubKey = await globalThis.crypto.subtle.importKey(
     'raw',
     toArrayBuffer(serverPubBytes),
@@ -251,7 +497,21 @@ export async function handshakeWebE2ee(
     key,
     clientPubB64,
     serverPubB64,
+    version,
+    ...(verifiedHostId ? { hostId: verifiedHostId } : {}),
+    ...(verifiedHostPubkey ? { hostIdentityPubkey: verifiedHostPubkey } : {}),
   };
+}
+
+export async function performWebE2eeHandshake(
+  origin: string,
+  fetchImpl?: typeof fetch,
+  options?: Omit<WebE2eeHandshakeOptions, 'fetchImpl'>
+): Promise<WebE2eeSession> {
+  return handshakeWebE2ee(origin, {
+    ...options,
+    fetchImpl,
+  });
 }
 
 export async function buildEncryptedRequestHeaders(
@@ -290,8 +550,9 @@ export async function decryptResponseBodyText(
   response: Response
 ): Promise<string> {
   const raw = await response.text();
+  const headerVal = response.headers?.get(HEADER_E2EE)?.toLowerCase();
   const isEncrypted =
-    response.headers.get(HEADER_E2EE)?.toLowerCase() === E2EE_VERSION;
+    headerVal === E2EE_VERSION || headerVal === E2EE_V2_VERSION;
   if (!isEncrypted || !raw.trim()) {
     return raw;
   }

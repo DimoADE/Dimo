@@ -14,7 +14,6 @@ mod codebuddy;
 mod codex;
 mod command_code;
 mod common;
-mod gemini;
 mod grok;
 mod hermes;
 mod kimi;
@@ -37,7 +36,6 @@ pub use codex::{
 };
 use command_code::*;
 use common::*;
-use gemini::*;
 use grok::*;
 pub use grok::{NativeGrokProvider, NativeGrokState, read_native_grok_state};
 use hermes::*;
@@ -58,7 +56,6 @@ use zcode::*;
 struct ProviderNativeHomes {
     pub(super) claude: PathBuf,
     pub(super) codex: PathBuf,
-    pub(super) gemini: PathBuf,
     pub(super) grok: PathBuf,
     pub(super) kimi: PathBuf,
     pub(super) hermes: PathBuf,
@@ -80,7 +77,6 @@ impl ProviderNativeHomes {
         Self {
             claude: resolve_native_home(home, environment, "CLAUDE_CONFIG_DIR", ".claude"),
             codex: resolve_native_home(home, environment, "CODEX_HOME", ".codex"),
-            gemini: resolve_gemini_home(home, environment),
             grok: resolve_native_home(home, environment, "GROK_HOME", ".grok"),
             kimi: resolve_native_home(home, environment, "KIMI_CODE_HOME", ".kimi-code"),
             hermes: resolve_native_home(home, environment, "HERMES_HOME", ".hermes"),
@@ -120,7 +116,6 @@ impl ProviderNativeHomes {
             "command_code" => &self.command_code,
             "zcode" => &self.zcode,
             "muse_code" => &self.muse,
-            _ if is_antigravity(agent_id) => &self.gemini,
             _ => &self.codex,
         }
     }
@@ -722,10 +717,6 @@ async fn live_native_drafts(
         "openclaw" => native_openclaw_drafts(native_home).await?,
         "omp" => omp_import_drafts(native_home).await?,
         "muse_code" => native_muse_draft(native_home).await?.into_iter().collect(),
-        _ if is_antigravity(agent_id) => native_gemini_draft(native_home, agent_id)
-            .await?
-            .into_iter()
-            .collect(),
         _ => Vec::new(),
     };
     Ok(custom_endpoint_drafts(agent_id, drafts))
@@ -803,11 +794,6 @@ async fn native_import_drafts(
         }
         "pi" => drafts.extend(native_pi_drafts(&homes.pi).await?),
         "omp" => drafts.extend(omp_import_drafts(&homes.omp).await?),
-        _ if is_antigravity(agent_id) => {
-            if let Some(draft) = native_gemini_draft(&homes.gemini, agent_id).await? {
-                drafts.push(draft);
-            }
-        }
         _ => {}
     }
     Ok(drafts
@@ -881,7 +867,6 @@ async fn apply_provider_with_fallback(
     match provider.agent_id.as_str() {
         "claude_code" => apply_claude(&homes.claude, provider).await,
         "codex" => apply_codex(&homes.codex, provider).await,
-        "gemini" => apply_gemini(&homes.gemini, provider).await,
         "grok" => apply_grok(&homes.grok, provider).await,
         "kimi_code" => apply_kimi(&homes.kimi, provider).await,
         "hermes" => apply_hermes(&homes.hermes, provider).await,
@@ -906,7 +891,6 @@ async fn apply_provider_with_fallback(
         "command_code" => apply_command_code(&homes.command_code, provider).await,
         "zcode" => apply_zcode(&homes.zcode, provider).await,
         "muse_code" => apply_muse(&homes.muse, provider).await,
-        _ if is_antigravity(&provider.agent_id) => apply_antigravity(&homes.gemini, provider).await,
         _ => validate_agent(&provider.agent_id),
     }
 }

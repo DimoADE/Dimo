@@ -11,11 +11,18 @@
  *   account-issued sessions end cleanly while manually paired Hosts remain.
  */
 
-import { base64ToBytes, bytesToBase64Url, hasSubtleCrypto } from './webE2ee';
+import {
+  base64ToBytes,
+  bytesToBase64Url,
+  hasSubtleCrypto,
+  type SecurityFloor,
+} from './webE2ee';
 import {
   normalizeRemoteOrigin,
   type ReachabilityEndpoint,
 } from './happyEyeballs';
+
+export type { SecurityFloor };
 
 const DB_NAME = 'dimo_connectivity_v1';
 const DB_VERSION = 1;
@@ -41,6 +48,8 @@ export interface SavedWebHost {
   trustSource: WebHostTrustSource;
   accountUserId?: string;
   lastConnectedAt: string;
+  hostIdentityPubkey?: string;
+  securityFloor?: SecurityFloor;
 }
 
 interface StoredEd25519Identity {
@@ -141,6 +150,15 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+function normalizeSecurityFloor(
+  value: unknown
+): SecurityFloor | undefined {
+  if (value === 'e2ee_required' || value === 'plaintext_allowed') {
+    return value;
+  }
+  return undefined;
+}
+
 function normalizeSavedHost(host: SavedWebHost): SavedWebHost {
   const origin = normalizeRemoteOrigin(host.origin);
   const lastGoodOrigin = host.lastGoodOrigin
@@ -161,13 +179,30 @@ function normalizeSavedHost(host: SavedWebHost): SavedWebHost {
   if (lastGoodOrigin) {
     pushEndpoint({ origin: lastGoodOrigin });
   }
-  return {
+  const hostIdentityPubkey =
+    typeof host.hostIdentityPubkey === 'string' &&
+    host.hostIdentityPubkey.trim()
+      ? host.hostIdentityPubkey.trim()
+      : undefined;
+  const securityFloor = normalizeSecurityFloor(host.securityFloor);
+  const normalized: SavedWebHost = {
     ...host,
     id: host.id || host.hostId || origin,
     origin,
     lastGoodOrigin,
     endpoints,
   };
+  if (hostIdentityPubkey) {
+    normalized.hostIdentityPubkey = hostIdentityPubkey;
+  } else {
+    delete normalized.hostIdentityPubkey;
+  }
+  if (securityFloor) {
+    normalized.securityFloor = securityFloor;
+  } else {
+    delete normalized.securityFloor;
+  }
+  return normalized;
 }
 
 export async function listSavedWebHosts(): Promise<SavedWebHost[]> {
@@ -182,9 +217,11 @@ export async function listSavedWebHosts(): Promise<SavedWebHost[]> {
     const items = await idbRequest(
       tx.objectStore(STORE_HOSTS).getAll() as IDBRequest<SavedWebHost[]>
     );
-    return (items ?? []).sort((a, b) =>
-      (b.lastConnectedAt ?? '').localeCompare(a.lastConnectedAt ?? '')
-    );
+    return (items ?? [])
+      .map(normalizeSavedHost)
+      .sort((a, b) =>
+        (b.lastConnectedAt ?? '').localeCompare(a.lastConnectedAt ?? '')
+      );
   } catch {
     return Array.from(memoryHosts.values());
   }
@@ -215,6 +252,13 @@ export async function upsertSavedWebHost(
     ...(existing?.endpoints ?? []),
     ...(input.endpoints ?? []),
   ];
+  const mergedPubkey =
+    input.hostIdentityPubkey?.trim() || existing?.hostIdentityPubkey;
+  const mergedSecurityFloor: SecurityFloor | undefined =
+    existing?.securityFloor === 'e2ee_required' ||
+    input.securityFloor === 'e2ee_required'
+      ? 'e2ee_required'
+      : (input.securityFloor ?? existing?.securityFloor);
   const record = normalizeSavedHost({
     ...existing,
     ...input,
@@ -224,6 +268,8 @@ export async function upsertSavedWebHost(
       input.id ||
       normalizeRemoteOrigin(input.origin),
     endpoints: mergedEndpoints,
+    hostIdentityPubkey: mergedPubkey,
+    securityFloor: mergedSecurityFloor,
     lastConnectedAt: input.lastConnectedAt || new Date().toISOString(),
   });
 
@@ -239,6 +285,33 @@ export async function upsertSavedWebHost(
   }
   notifyStoreChanged();
   return record;
+}
+
+export async function updateSavedWebHostSecurity(
+  idOrHostId: string,
+  update: {
+    hostIdentityPubkey?: string;
+    securityFloor?: SecurityFloor;
+    lastGoodOrigin?: string;
+  }
+): Promise<SavedWebHost | null> {
+  const existing = await getSavedWebHost(idOrHostId);
+  if (!existing) {
+    return null;
+  }
+  return upsertSavedWebHost({
+    ...existing,
+    ...(update.lastGoodOrigin
+      ? {
+          origin: update.lastGoodOrigin,
+          lastGoodOrigin: update.lastGoodOrigin,
+        }
+      : {}),
+    ...(update.hostIdentityPubkey
+      ? { hostIdentityPubkey: update.hostIdentityPubkey }
+      : {}),
+    ...(update.securityFloor ? { securityFloor: update.securityFloor } : {}),
+  });
 }
 
 export async function removeSavedWebHost(idOrHostId: string): Promise<void> {

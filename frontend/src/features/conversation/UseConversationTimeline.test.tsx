@@ -2388,4 +2388,147 @@ describe('useConversationTimeline', () => {
       ).toBe(true);
     });
   });
+
+  it('preserves full history and newly sent turn when stop -> error -> resend triggers session_bind_ready truncated detail reload', async () => {
+    const initialDetail: DbConversationDetail = {
+      ...detail(),
+      summary: {
+        ...detail().summary,
+        agent_id: 'antigravity',
+      },
+      timeline: {
+        ...detail().timeline,
+        last_sequence: 4n,
+        rows: [
+          userRow('turn-1', 'first question', 1n),
+          assistantRow('turn-1', 'first answer', 2n),
+          userRow('turn-2', 'second question', 3n),
+          assistantRow('turn-2', 'second answer', 4n),
+        ],
+        truncated_from_start: true,
+        older_cursor: 'cursor-turn-1',
+      },
+    };
+
+    const reloadAfterReconnect: DbConversationDetail = {
+      ...initialDetail,
+      in_flight_user_turn_id: 'turn-5',
+      timeline: {
+        ...initialDetail.timeline,
+        last_sequence: 10n,
+        // Truncated tail window (simulating OPEN_TIMELINE_ROW_LIMIT / MAX_WINDOW_BYTES)
+        rows: [
+          userRow('turn-4', 'stopped immediately', 7n),
+          {
+            row_id: 'turn-4:assistant',
+            revision: 8n,
+            row: {
+              kind: 'message_turn',
+              phase: 'cancelled',
+              turn: messageTurn('turn-4:assistant', 'assistant', []),
+            },
+          },
+          userRow('turn-5', 'new turn after error', 10n),
+        ],
+        truncated_from_start: true,
+        older_cursor: 'cursor-turn-4',
+      },
+    };
+
+    detailMock
+      .mockResolvedValueOnce(initialDetail)
+      .mockResolvedValueOnce(reloadAfterReconnect);
+
+    const { result } = renderHook(() =>
+      useConversationTimeline(CONVERSATION_ID)
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    await waitFor(() => expect(agentEventListeners).toHaveLength(1));
+
+    // Step 0: Active session accumulates turn-3 in liveRows.
+    act(() => {
+      listeners[0]?.(
+        batch(
+          [
+            { op: 'upsert', row: userRow('turn-3', 'third question', 5n) },
+            { op: 'upsert', row: assistantRow('turn-3', 'third answer', 6n) },
+          ],
+          6n
+        )
+      );
+      flushFrames();
+    });
+
+    // Step 1-2: User sends turn-4, immediately clicks Stop -> turn cancelled + connection failed error.
+    act(() => {
+      listeners[0]?.(
+        batch(
+          [
+            { op: 'upsert', row: userRow('turn-4', 'stopped immediately', 7n) },
+            {
+              op: 'upsert',
+              row: {
+                row_id: 'turn-4:assistant',
+                revision: 8n,
+                row: {
+                  kind: 'message_turn',
+                  phase: 'cancelled',
+                  turn: messageTurn('turn-4:assistant', 'assistant', []),
+                },
+              },
+            },
+          ],
+          8n
+        )
+      );
+      flushFrames();
+      agentEventListeners[0]?.({
+        session_id: CONVERSATION_ID,
+        connection_id: 'conn-1',
+        sequence: 1,
+        event: {
+          kind: 'connection_status_changed',
+          snapshot: { status: 'failed' },
+        },
+      });
+    });
+
+    // Step 3: User sends turn-5 (queued in pendingBatches before rAF) and reconnect emits session_bind_ready.
+    act(() => {
+      listeners[0]?.(
+        batch(
+          [
+            {
+              op: 'upsert',
+              row: userRow('turn-5', 'new turn after error', 10n),
+            },
+          ],
+          10n
+        )
+      );
+      agentEventListeners[0]?.({
+        session_id: CONVERSATION_ID,
+        connection_id: 'conn-2',
+        sequence: 1,
+        event: { kind: 'session_bind_ready', acp_session_id: 'acp-rebound' },
+      });
+    });
+
+    await waitFor(() => expect(detailMock).toHaveBeenCalledTimes(2));
+    act(() => flushFrames());
+
+    expect(result.current.timeline.map((item) => item.turn.id)).toEqual([
+      'turn-1:user',
+      'turn-1:assistant',
+      'turn-2:user',
+      'turn-2:assistant',
+      'turn-3:user',
+      'turn-3:assistant',
+      'turn-4:user',
+      'turn-4:assistant',
+      'turn-5:user',
+    ]);
+    expect(result.current.hasEarlier).toBe(true);
+  });
 });

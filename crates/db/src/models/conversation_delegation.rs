@@ -213,6 +213,23 @@ impl ConversationDelegationRecord {
         Ok(result.rows_affected())
     }
 
+    /// Promote a still-active `wait` delegation to `async` so the completion
+    /// reactor automatically wakes the parent once the child eventually settles.
+    pub async fn promote_to_async(pool: &SqlitePool, run_id: &str) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            r#"UPDATE conversation_delegations
+               SET mode = 'async',
+                   updated_at = datetime('now', 'subsec')
+               WHERE run_id = ?
+                 AND mode = 'wait'
+                 AND finished_at IS NULL"#,
+        )
+        .bind(run_id)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     pub async fn mark_waiting_for_input(
         pool: &SqlitePool,
         child_conversation_id: Uuid,

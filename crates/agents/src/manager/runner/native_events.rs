@@ -319,7 +319,25 @@ fn build_permission_details(
     Value::Object(details)
 }
 
-fn build_question_elicitation_payload(questions: &Value) -> (String, Value, Vec<(String, String)>) {
+fn build_question_elicitation_payload(
+    questions: &Value,
+) -> (String, Value, Vec<(String, String)>, bool) {
+    if questions
+        .get("elicitationForm")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && let Some(schema) = questions.get("requestedSchema").filter(|v| v.is_object())
+    {
+        let message = questions
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Agent requested user input")
+            .to_string();
+        return (message, schema.clone(), Vec::new(), true);
+    }
+
     let arr = questions.as_array().cloned().unwrap_or_default();
     let mut schema_items = Vec::new();
     let mut prompt_texts = Vec::new();
@@ -408,7 +426,7 @@ fn build_question_elicitation_payload(questions: &Value) -> (String, Value, Vec<
         }
     };
     let schema = crate::ext_question::question_schema(schema_items);
-    (message, schema, question_keys)
+    (message, schema, question_keys, false)
 }
 
 impl AgentConnectionRunner {
@@ -840,7 +858,7 @@ impl AgentConnectionRunner {
                 ..
             } => {
                 let elicitation_id = AgentElicitationId::new();
-                let (message, requested_schema, question_keys) =
+                let (message, requested_schema, question_keys, is_raw_form) =
                     build_question_elicitation_payload(&questions);
                 let (tx, rx) = oneshot::channel();
                 self.pending_elicitations.lock().await.insert(
@@ -868,8 +886,12 @@ impl AgentConnectionRunner {
                 tokio::spawn(async move {
                     match rx.await {
                         Ok(AgentElicitationResponse::Accept { content }) => {
-                            let entries = crate::ext_question::answer_entries(&content);
-                            let encoded = driver.encode_question_answers(&entries, &question_keys);
+                            let encoded = if is_raw_form {
+                                content
+                            } else {
+                                let entries = crate::ext_question::answer_entries(&content);
+                                driver.encode_question_answers(&entries, &question_keys)
+                            };
                             let _ = driver
                                 .respond_question(&handle, &request_id, encoded, false)
                                 .await;

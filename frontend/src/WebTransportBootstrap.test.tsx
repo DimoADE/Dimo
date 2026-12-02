@@ -3,7 +3,26 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { clearAllSavedWebHosts } from '@/lib/connectivity';
+import {
+  AAD_RESP,
+  base64ToBytes,
+  buildE2eeV2Transcript,
+  bytesToBase64,
+  bytesToBase64Url,
+  clearAllSavedWebHosts,
+  deriveAesGcmKeyFromSharedSecret,
+  encryptE2eePayload,
+  HEADER_E2EE,
+  HEADER_E2EE_CLIENT_PUB,
+  HEADER_E2EE_HOST_ID,
+  HEADER_E2EE_HOST_PUB,
+  HEADER_E2EE_SERVER_PUB,
+  HEADER_E2EE_SERVER_SIG,
+  HEADER_E2EE_SESSION,
+  HEADER_E2EE_TS,
+  HEADER_E2EE_VERSION,
+  listSavedWebHosts,
+} from '@/lib/connectivity';
 import { useBackendTransport } from '@/lib/transport';
 import {
   disconnectWebSession,
@@ -322,5 +341,164 @@ describe('WebTransportBootstrap', () => {
       '_blank',
       'noopener,noreferrer'
     );
+  });
+
+  it('pins hostIdentityPubkey and securityFloor e2ee_required into webHostStore after E2EE v2 connect', async () => {
+    const user = userEvent.setup();
+    const edKeyPair = (await globalThis.crypto.subtle.generateKey(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+    const hostPubB64Url = bytesToBase64Url(
+      new Uint8Array(
+        await globalThis.crypto.subtle.exportKey('raw', edKeyPair.publicKey)
+      )
+    );
+    const sessions = new Map<string, CryptoKey>();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === 'https://remote-box.example.com/health') {
+          return jsonFetch({
+            status: 'ok',
+            host_id: 'host_v2_boot',
+            name: 'Remote V2 Box',
+            host_identity_pubkey: hostPubB64Url,
+          });
+        }
+        if (url === 'https://remote-box.example.com/api/v1/e2ee/handshake') {
+          const clientPubB64 =
+            new Headers(init?.headers).get(HEADER_E2EE_CLIENT_PUB) ?? '';
+          const clientPubBytes = base64ToBytes(clientPubB64);
+          const serverEcdh = (await globalThis.crypto.subtle.generateKey(
+            { name: 'ECDH', namedCurve: 'P-256' },
+            true,
+            ['deriveBits']
+          )) as CryptoKeyPair;
+          const serverPubB64 = bytesToBase64(
+            new Uint8Array(
+              await globalThis.crypto.subtle.exportKey(
+                'raw',
+                serverEcdh.publicKey
+              )
+            )
+          );
+          const clientPubKey = await globalThis.crypto.subtle.importKey(
+            'raw',
+            clientPubBytes.buffer.slice(
+              clientPubBytes.byteOffset,
+              clientPubBytes.byteOffset + clientPubBytes.byteLength
+            ) as ArrayBuffer,
+            { name: 'ECDH', namedCurve: 'P-256' },
+            false,
+            []
+          );
+          const sharedBits = await globalThis.crypto.subtle.deriveBits(
+            { name: 'ECDH', public: clientPubKey },
+            serverEcdh.privateKey,
+            256
+          );
+          const aesKey = await deriveAesGcmKeyFromSharedSecret(sharedBits);
+          const sessionId = 'sess-boot-v2';
+          sessions.set(sessionId, aesKey);
+          const nowSec = Math.floor(Date.now() / 1000);
+          const msgBytes = new TextEncoder().encode(
+            buildE2eeV2Transcript({
+              hostId: 'host_v2_boot',
+              sessionId,
+              clientPubB64,
+              serverPubB64,
+              unixTs: nowSec,
+            })
+          );
+          const sigBuf = await globalThis.crypto.subtle.sign(
+            { name: 'Ed25519' } as AlgorithmIdentifier,
+            edKeyPair.privateKey,
+            msgBytes.buffer.slice(
+              msgBytes.byteOffset,
+              msgBytes.byteOffset + msgBytes.byteLength
+            ) as ArrayBuffer
+          );
+          return new Response(null, {
+            status: 204,
+            headers: {
+              [HEADER_E2EE_SESSION]: sessionId,
+              [HEADER_E2EE_SERVER_PUB]: serverPubB64,
+              [HEADER_E2EE_VERSION]: 'v2',
+              [HEADER_E2EE_HOST_ID]: 'host_v2_boot',
+              [HEADER_E2EE_HOST_PUB]: hostPubB64Url,
+              [HEADER_E2EE_TS]: String(nowSec),
+              [HEADER_E2EE_SERVER_SIG]: bytesToBase64Url(new Uint8Array(sigBuf)),
+            },
+          });
+        }
+        if (url === 'https://remote-box.example.com/api/v1/capabilities') {
+          const sessionId =
+            new Headers(init?.headers).get(HEADER_E2EE_SESSION) ?? '';
+          const key = sessions.get(sessionId)!;
+          const encrypted = await encryptE2eePayload(
+            key,
+            AAD_RESP,
+            new TextEncoder().encode(
+              JSON.stringify({
+                server_version: '1.0.0',
+                protocol_version: '1.0',
+                minimum_client_version: '0.1.0',
+                capabilities: ['conversation.read'],
+              })
+            )
+          );
+          return new Response(encrypted, {
+            status: 200,
+            headers: {
+              [HEADER_E2EE]: 'v1',
+              'content-type': 'text/plain; charset=utf-8',
+            },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      })
+    );
+
+    window.history.replaceState(
+      {},
+      '',
+      '?host=https://remote-box.example.com'
+    );
+    render(
+      <WebTransportBootstrap>
+        <ConnectedApp />
+      </WebTransportBootstrap>
+    );
+
+    await user.type(
+      screen.getByLabelText(/^(Connection code|连接码)/),
+      'v2-remote-secret-token'
+    );
+    await user.click(screen.getByRole('button', { name: /^(Connect|连接)$/ }));
+
+    expect(await screen.findByText('Connected via web')).toBeInTheDocument();
+
+    const savedHosts = await listSavedWebHosts();
+    expect(savedHosts).toHaveLength(1);
+    expect(savedHosts[0]).toMatchObject({
+      hostId: 'host_v2_boot',
+      origin: 'https://remote-box.example.com',
+      hostIdentityPubkey: hostPubB64Url,
+      securityFloor: 'e2ee_required',
+    });
+
+    const storedSession = JSON.parse(
+      window.sessionStorage.getItem('dimo.web_session') ?? '{}'
+    );
+    expect(storedSession).toMatchObject({
+      baseUrl: 'https://remote-box.example.com',
+      hostId: 'host_v2_boot',
+      hostIdentityPubkey: hostPubB64Url,
+      securityFloor: 'e2ee_required',
+    });
   });
 });

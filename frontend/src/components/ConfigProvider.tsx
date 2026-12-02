@@ -39,8 +39,11 @@ import { useEditorSettingsStore } from '@/stores/useEditorSettingsStore';
 import { useKeyBindingOverridesStore } from '@/keyboard/useKeyBindingOverrides';
 import { backendListen } from '@/lib/backendTransport';
 import {
+  SESSION_WORKSPACE_SWITCHED_EVENT,
   WORKSPACE_SESSIONS_CHANGED_EVENT,
   invalidateWorkspaceSessions,
+  syncSessionWorkspaceInCaches,
+  type SessionWorkspaceSwitchedPayload,
   type WorkspaceSessionsChangedPayload,
 } from '@/lib/sessionQueryCache';
 
@@ -137,6 +140,7 @@ export function UserSystemProvider({ children }: UserSystemProviderProps) {
 
     void sync();
     window.addEventListener('focus', sync);
+    let unlistenWorkspaceSwitched = () => {};
     void backendListen(SETTINGS_CHANGED_EVENT, handleSettingsChanged).then(
       (stopListening) => {
         if (disposed) stopListening();
@@ -159,11 +163,21 @@ export function UserSystemProvider({ children }: UserSystemProviderProps) {
       if (disposed) stopListening();
       else unlistenSessions = stopListening;
     });
+    void backendListen<SessionWorkspaceSwitchedPayload>(
+      SESSION_WORKSPACE_SWITCHED_EVENT,
+      (payload) => {
+        syncSessionWorkspaceInCaches(queryClient, payload);
+      }
+    ).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlistenWorkspaceSwitched = stopListening;
+    });
     return () => {
       disposed = true;
       unlisten();
       unlistenCleared();
       unlistenSessions();
+      unlistenWorkspaceSwitched();
       window.removeEventListener('focus', sync);
     };
   }, [queryClient]);

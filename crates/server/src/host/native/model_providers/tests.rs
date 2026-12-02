@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde_json::Value;
@@ -93,7 +93,7 @@ async fn probe_key_prefers_the_draft_and_can_reuse_the_edited_provider_secret() 
             providers: vec![StoredProvider {
                 id: "provider-1".to_string(),
                 name: "Gateway".to_string(),
-                agent_id: AgentId::parse("gemini").unwrap(),
+                agent_id: AgentId::parse("claude_code").unwrap(),
                 api_url: "https://saved.example/v1".to_string(),
                 api_key: "saved-secret".to_string(),
                 model: String::new(),
@@ -107,7 +107,7 @@ async fn probe_key_prefers_the_draft_and_can_reuse_the_edited_provider_secret() 
     assert_eq!(
         resolve_probe_api_key_from(
             &store_path,
-            &AgentId::parse("gemini").unwrap(),
+            &AgentId::parse("claude_code").unwrap(),
             Some("provider-1"),
             Some("draft-secret"),
             None,
@@ -120,7 +120,7 @@ async fn probe_key_prefers_the_draft_and_can_reuse_the_edited_provider_secret() 
     assert_eq!(
         resolve_probe_api_key_from(
             &store_path,
-            &AgentId::parse("gemini").unwrap(),
+            &AgentId::parse("claude_code").unwrap(),
             Some("provider-1"),
             None,
             None,
@@ -466,20 +466,6 @@ async fn enabling_native_codex_provider_restores_official_config_and_external_ca
     assert_eq!(auth["OPENAI_API_KEY"], "sk-native");
 }
 
-#[test]
-fn gemini_cli_home_is_a_parent_directory_for_provider_projection() {
-    let home = Path::new("/users/example");
-    let homes = ProviderNativeHomes::resolve(
-        home,
-        &HashMap::from([(
-            "GEMINI_CLI_HOME".to_string(),
-            "/profiles/google".to_string(),
-        )]),
-    );
-
-    assert_eq!(homes.gemini, PathBuf::from("/profiles/google/.gemini"));
-}
-
 #[tokio::test]
 async fn bound_claude_provider_projects_structured_model_and_preserves_unknown_settings() {
     let temp = tempfile::tempdir().unwrap();
@@ -517,151 +503,44 @@ async fn bound_claude_provider_projects_structured_model_and_preserves_unknown_s
 }
 
 #[tokio::test]
-async fn gemini_provider_binding_scrubs_conflicting_auth_and_restores_it_on_unbind() {
+async fn antigravity_and_gemini_reject_reusable_model_provider_operations() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
-    let settings_path = home.join(".gemini/settings.json");
     let store_path = temp.path().join("data/providers.json");
-    tokio::fs::create_dir_all(settings_path.parent().unwrap())
-        .await
-        .unwrap();
-    tokio::fs::write(
-        &settings_path,
-        br#"{"env":{"GOOGLE_API_KEY":"vertex-old","GOOGLE_CLOUD_PROJECT":"project-old","KEEP":"yes"}}"#,
-    )
-    .await
-    .unwrap();
-    let agent_id = AgentId::parse("gemini").unwrap();
-    let env = HashMap::from([(
-        "GEMINI_HOME".to_string(),
-        home.join(".gemini").to_string_lossy().into_owned(),
-    )]);
-    let created = save(
-        &store_path,
-        &home,
-        &env,
-        AgentModelProviderSaveRequest {
-            id: None,
-            name: "Gateway".to_string(),
-            agent_id: agent_id.clone(),
-            api_url: "https://gemini.example/v1".to_string(),
-            api_key: Some("provider-secret".to_string()),
-            model: "gemini-provider-model".to_string(),
-        },
-    )
-    .await
-    .unwrap();
-    bind(
-        &store_path,
-        &home,
-        &env,
-        agent_id.clone(),
-        Some(created.providers[0].id.clone()),
-    )
-    .await
-    .unwrap();
-    let bound: Value =
-        serde_json::from_slice(&tokio::fs::read(&settings_path).await.unwrap()).unwrap();
-    assert_eq!(bound["security"]["auth"]["selectedType"], "gemini-api-key");
-    assert_eq!(bound["model"]["name"], "gemini-provider-model");
-    assert_eq!(bound["env"]["KEEP"], "yes");
-    assert!(bound["env"].get("GOOGLE_API_KEY").is_none());
-    assert!(bound["env"].get("GOOGLE_CLOUD_PROJECT").is_none());
-    let env_text = tokio::fs::read_to_string(home.join(".gemini/.env"))
-        .await
-        .unwrap();
-    assert!(env_text.contains("GOOGLE_GEMINI_BASE_URL=https://gemini.example/v1"));
-    assert!(env_text.contains("GEMINI_API_KEY=provider-secret"));
-    assert!(env_text.contains("GEMINI_MODEL=gemini-provider-model"));
+    let env = HashMap::new();
 
-    bind(&store_path, &home, &env, agent_id, None)
-        .await
-        .unwrap();
-    assert!(!home.join(".gemini/.env").exists());
-    let restored: Value =
-        serde_json::from_slice(&tokio::fs::read(&settings_path).await.unwrap()).unwrap();
-    assert_eq!(restored["env"]["GOOGLE_API_KEY"], "vertex-old");
-    assert_eq!(restored["env"]["GOOGLE_CLOUD_PROJECT"], "project-old");
-    assert_eq!(restored["env"]["KEEP"], "yes");
-    assert!(restored.get("security").is_none());
-    assert!(restored.get("model").is_none());
-}
-
-#[tokio::test]
-async fn antigravity_provider_binding_writes_acp_settings_auth_type() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
-    let settings_path = home.join(".gemini/antigravity-acp/settings.json");
-    let env_path = home.join(".gemini/antigravity-acp/.env");
-    let store_path = temp.path().join("data/providers.json");
-    tokio::fs::create_dir_all(settings_path.parent().unwrap())
-        .await
-        .unwrap();
-    tokio::fs::write(
-        &settings_path,
-        br#"{"keep":true,"auth":{"type":"oauth-personal"},"env":{"GOOGLE_API_KEY":"old"}}"#,
-    )
-    .await
-    .unwrap();
-    tokio::fs::write(&env_path, "GOOGLE_API_KEY=old\nKEEP=yes\n")
-        .await
-        .unwrap();
-    let agent_id = AgentId::parse("antigravity").unwrap();
-    let env = HashMap::from([(
-        "GEMINI_HOME".to_string(),
-        home.join(".gemini").to_string_lossy().into_owned(),
-    )]);
-    let created = save(
-        &store_path,
-        &home,
-        &env,
-        AgentModelProviderSaveRequest {
-            id: None,
-            name: "Gateway".to_string(),
-            agent_id: agent_id.clone(),
-            api_url: "https://gemini.example/v1".to_string(),
-            api_key: Some("provider-secret".to_string()),
-            model: "gemini-3".to_string(),
-        },
-    )
-    .await
-    .unwrap();
-    bind(
-        &store_path,
-        &home,
-        &env,
-        agent_id.clone(),
-        Some(created.providers[0].id.clone()),
-    )
-    .await
-    .unwrap();
-    let bound: Value =
-        serde_json::from_slice(&tokio::fs::read(&settings_path).await.unwrap()).unwrap();
-    assert_eq!(bound["keep"], true);
-    assert_eq!(bound["auth"]["type"], "gemini-api-key");
-    assert!(
-        bound.get("env").is_none(),
-        "agy_acp_server rejects env key in settings.json"
-    );
-    let env_text = tokio::fs::read_to_string(&env_path).await.unwrap();
-    assert!(env_text.contains("KEEP=yes"));
-    assert!(env_text.contains("GOOGLE_GEMINI_BASE_URL=https://gemini.example/v1"));
-    assert!(env_text.contains("GEMINI_API_KEY=provider-secret"));
-    assert!(env_text.contains("GEMINI_MODEL=gemini-3"));
-    assert!(!env_text.contains("GOOGLE_API_KEY=old"));
-
-    bind(&store_path, &home, &env, agent_id, None)
-        .await
-        .unwrap();
-    let restored: Value =
-        serde_json::from_slice(&tokio::fs::read(&settings_path).await.unwrap()).unwrap();
-    assert_eq!(restored["auth"]["type"], "oauth-personal");
-    assert!(restored.get("env").is_none());
-    assert_eq!(restored["keep"], true);
-    let restored_env = tokio::fs::read_to_string(&env_path).await.unwrap();
-    assert!(restored_env.contains("GOOGLE_API_KEY=old"));
-    assert!(restored_env.contains("KEEP=yes"));
-    assert!(!restored_env.contains("provider-secret"));
+    for raw_id in ["antigravity", "gemini"] {
+        let agent_id = AgentId::parse(raw_id).unwrap();
+        assert!(list(&store_path, agent_id.clone()).await.is_err());
+        assert!(
+            save(
+                &store_path,
+                &home,
+                &env,
+                AgentModelProviderSaveRequest {
+                    id: None,
+                    name: "Gateway".to_string(),
+                    agent_id: agent_id.clone(),
+                    api_url: "https://gemini.example/v1".to_string(),
+                    api_key: Some("provider-secret".to_string()),
+                    model: "gemini-3".to_string(),
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            bind(
+                &store_path,
+                &home,
+                &env,
+                agent_id,
+                Some("provider-1".to_string()),
+            )
+            .await
+            .is_err()
+        );
+    }
 }
 
 #[tokio::test]
@@ -2043,32 +1922,6 @@ async fn official_anthropic_url_is_not_adopted_as_a_provider() {
     .unwrap();
     assert!(view.providers.is_empty());
     assert_eq!(view.bound_provider_id, None);
-}
-
-#[tokio::test]
-async fn native_gemini_custom_endpoint_is_adopted_and_bound() {
-    let temp = tempfile::tempdir().unwrap();
-    let gemini_home = temp.path().join("home/.gemini");
-    let store_path = temp.path().join("data/providers.json");
-    tokio::fs::create_dir_all(&gemini_home).await.unwrap();
-    tokio::fs::write(
-        gemini_home.join("settings.json"),
-        br#"{"env":{"GEMINI_BASE_URL":"https://gateway.example/v1","GEMINI_API_KEY":"sk-gemini","GEMINI_MODEL":"gemini-pro"}}"#,
-    )
-    .await
-    .unwrap();
-    let view = list_with_native(
-        &store_path,
-        AgentId::parse("gemini").unwrap(),
-        Some(&gemini_home),
-    )
-    .await
-    .unwrap();
-    assert_eq!(view.providers.len(), 1);
-    let provider = &view.providers[0];
-    assert!(provider.bound);
-    assert_eq!(provider.api_url, "https://gateway.example/v1");
-    assert_eq!(provider.api_key, "sk-gemini");
 }
 
 #[tokio::test]

@@ -51,10 +51,19 @@ export function mergeOpenTimelineRows(
   const firstSharedIncomingIndex = incoming.findIndex((row) =>
     byId.has(row.row_id)
   );
+  let lastSharedIncomingIndex = -1;
+  for (let index = incoming.length - 1; index >= 0; index -= 1) {
+    if (byId.has(incoming[index]!.row_id)) {
+      lastSharedIncomingIndex = index;
+      break;
+    }
+  }
   const firstRow = existing[0]!;
   const firstRevision = revisionOf(firstRow);
   const older: TimelineRow[] = [];
   const newer: TimelineRow[] = [];
+  const insertAfterShared = new Map<string, TimelineRow[]>();
+  let lastSharedRowId: string | null = null;
   for (let index = 0; index < incoming.length; index += 1) {
     const row = incoming[index]!;
     const previous = byId.get(row.row_id);
@@ -62,6 +71,7 @@ export function mergeOpenTimelineRows(
       if (revisionOf(row) >= revisionOf(previous)) {
         byId.set(row.row_id, row);
       }
+      lastSharedRowId = row.row_id;
       continue;
     }
     if (firstSharedIncomingIndex >= 0) {
@@ -71,6 +81,13 @@ export function mergeOpenTimelineRows(
         revisionOf(row) <= revisionOf(anchor)
       ) {
         older.push(row);
+      } else if (lastSharedRowId !== null && index < lastSharedIncomingIndex) {
+        const bucket = insertAfterShared.get(lastSharedRowId);
+        if (bucket) {
+          bucket.push(row);
+        } else {
+          insertAfterShared.set(lastSharedRowId, [row]);
+        }
       } else {
         newer.push(row);
       }
@@ -80,11 +97,16 @@ export function mergeOpenTimelineRows(
       newer.push(row);
     }
   }
-  return [
-    ...older,
-    ...existing.map((row) => byId.get(row.row_id) ?? row),
-    ...newer,
-  ];
+  const middle: TimelineRow[] = [];
+  for (const row of existing) {
+    middle.push(byId.get(row.row_id) ?? row);
+    const trailing = insertAfterShared.get(row.row_id);
+    if (trailing) {
+      middle.push(...trailing);
+      insertAfterShared.delete(row.row_id);
+    }
+  }
+  return [...older, ...middle, ...newer];
 }
 
 export function computeAnchoredTimelineStartIndex(input: {

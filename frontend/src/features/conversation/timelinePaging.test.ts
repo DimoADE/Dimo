@@ -130,6 +130,23 @@ describe('mergeOpenTimelineRows', () => {
       't10:user',
     ]);
   });
+
+  it('inserts an unseen incoming row between two shared anchors in chronological position instead of appending it at the tail', () => {
+    const cancelledAssistant: TimelineRow = {
+      ...row('t9', 10n),
+      row_id: 't9:assistant',
+    };
+    const merged = mergeOpenTimelineRows(
+      [row('t0', 1n), row('t9', 9n), row('t10', 11n)],
+      [row('t9', 9n), cancelledAssistant, row('t10', 11n)]
+    );
+    expect(merged.map((item) => item.row_id)).toEqual([
+      't0:user',
+      't9:user',
+      't9:assistant',
+      't10:user',
+    ]);
+  });
 });
 
 describe('computeAnchoredTimelineStartIndex', () => {

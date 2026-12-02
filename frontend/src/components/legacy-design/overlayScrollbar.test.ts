@@ -332,4 +332,180 @@ describe('overlay scrollbar host', () => {
 
     outer.remove();
   });
+
+  it('skips hidden-scrollbar nested conversation regions and falls through to the outer conversation scroller', () => {
+    const outer = document.createElement('div');
+    outer.dataset.panel = 'conversation-logs';
+    outer.style.overflowY = 'auto';
+    outer.style.overflowX = 'hidden';
+    Object.defineProperty(outer, 'clientWidth', { value: 600 });
+    Object.defineProperty(outer, 'clientHeight', { value: 500 });
+    Object.defineProperty(outer, 'scrollWidth', { value: 600 });
+    Object.defineProperty(outer, 'scrollHeight', { value: 3000 });
+
+    const makeNested = (el: HTMLElement) => {
+      el.style.overflowY = 'auto';
+      el.style.overflowX = 'hidden';
+      Object.defineProperty(el, 'clientWidth', { value: 520 });
+      Object.defineProperty(el, 'clientHeight', { value: 1800 });
+      Object.defineProperty(el, 'scrollWidth', { value: 520 });
+      Object.defineProperty(el, 'scrollHeight', { value: 3600 });
+      const child = document.createElement('p');
+      el.append(child);
+      return child;
+    };
+
+    const nestedProcess = document.createElement('div');
+    nestedProcess.className = 'conv-nested-scroll';
+    nestedProcess.dataset.nestedScroll = '';
+    const processChild = makeNested(nestedProcess);
+
+    const thinking = document.createElement('div');
+    thinking.className = 'conv-thinking-content';
+    thinking.dataset.nestedScroll = '';
+    const thinkingChild = makeNested(thinking);
+
+    const astryxGroup = document.createElement('div');
+    astryxGroup.className = 'astryx-chat-tool-calls';
+    const astryxHeader = document.createElement('div');
+    astryxHeader.setAttribute('role', 'button');
+    astryxHeader.setAttribute('aria-expanded', 'true');
+    const astryxBody = document.createElement('div');
+    const astryxChild = makeNested(astryxBody);
+    astryxGroup.append(astryxHeader, astryxBody);
+
+    const customSkip = document.createElement('div');
+    customSkip.dataset.overlayScrollbar = 'skip';
+    const customSkipChild = makeNested(customSkip);
+
+    outer.append(nestedProcess, thinking, astryxGroup, customSkip);
+    document.body.append(outer);
+
+    expect(findScroller(processChild, 'y')).toBe(outer);
+    expect(findScroller(thinkingChild, 'y')).toBe(outer);
+    expect(findScroller(astryxChild, 'y')).toBe(outer);
+    expect(findScroller(customSkipChild, 'y')).toBe(outer);
+
+    const navList = document.createElement('div');
+    navList.className = 'conv-message-nav-list';
+    const navTick = makeNested(navList);
+    document.body.append(navList);
+
+    expect(findScroller(navTick, 'y')).toBeNull();
+
+    outer.remove();
+    navList.remove();
+  });
+
+  it('does not attach a vertical thumb when a nested-scroll container scrolls, while keeping outer/child thumbs accurate', () => {
+    const vertical = document.createElement('div');
+    const horizontal = document.createElement('div');
+    document.body.append(vertical, horizontal);
+    const detach = attachOverlayScrollbars(document, {
+      vertical,
+      horizontal,
+    });
+
+    const mockRect = (
+      el: HTMLElement,
+      getRect: () => {
+        top: number;
+        left: number;
+        right: number;
+        bottom: number;
+      }
+    ) => {
+      const toDomRect = () => {
+        const r = getRect();
+        return {
+          ...r,
+          width: r.right - r.left,
+          height: r.bottom - r.top,
+          x: r.left,
+          y: r.top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      };
+      el.getBoundingClientRect = toDomRect;
+      el.getClientRects = () =>
+        ({
+          length: 1,
+          0: toDomRect(),
+          item: () => toDomRect(),
+        }) as unknown as DOMRectList;
+    };
+
+    const outer = document.createElement('div');
+    outer.dataset.panel = 'conversation-logs';
+    outer.style.overflowY = 'auto';
+    outer.style.overflowX = 'hidden';
+    Object.defineProperty(outer, 'clientWidth', { value: 600 });
+    Object.defineProperty(outer, 'clientHeight', { value: 500 });
+    Object.defineProperty(outer, 'scrollWidth', { value: 600 });
+    Object.defineProperty(outer, 'scrollHeight', { value: 3000 });
+    Object.defineProperty(outer, 'scrollTop', { value: 200, writable: true });
+    mockRect(outer, () => ({ top: 0, left: 0, right: 600, bottom: 500 }));
+
+    const nested = document.createElement('div');
+    nested.className = 'conv-nested-scroll';
+    nested.dataset.nestedScroll = '';
+    nested.style.overflowY = 'auto';
+    nested.style.overflowX = 'hidden';
+    Object.defineProperty(nested, 'clientWidth', { value: 520 });
+    Object.defineProperty(nested, 'clientHeight', { value: 1800 });
+    Object.defineProperty(nested, 'scrollWidth', { value: 520 });
+    Object.defineProperty(nested, 'scrollHeight', { value: 3600 });
+    Object.defineProperty(nested, 'scrollTop', { value: 100, writable: true });
+    mockRect(nested, () => ({ top: -100, left: 20, right: 540, bottom: 1700 }));
+
+    const nestedContent = document.createElement('p');
+    nested.append(nestedContent);
+
+    let codeTop = 120;
+    const codeBlock = document.createElement('pre');
+    codeBlock.style.overflowX = 'auto';
+    codeBlock.style.overflowY = 'hidden';
+    Object.defineProperty(codeBlock, 'clientWidth', { value: 480 });
+    Object.defineProperty(codeBlock, 'clientHeight', { value: 80 });
+    Object.defineProperty(codeBlock, 'scrollWidth', { value: 960 });
+    Object.defineProperty(codeBlock, 'scrollHeight', { value: 80 });
+    Object.defineProperty(codeBlock, 'scrollLeft', {
+      value: 0,
+      writable: true,
+    });
+    mockRect(codeBlock, () => ({
+      top: codeTop,
+      left: 30,
+      right: 510,
+      bottom: codeTop + 80,
+    }));
+    nested.append(codeBlock);
+
+    outer.append(nested);
+    document.body.append(outer);
+
+    // 1. Direct scroll on nested container alone must not show a thumb on it.
+    nested.dispatchEvent(new Event('scroll', { bubbles: true }));
+    expect(vertical.classList.contains('is-visible')).toBe(false);
+
+    // 2. Hovering inside nested container binds vertical thumb to outer conversation pane, not nested.
+    nestedContent.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    expect(vertical.classList.contains('is-visible')).toBe(true);
+    expect(vertical.style.left).toBe(`${600 - THUMB_PX - EDGE_INSET}px`);
+
+    // 3. Subsequent nested scroll must keep vertical thumb on outer pane and update any active child scroller.
+    codeBlock.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    expect(horizontal.classList.contains('is-visible')).toBe(true);
+    expect(parseFloat(horizontal.style.top)).toBe(200 - THUMB_PX - EDGE_INSET);
+
+    codeTop = 180;
+    nested.dispatchEvent(new Event('scroll', { bubbles: true }));
+    expect(vertical.style.left).toBe(`${600 - THUMB_PX - EDGE_INSET}px`);
+    expect(parseFloat(horizontal.style.top)).toBe(260 - THUMB_PX - EDGE_INSET);
+
+    detach();
+    vertical.remove();
+    horizontal.remove();
+    outer.remove();
+  });
 });

@@ -1888,4 +1888,73 @@ describe('KanbanSessionConversationView', () => {
       globalThis.ResizeObserver = originalResizeObserver;
     }
   });
+
+  it('reactively switches the active workspace when session-workspace-switched updates the session cache', async () => {
+    const { syncSessionWorkspaceInCaches } = await import(
+      '@/lib/sessionQueryCache'
+    );
+    const rootWorkspace = createWorkspace('ws-root');
+    const targetWorkspace: Workspace = {
+      ...createWorkspace('ws-wt'),
+      branch: 'feat/agent-wt',
+      use_worktree: true,
+      container_ref: '/repo/.worktrees/feat-agent-wt',
+    };
+    const session = createSession('session-agent-switch', rootWorkspace.id);
+
+    attemptsGetMock.mockResolvedValue(rootWorkspace);
+    sessionsGetByIdMock.mockResolvedValue(session);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(['taskAttempt', rootWorkspace.id], rootWorkspace);
+    queryClient.setQueryData(['session', session.id], session);
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KanbanSessionConversationPlacementProvider>
+            <KanbanSessionConversationView
+              workspaceId={rootWorkspace.id}
+              sessionId={session.id}
+              interactive={true}
+            />
+          </KanbanSessionConversationPlacementProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('virtualized-list')).toHaveTextContent(
+        `${rootWorkspace.id}:${session.id}`
+      );
+    });
+
+    attemptsGetMock.mockResolvedValue(targetWorkspace);
+    sessionsGetByIdMock.mockResolvedValue({
+      ...session,
+      workspace_id: targetWorkspace.id,
+      task_id: targetWorkspace.task_id,
+    });
+
+    act(() => {
+      syncSessionWorkspaceInCaches(queryClient, {
+        session_id: session.id,
+        project_id: 'project-1',
+        from_workspace_id: rootWorkspace.id,
+        to_workspace_id: targetWorkspace.id,
+        task_id: targetWorkspace.task_id,
+        branch: targetWorkspace.branch,
+        use_worktree: true,
+        working_dir: targetWorkspace.container_ref,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('virtualized-list')).toHaveTextContent(
+        `${targetWorkspace.id}:${session.id}`
+      );
+    });
+  });
 });

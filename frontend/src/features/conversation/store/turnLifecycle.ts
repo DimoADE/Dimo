@@ -14,10 +14,7 @@ import type {
 
 import { plausibleTurnStartMs } from '@/components/NormalizedConversation/thread/turnClock';
 import { mergeReportedTurnUsage } from '../reportedTurnUsage';
-import {
-  mergeOpenTimelineRows,
-  preferLoadedOlderCursor,
-} from '../timelinePaging';
+import { preferLoadedOlderCursor } from '../timelinePaging';
 import {
   TERMINAL_ROW_PHASES,
   combineWindowAndLiveRows,
@@ -51,6 +48,7 @@ import {
   isTerminalMessageRow,
   markSettledAssistantRow,
   maxLiveRowRevision,
+  mergeReloadTimelineWindow,
   normalizeAgentIdentity,
   opRevision,
   overlayRevisionHorizon,
@@ -245,17 +243,23 @@ export function conversationStoreReducer(
         const forceReplace = Boolean(action.forceReplaceWindow);
         const keepRealtimeRows =
           !forceReplace && entry.lastSequence > detailLastSequence;
-        const incomingRows = action.detail.timeline.rows;
         const priorLiveRows = forceReplace ? [] : entry.liveRows;
         const priorLiveText = forceReplace ? {} : entry.liveText;
 
-        const incomingIds = new Set(incomingRows.map((row) => row.row_id));
-        const baseWindowRows =
-          keepRealtimeRows &&
-          entry.windowRows.length > 0 &&
-          entry.windowRows.some((row) => incomingIds.has(row.row_id))
-            ? mergeOpenTimelineRows(entry.windowRows, incomingRows)
-            : incomingRows;
+        const {
+          baseWindowRows,
+          aheadPriorLiveRows,
+          preservePriorWindow,
+          hasPriorHistory,
+        } = mergeReloadTimelineWindow({
+          conversationId: action.conversationId,
+          existingWindowRows: entry.windowRows,
+          existingLiveRows: priorLiveRows,
+          existingLastSequence: entry.lastSequence,
+          existingGapKind: entry.gap.kind,
+          detail: action.detail,
+          forceReplace,
+        });
         const droppedWindowSeed = dropSeededInitialPrompt(
           action.conversationId,
           baseWindowRows,
@@ -285,7 +289,7 @@ export function conversationStoreReducer(
 
         const prunedLive = pruneConvergedLiveState(
           windowRows,
-          priorLiveRows,
+          aheadPriorLiveRows,
           priorLiveText
         );
         const nextOptimisticTurns = keepRealtimeRows
@@ -363,6 +367,13 @@ export function conversationStoreReducer(
           nextSessionModes.modes.length > 0 ||
           Boolean(nextSessionModes.current) ||
           nextSessionConfigOptions.length > 0;
+        const nextOlderCursor = preservePriorWindow
+          ? preferLoadedOlderCursor(
+              entry.olderCursor,
+              action.detail.timeline.older_cursor,
+              hasPriorHistory
+            )
+          : (action.detail.timeline.older_cursor ?? null);
         return {
           ...entry,
           detail,
@@ -413,27 +424,17 @@ export function conversationStoreReducer(
             action.detail.prompt_suggestion !== null
               ? action.detail.prompt_suggestion
               : entry.promptSuggestion,
-          olderCursor: keepRealtimeRows
-            ? preferLoadedOlderCursor(
-                entry.olderCursor,
-                action.detail.timeline.older_cursor,
-                entry.windowRows.length > 0
-              )
-            : (action.detail.timeline.older_cursor ?? null),
-          prefixHash: keepRealtimeRows
-            ? preferLoadedOlderCursor(
-                entry.olderCursor,
-                action.detail.timeline.older_cursor,
-                entry.windowRows.length > 0
-              ) === (action.detail.timeline.older_cursor ?? null)
+          olderCursor: nextOlderCursor,
+          prefixHash: preservePriorWindow
+            ? nextOlderCursor === (action.detail.timeline.older_cursor ?? null)
               ? (windowPrefixHash(action.detail) ?? entry.prefixHash)
               : entry.prefixHash
             : windowPrefixHash(action.detail),
-          userTurnsBeforeOffset: keepRealtimeRows
+          userTurnsBeforeOffset: preservePriorWindow
             ? entry.userTurnsBeforeOffset
             : Number(action.detail.user_turns_before_offset ?? 0),
-          loadedToStart: keepRealtimeRows
-            ? entry.loadedToStart
+          loadedToStart: preservePriorWindow
+            ? nextOlderCursor == null
             : action.detail.timeline.older_cursor == null,
         };
       });

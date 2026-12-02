@@ -94,6 +94,7 @@ export function AskQuestionToolCard({
   }, [title]);
 
   if (!resolvedRequest) return null;
+  if (questions.length === 0 && !hasAnyAnswer && !declined) return null;
 
   return (
     <div

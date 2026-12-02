@@ -1,14 +1,49 @@
 import type { NormalizedEntry } from 'shared/types';
 import type { ToolResultBlock, ToolUseBlock } from '../messageTurnBlocks';
-import { isQuestionToolName } from '@/components/tasks/follow-up/agentQuestionModel';
+import {
+  answerStateFromToolResult,
+  isQuestionDeclined,
+  isQuestionToolName,
+  questionRequestFromToolUse,
+  questionTabsFromRequest,
+} from '@/components/tasks/follow-up/agentQuestionModel';
 import { AskQuestionToolCard } from './AskQuestionToolCard';
 
 export function isAskQuestionToolEntry(entry: NormalizedEntry): boolean {
-  return (
-    entry.entry_type.type === 'tool_use' &&
-    entry.entry_type.action_type.action === 'tool' &&
-    isQuestionToolName(entry.entry_type.action_type.tool_name)
-  );
+  if (
+    entry.entry_type.type !== 'tool_use' ||
+    entry.entry_type.action_type.action !== 'tool'
+  ) {
+    return false;
+  }
+  const action = entry.entry_type.action_type;
+  if (!isQuestionToolName(action.tool_name)) return false;
+  const use: ToolUseBlock = {
+    type: 'tool_use',
+    tool_use_id: action.tool_name,
+    tool_name: action.tool_name,
+    kind: null,
+    input_preview:
+      action.arguments == null ? null : JSON.stringify(action.arguments),
+    meta: null,
+  };
+  const result: ToolResultBlock | null =
+    action.result == null
+      ? null
+      : {
+          type: 'tool_result',
+          tool_use_id: action.tool_name,
+          output_preview:
+            typeof action.result.value === 'string'
+              ? action.result.value
+              : JSON.stringify(action.result.value),
+          is_error: false,
+          agent_stats: null,
+        };
+  const tabs = questionTabsFromRequest(questionRequestFromToolUse(use));
+  if (tabs.length > 0) return true;
+  if (answerStateFromToolResult(tabs, result) !== null) return true;
+  return isQuestionDeclined(null, result);
 }
 
 export function AskQuestionResultCard({

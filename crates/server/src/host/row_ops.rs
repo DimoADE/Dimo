@@ -9,7 +9,7 @@ use std::sync::Arc;
 use agents::conversation::ConversationRowOpBatch;
 use conversations::{
     ConversationEventPublisher, ConversationEventSink, ConversationLivePipeline,
-    ConversationRowProjectors, WorkspaceSessionsChanged,
+    ConversationRowProjectors, SessionWorkspaceSwitched, WorkspaceSessionsChanged,
 };
 use db::models::conversation_event::ConversationEventRecord;
 use sqlx::SqlitePool;
@@ -45,6 +45,10 @@ impl ConversationEventSink for HostBusSink {
 
     fn emit_workspaces_sessions_changed(&self, payload: WorkspaceSessionsChanged) {
         self.bus.emit("workspace-sessions-changed", payload);
+    }
+
+    fn emit_session_workspace_switched(&self, payload: SessionWorkspaceSwitched) {
+        self.bus.emit("session-workspace-switched", payload);
     }
 }
 
@@ -93,6 +97,10 @@ impl ConversationEventPublisher for HostRowOpPublisher {
 
     async fn flush_conversation(&self, conversation_id: Uuid) {
         self.pipeline.flush_conversation(conversation_id);
+    }
+
+    async fn publish_session_workspace_switched(&self, payload: SessionWorkspaceSwitched) {
+        self.pipeline.publish_session_workspace_switched(payload);
     }
 }
 

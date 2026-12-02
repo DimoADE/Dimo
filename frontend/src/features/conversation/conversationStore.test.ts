@@ -2061,7 +2061,7 @@ describe('conversationStore (row-op dumb container)', () => {
     expect(entry.rows.at(-1)?.row_id).toBe('t39:user');
   });
 
-  it('replaces paged rows when a later tail window arrives', () => {
+  it('preserves paged rows on a non-forced tail reload and replaces them only when forceReplaceWindow is set', () => {
     const tail = [userRow('t16', 'tail', 16n), userRow('t17', 'latest', 17n)];
     let detail = emptyDetail(tail);
     detail.timeline.last_sequence = 17n;
@@ -2088,6 +2088,20 @@ describe('conversationStore (row-op dumb container)', () => {
       type: 'load_success',
       conversationId: CONVERSATION_ID,
       detail,
+    });
+    expect(entryOf(state).rows.map((row) => row.row_id)).toEqual([
+      't0:user',
+      't1:user',
+      't16:user',
+      't17:user',
+    ]);
+    expect(entryOf(state).olderCursor).toBe('0');
+
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail,
+      forceReplaceWindow: true,
     });
     expect(entryOf(state).rows.map((row) => row.row_id)).toEqual([
       't16:user',
@@ -4103,6 +4117,238 @@ describe('conversationStore (row-op dumb container)', () => {
       (row) => row.turn.role === 'assistant'
     );
     expect(textOf(assistant?.turn.blocks ?? [])).toBe('already-next-tail');
+  });
+
+  it('preserves loaded windowRows and paging cursors on a newer truncated tail load_success (e.g. session_bind_ready after stop->error->send)', () => {
+    const initialDetail = emptyDetail([
+      userRow('t1', 'msg 1', 1n),
+      assistantRow('t1', [{ type: 'text', text: 'reply 1' }], 2n),
+      userRow('t2', 'msg 2', 3n),
+      assistantRow('t2', [{ type: 'text', text: 'reply 2' }], 4n),
+      userRow('t3', 'msg 3', 5n),
+      assistantRow('t3', [{ type: 'text', text: 'reply 3' }], 6n),
+    ]);
+    initialDetail.timeline.last_sequence = 6n;
+    initialDetail.timeline.older_cursor = 'cursor-t1';
+    initialDetail.timeline.truncated_from_start = true;
+    initialDetail.user_turns_before_offset = 10;
+
+    let state = conversationStoreReducer(emptyConversationStoreState, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: initialDetail,
+    });
+
+    // Reload triggered by session_bind_ready after immediate stop -> error -> new turn t4:
+    // detailLastSequence (8n) > entry.lastSequence (6n), and SQLite returns only the tail window.
+    const reloadTail = emptyDetail([
+      userRow('t3', 'msg 3', 5n),
+      assistantRow('t3', [{ type: 'text', text: 'reply 3' }], 6n),
+      userRow('t4', 'msg 4', 8n),
+    ]);
+    reloadTail.timeline.last_sequence = 8n;
+    reloadTail.timeline.older_cursor = 'cursor-t3';
+    reloadTail.timeline.truncated_from_start = true;
+    reloadTail.user_turns_before_offset = 12;
+
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: reloadTail,
+    });
+
+    const entry = entryOf(state);
+    expect(timelineTurnsForEntry(entry).map((row) => row.turn.id)).toEqual([
+      't1:user',
+      't1:assistant',
+      't2:user',
+      't2:assistant',
+      't3:user',
+      't3:assistant',
+      't4:user',
+    ]);
+    expect(entry.liveRows).toEqual([]);
+    expect(entry.olderCursor).toBe('cursor-t1');
+    expect(entry.userTurnsBeforeOffset).toBe(10);
+    expect(entry.loadedToStart).toBe(false);
+  });
+
+  it('folds earlier liveRows into windowRows in chronological order when a truncated reload arrives instead of dropping history or appending old turns after the new turn', () => {
+    const initialDetail = emptyDetail([
+      userRow('t1', 'msg 1', 1n),
+      assistantRow('t1', [{ type: 'text', text: 'reply 1' }], 2n),
+    ]);
+    initialDetail.timeline.last_sequence = 2n;
+    initialDetail.timeline.older_cursor = null;
+    initialDetail.timeline.truncated_from_start = false;
+
+    let state = conversationStoreReducer(emptyConversationStoreState, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: initialDetail,
+    });
+    expect(entryOf(state).loadedToStart).toBe(true);
+
+    // Turns t2..t4 accumulate in liveRows during the active session.
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: batch(
+        [
+          { op: 'upsert', row: userRow('t2', 'msg 2', 3n) },
+          {
+            op: 'upsert',
+            row: assistantRow('t2', [{ type: 'text', text: 'reply 2' }], 4n),
+          },
+          { op: 'upsert', row: userRow('t3', 'msg 3', 5n) },
+          {
+            op: 'upsert',
+            row: assistantRow('t3', [{ type: 'text', text: 'reply 3' }], 6n),
+          },
+          { op: 'upsert', row: userRow('t4', 'stopped msg', 7n) },
+          {
+            op: 'upsert',
+            row: assistantRow(
+              't4',
+              [{ type: 'text', text: 'partial' }],
+              8n,
+              'cancelled'
+            ),
+          },
+        ],
+        8n
+      ),
+    });
+
+    // User sends t5 after connection failure; session_bind_ready triggers loadDetail
+    // which returns a byte/row-trimmed tail containing only t4 and t5.
+    const truncatedReload = emptyDetail([
+      userRow('t4', 'stopped msg', 7n),
+      assistantRow('t4', [{ type: 'text', text: 'partial' }], 8n, 'cancelled'),
+      streamingUser('t5', 'fresh follow-up', 10n),
+    ]);
+    truncatedReload.timeline.last_sequence = 10n;
+    truncatedReload.timeline.older_cursor = 'cursor-t4';
+    truncatedReload.timeline.truncated_from_start = true;
+    truncatedReload.in_flight_user_turn_id = 't5';
+
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: truncatedReload,
+    });
+
+    const entry = entryOf(state);
+    expect(timelineTurnsForEntry(entry).map((row) => row.turn.id)).toEqual([
+      't1:user',
+      't1:assistant',
+      't2:user',
+      't2:assistant',
+      't3:user',
+      't3:assistant',
+      't4:user',
+      't4:assistant',
+      't5:user',
+      't5:assistant',
+    ]);
+    // Earlier liveRows must have converged into windowRows, not lingered in liveRows.
+    expect(entry.liveRows).toEqual([]);
+    expect(entry.olderCursor).toBeNull();
+    expect(entry.loadedToStart).toBe(true);
+  });
+
+  it('preserves history when a byte-trimmed tail reload contains only the contiguous newly sent turn with no shared row_id', () => {
+    const initialDetail = emptyDetail([
+      userRow('t1', 'msg 1', 1n),
+      assistantRow('t1', [{ type: 'text', text: 'reply 1' }], 2n),
+    ]);
+    initialDetail.timeline.last_sequence = 2n;
+
+    let state = conversationStoreReducer(emptyConversationStoreState, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: initialDetail,
+    });
+
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: batch(
+        [
+          { op: 'upsert', row: userRow('t2', 'msg 2', 3n) },
+          {
+            op: 'upsert',
+            row: assistantRow('t2', [{ type: 'text', text: 'reply 2' }], 4n),
+          },
+        ],
+        4n
+      ),
+    });
+
+    // MAX_WINDOW_BYTES kept only the newest large turn t3 (rev 5n = lastSequence + 1n).
+    const singleRowByteTrimmed = emptyDetail([
+      streamingUser('t3', 'very large prompt', 5n),
+    ]);
+    singleRowByteTrimmed.timeline.last_sequence = 5n;
+    singleRowByteTrimmed.timeline.older_cursor = 'cursor-t3';
+    singleRowByteTrimmed.timeline.truncated_from_start = true;
+    singleRowByteTrimmed.in_flight_user_turn_id = 't3';
+
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: singleRowByteTrimmed,
+    });
+
+    const entry = entryOf(state);
+    expect(timelineTurnsForEntry(entry).map((row) => row.turn.id)).toEqual([
+      't1:user',
+      't1:assistant',
+      't2:user',
+      't2:assistant',
+      't3:user',
+      't3:assistant',
+    ]);
+    expect(entry.liveRows).toEqual([]);
+    expect(entry.loadedToStart).toBe(true);
+  });
+
+  it('drops stale pre-disconnect liveRows instead of appending them after a disjoint tail reload', () => {
+    const initialDetail = emptyDetail([userRow('t1', 'old 1', 1n)]);
+    initialDetail.timeline.last_sequence = 1n;
+
+    let state = conversationStoreReducer(emptyConversationStoreState, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: initialDetail,
+    });
+
+    state = conversationStoreReducer(state, {
+      type: 'row_ops',
+      batch: batch([{ op: 'upsert', row: userRow('t2', 'old 2', 2n) }], 2n),
+    });
+
+    // Long disconnect: turns t3..t19 happened elsewhere; reload returns disjoint tail [t20].
+    const disjointTail = emptyDetail([
+      userRow('t20', 'recent 20', 40n),
+      assistantRow('t20', [{ type: 'text', text: 'reply 20' }], 41n),
+    ]);
+    disjointTail.timeline.last_sequence = 41n;
+    disjointTail.timeline.older_cursor = 'cursor-t20';
+    disjointTail.timeline.truncated_from_start = true;
+
+    state = conversationStoreReducer(state, {
+      type: 'load_success',
+      conversationId: CONVERSATION_ID,
+      detail: disjointTail,
+    });
+
+    const entry = entryOf(state);
+    expect(timelineTurnsForEntry(entry).map((row) => row.turn.id)).toEqual([
+      't20:user',
+      't20:assistant',
+    ]);
+    expect(entry.liveRows).toEqual([]);
+    expect(entry.olderCursor).toBe('cursor-t20');
+    expect(entry.loadedToStart).toBe(false);
   });
 });
 

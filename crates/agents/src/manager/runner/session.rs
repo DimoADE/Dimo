@@ -350,20 +350,11 @@ impl AgentConnectionRunner {
         companion_capabilities: CompanionCapabilities,
         continues_from: Option<&str>,
     ) -> Result<String, acp::Error> {
-        let mut request = NewSessionRequest::new(working_dir.to_path_buf());
-        if self.capabilities.read().await.additional_directories {
-            request = request.additional_directories(self.snapshot.additional_directories.clone());
-        }
-        request.mcp_servers = self
-            .session_mcp_servers_with_companion(working_dir, session_id, companion_capabilities)
-            .await;
         *self.pending_session_id.lock().await = Some(session_id);
         self.emit_connection_status(AgentConnectionStatus::Connecting, None, Some(session_id));
-        let response = conn
-            .send_request(RawNewSessionRequest(request))
-            .block_task()
-            .await
-            .and_then(deserialize_raw_session_response::<NewSessionResponse>);
+        let response = self
+            .send_new_session_rpc(conn, working_dir, session_id, companion_capabilities)
+            .await;
         let (response, raw_models) = match response {
             Ok(response) => response,
             Err(error) => {
@@ -437,6 +428,59 @@ impl AgentConnectionRunner {
         }
         *self.pending_session_id.lock().await = None;
         Ok(acp_session_id)
+    }
+
+    async fn send_new_session_rpc(
+        &self,
+        conn: &ConnectionTo<Agent>,
+        working_dir: &Path,
+        session_id: AgentSessionId,
+        companion_capabilities: CompanionCapabilities,
+    ) -> Result<(NewSessionResponse, Option<serde_json::Value>), acp::Error> {
+        let mut last_contention = None;
+        for attempt in 0..=SESSION_CONTENTION_RETRIES {
+            if attempt > 0 {
+                tracing::info!(
+                    attempt,
+                    session_id = %session_id.0,
+                    "ACP session/new retry after contention"
+                );
+                self.emit(
+                    Some(session_id),
+                    None,
+                    AgentEvent::RawAcpDiagnostic {
+                        raw: serde_json::json!({
+                            "kind": crate::session_notice::SESSION_RECONNECT_PROGRESS_KIND,
+                            "attempt": attempt,
+                            "max_attempts": SESSION_CONTENTION_RETRIES,
+                            "stage": "session/new",
+                        }),
+                    },
+                );
+                tokio::time::sleep(SESSION_CONTENTION_BACKOFF).await;
+            }
+            let mut request = NewSessionRequest::new(working_dir.to_path_buf());
+            if self.capabilities.read().await.additional_directories {
+                request =
+                    request.additional_directories(self.snapshot.additional_directories.clone());
+            }
+            request.mcp_servers = self
+                .session_mcp_servers_with_companion(working_dir, session_id, companion_capabilities)
+                .await;
+            match conn
+                .send_request(RawNewSessionRequest(request))
+                .block_task()
+                .await
+                .and_then(deserialize_raw_session_response::<NewSessionResponse>)
+            {
+                Ok(response) => return Ok(response),
+                Err(error) if is_session_contention_error(&error.to_string()) => {
+                    last_contention = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_contention.expect("new_session contention retry records an error"))
     }
 
     async fn send_resume_session_rpc(

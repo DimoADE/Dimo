@@ -5,12 +5,12 @@
 //! usage endpoint and `CLAUDE_CONFIG_DIR` from Settings. OpenCode Go and Kimi
 //! Code use their official usage HTTP APIs and the same credential files as
 //! Settings login. Grok and Cursor keep their official account endpoints.
-//! None of the probes spawn a vendor CLI or touch live agent connections.
+//! Antigravity invokes the official `agy -p /usage --output-format json` CLI
+//! command without touching OAuth tokens directly. None of the probes touch
+//! live agent connections.
 //!
-//! Gemini, Qoder, CodeBuddy, and Antigravity stay unsupported: Gemini has no
-//! separate ACP login, Qoder and CodeBuddy only expose quota through private
-//! cookies, and Antigravity has no official public/ACP quota API (direct OAuth
-//! token reuse violates Google Antigravity ToS).
+//! Gemini, Qoder, and CodeBuddy stay unsupported: Gemini has no separate ACP
+//! login, and the other two only expose quota through private cookies.
 
 use std::{
     collections::HashMap,
@@ -71,6 +71,7 @@ const KIMI_USAGE_TIMEOUT_SECS: u64 = 15;
 #[derive(Debug, Clone, Default)]
 pub struct PlanProbeContext {
     pub codex_executable: Option<PathBuf>,
+    pub antigravity_executable: Option<PathBuf>,
     pub claude_config_dir: Option<PathBuf>,
     pub environment: HashMap<String, String>,
 }
@@ -190,11 +191,9 @@ pub async fn probe_plan_usage_with(
         "cursor" => probe_cursor_plan_usage().await,
         "opencode" => probe_opencode_go_plan_usage(context).await,
         "kimi_code" => probe_kimi_plan_usage(context).await,
-        // Temporarily disabled: Google Antigravity ToS prohibits third-party OAuth reuse and
-        // private Cloud Code quota polling. Re-enable only if an official quota API opens up.
-        // "antigravity" => crate::antigravity_plan::probe_antigravity_plan_usage(context).await,
+        "antigravity" => crate::antigravity_plan::probe_antigravity_plan_usage(context).await,
         // Gemini has no ACP credential of its own. Qoder and CodeBuddy have no
-        // stable public quota API. Antigravity has no official public/ACP quota API.
+        // stable public quota API.
         _ => PlanUsageResult::unavailable(PlanUsageUnavailableReason::UnsupportedAgent),
     };
     if let PlanUsageResult::Ok { usage } = &result
@@ -2280,16 +2279,14 @@ mod tests {
 
     #[test]
     fn unsupported_agents_report_unavailable() {
-        for raw_id in ["gemini", "antigravity"] {
-            let agent_id = AgentId::parse(raw_id).expect("valid agent id");
-            let result = tokio_test_block_on(probe_plan_usage(&agent_id));
-            assert_eq!(
-                result,
-                PlanUsageResult::Unavailable {
-                    reason: PlanUsageUnavailableReason::UnsupportedAgent
-                }
-            );
-        }
+        let agent_id = AgentId::parse("gemini").expect("valid agent id");
+        let result = tokio_test_block_on(probe_plan_usage(&agent_id));
+        assert_eq!(
+            result,
+            PlanUsageResult::Unavailable {
+                reason: PlanUsageUnavailableReason::UnsupportedAgent
+            }
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod launch;
 pub mod reactors;
 pub mod service;
 pub mod tools;
+mod workspace_switch;
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 

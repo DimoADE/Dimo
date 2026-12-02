@@ -24,6 +24,7 @@ Ordinary coding tasks need no orchestration tools.
 - Fail honestly: if the requested agent, model, or host is unavailable, report the error — never silently swap to a different agent or model without asking.
 - Async delivery: `delegate_task` (`mode: \"async\"`) automatically pushes coalesced completion results back into this conversation. Follow the returned `next` field; do NOT poll `task_status` in a loop.
 - Lifecycle control: use `task_cancel` (not `thread_interrupt`) to stop a delegated task; use `pending_request` to answer or escalate child permission prompts; use `thread_launch` / `create_threads` only when the user explicitly asks to open separate top-level threads.
+- Worktree switching: to move this conversation between the project root, an existing worktree, or a newly created isolated worktree, use `worktree_status` and `worktree_switch` (not raw `git worktree add` or `EnterWorktree`) so Dimo's UI, git panel, and session working directory stay in sync. When `worktree_switch` returns `status: \"scheduled\"`, stop making edits and finish your turn immediately so the switch commits cleanly.
 - Links: quote returned `dimo://conversation/...` links verbatim when referencing delegated or launched threads.
 </dimo_orchestration_instructions>";
 

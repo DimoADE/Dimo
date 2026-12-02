@@ -35,13 +35,30 @@ export type QuestionAnswerState = {
   customText: string;
 };
 
+const NON_QUESTION_TOOL_KINDS = new Set([
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'think',
+  'fetch',
+]);
+
+// Matches explicit user-question tool identifiers (standalone or namespaced
+// like `mcp__server__ask_user_question` / `server/ask_user_question`).
+// Does NOT match arbitrary titles, shell commands, or skill names containing
+// `ask` or `question` (e.g. `agy-ask`, `Read .../AskQuestionToolCard.tsx`).
 const QUESTION_TOOL_NAME =
-  /(ask_user_question|askuserquestion|ask_question|askquestion|request_user_input|requestuserinput|(^|[/:._-])(ask|question)([/:._-]|$))/i;
+  /^(?:.*(?:__|\/|:|\.))?(?:ask_user_question|askuserquestion|request_user_input|requestuserinput|ask_user|askuser|ask_question|askquestion|question)$/i;
 
 const CUSTOM_FIELD_SUFFIX = '_custom';
 
 export function isQuestionToolName(toolName: string): boolean {
-  return QUESTION_TOOL_NAME.test(toolName);
+  const trimmed = toolName.trim();
+  if (!trimmed) return false;
+  return QUESTION_TOOL_NAME.test(trimmed);
 }
 
 function hasStructuredQuestions(
@@ -62,12 +79,23 @@ function hasStructuredQuestions(
 export function isAskQuestionTool(use: ToolUseBlock): boolean {
   if (use.tool_use_id?.startsWith('interaction_')) return true;
   const meta = asObject(use.meta);
+  // When Claude Code native engine records the exact raw tool name, trust it
+  // instead of matching against the formatted display title (`use.tool_name`).
+  const claudeMeta = asObject(meta?.claudeCode);
+  const claudeToolName = readString(claudeMeta?.toolName);
+  if (claudeToolName) {
+    return isQuestionToolName(claudeToolName);
+  }
   const vendor = asObject(meta?.['x.ai/tool']);
   const vendorName = readString(vendor?.name);
   if (vendorName && isQuestionToolName(vendorName)) return true;
   const vendorKind = readString(vendor?.kind) || readString(use.kind);
-  if (vendorKind.replace(/[\s._-]/g, '').toLowerCase() === 'askuser') {
+  const normalizedKind = vendorKind.replace(/[\s._-]/g, '').toLowerCase();
+  if (normalizedKind === 'askuser') {
     return true;
+  }
+  if (normalizedKind && NON_QUESTION_TOOL_KINDS.has(normalizedKind)) {
+    return false;
   }
   if (isQuestionToolName(use.tool_name)) return true;
   const parsedInput = parseJson(use.input_preview);

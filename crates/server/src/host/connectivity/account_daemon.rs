@@ -388,12 +388,14 @@ async fn report_presence(
         .find(|item| item.kind == "official_relay")
         .map(|item| item.origin.clone());
 
+    let host_identity_pubkey = super::host_identity::global_host_identity().public_key_b64url();
     let encoded_host_id =
         url::form_urlencoded::byte_serialize(host_id.as_bytes()).collect::<String>();
     let url = format!("{origin}/api/account/hosts/{encoded_host_id}/presence");
     let body = json!({
         "hostName": host_name,
         "hostKind": host_kind,
+        "hostIdentityPubkey": host_identity_pubkey,
         "osType": std::env::consts::OS,
         "osArch": std::env::consts::ARCH,
         "appVersion": app_version,

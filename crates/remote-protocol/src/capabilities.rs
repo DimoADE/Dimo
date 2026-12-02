@@ -29,6 +29,8 @@ pub struct ServerCapabilities {
     pub capabilities: Vec<CapabilityId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_identity_pubkey: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reachability: Vec<crate::ReachabilityOrigin>,
 }
@@ -38,3 +40,33 @@ impl ServerCapabilities {
         self.capabilities.contains(capability)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_identity_pubkey_is_optional_and_roundtrips() {
+        let with_key = ServerCapabilities {
+            server_version: "0.1.0".to_string(),
+            protocol_version: "1.0".to_string(),
+            minimum_client_version: "0.1.0".to_string(),
+            capabilities: vec![CapabilityId::new("conversation.read")],
+            host_id: "host-1".to_string(),
+            host_identity_pubkey: Some("abc123pubkey".to_string()),
+            reachability: Vec::new(),
+        };
+        let encoded = serde_json::to_value(&with_key).expect("serialize");
+        assert_eq!(encoded["host_identity_pubkey"], "abc123pubkey");
+        let decoded: ServerCapabilities = serde_json::from_value(encoded).expect("deserialize");
+        assert_eq!(decoded, with_key);
+
+        let without_key = ServerCapabilities {
+            host_identity_pubkey: None,
+            ..with_key
+        };
+        let encoded_none = serde_json::to_value(&without_key).expect("serialize");
+        assert!(encoded_none.get("host_identity_pubkey").is_none());
+    }
+}
+

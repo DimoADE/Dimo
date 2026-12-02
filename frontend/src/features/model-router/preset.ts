@@ -15,8 +15,6 @@ import type { RouterProvision } from './account';
 export const MODEL_ROUTER_AGENTS = [
   'claude_code',
   'codex',
-  'gemini',
-  'antigravity',
   'kimi_code',
   'deepseek_harness',
   'grok',
@@ -157,17 +155,13 @@ export function nextUniqueDshProviderId(
 
 /**
  * Public model gateway. Matches the site `baseUrlForAgentImport` contract:
- * Claude Code, Gemini CLI, and Antigravity use the root because those clients
- * append their own version path. OpenAI-compatible clients need `/v1`.
+ * Claude Code uses the root because it appends its own version path.
+ * OpenAI-compatible clients need `/v1`.
  */
 export const MODEL_GATEWAY_ORIGIN = 'https://model.dimo-ai.com';
 const LEGACY_MODEL_HOST = 'model.xforever.xin';
 const MODEL_GATEWAY_HOST = 'model.dimo-ai.com';
-const MODEL_GATEWAY_ROOT_AGENTS = new Set([
-  'claude_code',
-  'gemini',
-  'antigravity',
-]);
+const MODEL_GATEWAY_ROOT_AGENTS = new Set(['claude_code']);
 
 function isOfficialModelGateway(url: URL): boolean {
   if (url.username || url.password) return false;

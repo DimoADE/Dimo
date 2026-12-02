@@ -1471,6 +1471,23 @@ impl ServerApplicationDomains {
         )
         .await
         .map_err(internal_error)?;
+        let working_dir =
+            conversations::resolve_workspace_display_working_dir(&self.pool, &target_workspace)
+                .await;
+        self.events.emit(
+            "session-workspace-switched",
+            conversations::SessionWorkspaceSwitched {
+                session_id: session.id,
+                project_id: target_workspace.project_id,
+                from_workspace_id: current_workspace.id,
+                to_workspace_id: target_workspace.id,
+                task_id: Some(target_workspace.task_id),
+                branch: (!target_workspace.branch.trim().is_empty())
+                    .then(|| target_workspace.branch.clone()),
+                use_worktree: target_workspace.use_worktree,
+                working_dir,
+            },
+        );
         for ws_id in [current_workspace.id, target_workspace.id] {
             self.events.emit(
                 "workspace-sessions-changed",

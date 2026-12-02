@@ -2,20 +2,31 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AAD_RESP,
+  buildE2eeV2Transcript,
   buildEncryptedRequestHeaders,
+  bytesToBase64Url,
   decryptResponseBodyText,
   decryptWsFrame,
+  E2eeDowngradeError,
+  E2eeHostIdentityMismatchError,
+  E2eeSignatureError,
   encryptRequestBody,
   encryptWsFrame,
   handshakeWebE2ee,
   HEADER_E2EE,
   HEADER_E2EE_CLIENT_PUB,
+  HEADER_E2EE_HOST_ID,
+  HEADER_E2EE_HOST_PUB,
   HEADER_E2EE_SERVER_PUB,
+  HEADER_E2EE_SERVER_SIG,
   HEADER_E2EE_SESSION,
+  HEADER_E2EE_TS,
+  HEADER_E2EE_VERSION,
   HKDF_INFO,
   HKDF_SALT,
   isLoopbackOrigin,
   isRelayOrigin,
+  performWebE2eeHandshake,
   shouldUseWebE2ee,
   type WebE2eeSession,
 } from '../webE2ee';
@@ -41,6 +52,93 @@ async function createTestSession(): Promise<{
       serverPubB64: 'c2VydmVy',
     },
     rawAesKey,
+  };
+}
+
+async function createSimulatedV2Host(options?: {
+  hostId?: string;
+  sessionId?: string;
+  unixTs?: number;
+  tamperServerPub?: boolean;
+  overrideHostPubHeader?: string;
+  overrideSigHeader?: string;
+}) {
+  const hostId = options?.hostId ?? 'host_v2_alpha';
+  const sessionId = options?.sessionId ?? 'srv_sess_v2_01';
+  const unixTs = options?.unixTs ?? Math.floor(Date.now() / 1000);
+
+  const identityKeyPair = (await crypto.subtle.generateKey(
+    { name: 'Ed25519' } as AlgorithmIdentifier,
+    true,
+    ['sign', 'verify']
+  )) as CryptoKeyPair;
+  const hostPubRaw = new Uint8Array(
+    await crypto.subtle.exportKey('raw', identityKeyPair.publicKey)
+  );
+  const hostPubB64Url = bytesToBase64Url(hostPubRaw);
+
+  const ecdhKeyPair = (await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  )) as CryptoKeyPair;
+  const serverPubRaw = new Uint8Array(
+    await crypto.subtle.exportKey('raw', ecdhKeyPair.publicKey)
+  );
+  const serverPubB64 = Buffer.from(serverPubRaw).toString('base64');
+
+  // Optional attacker key for MITM server_pub substitution test
+  const attackerKeyPair = (await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  )) as CryptoKeyPair;
+  const attackerPubRaw = new Uint8Array(
+    await crypto.subtle.exportKey('raw', attackerKeyPair.publicKey)
+  );
+  const attackerPubB64 = Buffer.from(attackerPubRaw).toString('base64');
+
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const reqHeaders = new Headers(init?.headers);
+    const clientPubB64 = reqHeaders.get(HEADER_E2EE_CLIENT_PUB) ?? '';
+    const transcript = buildE2eeV2Transcript({
+      hostId,
+      sessionId,
+      clientPubB64,
+      serverPubB64,
+      unixTs,
+    });
+    const sigBuffer = await crypto.subtle.sign(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      identityKeyPair.privateKey,
+      new TextEncoder().encode(transcript)
+    );
+    const sigB64Url = bytesToBase64Url(new Uint8Array(sigBuffer));
+
+    return new Response(JSON.stringify({ status: 'ok' }), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        [HEADER_E2EE]: 'v1',
+        [HEADER_E2EE_SESSION]: sessionId,
+        [HEADER_E2EE_SERVER_PUB]: options?.tamperServerPub
+          ? attackerPubB64
+          : serverPubB64,
+        [HEADER_E2EE_VERSION]: 'v2',
+        [HEADER_E2EE_HOST_ID]: hostId,
+        [HEADER_E2EE_HOST_PUB]: options?.overrideHostPubHeader ?? hostPubB64Url,
+        [HEADER_E2EE_TS]: String(unixTs),
+        [HEADER_E2EE_SERVER_SIG]: options?.overrideSigHeader ?? sigB64Url,
+      },
+    });
+  };
+
+  return {
+    hostId,
+    sessionId,
+    unixTs,
+    hostPubB64Url,
+    fetchImpl,
   };
 }
 
@@ -116,7 +214,7 @@ describe('webE2ee', () => {
     expect(decoded).toBe(payload);
   });
 
-  it('derives matching ECDH P-256 + HKDF-SHA256 session keys with a simulated Host', async () => {
+  it('derives matching ECDH P-256 + HKDF-SHA256 session keys with a simulated legacy v1 Host', async () => {
     const serverKeyPair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
       true,
@@ -147,6 +245,7 @@ describe('webE2ee', () => {
       { fetchImpl }
     );
     expect(clientSession.sessionId).toBe('srv_sess_99');
+    expect(clientSession.version).toBe('v1');
 
     // Derive server-side AES key using client's public key
     const clientPubBytes = new Uint8Array(
@@ -195,5 +294,129 @@ describe('webE2ee', () => {
       frame
     );
     expect(decodedByServer).toBe('hello-from-client');
+  });
+
+  it('verifies valid E2EE v2 Ed25519 handshake transcript and returns host identity', async () => {
+    const nowSec = 1_760_000_000;
+    const host = await createSimulatedV2Host({
+      hostId: 'host_verified_1',
+      unixTs: nowSec,
+    });
+
+    const session = await performWebE2eeHandshake(
+      'https://relay.dimo-ai.com/t/host_verified_1',
+      host.fetchImpl,
+      {
+        expectedHostId: 'host_verified_1',
+        expectedHostPubkey: host.hostPubB64Url,
+        nowSec,
+      }
+    );
+
+    expect(session.version).toBe('v2');
+    expect(session.hostId).toBe('host_verified_1');
+    expect(session.hostIdentityPubkey).toBe(host.hostPubB64Url);
+    expect(session.sessionId).toBe(host.sessionId);
+  });
+
+  it('blocks MITM when server_pub is tampered in E2EE v2 handshake', async () => {
+    const nowSec = 1_760_000_000;
+    const host = await createSimulatedV2Host({
+      unixTs: nowSec,
+      tamperServerPub: true,
+    });
+
+    await expect(
+      performWebE2eeHandshake(
+        'https://relay.dimo-ai.com/t/host_v2_alpha',
+        host.fetchImpl,
+        { nowSec }
+      )
+    ).rejects.toBeInstanceOf(E2eeSignatureError);
+  });
+
+  it('rejects E2EE v2 handshake when timestamp skew exceeds 120 seconds', async () => {
+    const nowSec = 1_760_000_000;
+    const host = await createSimulatedV2Host({
+      unixTs: nowSec - 121,
+    });
+
+    await expect(
+      performWebE2eeHandshake(
+        'https://relay.dimo-ai.com/t/host_v2_alpha',
+        host.fetchImpl,
+        { nowSec }
+      )
+    ).rejects.toBeInstanceOf(E2eeSignatureError);
+  });
+
+  it('rejects E2EE v2 handshake on pinned host pubkey or hostId mismatch', async () => {
+    const nowSec = 1_760_000_000;
+    const host = await createSimulatedV2Host({
+      hostId: 'host_actual',
+      unixTs: nowSec,
+    });
+    const otherKeyPair = (await crypto.subtle.generateKey(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+    const otherPubRaw = new Uint8Array(
+      await crypto.subtle.exportKey('raw', otherKeyPair.publicKey)
+    );
+    const otherPubB64Url = bytesToBase64Url(otherPubRaw);
+
+    await expect(
+      performWebE2eeHandshake(
+        'https://relay.dimo-ai.com/t/host_actual',
+        host.fetchImpl,
+        {
+          expectedHostPubkey: otherPubB64Url,
+          nowSec,
+        }
+      )
+    ).rejects.toBeInstanceOf(E2eeHostIdentityMismatchError);
+
+    await expect(
+      performWebE2eeHandshake(
+        'https://relay.dimo-ai.com/t/host_actual',
+        host.fetchImpl,
+        {
+          expectedHostId: 'host_expected',
+          nowSec,
+        }
+      )
+    ).rejects.toBeInstanceOf(E2eeHostIdentityMismatchError);
+  });
+
+  it('blocks downgrade from pinned v2 host to unsigned v1 handshake', async () => {
+    const serverKeyPair = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const serverRawPub = new Uint8Array(
+      await crypto.subtle.exportKey('raw', serverKeyPair.publicKey)
+    );
+    const serverPubB64 = Buffer.from(serverRawPub).toString('base64');
+
+    const v1Fetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          [HEADER_E2EE]: 'v1',
+          [HEADER_E2EE_SESSION]: 'v1_sess',
+          [HEADER_E2EE_SERVER_PUB]: serverPubB64,
+        },
+      });
+
+    const pinnedPub = bytesToBase64Url(new Uint8Array(32).fill(7));
+
+    await expect(
+      performWebE2eeHandshake('https://relay.dimo-ai.com/t/h1', v1Fetch, {
+        expectedHostPubkey: pinnedPub,
+      })
+    ).rejects.toBeInstanceOf(E2eeDowngradeError);
   });
 });

@@ -7,7 +7,7 @@ use std::{
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore, broadcast, mpsc};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -394,6 +394,10 @@ struct PromptDispatchOptions {
 const MAX_RECENT_EVENTS: usize = 2_000;
 const MAX_SETTLED_PROMPTS: usize = 512;
 const MAX_SETTLED_CONNECTIONS: usize = 128;
+const SESSION_PREP_MAX_RETRIES: usize = 2;
+const SESSION_PREP_RETRY_BACKOFFS_MS: [u64; SESSION_PREP_MAX_RETRIES] = [500, 1500];
+
+type ColdSpawnSemaphores = Arc<Mutex<HashMap<String, Arc<Semaphore>>>>;
 
 pub struct AgentRuntime {
     state: Arc<RwLock<RuntimeState>>,
@@ -401,6 +405,10 @@ pub struct AgentRuntime {
     event_sink: Arc<dyn RuntimeEventSink>,
     event_tx: broadcast::Sender<AgentEventEnvelope>,
     session_locks: EnsureSessionLocks,
+    /// Per-agent cold-spawn gate that serializes heavy single-file/ACP launches
+    /// (e.g. Antigravity PyInstaller extraction + handshake) and caps concurrent
+    /// cold spawns across all agents during parallel delegation bursts.
+    cold_spawn_semaphores: ColdSpawnSemaphores,
     /// Conversations whose surface is on screen. The backend bumps their
     /// activity; the UI only adds and removes ids.
     keepalive_sessions: Arc<Mutex<HashSet<AgentSessionId>>>,
@@ -457,6 +465,7 @@ impl AgentRuntime {
         let (manager_event_tx, manager_event_rx) = crate::manager::manager_event_channel();
         let state = Arc::new(RwLock::new(RuntimeState::default()));
         let session_locks = Arc::new(Mutex::new(HashMap::new()));
+        let cold_spawn_semaphores = Arc::new(Mutex::new(HashMap::new()));
         let connection_manager = Arc::new(AgentConnectionManager::new_with_driver(
             manager_event_tx,
             driver_enabled,
@@ -469,6 +478,7 @@ impl AgentRuntime {
             event_sink: Arc::clone(&event_sink),
             event_tx: event_tx.clone(),
             session_locks,
+            cold_spawn_semaphores,
             keepalive_sessions: Arc::clone(&keepalive_sessions),
             idle_extension: idle_extension.clone(),
             driver_enabled,
@@ -1058,7 +1068,33 @@ impl AgentRuntime {
         }
     }
 
+    fn cold_spawn_concurrency_limit(agent_id: &AgentId) -> usize {
+        match crate::AgentKind::from_lenient(agent_id.as_str()) {
+            Some(crate::AgentKind::Antigravity) => 1,
+            _ => 2,
+        }
+    }
+
+    async fn acquire_cold_spawn_permit(&self, agent_id: &AgentId) -> Option<OwnedSemaphorePermit> {
+        if !self.driver_enabled {
+            return None;
+        }
+        let key = crate::AgentKind::from_lenient(agent_id.as_str())
+            .map(|kind| kind.as_str().to_string())
+            .unwrap_or_else(|| agent_id.as_str().to_ascii_lowercase());
+        let semaphore = {
+            let mut semaphores = self.cold_spawn_semaphores.lock().await;
+            Arc::clone(
+                semaphores
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(Semaphore::new(Self::cold_spawn_concurrency_limit(agent_id)))),
+            )
+        };
+        semaphore.acquire_owned().await.ok()
+    }
+
     pub async fn connect(&self, input: ConnectAgentInput) -> AgentResult<AgentConnectionSnapshot> {
+        let _cold_spawn_permit = self.acquire_cold_spawn_permit(&input.agent_id).await;
         Self::establish_connection(
             &self.state,
             &self.connection_manager,
@@ -1075,6 +1111,7 @@ impl AgentRuntime {
         session_id: AgentSessionId,
         input: ConnectAgentInput,
     ) -> AgentResult<AgentConnectionSnapshot> {
+        let _cold_spawn_permit = self.acquire_cold_spawn_permit(&input.agent_id).await;
         Self::establish_connection(
             &self.state,
             &self.connection_manager,
@@ -1583,41 +1620,74 @@ impl AgentRuntime {
             .await
             .sessions
             .contains_key(&input.session_id);
-        let session = self.ensure_session(input.clone()).await?;
-        if !already_registered
-            && let Some(stored) = self.state.write().await.sessions.get_mut(&session.id)
-        {
-            // Mark ownership before the ACP request so a failed/aborted
-            // preparation can still be cleaned up as a draft session.
-            stored.ownership = RuntimeSessionOwnership::Prepared;
-        }
-        let mut prepared = self
-            .connection_manager
-            .prepare_session(session.connection_id, session.id, input.preferences.clone())
-            .await;
-        if prepared
-            .as_ref()
-            .is_err_and(is_connection_loss_during_session_preparation)
-        {
-            let first_error = prepared
-                .as_ref()
-                .expect_err("connection-loss predicate only matches errors");
-            self.retire_failed_connection(session.connection_id, first_error)
-                .await;
-            let preferences = input.preferences.clone();
-            let rebound = self.ensure_session(input).await?;
-            prepared = self
-                .connection_manager
-                .prepare_session(rebound.connection_id, rebound.id, preferences)
-                .await;
-        }
-        let (acp_session_id, controls) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if !already_registered {
-                    let _ = self.discard_prepared_session(session.id).await;
+        let mut attempt = 0usize;
+        let (session, acp_session_id, controls) = loop {
+            let session = match self.ensure_session(input.clone()).await {
+                Ok(session) => session,
+                Err(error)
+                    if attempt < SESSION_PREP_MAX_RETRIES
+                        && is_transient_session_prep_error(&error) =>
+                {
+                    let backoff_ms = SESSION_PREP_RETRY_BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tracing::warn!(
+                        attempt,
+                        max_retries = SESSION_PREP_MAX_RETRIES,
+                        backoff_ms,
+                        agent_id = %input.agent_id,
+                        session_id = %input.session_id.0,
+                        error = %error,
+                        "transient failure while connecting agent for session preparation; retrying"
+                    );
+                    if self.driver_enabled {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    continue;
                 }
-                return Err(error);
+                Err(error) => return Err(error),
+            };
+            if !already_registered
+                && let Some(stored) = self.state.write().await.sessions.get_mut(&session.id)
+            {
+                // Mark ownership before the ACP request so a failed/aborted
+                // preparation can still be cleaned up as a draft session.
+                stored.ownership = RuntimeSessionOwnership::Prepared;
+            }
+            match self
+                .connection_manager
+                .prepare_session(session.connection_id, session.id, input.preferences.clone())
+                .await
+            {
+                Ok((acp_session_id, controls)) => break (session, acp_session_id, controls),
+                Err(error)
+                    if attempt < SESSION_PREP_MAX_RETRIES
+                        && is_transient_session_prep_error(&error) =>
+                {
+                    let backoff_ms = SESSION_PREP_RETRY_BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tracing::warn!(
+                        attempt,
+                        max_retries = SESSION_PREP_MAX_RETRIES,
+                        backoff_ms,
+                        agent_id = %input.agent_id,
+                        session_id = %session.id.0,
+                        connection_id = %session.connection_id.0,
+                        error = %error,
+                        "transient failure during session preparation; retiring connection and retrying"
+                    );
+                    self.retire_failed_connection(session.connection_id, &error)
+                        .await;
+                    if self.driver_enabled {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    if !already_registered {
+                        let _ = self.discard_prepared_session(session.id).await;
+                    }
+                    return Err(error);
+                }
             }
         };
 
@@ -1914,63 +1984,81 @@ impl AgentRuntime {
         AgentSessionSnapshot,
         Option<crate::conversation::SessionRecoveryStrategy>,
     )> {
-        let session = self
-            .ensure_session(EnsureAgentSessionInput {
-                agent_id: input.agent_id.clone(),
-                launch_lock: input.launch_lock.clone(),
-                workspace_id: input.workspace_id,
-                working_dir: input.working_dir.clone(),
-                additional_directories: input.additional_directories.clone(),
-                session_id: input.session_id,
-                acp_session_id: input.external_session_id.clone(),
-                auto_approve_mode: input.auto_approve_mode,
-                env: input.env.clone(),
-                preferences: input.preferences.clone(),
-            })
-            .await?;
-        let mut restored = self
-            .connection_manager
-            .resume_session(
-                session.connection_id,
-                input.session_id,
-                input.external_session_id.clone(),
-                input.preferences.clone(),
-            )
-            .await;
-        if restored
-            .as_ref()
-            .is_err_and(is_connection_loss_during_session_preparation)
-        {
-            let first_error = restored
-                .as_ref()
-                .expect_err("connection-loss predicate only matches errors");
-            self.retire_failed_connection(session.connection_id, first_error)
-                .await;
-            let rebound = self
-                .ensure_session(EnsureAgentSessionInput {
-                    agent_id: input.agent_id,
-                    launch_lock: input.launch_lock,
-                    workspace_id: input.workspace_id,
-                    working_dir: input.working_dir,
-                    additional_directories: input.additional_directories,
-                    session_id: input.session_id,
-                    acp_session_id: input.external_session_id.clone(),
-                    auto_approve_mode: input.auto_approve_mode,
-                    env: input.env,
-                    preferences: input.preferences.clone(),
-                })
-                .await?;
-            restored = self
+        let ensure_input = EnsureAgentSessionInput {
+            agent_id: input.agent_id.clone(),
+            launch_lock: input.launch_lock.clone(),
+            workspace_id: input.workspace_id,
+            working_dir: input.working_dir.clone(),
+            additional_directories: input.additional_directories.clone(),
+            session_id: input.session_id,
+            acp_session_id: input.external_session_id.clone(),
+            auto_approve_mode: input.auto_approve_mode,
+            env: input.env.clone(),
+            preferences: input.preferences.clone(),
+        };
+        let mut attempt = 0usize;
+        let (acp_session_id, controls, restore_strategy) = loop {
+            let session = match self.ensure_session(ensure_input.clone()).await {
+                Ok(session) => session,
+                Err(error)
+                    if attempt < SESSION_PREP_MAX_RETRIES
+                        && is_transient_session_prep_error(&error) =>
+                {
+                    let backoff_ms = SESSION_PREP_RETRY_BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tracing::warn!(
+                        attempt,
+                        max_retries = SESSION_PREP_MAX_RETRIES,
+                        backoff_ms,
+                        agent_id = %input.agent_id,
+                        session_id = %input.session_id.0,
+                        error = %error,
+                        "transient failure while connecting agent for session resume; retrying"
+                    );
+                    if self.driver_enabled {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match self
                 .connection_manager
                 .resume_session(
-                    rebound.connection_id,
+                    session.connection_id,
                     input.session_id,
-                    input.external_session_id,
-                    input.preferences,
+                    input.external_session_id.clone(),
+                    input.preferences.clone(),
                 )
-                .await;
-        }
-        let (acp_session_id, controls, restore_strategy) = restored?;
+                .await
+            {
+                Ok(restored) => break restored,
+                Err(error)
+                    if attempt < SESSION_PREP_MAX_RETRIES
+                        && is_transient_session_prep_error(&error) =>
+                {
+                    let backoff_ms = SESSION_PREP_RETRY_BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tracing::warn!(
+                        attempt,
+                        max_retries = SESSION_PREP_MAX_RETRIES,
+                        backoff_ms,
+                        agent_id = %input.agent_id,
+                        session_id = %input.session_id.0,
+                        connection_id = %session.connection_id.0,
+                        error = %error,
+                        "transient failure during session resume; retiring connection and retrying"
+                    );
+                    self.retire_failed_connection(session.connection_id, &error)
+                        .await;
+                    if self.driver_enabled {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        };
 
         let mut state = self.state.write().await;
         let Some(session_state) = state.sessions.get_mut(&input.session_id) else {
@@ -3573,6 +3661,42 @@ fn is_connection_loss_during_session_preparation(error: &AgentError) -> bool {
         )
 }
 
+fn is_transient_session_prep_error(error: &AgentError) -> bool {
+    if matches!(
+        error,
+        AgentError::NotInstalled(_)
+            | AgentError::AuthenticationRequired(_)
+            | AgentError::UnsupportedAgent(_)
+            | AgentError::UnsupportedPlatform { .. }
+            | AgentError::InvalidDistribution(_)
+            | AgentError::PiProjectTrustRequired(_)
+    ) {
+        return false;
+    }
+    if is_connection_loss_during_session_preparation(error)
+        || matches!(
+            error,
+            AgentError::SessionLoadFailed(crate::SessionLoadFailureReason::SessionBusy)
+        )
+    {
+        return true;
+    }
+    let AgentError::Runtime(message) = error else {
+        return false;
+    };
+    if message.contains("agent connection disconnected before it became ready")
+        || message.contains("agent connection discarded before it became ready")
+    {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("acp handshake timed out")
+        || lower.contains("agent connection failed before it became ready")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection reset")
+}
+
 /// Host-invented ACP ids that must never be persisted or resumed.
 pub fn is_placeholder_acp_session_id(acp_session_id: &str) -> bool {
     let id = acp_session_id.trim();
@@ -3870,6 +3994,47 @@ mod tests {
         assert!(!is_connection_loss_during_session_preparation(
             &AgentError::Runtime("prompt must include at least one content block".into())
         ));
+    }
+
+    #[test]
+    fn transient_session_prep_classifier_handles_handshake_contention_and_non_transient_errors() {
+        assert!(is_transient_session_prep_error(&AgentError::Runtime(
+            "ACP handshake timed out after 180s".into()
+        )));
+        assert!(is_transient_session_prep_error(&AgentError::Runtime(
+            "agent connection failed before it became ready".into()
+        )));
+        assert!(is_transient_session_prep_error(
+            &AgentError::SessionLoadFailed(crate::SessionLoadFailureReason::SessionBusy)
+        ));
+        assert!(is_transient_session_prep_error(
+            &AgentError::ConnectionClosed("ACP agent process exited (exit status: 1)".into())
+        ));
+        assert!(!is_transient_session_prep_error(&AgentError::NotInstalled(
+            "antigravity not installed".into()
+        )));
+        assert!(!is_transient_session_prep_error(
+            &AgentError::AuthenticationRequired("sign in required".into())
+        ));
+        assert!(!is_transient_session_prep_error(&AgentError::Runtime(
+            "agent connection disconnected before it became ready".into()
+        )));
+    }
+
+    #[test]
+    fn cold_spawn_concurrency_limit_serializes_antigravity_and_caps_other_agents() {
+        assert_eq!(
+            AgentRuntime::cold_spawn_concurrency_limit(&AgentId::parse("antigravity").unwrap()),
+            1
+        );
+        assert_eq!(
+            AgentRuntime::cold_spawn_concurrency_limit(&AgentId::parse("claude_code").unwrap()),
+            2
+        );
+        assert_eq!(
+            AgentRuntime::cold_spawn_concurrency_limit(&AgentId::parse("codex").unwrap()),
+            2
+        );
     }
 
     #[tokio::test]

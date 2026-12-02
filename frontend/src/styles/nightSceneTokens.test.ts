@@ -135,9 +135,16 @@ describe('dark night scene tokens', () => {
     expect(fileTree).not.toContain('--surface-topbar');
   });
 
-  it('paints user bubbles gray on the white page', () => {
+  it('keeps dark tabbar, workspace panes, subtle surfaces, and composer monotonically ordered', () => {
+    expect(dark.get('--surface-tabbar')).toBe('var(--surface-topbar)');
+    expect(dark.get('--surface-right-panel')).toBe('var(--surface-content)');
+    expect(dark.get('--surface-subtle')).toContain('var(--surface-content)');
+    expect(dark.get('--surface-composer')).toContain('var(--surface-content)');
+  });
+
+  it('paints user bubbles cleanly above the conversation canvas in both schemes', () => {
     expect(conv).toContain('--conv-user-bg: var(--surface-topbar);');
-    expect(conv).toContain('--conv-user-bg: var(--surface-raised-control);');
+    expect(conv).toContain('--conv-user-bg: var(--surface-subtle);');
     expect(conv).toContain('--conv-user-text: var(--text-strong);');
   });
 

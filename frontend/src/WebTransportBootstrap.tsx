@@ -40,6 +40,9 @@ import {
   getWebClientPublicKeyEd25519,
   getWebRememberHosts,
   handshakeWebE2ee,
+  isE2eeMandatory,
+  isE2eeVerificationError,
+  isLoopbackOrigin,
   isRelayOrigin,
   listAccountDirectoryHosts,
   listSavedWebHosts,
@@ -48,11 +51,13 @@ import {
   removeSavedWebHost,
   requestHostAccessGrant,
   type SavedWebHost,
+  type SecurityFloor,
   selectBestEndpoint,
   setLastActiveWebHostId,
   setWebRememberHosts,
   shouldUseWebE2ee,
   subscribeWebHostStore,
+  updateSavedWebHostSecurity,
   upsertSavedWebHost,
   type WebE2eeSession,
 } from '@/lib/connectivity';
@@ -74,6 +79,8 @@ interface StoredWebSession {
   token: string;
   hostId?: string;
   trustSource?: 'paired' | 'account_linked';
+  hostIdentityPubkey?: string;
+  securityFloor?: SecurityFloor;
 }
 
 export interface DirectWebSessionTarget {
@@ -82,6 +89,9 @@ export interface DirectWebSessionTarget {
   hostId?: string;
   name?: string;
   trustSource?: 'paired' | 'account_linked';
+  endpoints?: ReachabilityEndpoint[];
+  hostIdentityPubkey?: string;
+  securityFloor?: SecurityFloor;
 }
 
 interface SwitchWebHostEventDetail {
@@ -114,6 +124,14 @@ function readStoredWebSession(): StoredWebSession | null {
         parsed.trustSource === 'account_linked'
           ? { trustSource: parsed.trustSource }
           : {}),
+        ...(typeof parsed.hostIdentityPubkey === 'string' &&
+        parsed.hostIdentityPubkey.trim()
+          ? { hostIdentityPubkey: parsed.hostIdentityPubkey.trim() }
+          : {}),
+        ...(parsed.securityFloor === 'e2ee_required' ||
+        parsed.securityFloor === 'plaintext_allowed'
+          ? { securityFloor: parsed.securityFloor }
+          : {}),
       };
     }
     window.sessionStorage.removeItem(WEB_SESSION_STORAGE_KEY);
@@ -130,6 +148,12 @@ function writeStoredWebSession(session: StoredWebSession): void {
       token: session.token,
       ...(session.hostId ? { hostId: session.hostId } : {}),
       ...(session.trustSource ? { trustSource: session.trustSource } : {}),
+      ...(session.hostIdentityPubkey
+        ? { hostIdentityPubkey: session.hostIdentityPubkey }
+        : {}),
+      ...(session.securityFloor === 'e2ee_required'
+        ? { securityFloor: session.securityFloor }
+        : {}),
     };
     window.sessionStorage.setItem(
       WEB_SESSION_STORAGE_KEY,
@@ -227,10 +251,24 @@ export async function redeemWebPairingToken(
   host: string,
   pairingCode: string,
   fallbackError: string,
-  formatE2eeError?: (reason: string) => string
-): Promise<{ accessToken: string; deviceId?: string }> {
+  formatE2eeError?: (reason: string) => string,
+  options?: {
+    expectedHostId?: string;
+    expectedHostPubkey?: string;
+    securityFloor?: SecurityFloor;
+  }
+): Promise<{
+  accessToken: string;
+  deviceId?: string;
+  hostIdentityPubkey?: string;
+  e2eeUsed?: boolean;
+}> {
   const cleanHost = normalizeBaseUrl(host);
-  const useE2ee = shouldUseWebE2ee(cleanHost);
+  const mandatoryE2ee = isE2eeMandatory(cleanHost, {
+    securityFloor: options?.securityFloor,
+    hostIdentityPubkey: options?.expectedHostPubkey,
+  });
+  const useE2ee = shouldUseWebE2ee(cleanHost) || mandatoryE2ee;
   const plainBody = JSON.stringify({
     pairing_token: pairingCode,
     device_name: detectBrowserDeviceName(),
@@ -241,14 +279,20 @@ export async function redeemWebPairingToken(
     let e2eeSession: WebE2eeSession | null = null;
     if (useE2ee) {
       try {
-        e2eeSession = await handshakeWebE2ee(cleanHost);
+        e2eeSession = await handshakeWebE2ee(cleanHost, {
+          expectedHostId: options?.expectedHostId,
+          expectedHostPubkey: options?.expectedHostPubkey,
+        });
       } catch (err) {
-        if (isRelayOrigin(cleanHost)) {
+        if (isE2eeVerificationError(err)) {
+          throw err;
+        }
+        if (mandatoryE2ee || isRelayOrigin(cleanHost)) {
           const reason = err instanceof Error ? err.message : String(err);
           throw new Error(
             formatE2eeError
               ? formatE2eeError(reason)
-              : `E2EE handshake required for relay Host: ${reason}`
+              : `E2EE handshake required for Host: ${reason}`
           );
         }
       }
@@ -300,7 +344,12 @@ export async function redeemWebPairingToken(
       if (!issuedToken) {
         throw new Error(fallbackError);
       }
-      return { accessToken: issuedToken, deviceId: credential.device_id };
+      return {
+        accessToken: issuedToken,
+        deviceId: credential.device_id,
+        hostIdentityPubkey: e2eeSession.hostIdentityPubkey,
+        e2eeUsed: true,
+      };
     }
 
     if (!response.ok) {
@@ -318,7 +367,11 @@ export async function redeemWebPairingToken(
     if (!issuedToken) {
       throw new Error(fallbackError);
     }
-    return { accessToken: issuedToken, deviceId: credential.device_id };
+    return {
+      accessToken: issuedToken,
+      deviceId: credential.device_id,
+      e2eeUsed: false,
+    };
   }
 
   throw new Error(fallbackError);
@@ -418,20 +471,68 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
     void refreshAccountHosts();
   }, [isSignedIn, refreshAccountHosts, transport]);
 
-  const createTransport = useCallback((host: string, resolvedToken: string) => {
-    const candidate = new WebTransport({
-      baseUrl: host,
-      token: resolvedToken,
-      onAuthError: (authError) => {
-        clearStoredWebSession();
-        void setLastActiveWebHostId(null);
-        candidate.destroy();
-        setTransport((current) => (current === candidate ? null : current));
-        setError(authError.message || tRef.current('webConnect.authFailed'));
-      },
-    });
-    return candidate;
-  }, []);
+  const createTransport = useCallback(
+    (
+      host: string,
+      resolvedToken: string,
+      meta?: {
+        hostId?: string;
+        savedHostKey?: string;
+        endpoints?: ReadonlyArray<string | ReachabilityEndpoint>;
+        hostIdentityPubkey?: string;
+        securityFloor?: SecurityFloor;
+      }
+    ) => {
+      const storeLookupKey = meta?.savedHostKey || meta?.hostId || host;
+      const candidate = new WebTransport({
+        baseUrl: host,
+        token: resolvedToken,
+        endpoints: meta?.endpoints,
+        hostId: meta?.hostId,
+        hostIdentityPubkey: meta?.hostIdentityPubkey,
+        securityFloor: meta?.securityFloor,
+        onHostIdentityPinned: (pubkey) => {
+          const activeSession = readStoredWebSession();
+          if (activeSession && activeSession.token === resolvedToken) {
+            writeStoredWebSession({
+              ...activeSession,
+              hostIdentityPubkey: pubkey,
+              securityFloor: 'e2ee_required',
+            });
+          }
+          if (getWebRememberHosts()) {
+            void updateSavedWebHostSecurity(storeLookupKey, {
+              hostIdentityPubkey: pubkey,
+              securityFloor: 'e2ee_required',
+            });
+          }
+        },
+        onRouteChange: ({ baseUrl: nextBaseUrl }) => {
+          const activeSession = readStoredWebSession();
+          if (activeSession && activeSession.token === resolvedToken) {
+            writeStoredWebSession({
+              ...activeSession,
+              baseUrl: nextBaseUrl,
+            });
+          }
+          if (getWebRememberHosts()) {
+            void updateSavedWebHostSecurity(storeLookupKey, {
+              lastGoodOrigin: nextBaseUrl,
+            });
+          }
+        },
+        onAuthError: (authError) => {
+          clearStoredWebSession();
+          void setLastActiveWebHostId(null);
+          candidate.destroy();
+          setTransport((current) => (current === candidate ? null : current));
+          setError(authError.message || tRef.current('webConnect.authFailed'));
+        },
+      });
+      return candidate;
+    },
+    []
+  );
 
   const connectSavedHost = useCallback(
     async (saved: SavedWebHost) => {
@@ -439,16 +540,28 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
       setError(null);
       try {
         let selectedOrigin = saved.lastGoodOrigin || saved.origin;
+        let discoveredPubkey = saved.hostIdentityPubkey;
         if (saved.endpoints.length > 1) {
           const probed = await selectBestEndpoint(saved.endpoints, {
             expectedHostId: saved.hostId,
+            expectedHostPubkey: saved.hostIdentityPubkey,
+            securityFloor: saved.securityFloor,
             lastGoodOrigin: saved.lastGoodOrigin,
           });
           if (probed) {
             selectedOrigin = probed.origin;
+            if (!discoveredPubkey && probed.hostIdentityPubkey) {
+              discoveredPubkey = probed.hostIdentityPubkey;
+            }
           }
         }
-        const candidate = createTransport(selectedOrigin, saved.accessToken);
+        const candidate = createTransport(selectedOrigin, saved.accessToken, {
+          hostId: saved.hostId,
+          savedHostKey: saved.id,
+          endpoints: saved.endpoints,
+          hostIdentityPubkey: discoveredPubkey,
+          securityFloor: saved.securityFloor,
+        });
         try {
           await candidate.capabilities();
         } catch (err) {
@@ -459,17 +572,31 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
           }
           throw err;
         }
+        const pinnedPubkey =
+          candidate.getPinnedHostIdentityPubkey() ?? discoveredPubkey;
+        const resolvedFloor: SecurityFloor | undefined =
+          candidate.getSecurityFloor() === 'e2ee_required' ||
+          saved.securityFloor === 'e2ee_required' ||
+          Boolean(pinnedPubkey)
+            ? 'e2ee_required'
+            : saved.securityFloor;
         writeStoredWebSession({
           baseUrl: selectedOrigin,
           token: saved.accessToken,
           hostId: saved.hostId ?? saved.id,
           trustSource: saved.trustSource,
+          ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+          ...(resolvedFloor === 'e2ee_required'
+            ? { securityFloor: resolvedFloor }
+            : {}),
         });
         if (getWebRememberHosts()) {
           await upsertSavedWebHost({
             ...saved,
             origin: selectedOrigin,
             lastGoodOrigin: selectedOrigin,
+            ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+            ...(resolvedFloor ? { securityFloor: resolvedFloor } : {}),
             lastConnectedAt: new Date().toISOString(),
           });
           await setLastActiveWebHostId(saved.id);
@@ -508,18 +635,36 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
       setBusyHostId(target.hostId || normalizedOrigin);
       setError(null);
       try {
-        const candidate = createTransport(normalizedOrigin, target.token);
+        const candidate = createTransport(normalizedOrigin, target.token, {
+          hostId: target.hostId,
+          savedHostKey: target.hostId || normalizedOrigin,
+          endpoints: target.endpoints,
+          hostIdentityPubkey: target.hostIdentityPubkey,
+          securityFloor: target.securityFloor,
+        });
         try {
           await candidate.capabilities();
         } catch (err) {
           candidate.destroy();
           throw err;
         }
+        const pinnedPubkey =
+          candidate.getPinnedHostIdentityPubkey() ?? target.hostIdentityPubkey;
+        const resolvedFloor: SecurityFloor | undefined =
+          candidate.getSecurityFloor() === 'e2ee_required' ||
+          target.securityFloor === 'e2ee_required' ||
+          Boolean(pinnedPubkey)
+            ? 'e2ee_required'
+            : target.securityFloor;
         writeStoredWebSession({
           baseUrl: normalizedOrigin,
           token: target.token,
           hostId: target.hostId,
           trustSource: target.trustSource,
+          ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+          ...(resolvedFloor === 'e2ee_required'
+            ? { securityFloor: resolvedFloor }
+            : {}),
         });
         setTransport((current) => {
           if (current && current !== candidate) current.destroy();
@@ -555,8 +700,11 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
         if (host.endpoints.length === 0) {
           throw new Error(tRef.current('webConnect.noReachableEndpoints'));
         }
+        const existingSaved = await getSavedWebHost(host.hostId);
         const probed = await selectBestEndpoint(host.endpoints, {
           expectedHostId: host.hostId,
+          expectedHostPubkey: existingSaved?.hostIdentityPubkey,
+          securityFloor: existingSaved?.securityFloor,
         });
         if (!probed) {
           throw new Error(tRef.current('webConnect.endpointUnreachable'));
@@ -576,9 +724,18 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
           clientKind: 'web',
           preset: 'workstation',
         });
+        const expectedPubkey =
+          existingSaved?.hostIdentityPubkey ?? probed.hostIdentityPubkey;
         const candidate = createTransport(
           probed.origin,
-          credential.accessToken
+          credential.accessToken,
+          {
+            hostId: host.hostId,
+            savedHostKey: host.hostId,
+            endpoints: host.endpoints,
+            hostIdentityPubkey: expectedPubkey,
+            securityFloor: existingSaved?.securityFloor,
+          }
         );
         try {
           await candidate.capabilities();
@@ -586,11 +743,23 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
           candidate.destroy();
           throw err;
         }
+        const pinnedPubkey =
+          candidate.getPinnedHostIdentityPubkey() ?? expectedPubkey;
+        const resolvedFloor: SecurityFloor | undefined =
+          candidate.getSecurityFloor() === 'e2ee_required' ||
+          existingSaved?.securityFloor === 'e2ee_required' ||
+          Boolean(pinnedPubkey)
+            ? 'e2ee_required'
+            : existingSaved?.securityFloor;
         writeStoredWebSession({
           baseUrl: probed.origin,
           token: credential.accessToken,
           hostId: host.hostId,
           trustSource: 'account_linked',
+          ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+          ...(resolvedFloor === 'e2ee_required'
+            ? { securityFloor: resolvedFloor }
+            : {}),
         });
         if (getWebRememberHosts()) {
           const saved = await upsertSavedWebHost({
@@ -604,6 +773,8 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
             deviceId: credential.deviceId,
             trustSource: 'account_linked',
             accountUserId: user?.id ?? undefined,
+            ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+            ...(resolvedFloor ? { securityFloor: resolvedFloor } : {}),
             lastConnectedAt: new Date().toISOString(),
           });
           await setLastActiveWebHostId(saved.id);
@@ -707,7 +878,13 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
     let active = true;
     const candidate = createTransport(
       initialSession.baseUrl,
-      initialSession.token
+      initialSession.token,
+      {
+        hostId: initialSession.hostId,
+        savedHostKey: initialSession.hostId || initialSession.baseUrl,
+        hostIdentityPubkey: initialSession.hostIdentityPubkey,
+        securityFloor: initialSession.securityFloor,
+      }
     );
     void candidate
       .capabilities()
@@ -716,7 +893,22 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
           candidate.destroy();
           return;
         }
-        writeStoredWebSession(initialSession);
+        const pinnedPubkey =
+          candidate.getPinnedHostIdentityPubkey() ??
+          initialSession.hostIdentityPubkey;
+        const resolvedFloor: SecurityFloor | undefined =
+          candidate.getSecurityFloor() === 'e2ee_required' ||
+          initialSession.securityFloor === 'e2ee_required' ||
+          Boolean(pinnedPubkey)
+            ? 'e2ee_required'
+            : initialSession.securityFloor;
+        writeStoredWebSession({
+          ...initialSession,
+          ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+          ...(resolvedFloor === 'e2ee_required'
+            ? { securityFloor: resolvedFloor }
+            : {}),
+        });
         setError(null);
         setTransport(candidate);
       })
@@ -763,6 +955,7 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
 
     let discoveredHostId = invitation?.hostId;
     let discoveredHostName: string | undefined;
+    let discoveredHostPubkey = invitation?.hostIdentityPubkey;
 
     try {
       if (invitationEndpoints.length > 0) {
@@ -771,6 +964,7 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
           : invitationEndpoints;
         const probed = await selectBestEndpoint(candidates, {
           expectedHostId: invitation?.hostId,
+          expectedHostPubkey: discoveredHostPubkey,
           lastGoodOrigin: host || undefined,
         });
         if (!probed) {
@@ -781,6 +975,8 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
         host = probed.origin;
         discoveredHostId = probed.hostId ?? discoveredHostId;
         discoveredHostName = probed.name;
+        discoveredHostPubkey =
+          discoveredHostPubkey ?? probed.hostIdentityPubkey;
       } else if (!(await looksLikeDimoHost(host))) {
         setError(t('webConnect.notAHost'));
         setConnecting(false);
@@ -796,18 +992,35 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
       return;
     }
 
+    const existingSaved = discoveredHostId
+      ? await getSavedWebHost(discoveredHostId)
+      : await getSavedWebHost(host);
+    const expectedPubkey =
+      existingSaved?.hostIdentityPubkey ?? discoveredHostPubkey;
+    const existingFloor = existingSaved?.securityFloor;
+
     let resolvedToken = rawToken;
     let issuedDeviceId: string | undefined;
+    let redeemedE2eeUsed = false;
     if (invitation) {
       try {
         const redeemed = await redeemWebPairingToken(
           host,
           invitation.pairingToken,
           t('webConnect.authFailed'),
-          (reason) => t('webConnect.e2eeRequired', { reason })
+          (reason) => t('webConnect.e2eeRequired', { reason }),
+          {
+            expectedHostId: discoveredHostId,
+            expectedHostPubkey: expectedPubkey,
+            securityFloor: existingFloor,
+          }
         );
         resolvedToken = redeemed.accessToken;
         issuedDeviceId = redeemed.deviceId;
+        redeemedE2eeUsed = Boolean(redeemed.e2eeUsed);
+        if (!discoveredHostPubkey && redeemed.hostIdentityPubkey) {
+          discoveredHostPubkey = redeemed.hostIdentityPubkey;
+        }
       } catch (nextError) {
         setError(
           nextError instanceof Error
@@ -819,28 +1032,61 @@ export function WebTransportBootstrap({ children }: { children: ReactNode }) {
       }
     }
 
-    const candidate = createTransport(host, resolvedToken);
+    const resolvedEndpoints: ReachabilityEndpoint[] =
+      invitationEndpoints.length > 0
+        ? [{ origin: host }, ...invitationEndpoints]
+        : existingSaved?.endpoints?.length
+          ? existingSaved.endpoints
+          : [{ origin: host }];
+    const initialFloor: SecurityFloor | undefined =
+      existingFloor === 'e2ee_required' ||
+      Boolean(expectedPubkey ?? discoveredHostPubkey) ||
+      (redeemedE2eeUsed && !isLoopbackOrigin(host))
+        ? 'e2ee_required'
+        : existingFloor;
+
+    const candidate = createTransport(host, resolvedToken, {
+      hostId: discoveredHostId,
+      savedHostKey: discoveredHostId || host,
+      endpoints: resolvedEndpoints,
+      hostIdentityPubkey: expectedPubkey ?? discoveredHostPubkey,
+      securityFloor: initialFloor,
+    });
     try {
       await candidate.capabilities();
+      const resolvedHostId = discoveredHostId ?? candidate.getVerifiedHostId();
+      const pinnedPubkey =
+        candidate.getPinnedHostIdentityPubkey() ??
+        expectedPubkey ??
+        discoveredHostPubkey;
+      const resolvedFloor: SecurityFloor | undefined =
+        candidate.getSecurityFloor() === 'e2ee_required' ||
+        initialFloor === 'e2ee_required' ||
+        Boolean(pinnedPubkey)
+          ? 'e2ee_required'
+          : initialFloor;
       writeStoredWebSession({
         baseUrl: host,
         token: resolvedToken,
-        ...(discoveredHostId ? { hostId: discoveredHostId } : {}),
+        ...(resolvedHostId ? { hostId: resolvedHostId } : {}),
+        ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+        ...(resolvedFloor === 'e2ee_required'
+          ? { securityFloor: resolvedFloor }
+          : {}),
       });
       if (rememberHosts) {
         const saved = await upsertSavedWebHost({
-          id: discoveredHostId || host,
-          hostId: discoveredHostId,
+          id: resolvedHostId || host,
+          hostId: resolvedHostId,
           name: discoveredHostName || defaultHostNameFromOrigin(host),
           origin: host,
-          endpoints:
-            invitationEndpoints.length > 0
-              ? [{ origin: host }, ...invitationEndpoints]
-              : [{ origin: host }],
+          endpoints: resolvedEndpoints,
           lastGoodOrigin: host,
           accessToken: resolvedToken,
           deviceId: issuedDeviceId,
           trustSource: 'paired',
+          ...(pinnedPubkey ? { hostIdentityPubkey: pinnedPubkey } : {}),
+          ...(resolvedFloor ? { securityFloor: resolvedFloor } : {}),
           lastConnectedAt: new Date().toISOString(),
         });
         await setLastActiveWebHostId(saved.id);

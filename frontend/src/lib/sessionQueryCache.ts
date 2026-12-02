@@ -10,11 +10,25 @@ import { normalizeAgentGroupKey } from '@/lib/providerInstancesApi';
 import type { WorkspaceWithSession } from '@/types/attempt';
 
 export const WORKSPACE_SESSIONS_CHANGED_EVENT = 'workspace-sessions-changed';
+export const SESSION_WORKSPACE_SWITCHED_EVENT = 'session-workspace-switched';
+export const SESSION_WORKSPACE_SWITCHED_DOM_EVENT =
+  'dimo:session-workspace-switched';
 export const SESSION_AGENT_SWITCHED_EVENT = 'dimo:session-agent-switched';
 
 export type WorkspaceSessionsChangedPayload = {
   workspace_id: string;
   conversation_id: string;
+};
+
+export type SessionWorkspaceSwitchedPayload = {
+  session_id: string;
+  project_id: string;
+  from_workspace_id: string;
+  to_workspace_id: string;
+  task_id?: string | null;
+  branch?: string | null;
+  use_worktree: boolean;
+  working_dir?: string | null;
 };
 
 export type SessionAgentSwitchedDetail = {
@@ -224,6 +238,86 @@ export function invalidateWorkspaceSessions(
   return queryClient.invalidateQueries({
     queryKey: ['workspaceSessions', workspaceId],
   });
+}
+
+export function syncSessionWorkspaceInCaches(
+  queryClient: QueryClient | null | undefined,
+  payload: SessionWorkspaceSwitchedPayload
+): void {
+  const sessionId = payload.session_id?.trim();
+  const toWorkspaceId = payload.to_workspace_id?.trim();
+  const fromWorkspaceId = payload.from_workspace_id?.trim();
+  const projectId = payload.project_id?.trim();
+  if (!sessionId || !toWorkspaceId) return;
+
+  if (queryClient) {
+    queryClient.setQueryData<Session | undefined>(
+      ['session', sessionId],
+      (current) =>
+        current
+          ? {
+              ...current,
+              workspace_id: toWorkspaceId,
+              ...(payload.task_id !== undefined
+                ? { task_id: payload.task_id ?? current.task_id }
+                : {}),
+            }
+          : current
+    );
+
+    if (projectId) {
+      void queryClient.invalidateQueries({
+        queryKey: ['projectWorktrees', projectId],
+      });
+    }
+    if (fromWorkspaceId && fromWorkspaceId !== toWorkspaceId) {
+      void queryClient.invalidateQueries({
+        queryKey: ['workspaceSessions', fromWorkspaceId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['taskAttemptWithSession', fromWorkspaceId],
+      });
+    }
+    void queryClient.invalidateQueries({
+      queryKey: ['workspaceSessions', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['session', sessionId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['attempt', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['taskAttempt', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['taskAttemptWithSession', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['attemptRepo', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['attemptBranch', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['workspaceBranchStatus', toWorkspaceId],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['repoBranches'],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['gitStatus'],
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<SessionWorkspaceSwitchedPayload>(
+        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+        { detail: payload }
+      )
+    );
+  }
 }
 
 type SessionListCacheEntry = Pick<Session, 'id'> | Pick<SessionSummary, 'id'>;

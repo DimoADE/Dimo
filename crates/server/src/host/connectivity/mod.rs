@@ -2,6 +2,7 @@ pub mod account_daemon;
 pub mod custom_public;
 pub mod e2ee_client;
 pub mod grant_verifier;
+pub mod host_identity;
 pub mod routes;
 
 use url::Url;

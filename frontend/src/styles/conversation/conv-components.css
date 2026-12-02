@@ -517,6 +517,16 @@
   -webkit-backdrop-filter: blur(14px);
 }
 
+.dark .conversation-floating-composer-dock .composer-shell {
+  background: color-mix(in srgb, var(--surface-composer) 94%, transparent);
+}
+
+.dark .conversation-floating-composer-dock .tahoe-popover {
+  background: var(--surface-composer);
+  border: 1px solid color-mix(in srgb, var(--text-strong) 16%, transparent);
+  box-shadow: var(--shadow-popover);
+}
+
 .reduced-transparency .conversation-floating-composer-dock::before {
   background: linear-gradient(
     to top,
@@ -686,6 +696,15 @@
   height: 100%;
   width: 100%;
   object-fit: cover;
+}
+
+.dark .attachment-image-thumb img {
+  filter: brightness(0.88) contrast(1.02);
+  transition: filter 160ms ease;
+}
+
+.dark .attachment-image-thumb:hover img {
+  filter: brightness(1);
 }
 
 .attachment-image-stack .attachment-image-thumb {

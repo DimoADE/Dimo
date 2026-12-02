@@ -386,6 +386,99 @@ export class ClaudeNativeSidecarServer {
     };
   }
 
+  normalizeAskUserQuestions(input) {
+    if (!input || typeof input !== 'object') return [];
+    if (Array.isArray(input.questions)) return input.questions;
+    if (typeof input.questions === 'string') {
+      try {
+        const parsed = JSON.parse(input.questions);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // Fall through to single-question fallback.
+      }
+    }
+    const singleQuestion = readString(input.question);
+    if (singleQuestion) {
+      return [
+        {
+          question: singleQuestion,
+          ...(readString(input.header) ? { header: readString(input.header) } : {}),
+          multiSelect: input.multiSelect === true || input.multi_select === true,
+          options: Array.isArray(input.options) ? input.options : [],
+        },
+      ];
+    }
+    return [];
+  }
+
+  createOnElicitationCallback(promptId, getSessionId) {
+    return async (req, toolOptions = {}) => {
+      if (!req || typeof req !== 'object' || req.mode === 'url') {
+        return { action: 'decline' };
+      }
+      const requestedSchema =
+        req.requestedSchema && typeof req.requestedSchema === 'object'
+          ? req.requestedSchema
+          : null;
+      const properties =
+        requestedSchema?.properties && typeof requestedSchema.properties === 'object'
+          ? requestedSchema.properties
+          : null;
+      if (!properties || Object.keys(properties).length === 0) {
+        return { action: 'decline' };
+      }
+      const sessionId = getSessionId();
+      const abortSignal = toolOptions?.signal;
+      const requestId =
+        readString(req.elicitationId ?? toolOptions?.requestId) ??
+        `elicitation-${++this.questionSeq}`;
+      const toolCallId = readString(req.elicitationId ?? toolOptions?.requestId) ?? null;
+
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          if (!this.pendingQuestions.has(requestId)) return;
+          this.pendingQuestions.delete(requestId);
+          resolve({ action: 'cancel' });
+        };
+
+        if (abortSignal && typeof abortSignal.addEventListener === 'function') {
+          if (abortSignal.aborted) {
+            resolve({ action: 'cancel' });
+            return;
+          }
+          abortSignal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        this.pendingQuestions.set(requestId, {
+          requestId,
+          promptId,
+          sessionId,
+          isElicitation: true,
+          input: {},
+          resolve: (result) => {
+            if (abortSignal && typeof abortSignal.removeEventListener === 'function') {
+              abortSignal.removeEventListener('abort', onAbort);
+            }
+            resolve(result);
+          },
+        });
+
+        this.emitEvent({
+          kind: 'question_requested',
+          requestId,
+          promptId,
+          sessionId,
+          toolCallId,
+          questions: {
+            elicitationForm: true,
+            message: readString(req.message) ?? 'Agent requested user input',
+            requestedSchema,
+          },
+        });
+      });
+    };
+  }
+
   createCanUseToolCallback(promptId, getSessionId) {
     return async (toolName, input, toolOptions = {}) => {
       const sessionId = getSessionId();
@@ -416,6 +509,7 @@ export class ClaudeNativeSidecarServer {
             requestId,
             promptId,
             sessionId,
+            isElicitation: false,
             input: input && typeof input === 'object' ? input : {},
             resolve: (result) => {
               if (abortSignal && typeof abortSignal.removeEventListener === 'function') {
@@ -431,7 +525,7 @@ export class ClaudeNativeSidecarServer {
             promptId,
             sessionId,
             toolCallId,
-            questions: Array.isArray(input?.questions) ? input.questions : [],
+            questions: this.normalizeAskUserQuestions(input),
           });
         });
       }
@@ -512,6 +606,7 @@ export class ClaudeNativeSidecarServer {
       includePartialMessages: true,
       includeHookEvents: true,
       canUseTool: this.createCanUseToolCallback(promptId, getSessionId),
+      onElicitation: this.createOnElicitationCallback(promptId, getSessionId),
       hooks: this.createHookCallbacks(promptId, getSessionId),
     };
 
@@ -1156,10 +1251,14 @@ export class ClaudeNativeSidecarServer {
 
     this.pendingQuestions.delete(requestId);
     if (params.cancelled === true) {
-      pending.resolve({
-        behavior: 'deny',
-        message: readString(params.message) ?? 'User cancelled question',
-      });
+      if (pending.isElicitation) {
+        pending.resolve({ action: 'decline' });
+      } else {
+        pending.resolve({
+          behavior: 'deny',
+          message: readString(params.message) ?? 'User cancelled question',
+        });
+      }
       return { resolved: true, requestId, cancelled: true };
     }
 
@@ -1167,13 +1266,20 @@ export class ClaudeNativeSidecarServer {
       params.answers && typeof params.answers === 'object' && !Array.isArray(params.answers)
         ? params.answers
         : {};
-    pending.resolve({
-      behavior: 'allow',
-      updatedInput: {
-        ...pending.input,
-        answers,
-      },
-    });
+    if (pending.isElicitation) {
+      pending.resolve({
+        action: 'accept',
+        content: answers,
+      });
+    } else {
+      pending.resolve({
+        behavior: 'allow',
+        updatedInput: {
+          ...pending.input,
+          answers,
+        },
+      });
+    }
     return { resolved: true, requestId, cancelled: false };
   }
 
@@ -1210,7 +1316,11 @@ export class ClaudeNativeSidecarServer {
     }
     for (const [requestId, pending] of this.pendingQuestions.entries()) {
       this.pendingQuestions.delete(requestId);
-      pending.resolve({ behavior: 'deny', message: 'Driver shutting down', interrupt: true });
+      if (pending.isElicitation) {
+        pending.resolve({ action: 'cancel' });
+      } else {
+        pending.resolve({ behavior: 'deny', message: 'Driver shutting down', interrupt: true });
+      }
     }
     return { ok: true };
   }

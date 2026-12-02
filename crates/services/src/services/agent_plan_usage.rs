@@ -35,8 +35,14 @@ async fn plan_probe_context(pool: &SqlitePool, agent_id: &AgentId) -> PlanProbeC
     } else {
         None
     };
+    let antigravity_executable = if agent_id.as_str() == "antigravity" {
+        installed_program(pool, agent_id, "agy").await
+    } else {
+        None
+    };
     PlanProbeContext {
         codex_executable,
+        antigravity_executable,
         claude_config_dir,
         environment,
     }

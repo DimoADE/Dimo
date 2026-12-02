@@ -629,7 +629,7 @@
       "kimiTitle": "Kimi plan",
       "kimiSource": "Reads the Kimi Code subscription and the official usage API",
       "antigravityTitle": "Antigravity plan",
-      "antigravitySource": "Reads the Antigravity subscription saved in Settings",
+      "antigravitySource": "Reads Antigravity quota via the installed agy CLI (/usage)",
       "planLabel": "{{plan}} plan",
       "refresh": "Refresh",
       "loading": "Loading usage…",

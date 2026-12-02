@@ -235,7 +235,7 @@ describe('UserMessageMarkdown', () => {
     rerender(<StyledUserMessage dark value="Plain **bold** message" />);
 
     expect(getComputedStyle(theme).getPropertyValue('--conv-user-bg')).toBe(
-      'var(--surface-raised-control)'
+      'var(--surface-subtle)'
     );
     expect(getComputedStyle(theme).getPropertyValue('--conv-user-text')).toBe(
       'var(--text-strong)'

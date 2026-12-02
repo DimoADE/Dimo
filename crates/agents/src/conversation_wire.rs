@@ -467,17 +467,106 @@ fn message_blocks(row: &mut TimelineRow) -> Option<&mut Vec<ContentBlock>> {
     }
 }
 
+fn is_question_tool_identifier(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tail = trimmed
+        .rsplit(['/', ':', '.'])
+        .next()
+        .unwrap_or(trimmed);
+    let tail = tail.rsplit("__").next().unwrap_or(tail);
+    matches!(
+        tail.to_ascii_lowercase().as_str(),
+        "ask_user_question"
+            | "askuserquestion"
+            | "request_user_input"
+            | "requestuserinput"
+            | "ask_user"
+            | "askuser"
+            | "ask_question"
+            | "askquestion"
+            | "question"
+    )
+}
+
+fn is_preserved_question_tool_use(
+    tool_use_id: Option<&str>,
+    tool_name: &str,
+    kind: Option<&str>,
+    meta: Option<&serde_json::Value>,
+) -> bool {
+    tool_use_id.is_some_and(|id| id.starts_with("interaction_"))
+        || kind.is_some_and(|k| {
+            k.eq_ignore_ascii_case("ask_user") || k.eq_ignore_ascii_case("askuser")
+        })
+        || meta
+            .and_then(|m| {
+                m.get("claudeCode")
+                    .and_then(|c| c.get("toolName"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        m.get("x.ai/tool")
+                            .and_then(|t| t.get("name"))
+                            .and_then(|v| v.as_str())
+                    })
+            })
+            .map(is_question_tool_identifier)
+            .unwrap_or_else(|| is_question_tool_identifier(tool_name))
+}
+
+fn preserved_question_tool_use_ids(blocks: &[ContentBlock]) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    for block in blocks {
+        if let ContentBlock::ToolUse {
+            tool_use_id,
+            tool_name,
+            kind,
+            meta,
+            ..
+        } = block
+            && is_preserved_question_tool_use(
+                tool_use_id.as_deref(),
+                tool_name,
+                kind.as_deref(),
+                meta.as_ref(),
+            )
+            && let Some(id) = tool_use_id
+        {
+            ids.insert(id.clone());
+        }
+    }
+    ids
+}
+
 fn tighten_message_tool_previews(row: &mut TimelineRow, max_bytes: usize) {
     let Some(blocks) = message_blocks(row) else {
         return;
     };
+    let preserved = preserved_question_tool_use_ids(blocks);
     for block in blocks {
         match block {
             ContentBlock::ToolUse {
+                tool_use_id,
+                tool_name,
+                kind,
                 input_preview,
                 meta,
                 ..
             } => {
+                if tool_use_id
+                    .as_deref()
+                    .is_some_and(|id| preserved.contains(id))
+                    || is_preserved_question_tool_use(
+                        tool_use_id.as_deref(),
+                        tool_name,
+                        kind.as_deref(),
+                        meta.as_ref(),
+                    )
+                {
+                    continue;
+                }
                 if let Some(preview) = input_preview {
                     *preview = cap_preview_to(std::mem::take(preview), max_bytes);
                 }
@@ -486,9 +575,16 @@ fn tighten_message_tool_previews(row: &mut TimelineRow, max_bytes: usize) {
                 }
             }
             ContentBlock::ToolResult {
+                tool_use_id,
                 output_preview: Some(preview),
                 ..
             } => {
+                if tool_use_id
+                    .as_deref()
+                    .is_some_and(|id| preserved.contains(id))
+                {
+                    continue;
+                }
                 *preview = cap_preview_to(std::mem::take(preview), max_bytes);
             }
             _ => {}
@@ -500,19 +596,45 @@ fn clear_message_tool_payloads(row: &mut TimelineRow) {
     let Some(blocks) = message_blocks(row) else {
         return;
     };
+    let preserved = preserved_question_tool_use_ids(blocks);
     for block in blocks {
         match block {
             ContentBlock::ToolUse {
+                tool_use_id,
+                tool_name,
+                kind,
                 input_preview,
                 meta,
                 images,
                 ..
             } => {
+                if tool_use_id
+                    .as_deref()
+                    .is_some_and(|id| preserved.contains(id))
+                    || is_preserved_question_tool_use(
+                        tool_use_id.as_deref(),
+                        tool_name,
+                        kind.as_deref(),
+                        meta.as_ref(),
+                    )
+                {
+                    continue;
+                }
                 *input_preview = None;
                 *meta = None;
                 images.clear();
             }
-            ContentBlock::ToolResult { output_preview, .. } => {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                output_preview,
+                ..
+            } => {
+                if tool_use_id
+                    .as_deref()
+                    .is_some_and(|id| preserved.contains(id))
+                {
+                    continue;
+                }
                 *output_preview = None;
             }
             _ => {}

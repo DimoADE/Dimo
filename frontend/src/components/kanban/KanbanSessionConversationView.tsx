@@ -745,17 +745,11 @@ function KanbanSessionConversationSurface({
 }: KanbanSessionConversationSurfaceProps) {
   const { t } = useTranslation(['tasks', 'common']);
   const queryClient = useQueryClient();
-  const {
-    data: workspace,
-    isLoading: isWorkspaceLoading,
-    isError: isWorkspaceError,
-  } = useQuery<Workspace>({
-    queryKey: ['taskAttempt', workspaceId],
-    queryFn: () => attemptsApi.get(workspaceId),
-    enabled: !!workspaceId,
-    placeholderData: (previousData) =>
-      previousData?.id === workspaceId ? previousData : undefined,
-  });
+  const previousSessionIdRef = useRef<string | undefined>(sessionId);
+  const isSameSession = previousSessionIdRef.current === sessionId;
+  useEffect(() => {
+    previousSessionIdRef.current = sessionId;
+  }, [sessionId]);
   useEffect(() => {
     if (!sessionId) return;
     conversationApi.prefetchDetail(sessionId);
@@ -784,6 +778,23 @@ function KanbanSessionConversationSurface({
       previousData?.id === sessionId ? previousData : undefined,
   });
 
+  const effectiveWorkspaceId =
+    sessionId && session?.workspace_id ? session.workspace_id : workspaceId;
+  const {
+    data: workspace,
+    isLoading: isWorkspaceLoading,
+    isError: isWorkspaceError,
+  } = useQuery<Workspace>({
+    queryKey: ['taskAttempt', effectiveWorkspaceId],
+    queryFn: () => attemptsApi.get(effectiveWorkspaceId),
+    enabled: !!effectiveWorkspaceId,
+    placeholderData: (previousData) =>
+      previousData?.id === effectiveWorkspaceId ||
+      (Boolean(sessionId) && isSameSession && previousData)
+        ? previousData
+        : undefined,
+  });
+
   const cachedReviewState =
     !listSession && sessionId
       ? findCachedSessionReviewState(queryClient, sessionId)
@@ -794,7 +805,7 @@ function KanbanSessionConversationSurface({
     listSession?.status ?? cachedReviewState?.status ?? session?.status;
   useMarkSessionViewed({
     sessionId,
-    workspaceId,
+    workspaceId: effectiveWorkspaceId,
     status: reviewStatus,
     isRunning,
     enabled: markViewed,

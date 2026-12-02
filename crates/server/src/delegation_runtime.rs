@@ -405,18 +405,27 @@ struct RuntimeConversationLookup {
 impl crate::ProductMcpSessionLookup for RuntimeConversationLookup {
     async fn resolve(&self, conversation_id: Uuid) -> Option<(String, PathBuf)> {
         let snapshot = self.runtime.snapshot().await;
-        let session = snapshot
+        if let Some(session) = snapshot
             .sessions
             .iter()
-            .find(|session| session.id.0 == conversation_id)?;
-        let connection = snapshot
-            .connections
-            .iter()
-            .find(|connection| connection.id == session.connection_id)?;
-        Some((
-            connection.id.0.to_string(),
-            PathBuf::from(&connection.working_dir),
-        ))
+            .find(|session| session.id.0 == conversation_id)
+            && let Some(connection) = snapshot
+                .connections
+                .iter()
+                .find(|connection| connection.id == session.connection_id)
+        {
+            return Some((
+                connection.id.0.to_string(),
+                PathBuf::from(&connection.working_dir),
+            ));
+        }
+
+        // Fall back to SQLite when the parent is temporarily disconnected or
+        // absent from the live AgentRuntime snapshot so delegation never falls
+        // back to the server process's `.` directory.
+        resolve_conversation_working_dir_from_db(&self.pool, conversation_id)
+            .await
+            .map(|working_dir| (String::new(), working_dir))
     }
 
     async fn is_space_session(&self, conversation_id: Uuid) -> bool {
@@ -424,6 +433,61 @@ impl crate::ProductMcpSessionLookup for RuntimeConversationLookup {
             .await
             .unwrap_or(false)
     }
+}
+
+async fn resolve_conversation_working_dir_from_db(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+) -> Option<PathBuf> {
+    if let Ok(Some(binding)) =
+        db::models::conversation::ConversationAgentBindingRecord::active_for_conversation(
+            pool,
+            conversation_id,
+        )
+        .await
+    {
+        let trimmed = binding.working_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+
+    let session = db::models::session::Session::find_by_id(pool, conversation_id)
+        .await
+        .ok()??;
+    if session.workspace_id.is_nil() {
+        return None;
+    }
+    let workspace = db::models::workspace::Workspace::find_by_id(pool, session.workspace_id)
+        .await
+        .ok()??;
+    if let Some(container_ref) = workspace
+        .container_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let base = PathBuf::from(container_ref);
+        if let Some(sub) = workspace
+            .agent_working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let candidate = base.join(sub);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        return Some(base);
+    }
+    let repos = db::models::workspace_repo::WorkspaceRepo::find_repos_for_workspace(
+        pool,
+        workspace.id,
+    )
+    .await
+    .ok()?;
+    repos.into_iter().next().map(|repo| repo.path)
 }
 
 struct RuntimeSpawner {
@@ -726,6 +790,13 @@ impl SpaceSessionLookup {
                     .await
                     .unwrap_or(false)
             }
+        }
+    }
+
+    pub async fn delegation_depth(&self, conversation_id: Uuid) -> u32 {
+        match self {
+            Self::Sync(_) => 0,
+            Self::Pool(pool) => compute_conversation_delegation_depth(pool, conversation_id).await,
         }
     }
 
@@ -1071,6 +1142,28 @@ fn default_global_forwarded_stdio_servers(
         .collect()
 }
 
+async fn compute_conversation_delegation_depth(pool: &SqlitePool, conversation_id: Uuid) -> u32 {
+    let mut depth = 0u32;
+    let mut cursor = conversation_id;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(cursor) && depth < 16 {
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_session_id FROM sessions WHERE id = ?")
+                .bind(cursor)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+        let Some(parent_id) = parent else {
+            break;
+        };
+        depth += 1;
+        cursor = parent_id;
+    }
+    depth
+}
+
 pub struct DimoDelegationInjector {
     pub tokens: Arc<TokenRegistry>,
     pub socket_path: PathBuf,
@@ -1148,6 +1241,25 @@ impl DelegationInjector for DimoDelegationInjector {
                 .await
             {
                 return self.build_bot_injected_stdio_servers(context, &bot_identity);
+            }
+            let depth = self
+                .space_session
+                .delegation_depth(context.parent_conversation_id)
+                .await;
+            let depth_limit = self
+                .official_mcp
+                .host_delegation_limits()
+                .map(|limits| limits.depth_limit)
+                .unwrap_or(1);
+            if depth > 0 && depth >= depth_limit {
+                tracing::debug!(
+                    conversation_id = %context.parent_conversation_id,
+                    agent_id = %context.agent_id,
+                    depth,
+                    depth_limit,
+                    "omitting Dimo-superagent-mcp for leaf delegated conversation at depth limit"
+                );
+                return CompanionInjectionList::Injected(Vec::new());
             }
             let delegation_on = self.official_mcp.allow_delegation_mcp();
             let space = if delegation_on {
@@ -2690,5 +2802,87 @@ mod official_mcp_tests {
         let blocks = build_bot_v2_before_turn_blocks(&pool, &sessions, &deps_host, &ctx).await;
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].content.contains("Loaded from workspace dir."));
+    }
+
+    #[tokio::test]
+    async fn leaf_delegated_child_at_depth_limit_omits_superagent_mcp() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::query(
+            "CREATE TABLE sessions (id BLOB PRIMARY KEY, parent_session_id BLOB NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create sessions table");
+
+        let root_id = Uuid::new_v4();
+        let child_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO sessions (id, parent_session_id) VALUES (?, NULL)")
+            .bind(root_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions (id, parent_session_id) VALUES (?, ?)")
+            .bind(child_id)
+            .bind(root_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(binding("delegation"));
+        gate.set_host_delegation(
+            true,
+            plugins::HostDelegationLimits {
+                depth_limit: 1,
+                ..Default::default()
+            },
+        );
+        let injector = DimoDelegationInjector::new(
+            Arc::new(TokenRegistry::new()),
+            PathBuf::from("/tmp/dimo-delegation-test.sock"),
+            gate.clone(),
+            |_| Some(PathBuf::from("/fake/dimo-mcp")),
+            SpaceSessionLookup::Pool(pool),
+        );
+        let agent_id = AgentId::parse("antigravity").unwrap();
+
+        let root_result = injector
+            .injected_stdio_servers_async(CompanionInjectionContext {
+                parent_connection_id: "conn-root",
+                parent_conversation_id: root_id,
+                agent_id: &agent_id,
+                working_root: Path::new("/workspace"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            })
+            .await;
+        match root_result {
+            agents::CompanionInjectionList::Injected(servers) => {
+                assert_eq!(servers.len(), 1);
+                assert_eq!(servers[0].name, plugins::SUPERAGENT_MCP_NAME);
+            }
+            other => panic!("expected root session to receive superagent MCP, got {other:?}"),
+        }
+
+        let child_result = injector
+            .injected_stdio_servers_async(CompanionInjectionContext {
+                parent_connection_id: "conn-child",
+                parent_conversation_id: child_id,
+                agent_id: &agent_id,
+                working_root: Path::new("/workspace"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            })
+            .await;
+        assert_eq!(
+            child_result,
+            agents::CompanionInjectionList::Injected(Vec::new()),
+            "leaf delegated child at depth >= depth_limit must omit Dimo-superagent-mcp"
+        );
     }
 }

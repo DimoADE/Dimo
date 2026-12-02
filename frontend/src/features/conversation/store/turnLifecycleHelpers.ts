@@ -8,8 +8,10 @@ import type {
 } from 'shared/types';
 
 import { plausibleTurnStartMs } from '@/components/NormalizedConversation/thread/turnClock';
+import { mergeOpenTimelineRows } from '../timelinePaging';
 import {
   TERMINAL_ROW_PHASES,
+  combineWindowAndLiveRows,
   isLateSettledAssistantAppend,
   isLiveProjectorRowId,
   messageTurnPairKey,
@@ -392,14 +394,12 @@ export function appendLiveText(
     }
   }
   const base = existing ?? { text: '', reasoning: '', revision: 0n };
-  const prevSegments =
-    existing?.segments ??
-    [
-      ...(base.reasoning
-        ? [{ stream: 'reasoning' as const, text: base.reasoning }]
-        : []),
-      ...(base.text ? [{ stream: 'text' as const, text: base.text }] : []),
-    ];
+  const prevSegments = existing?.segments ?? [
+    ...(base.reasoning
+      ? [{ stream: 'reasoning' as const, text: base.reasoning }]
+      : []),
+    ...(base.text ? [{ stream: 'text' as const, text: base.text }] : []),
+  ];
   const lastSegment = prevSegments[prevSegments.length - 1];
   const nextSegments =
     lastSegment && lastSegment.stream === op.stream
@@ -514,4 +514,129 @@ export function detectSequenceGap(
 export function turnIdOfRowId(rowId: string): string | null {
   const suffix = ':user';
   return rowId.endsWith(suffix) ? rowId.slice(0, -suffix.length) : null;
+}
+
+const SINGLETON_SIDE_ROW_IDS = new Set(['status:agent-connection']);
+
+/**
+ * Reconciles an incoming `detail` timeline window against already-loaded
+ * `windowRows` and `liveRows` during a `load_success`.
+ *
+ * - Partition `existingLiveRows` into rows already covered by `detailLastSequence`
+ *   (converged history) vs rows strictly ahead of `detail` (or active unpersisted
+ *   streaming rows).
+ * - Fold converged live rows into `priorHistoryRows` before merging with a
+ *   truncated/stale tail window so earlier live turns stay in chronological
+ *   order and never linger in `liveRows` to be appended after newer turns.
+ * - On disjoint jumps (e.g. missed many turns while disconnected), drop stale
+ *   pre-disconnect live rows cleanly instead of creating a middle hole or
+ *   reordering old turns after the newest turn.
+ */
+export function mergeReloadTimelineWindow(input: {
+  conversationId: string;
+  existingWindowRows: TimelineRow[];
+  existingLiveRows: TimelineRow[];
+  existingLastSequence: bigint;
+  existingGapKind: ConversationGapState['kind'];
+  detail: DbConversationDetail;
+  forceReplace: boolean;
+}): {
+  baseWindowRows: TimelineRow[];
+  aheadPriorLiveRows: TimelineRow[];
+  preservePriorWindow: boolean;
+  hasPriorHistory: boolean;
+} {
+  const incomingRows = input.detail.timeline.rows;
+  if (input.forceReplace) {
+    return {
+      baseWindowRows: incomingRows,
+      aheadPriorLiveRows: [],
+      preservePriorWindow: false,
+      hasPriorHistory: false,
+    };
+  }
+
+  const detailLastSequence = toBigInt(input.detail.timeline.last_sequence);
+  const detailIsBehindLive = input.existingLastSequence > detailLastSequence;
+  const incomingTruncated = Boolean(
+    input.detail.timeline.truncated_from_start ||
+      (input.detail.timeline.older_cursor != null &&
+        input.detail.timeline.older_cursor.trim().length > 0)
+  );
+
+  const baseRowId = (id: string) => id.split('|')[0] ?? id;
+  const incomingByBaseId = new Map<string, TimelineRow>();
+  for (const row of incomingRows) {
+    incomingByBaseId.set(baseRowId(row.row_id), row);
+  }
+
+  const inFlightTurnId = input.detail.in_flight_user_turn_id ?? null;
+  const convergedPriorLiveRows: TimelineRow[] = [];
+  const aheadPriorLiveRows: TimelineRow[] = [];
+  for (const row of input.existingLiveRows) {
+    const rowRev = toBigInt(row.revision);
+    const incomingMatch = incomingByBaseId.get(baseRowId(row.row_id));
+    if (incomingMatch) {
+      const isTerminalUpgrade =
+        isTerminalMessageRow(row) && isNonTerminalMessageRow(incomingMatch);
+      if (isTerminalUpgrade || rowRev > toBigInt(incomingMatch.revision)) {
+        aheadPriorLiveRows.push(row);
+      } else {
+        convergedPriorLiveRows.push(row);
+      }
+      continue;
+    }
+    const baseId = baseRowId(row.row_id);
+    const isInFlightTurnRow =
+      inFlightTurnId != null &&
+      (baseId === `${inFlightTurnId}:user` ||
+        baseId === `${inFlightTurnId}:assistant` ||
+        baseId.startsWith(`${inFlightTurnId}:steer:`));
+    const isAheadOfDetail =
+      rowRev > detailLastSequence ||
+      (rowRev === detailLastSequence && isNonTerminalMessageRow(row)) ||
+      (isInFlightTurnRow && isNonTerminalMessageRow(row));
+    if (isAheadOfDetail) {
+      aheadPriorLiveRows.push(row);
+    } else {
+      convergedPriorLiveRows.push(row);
+    }
+  }
+
+  const priorHistoryRows = combineWindowAndLiveRows(
+    input.conversationId,
+    input.existingWindowRows,
+    convergedPriorLiveRows
+  );
+  const hasPriorHistory = priorHistoryRows.length > 0;
+  const hasSharedAnchor = priorHistoryRows.some(
+    (row) =>
+      !SINGLETON_SIDE_ROW_IDS.has(row.row_id) &&
+      incomingByBaseId.has(baseRowId(row.row_id))
+  );
+  const minIncomingRevision = incomingRows.reduce<bigint | null>((min, row) => {
+    const rev = toBigInt(row.revision);
+    return min === null || rev < min ? rev : min;
+  }, null);
+  const isContiguousTruncatedTail =
+    incomingTruncated &&
+    input.existingGapKind === 'none' &&
+    minIncomingRevision !== null &&
+    minIncomingRevision <= input.existingLastSequence + 1n;
+
+  const preservePriorWindow =
+    hasPriorHistory &&
+    (incomingTruncated || detailIsBehindLive) &&
+    (hasSharedAnchor || isContiguousTruncatedTail);
+
+  const baseWindowRows = preservePriorWindow
+    ? mergeOpenTimelineRows(priorHistoryRows, incomingRows)
+    : incomingRows;
+
+  return {
+    baseWindowRows,
+    aheadPriorLiveRows,
+    preservePriorWindow,
+    hasPriorHistory,
+  };
 }

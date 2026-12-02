@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use api_types::{
-    AgentId, AgentKind, AgentModelProviderImportCandidateView, AgentModelProviderImportPreviewView,
+    AgentId, AgentModelProviderImportCandidateView, AgentModelProviderImportPreviewView,
     AgentModelProviderImportSource,
 };
 use serde_json::Value;
@@ -34,7 +34,6 @@ pub fn cc_switch_app_type(agent_id: &AgentId) -> Option<&'static str> {
         "openclaw" => Some("openclaw"),
         "hermes" => Some("hermes"),
         "pi" => Some("pi"),
-        id if AgentKind::Antigravity.matches_id(id) => Some("gemini"),
         _ => None,
     }
 }
@@ -134,7 +133,7 @@ fn extract_cc_switch_row(agent_id: &AgentId, row: CcSwitchRow) -> ImportDraft {
         "openclaw" => fill_openclaw_settings(&row.settings_config, &mut draft),
         "hermes" => fill_hermes_settings(&row.settings_config, &mut draft),
         "pi" => fill_pi_settings(&row.settings_config, &mut draft),
-        _ => fill_gemini_settings(&row.settings_config, &mut draft),
+        _ => {}
     }
     if draft.skip_reason.is_none() && draft.api_url.is_empty() {
         draft.skip_reason = Some("缺少端点".to_string());
@@ -392,19 +391,6 @@ impl IfEmpty for String {
             self
         }
     }
-}
-
-fn fill_gemini_settings(settings: &Value, draft: &mut ImportDraft) {
-    let env = settings.get("env").unwrap_or(settings);
-    draft.api_url = json_string(
-        env,
-        &["GOOGLE_GEMINI_BASE_URL", "GEMINI_BASE_URL", "API_BASE_URL"],
-    );
-    draft.api_key = json_string(
-        env,
-        &["GEMINI_API_KEY", "GOOGLE_GEMINI_API_KEY", "GOOGLE_API_KEY"],
-    );
-    draft.model = json_string(env, &["GEMINI_MODEL"]);
 }
 
 fn codex_provider_table_secret(provider: &toml::Table) -> String {

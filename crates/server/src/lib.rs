@@ -38,6 +38,7 @@ mod transport_session;
 mod update;
 mod weixin_ilink;
 mod ws;
+pub mod ws_ticket;
 
 pub use agent_install::{
     AgentCatalogEntry, AgentCatalogGroup, install_agent_unattended, install_resolved_plan,
@@ -100,6 +101,7 @@ pub use host::{
     HostEvent, HostEventBus, account_flow,
     catalog::system::init_system_proxy,
     collaboration::HostCollaborationHost,
+    connectivity::host_identity,
     events::{
         BOT_V2_HOST_EVENT, COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS,
         TerminalBridgeRegistry, current_host_events,

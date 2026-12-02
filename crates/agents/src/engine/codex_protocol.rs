@@ -476,16 +476,68 @@ pub fn parse_codex_server_request(
             };
             Some((permission_id, record, event))
         }
+        "mcpServer/elicitation/request" if is_form_mcp_elicitation(params) => {
+            let request_id = format!("codex-mcp-form-{}", rpc_id_display(raw_rpc_id));
+            let tool_call_id = str_any(params, &["elicitationId", "callId", "itemId"]);
+            let message = str_any(params, &["message"])
+                .unwrap_or_else(|| "Agent requested user input".to_string());
+            let requested_schema = params
+                .get("requestedSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            let record = PendingCodexServerRequest {
+                raw_rpc_id: raw_rpc_id.clone(),
+                method: method.to_string(),
+                thread_id,
+                prompt_id: prompt_id.clone(),
+                params: params.clone(),
+            };
+            let event = EngineEvent::QuestionRequested {
+                request_id: request_id.clone(),
+                prompt_id,
+                session_id,
+                tool_call_id,
+                questions: json!({
+                    "elicitationForm": true,
+                    "message": message,
+                    "requestedSchema": requested_schema,
+                }),
+            };
+            Some((request_id, record, event))
+        }
         _ => None,
     }
 }
 
-/// Formats structured user answers into Codex `ToolRequestUserInputResponse` (`{ "answers": { id: { "answers": [...] } } }`).
+fn is_form_mcp_elicitation(params: &Value) -> bool {
+    if params.get("mode").and_then(Value::as_str) != Some("form") {
+        return false;
+    }
+    params
+        .get("requestedSchema")
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object)
+        .is_some_and(|properties| !properties.is_empty())
+}
+
+/// Formats structured user answers into Codex `ToolRequestUserInputResponse` (`{ "answers": { id: { "answers": [...] } } }`)
+/// or MCP form elicitation response (`{ "action": "accept" | "cancel", "content"?: ... }`).
 pub fn build_codex_question_result(
     pending: &PendingCodexServerRequest,
     answers: &Value,
     cancelled: bool,
 ) -> Value {
+    if pending.method == "mcpServer/elicitation/request" {
+        if cancelled {
+            return json!({ "action": "cancel" });
+        }
+        let content = if answers.is_object() {
+            answers.clone()
+        } else {
+            json!({})
+        };
+        return json!({ "action": "accept", "content": content });
+    }
     if cancelled {
         return json!({ "answers": {} });
     }

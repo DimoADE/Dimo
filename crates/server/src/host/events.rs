@@ -84,6 +84,11 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
         required_scope: "conversation.read",
     },
     HostEventChannel {
+        prefix: "session-workspace-switched",
+        durability: EventDurability::Invalidation,
+        required_scope: "conversation.read",
+    },
+    HostEventChannel {
         prefix: "workspace-focus-conversation",
         durability: EventDurability::BestEffort,
         required_scope: "application.call",

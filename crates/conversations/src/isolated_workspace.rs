@@ -284,6 +284,27 @@ pub async fn prepare_project_workspace(
     strategy: WorkspaceLaunchStrategy,
     title: String,
 ) -> Result<PreparedProjectWorkspace, IsolatedWorkspaceError> {
+    prepare_project_workspace_with_options(
+        context,
+        project_id,
+        parent_workspace_id,
+        strategy,
+        title,
+        false,
+    )
+    .await
+}
+
+/// Prepare a target project workspace with optional `include_uncommitted` carry-over
+/// for newly created worktrees.
+pub async fn prepare_project_workspace_with_options(
+    context: &ConversationContext,
+    project_id: Uuid,
+    parent_workspace_id: Option<Uuid>,
+    strategy: WorkspaceLaunchStrategy,
+    title: String,
+    include_uncommitted: bool,
+) -> Result<PreparedProjectWorkspace, IsolatedWorkspaceError> {
     let pool = &context.deployment.db().pool;
     let project = db::models::project::Project::find_by_id(pool, project_id)
         .await
@@ -319,6 +340,22 @@ pub async fn prepare_project_workspace(
             let detected_branch = detect_git_branch(&verified)
                 .await
                 .unwrap_or_else(|| "HEAD".to_string());
+            if let Some(existing) =
+                find_existing_workspace_for_path(pool, project_id, &project_repos, &verified)
+                    .await?
+            {
+                let branch = (!existing.branch.trim().is_empty())
+                    .then_some(existing.branch)
+                    .unwrap_or(detected_branch);
+                return Ok(PreparedProjectWorkspace {
+                    project_id,
+                    workspace_id: existing.id,
+                    working_dir: verified.clone(),
+                    branch: Some(branch),
+                    worktree_path: existing.use_worktree.then_some(verified),
+                    created_worktree: false,
+                });
+            }
             let task = Task::create(
                 pool,
                 &CreateTask {
@@ -458,13 +495,23 @@ pub async fn prepare_project_workspace(
             WorkspaceRepo::create_many(pool, workspace.id, &create_repos)
                 .await
                 .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
-            if let Err(error) = context
-                .deployment
-                .container()
-                .ensure_container_exists(&workspace)
-                .await
-            {
+            let materialize_result = if include_uncommitted {
+                context
+                    .deployment
+                    .container()
+                    .provision(&workspace, true)
+                    .await
+            } else {
+                context
+                    .deployment
+                    .container()
+                    .ensure_container_exists(&workspace)
+                    .await
+            };
+            if let Err(error) = materialize_result {
                 let _ = rollback_prepared_workspace(context, workspace.id).await;
+                let _ = Workspace::delete(pool, workspace.id).await;
+                let _ = Task::delete(pool, task.id).await;
                 return Err(IsolatedWorkspaceError::other(format!(
                     "failed to prepare worktree for project {project_id}: {error}"
                 )));
@@ -496,6 +543,33 @@ pub async fn prepare_project_workspace(
             })
         }
     }
+}
+
+async fn find_existing_workspace_for_path(
+    pool: &sqlx::SqlitePool,
+    project_id: Uuid,
+    project_repos: &[db::models::repo::Repo],
+    canonical_target: &std::path::Path,
+) -> Result<Option<Workspace>, IsolatedWorkspaceError> {
+    let existing = Workspace::fetch_by_project_id(pool, project_id)
+        .await
+        .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
+    for workspace in existing.into_iter().filter(|ws| !ws.archived) {
+        if let Some(container_ref) = workspace.container_ref.as_deref()
+            && let Ok(canonical) = tokio::fs::canonicalize(std::path::Path::new(container_ref)).await
+            && canonical == canonical_target
+        {
+            return Ok(Some(workspace));
+        }
+        if project_repos.len() == 1
+            && let Some(repo_path) = workspace.repo_path(&project_repos[0])
+            && let Ok(canonical) = tokio::fs::canonicalize(&repo_path).await
+            && canonical == canonical_target
+        {
+            return Ok(Some(workspace));
+        }
+    }
+    Ok(None)
 }
 
 /// Best-effort rollback for a worktree workspace whose preparation was cancelled

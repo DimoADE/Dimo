@@ -1624,7 +1624,6 @@
     "headlessTunnelConnecting": "正在连接…",
     "headlessTunnelDisconnected": "未连接",
     "headlessTunnelDisabled": "已停用",
-    "useCloudRelayService": "使用云中继服务",
     "pairingDetected": "已从配对码识别主机地址"
   },
   "instructions": {
@@ -2497,12 +2496,10 @@
     "authDescAntigravityApiKey": "使用 GEMINI_API_KEY 认证。",
     "authDescAntigravityPlatform": "使用 GOOGLE_API_KEY，或填写 Google Cloud 项目与区域。",
     "authDescGeminiGoogle": "运行 Gemini 并完成官方 Google OAuth 登录。",
-    "authDescGeminiCustom": "使用 GOOGLE_GEMINI_BASE_URL、GEMINI_API_KEY 与已配置模型。",
     "authDescGeminiKey": "使用 GEMINI_API_KEY 认证。",
     "authDescGeminiAdc": "使用 gcloud Application Default Credentials 访问 Vertex AI。",
     "authDescGeminiServiceAccount": "使用 GOOGLE_APPLICATION_CREDENTIALS JSON 文件访问 Vertex AI。",
     "authDescGeminiVertexKey": "使用 GOOGLE_API_KEY 访问 Vertex AI。",
-    "authDescGeminiProvider": "使用下方已绑定的 Model Provider；请先完成 Provider 绑定。",
     "authModeDeepseekApi": "DeepSeek API",
     "authDescDeepseekApi": "使用官方 DeepSeek API Key 与 https://api.deepseek.com。",
     "authDescDeepseekCustom": "使用自定义 OpenAI 兼容端点与 API Key。",

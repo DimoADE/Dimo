@@ -975,3 +975,70 @@ fn kimi_official_api_projects_model_env_and_non_api_modes_scrub_keys() {
         assert!(!scrubbed.contains_key("KIMI_MODEL_PROVIDER_TYPE"));
     }
 }
+
+#[test]
+fn antigravity_excludes_model_provider_falls_back_from_legacy_and_scrubs_custom_endpoint_env() {
+    let antigravity = AgentId::parse("antigravity").unwrap();
+    let policy = built_in_auth_mode_policy(&antigravity).expect("antigravity policy");
+    assert!(
+        !policy.modes.contains(&"model_provider"),
+        "Antigravity must not expose third-party model_provider mode"
+    );
+    assert_eq!(
+        policy.modes,
+        &[
+            "oauth-personal",
+            "oauth-business",
+            "gemini-api-key",
+            "agent-platform",
+        ]
+    );
+
+    // Legacy persisted AGY_AUTH_METHOD=model_provider (or bound provider / custom endpoint)
+    // must never resolve to model_provider and falls back cleanly to oauth-personal.
+    let legacy_env = HashMap::from([
+        ("AGY_AUTH_METHOD".to_string(), "model_provider".to_string()),
+        ("GEMINI_API_KEY".to_string(), "sk-gemini".to_string()),
+    ]);
+    assert_eq!(
+        resolve_built_in_auth_mode(&antigravity, policy, &legacy_env, true, true, None),
+        "oauth-personal"
+    );
+
+    let legacy_without_key = HashMap::from([(
+        "AGY_AUTH_METHOD".to_string(),
+        "model_provider".to_string(),
+    )]);
+    assert_eq!(
+        resolve_built_in_auth_mode(&antigravity, policy, &legacy_without_key, false, false, None),
+        "oauth-personal"
+    );
+
+    // Custom third-party base URL and model override env vars are always scrubbed.
+    let mut api_env = HashMap::from([
+        ("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string()),
+        ("GEMINI_API_KEY".to_string(), "sk-gemini".to_string()),
+        (
+            "GOOGLE_GEMINI_BASE_URL".to_string(),
+            "https://relay.example/v1".to_string(),
+        ),
+        ("GEMINI_MODEL".to_string(), "gemini-custom".to_string()),
+    ]);
+    apply_built_in_auth_mode_policy(&antigravity, &mut api_env);
+    assert_eq!(api_env.get("GEMINI_API_KEY").map(String::as_str), Some("sk-gemini"));
+    assert!(!api_env.contains_key("GOOGLE_GEMINI_BASE_URL"));
+    assert!(!api_env.contains_key("GEMINI_MODEL"));
+
+    let mut oauth_env = HashMap::from([
+        ("AGY_AUTH_METHOD".to_string(), "oauth-personal".to_string()),
+        ("GEMINI_API_KEY".to_string(), "sk-gemini".to_string()),
+        (
+            "GOOGLE_GEMINI_BASE_URL".to_string(),
+            "https://relay.example/v1".to_string(),
+        ),
+    ]);
+    apply_built_in_auth_mode_policy(&antigravity, &mut oauth_env);
+    assert!(!oauth_env.contains_key("GEMINI_API_KEY"));
+    assert!(!oauth_env.contains_key("GOOGLE_GEMINI_BASE_URL"));
+}
+

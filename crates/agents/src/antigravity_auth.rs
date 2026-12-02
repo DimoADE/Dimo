@@ -6,10 +6,26 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const AUTH_METHOD_ENV: &str = "AGY_AUTH_METHOD";
 const ACP_SUBDIR: &str = "antigravity-acp";
+
+static ANTIGRAVITY_SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn settings_lock() -> &'static Mutex<()> {
+    ANTIGRAVITY_SETTINGS_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn unique_temp_path(parent: &Path, prefix: &str) -> PathBuf {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!("{prefix}.dimo-{}-{seq}.tmp", std::process::id()))
+}
 
 pub const AUTH_METHODS: &[&str] = &[
     "oauth-personal",
@@ -45,9 +61,6 @@ pub fn recorded_auth_method(env: &HashMap<String, String>) -> Option<&str> {
         .map(String::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
-    if method == "model_provider" {
-        return Some("gemini-api-key");
-    }
     AUTH_METHODS.contains(&method).then_some(method)
 }
 
@@ -65,6 +78,8 @@ fn credential_env_for_method(method: &str) -> &'static [&'static str] {
 
 /// Clear inherited credential vars the chosen method does not consume.
 pub fn apply_antigravity_env_policy(env: &mut HashMap<String, String>) {
+    env.remove("GOOGLE_GEMINI_BASE_URL");
+    env.remove("GEMINI_MODEL");
     let Some(method) = recorded_auth_method(env) else {
         return;
     };
@@ -135,8 +150,6 @@ fn gcp_field<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a str>
 const LAUNCH_INJECTED_ENV_VARS: &[&str] = &[
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
-    "GOOGLE_GEMINI_BASE_URL",
-    "GEMINI_MODEL",
     "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_LOCATION",
 ];
@@ -192,10 +205,13 @@ fn write_dotenv_entries(
     entries: &[(String, String)],
 ) -> Result<(), String> {
     let body = serialize_dotenv_entries(entries);
+    if std::fs::read_to_string(path).ok().as_deref() == Some(body.as_str()) {
+        return Ok(());
+    }
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parent = target.parent().unwrap_or(acp_dir);
     std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    let temp = parent.join(format!(".env.dimo-{}.tmp", std::process::id()));
+    let temp = unique_temp_path(parent, ".env");
     std::fs::write(&temp, body).map_err(|err| err.to_string())?;
     if let Err(err) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_file(&temp);
@@ -270,6 +286,9 @@ pub fn sync_antigravity_settings(
     env: &HashMap<String, String>,
     process_home: Option<&Path>,
 ) -> AntigravitySyncReport {
+    let _guard = settings_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let recorded = recorded_auth_method(env);
     let acp_dir = match antigravity_acp_dir(env, process_home) {
         Ok(dir) => dir,
@@ -394,7 +413,7 @@ fn write_settings(acp_dir: &Path, path: &Path, value: &serde_json::Value) -> Res
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parent = target.parent().unwrap_or(acp_dir);
     std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    let temp = parent.join(format!(".settings.json.dimo-{}.tmp", std::process::id()));
+    let temp = unique_temp_path(parent, ".settings.json");
     std::fs::write(&temp, format!("{body}\n")).map_err(|err| err.to_string())?;
     if let Err(err) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_file(&temp);
@@ -469,20 +488,32 @@ mod tests {
             ("GEMINI_API_KEY".to_string(), "secret".to_string()),
             ("GOOGLE_API_KEY".to_string(), "google".to_string()),
             ("GOOGLE_CLOUD_PROJECT".to_string(), "proj".to_string()),
+            (
+                "GOOGLE_GEMINI_BASE_URL".to_string(),
+                "https://relay.example/v1".to_string(),
+            ),
+            ("GEMINI_MODEL".to_string(), "gemini-relay".to_string()),
         ]);
         apply_antigravity_env_policy(&mut personal);
         assert!(!personal.contains_key("GEMINI_API_KEY"));
         assert!(!personal.contains_key("GOOGLE_API_KEY"));
         assert!(!personal.contains_key("GOOGLE_CLOUD_PROJECT"));
+        assert!(!personal.contains_key("GOOGLE_GEMINI_BASE_URL"));
+        assert!(!personal.contains_key("GEMINI_MODEL"));
 
         let mut api = HashMap::from([
             (AUTH_METHOD_ENV.to_string(), "gemini-api-key".to_string()),
             ("GEMINI_API_KEY".to_string(), "secret".to_string()),
             ("GOOGLE_API_KEY".to_string(), "google".to_string()),
+            (
+                "GOOGLE_GEMINI_BASE_URL".to_string(),
+                "https://relay.example/v1".to_string(),
+            ),
         ]);
         apply_antigravity_env_policy(&mut api);
         assert_eq!(api.get("GEMINI_API_KEY").unwrap(), "secret");
         assert!(!api.contains_key("GOOGLE_API_KEY"));
+        assert!(!api.contains_key("GOOGLE_GEMINI_BASE_URL"));
 
         let mut platform = HashMap::from([
             (AUTH_METHOD_ENV.to_string(), "agent-platform".to_string()),
@@ -493,15 +524,11 @@ mod tests {
         assert_eq!(platform.get("GOOGLE_API_KEY").unwrap(), "google");
         assert!(!platform.contains_key("GEMINI_API_KEY"));
 
-        let mut provider = HashMap::from([
-            (AUTH_METHOD_ENV.to_string(), "model_provider".to_string()),
-            ("GEMINI_API_KEY".to_string(), "secret".to_string()),
-            ("GOOGLE_API_KEY".to_string(), "google".to_string()),
-        ]);
-        apply_antigravity_env_policy(&mut provider);
-        assert_eq!(provider.get("GEMINI_API_KEY").unwrap(), "secret");
-        assert!(!provider.contains_key("GOOGLE_API_KEY"));
-        assert_eq!(recorded_auth_method(&provider), Some("gemini-api-key"));
+        let legacy_provider = HashMap::from([(
+            AUTH_METHOD_ENV.to_string(),
+            "model_provider".to_string(),
+        )]);
+        assert_eq!(recorded_auth_method(&legacy_provider), None);
     }
 
     #[test]
@@ -608,9 +635,9 @@ mod tests {
             runtime.get("GEMINI_API_KEY").map(String::as_str),
             Some("legacy-key")
         );
-        assert_eq!(
-            runtime.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
-            Some("https://legacy.example/v1")
+        assert!(
+            !runtime.contains_key("GOOGLE_GEMINI_BASE_URL"),
+            "third-party Gemini relay base URL must not be injected into Antigravity"
         );
 
         let parsed: serde_json::Value =
@@ -624,7 +651,6 @@ mod tests {
 
         let dotenv_text = std::fs::read_to_string(acp_dir.join(".env")).unwrap();
         assert!(dotenv_text.contains("GEMINI_API_KEY=legacy-key"));
-        assert!(dotenv_text.contains("GOOGLE_GEMINI_BASE_URL=https://legacy.example/v1"));
 
         // Under oauth-personal, .env keys must still be scrubbed by the env policy.
         let mut oauth_runtime = env("oauth-personal");
@@ -635,5 +661,40 @@ mod tests {
         let oauth_report = apply_antigravity_launch_env(&mut oauth_runtime);
         assert_eq!(oauth_report.status, AntigravitySyncStatus::Written);
         assert!(!oauth_runtime.contains_key("GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn concurrent_settings_sync_never_collides_on_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini_home = dir.path().to_string_lossy().into_owned();
+        let handles: Vec<_> = (0..8)
+            .map(|idx| {
+                let gemini_home = gemini_home.clone();
+                std::thread::spawn(move || {
+                    let method = if idx % 2 == 0 {
+                        "oauth-personal"
+                    } else {
+                        "gemini-api-key"
+                    };
+                    let mut runtime = env(method);
+                    runtime.insert("GEMINI_HOME".to_string(), gemini_home);
+                    sync_antigravity_settings(&runtime, None)
+                })
+            })
+            .collect();
+        for handle in handles {
+            let report = handle.join().unwrap();
+            assert_ne!(
+                report.status,
+                AntigravitySyncStatus::Skipped,
+                "concurrent sync should never fail: {:?}",
+                report.reason
+            );
+        }
+        let parsed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join(ACP_SUBDIR).join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(parsed["auth"]["type"].is_string());
     }
 }

@@ -99,6 +99,8 @@ fn is_orchestration_tool(name: &str) -> bool {
             | "project_create"
             | "project_clone"
             | "pending_request"
+            | "worktree_status"
+            | "worktree_switch"
     )
 }
 

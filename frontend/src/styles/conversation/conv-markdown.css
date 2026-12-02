@@ -140,6 +140,10 @@
   -webkit-box-decoration-break: clone;
 }
 
+.dark .conv-markdown :not(pre) > code {
+  border-color: color-mix(in srgb, var(--text-strong) 8%, transparent);
+}
+
 /* ── Code Block (fenced, multi-line) ── */
 
 .conv-md-codeblock {

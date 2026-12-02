@@ -51,7 +51,6 @@ const reports = [];
 const catalogs = {
   claude_code: convertClaude(modules.claude.providerPresets, reports),
   codex: convertCodex(modules.codex.codexProviderPresets, reports),
-  antigravity: convertGemini(modules.gemini.geminiProviderPresets, reports),
   grok: convertGrok(modules.grok.grokBuildProviderPresets, reports),
   pi: convertPiShape('pi', modules.pi.piProviderPresets, reports),
   omp: convertPiShape('omp', modules.omp.ompProviderPresets, reports),
@@ -105,7 +104,6 @@ async function loadSourceModules(root) {
   const entries = {
     claude: join(configDir, 'claudeProviderPresets.ts'),
     codex: join(configDir, 'codexProviderPresets.ts'),
-    gemini: join(configDir, 'geminiProviderPresets.ts'),
     grok: join(configDir, 'grokBuildProviderPresets.ts'),
     pi: join(configDir, 'piProviderPresets.ts'),
     omp: join(configDir, 'ompProviderPresets.ts'),
@@ -199,18 +197,6 @@ function convertCodex(presets, reports) {
     const apiUrl = publicUrl(tomlString(config, 'base_url'));
     if (!apiUrl) return skipAs(skip, 'no-url');
     return { surface: 'reusable', api_url: apiUrl, model: serializeCodexModel(preset, config) };
-  });
-}
-
-function convertGemini(presets, reports) {
-  return convertEach('antigravity', presets, reports, (preset, skip) => {
-    const env = object(object(preset.settingsConfig).env);
-    const apiUrl = publicUrl(
-      env.GEMINI_BASE_URL || env.GOOGLE_GEMINI_BASE_URL || env.API_BASE_URL || preset.baseURL,
-    );
-    const model = text(env.GEMINI_MODEL || preset.model);
-    if (!apiUrl || !model) return skipAs(skip, 'no-url');
-    return { surface: 'reusable', api_url: apiUrl, model };
   });
 }
 

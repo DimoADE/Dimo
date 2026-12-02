@@ -23,7 +23,12 @@ import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { useKanbanProjectSessions } from '@/hooks/useKanbanProjectSessions';
 import { sessionsApi } from '@/lib/api';
 import { requestWorkspaceCreateSessionOverlay } from '@/lib/requestCreateSession';
+import {
+  SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+  type SessionWorkspaceSwitchedPayload,
+} from '@/lib/sessionQueryCache';
 import { isWorkflowRunSession } from '@/lib/workflowRunSession';
+import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import {
   DEFAULT_MAX_WARM_HIDDEN_PANELS,
   useDockviewPanelKeepAlive,
@@ -87,7 +92,77 @@ function WorkspaceSessionTabContent({
     () => sessions.find((item) => item.id === sessionId) ?? null,
     [sessionId, sessions]
   );
-  const effectiveWorkspaceId = matchingSession?.workspace?.id ?? workspaceId;
+  const [switchedWorkspace, setSwitchedWorkspace] = useState<{
+    workspaceId: string;
+    taskId?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    setSwitchedWorkspace(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (
+      switchedWorkspace &&
+      matchingSession?.workspace?.id === switchedWorkspace.workspaceId
+    ) {
+      setSwitchedWorkspace(null);
+    }
+  }, [matchingSession?.workspace?.id, switchedWorkspace]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleWorkspaceSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<SessionWorkspaceSwitchedPayload>)
+        .detail;
+      if (!detail || detail.session_id !== sessionId) return;
+      const nextWorkspaceId = detail.to_workspace_id?.trim();
+      if (!nextWorkspaceId) return;
+
+      setSwitchedWorkspace({
+        workspaceId: nextWorkspaceId,
+        taskId: detail.task_id ?? null,
+      });
+
+      const currentParams =
+        (panelApi.getParameters?.() as SessionTabPanelParams | undefined) ?? {};
+      if (currentParams.workspaceId !== nextWorkspaceId) {
+        panelApi.updateParameters({
+          ...currentParams,
+          sessionId,
+          workspaceId: nextWorkspaceId,
+        });
+      }
+
+      if (panelApi.isActive && detail.working_dir?.trim()) {
+        const nextRoot = detail.working_dir.trim();
+        const fileTreeState = useFileTreeStore.getState();
+        if (fileTreeState.rootPath !== nextRoot) {
+          fileTreeState.setRootPath(nextRoot);
+          fileTreeState.setSelectedFilePath(null);
+          fileTreeState.setDiffFilePath(null);
+        }
+      }
+    };
+
+    window.addEventListener(
+      SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+      handleWorkspaceSwitched
+    );
+    return () => {
+      window.removeEventListener(
+        SESSION_WORKSPACE_SWITCHED_DOM_EVENT,
+        handleWorkspaceSwitched
+      );
+    };
+  }, [panelApi, sessionId]);
+
+  const effectiveWorkspaceId =
+    switchedWorkspace?.workspaceId ??
+    matchingSession?.workspace?.id ??
+    workspaceId;
+  const effectiveTaskId =
+    switchedWorkspace?.taskId ?? matchingSession?.taskId ?? null;
   const worktreeRef = useRef(worktree);
   worktreeRef.current = worktree;
   const isSessionKeepAlivePinned = Boolean(
@@ -173,7 +248,7 @@ function WorkspaceSessionTabContent({
       ) {
         currentWorktree.setActiveWorktree(
           effectiveWorkspaceId,
-          matchingSession?.taskId ?? null
+          effectiveTaskId
         );
       }
     };
@@ -189,9 +264,9 @@ function WorkspaceSessionTabContent({
     });
     return () => disposable?.dispose();
   }, [
+    effectiveTaskId,
     effectiveWorkspaceId,
     kanbanSession,
-    matchingSession?.taskId,
     panelApi,
     sessionId,
   ]);
