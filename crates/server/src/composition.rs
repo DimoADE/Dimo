@@ -751,6 +751,15 @@ impl HeadlessServer {
             None
         };
         let pty = deployment.pty().clone();
+        let mcp_oauth = match crate::mcp_oauth::McpOAuthStore::with_persistence_path(
+            config.data_dir.join("mcp_oauth.json"),
+        ) {
+            Ok(store) => Arc::new(store),
+            Err(error) => {
+                tracing::warn!(%error, "could not load mcp_oauth.json; using in-memory OAuth store");
+                Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory())
+            }
+        };
         let mut runtime = ServerRuntime::from_host(
             config.server,
             Arc::new(
@@ -759,7 +768,8 @@ impl HeadlessServer {
             ),
             host,
             pty.clone(),
-        );
+        )
+        .with_mcp_oauth(mcp_oauth);
         if let Some(desktop) = desktop_state {
             runtime = runtime.with_desktop(desktop);
         }

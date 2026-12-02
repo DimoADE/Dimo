@@ -12,6 +12,12 @@
       },
       "required": ["path"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -25,7 +31,9 @@
           "description": "Project-relative *.dimo-workflow.json path"
         },
         "definition": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Workflow DAG definition JSON object."
         },
         "expectedRevision": {
           "type": "string",
@@ -34,6 +42,12 @@
       },
       "required": ["path", "definition"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -56,6 +70,7 @@
         },
         "definition": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Optional inline workflow definition object to patch in memory."
         },
         "name": {
@@ -80,10 +95,18 @@
                   "apply_preset"
                 ]
               },
-              "step": { "type": "object" },
+              "step": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Step definition object for add_step."
+              },
               "stepId": { "type": "string" },
               "step_id": { "type": "string" },
-              "patch": { "type": "object" },
+              "patch": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Partial step fields for update_step."
+              },
               "fromStepId": { "type": "string" },
               "from_step_id": { "type": "string" },
               "toStepId": { "type": "string" },
@@ -100,11 +123,21 @@
                   "window_aggregator"
                 ]
               },
-              "params": { "type": "object" }
+              "params": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Preset parameters for apply_preset."
+              }
             }
           }
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -113,10 +146,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "definition": { "type": "object" }
+        "definition": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Workflow DAG definition JSON object."
+        }
       },
       "required": ["definition"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -125,7 +168,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "definition": { "type": "object" },
+        "definition": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Workflow DAG definition JSON object."
+        },
         "sourcePath": {
           "type": "string",
           "description": "Project-relative source identity"
@@ -137,6 +184,12 @@
       },
       "required": ["definition", "sourcePath"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -152,6 +205,12 @@
       },
       "required": [],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -167,6 +226,12 @@
       },
       "required": ["runId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -183,9 +248,15 @@
           "type": "string",
           "description": "Dimo workspace ID"
         },
-        "input": {},
+        "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "JSON input payload passed to the workflow run."
+        },
         "policyOverride": {
-          "type": ["object", "null"]
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional runtime policy override object."
         },
         "debugStepId": {
           "type": "string",
@@ -194,6 +265,12 @@
       },
       "required": ["definitionVersionId", "workspaceId", "input"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -202,7 +279,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "definition": { "type": "object" },
+        "definition": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Workflow DAG definition JSON object."
+        },
         "sourcePath": {
           "type": "string",
           "description": "Project-relative source identity"
@@ -215,9 +296,15 @@
           "type": "string",
           "description": "Dimo workspace ID; required only for the first debug Run"
         },
-        "input": {},
+        "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional JSON input payload passed to the debug run."
+        },
         "policyOverride": {
-          "type": ["object", "null"]
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional runtime policy override object."
         },
         "stepId": {
           "type": "string",
@@ -234,6 +321,12 @@
       },
       "required": ["definition", "sourcePath", "stepId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -261,6 +354,12 @@
       },
       "required": ["parentRunId", "definitionVersionId", "stepId", "scope"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -280,6 +379,12 @@
       },
       "required": ["runId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -299,6 +404,12 @@
       },
       "required": ["runId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -314,6 +425,12 @@
       },
       "required": ["runId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -337,6 +454,12 @@
       },
       "required": ["runId", "stepId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -360,6 +483,12 @@
       },
       "required": ["runId", "stepId", "text"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -379,6 +508,12 @@
       },
       "required": ["runId", "stepId"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -399,10 +534,20 @@
           "type": "string",
           "enum": ["retry", "accept", "skip"]
         },
-        "output": {}
+        "output": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional replacement JSON output when action is 'accept'."
+        }
       },
       "required": ["runId", "stepId", "action"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -419,10 +564,20 @@
           "type": "string",
           "description": "Approval Step ID"
         },
-        "decision": {}
+        "decision": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "JSON decision payload for the approval step."
+        }
       },
       "required": ["runId", "stepId", "decision"],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   }
 ]

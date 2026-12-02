@@ -15,6 +15,12 @@
           "description": "Optional section filter; defaults to `all`."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -34,9 +40,16 @@
         },
         "json_schema": {
           "type": "object",
+          "additionalProperties": true,
           "description": "JSON Schema object validating `EventEnvelope.payload`."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -52,6 +65,7 @@
         },
         "payload": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Structured JSON payload matching the event schema."
         },
         "thread_key": {
@@ -77,6 +91,12 @@
           "description": "Optional explicit trace hop count; automatically incremented from parent run context when present."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -116,15 +136,31 @@
         },
         "temporal": {
           "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "kind": { "type": "string" }
+          },
           "description": "Tagged temporal spec: `{ kind: 'cron', expression, timezone, weekdaysOnly?, catchUpOnce? }`, `{ kind: 'once', fireAt }`, `{ kind: 'interval', everySeconds, skipIfBusy? }`, or `{ kind: 'inactivity_sla', threadKeyPrefix, timeoutSeconds, expectedEventTypes? }`."
         },
         "targets": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "object" },
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "kind": { "type": "string" }
+            }
+          },
           "description": "One or more `PulseTargetSpec` entries (`session`, `bot`, `group`, `user`, or `workflow`)."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -156,9 +192,16 @@
         },
         "spec": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Complete `PulseRuleSpec` (`name`, `evalMode`, `orchestrator`, `filter`, `temporal?`, `debounceMs?`, `claimExclusive?`, `targets`)."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -170,13 +213,21 @@
       "properties": {
         "spec": {
           "type": "object",
+          "additionalProperties": true,
           "description": "`PulseRuleSpec` to validate and test."
         },
         "sample_event": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Sample `EventEnvelope` (`eventId`, `deliveryId`, `source`, `eventType`, `occurredAt`, `actor`, `threadKey?`, `trace`, `payload`)."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -209,6 +260,12 @@
           "description": "Subscription ID when `action` is `unsubscribe` (optional if `thread_key` + `subscriber_id` are provided)."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   }
 ]

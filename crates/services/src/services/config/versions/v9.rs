@@ -109,6 +109,26 @@ pub enum CommitReminderMode {
     Smart,
 }
 
+/// Controls how Dimo exposes its built-in MCP tool catalog to agent sessions.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpExposureMode {
+    #[default]
+    Auto,
+    Full,
+    DeferredProxy,
+}
+
+impl McpExposureMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Full => "full",
+            Self::DeferredProxy => "deferred_proxy",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct Config {
     pub config_version: String,
@@ -203,6 +223,8 @@ pub struct Config {
     pub multi_agent_delay_max_hours: u32,
     #[serde(default)]
     pub multi_agent_agent_defaults: std::collections::BTreeMap<String, MultiAgentAgentDefault>,
+    #[serde(default)]
+    pub mcp_exposure_mode: McpExposureMode,
 }
 
 impl Config {
@@ -253,6 +275,7 @@ impl Config {
                 default_multi_agent_conversation_list_default_days(),
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
+            mcp_exposure_mode: McpExposureMode::default(),
         }
     }
 
@@ -348,6 +371,7 @@ impl Default for Config {
                 default_multi_agent_conversation_list_default_days(),
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
+            mcp_exposure_mode: McpExposureMode::default(),
         }
     }
 }
@@ -517,5 +541,27 @@ mod tests {
         assert_eq!(wide.multi_agent_completed_cache_max_mb, 1_000_000);
         assert_eq!(wide.multi_agent_conversation_list_default_days, 1);
         assert_eq!(wide.multi_agent_delay_max_hours, 168);
+    }
+
+    #[test]
+    fn mcp_exposure_mode_defaults_to_auto_and_roundtrips_snake_case() {
+        assert_eq!(Config::default().mcp_exposure_mode, super::McpExposureMode::Auto);
+
+        let mut saved = serde_json::to_value(Config::default()).expect("serialize");
+        saved
+            .as_object_mut()
+            .expect("object")
+            .remove("mcp_exposure_mode");
+        let loaded: Config = serde_json::from_value(saved).expect("load");
+        assert_eq!(loaded.mcp_exposure_mode, super::McpExposureMode::Auto);
+
+        let deferred: super::McpExposureMode =
+            serde_json::from_str("\"deferred_proxy\"").expect("parse deferred_proxy");
+        assert_eq!(deferred, super::McpExposureMode::DeferredProxy);
+        assert_eq!(deferred.as_str(), "deferred_proxy");
+        assert_eq!(
+            serde_json::to_string(&super::McpExposureMode::Full).expect("serialize full"),
+            "\"full\""
+        );
     }
 }

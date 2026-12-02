@@ -13,6 +13,7 @@
 //! drains every in-flight call before exit.
 
 mod client;
+mod exposure;
 mod pulse;
 mod pulse_bridge;
 mod pulse_eval;
@@ -34,13 +35,14 @@ use std::{
 use delegation_proto::{
     BrokerAskRequest, BrokerCancelRequest, BrokerCancelTaskRequest, BrokerCollaborateRequest,
     BrokerCommitFeedbackRequest, BrokerFeedbackRequest, BrokerMessage, BrokerRequest,
-    BrokerSessionCancelRequest, BrokerSessionRequest, BrokerSessionSendRequest,
-    BrokerSessionWaitRequest, BrokerStatusRequest,
+    BrokerSecretRequest, BrokerSessionCancelRequest, BrokerSessionRequest,
+    BrokerSessionSendRequest, BrokerSessionWaitRequest, BrokerStatusRequest,
 };
+use exposure::ExposureMode;
 pub(crate) use render::render_result;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{Mutex, oneshot},
 };
 use uuid::Uuid;
@@ -60,6 +62,7 @@ struct Args {
     conversation_id: Option<String>,
     workspace_root: Option<PathBuf>,
     product: String,
+    exposure_mode: ExposureMode,
 }
 
 /// Which tool groups this companion exposes (from `--features`).
@@ -138,7 +141,7 @@ impl CompanionFeatures {
         match name {
             other if is_orchestration_tool(other) => self.delegation,
             "check_user_feedback" => self.feedback,
-            "ask_user_question" => self.ask || self.collaboration,
+            "ask_user_question" | "request_secret" => self.ask || self.collaboration,
             "get_session_info" | "thread_read_history" => self.session_info || self.collaboration,
             "send_session_input" => self.session_control || self.collaboration,
             "cancel_session_turn" | "wait_for_session" => self.session_control,
@@ -289,6 +292,7 @@ fn parse_args() -> Result<Args, String> {
     let mut conversation_id = None;
     let mut workspace_root = None;
     let mut product = None;
+    let mut exposure_mode = None;
 
     let mut argv = std::env::args().skip(1);
     while let Some(flag) = argv.next() {
@@ -311,6 +315,7 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--product" => product = Some(take()?),
+            "--exposure-mode" => exposure_mode = Some(take()?),
             // Accepted for forward-compat; parent death is detected via stdin EOF.
             "--parent-pid" => {
                 let _ = take()?;
@@ -343,53 +348,12 @@ fn parse_args() -> Result<Args, String> {
         conversation_id: resolve_conversation_id(conversation_id),
         workspace_root,
         product: resolved_product,
+        exposure_mode: ExposureMode::resolve(exposure_mode.as_deref())?,
     })
 }
 
-/// Tools whose MCP annotations must say read-only. Codex treats a missing
-/// `readOnlyHint` as destructive and open-world, then gates the call behind an
-/// elicitation. These tools only inspect state.
-const READ_ONLY_MCP_TOOLS: &[&str] = &[
-    "orchestrator_capabilities",
-    "environment_links",
-    "task_status",
-    "thread_list",
-    "thread_read",
-    "thread_wait",
-    "project_list",
-    "project_read",
-    "check_user_feedback",
-    "get_session_info",
-    "thread_read_history",
-    "list_conversations",
-    "list_spaces",
-    "read_space_messages",
-    "memory_search",
-];
-
-fn annotate_read_only_tool(mut tool: Value) -> Value {
-    let read_only = tool
-        .get("name")
-        .and_then(Value::as_str)
-        .is_some_and(|name| READ_ONLY_MCP_TOOLS.contains(&name));
-    if !read_only {
-        return tool;
-    }
-    if let Some(object) = tool.as_object_mut() {
-        object.insert(
-            "annotations".to_string(),
-            json!({
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }),
-        );
-    }
-    tool
-}
-
-/// Tool schemas this companion advertises, filtered by enabled features.
+/// All tool schemas enabled by the companion's feature flags, with complete
+/// standard MCP `annotations`.
 fn enabled_tools(features: &CompanionFeatures) -> Vec<Value> {
     let mut all: Vec<Value> =
         serde_json::from_str(TOOL_SCHEMA).expect("embedded tool schema is valid");
@@ -402,7 +366,7 @@ fn enabled_tools(features: &CompanionFeatures) -> Vec<Value> {
                 .map(|name| features.allows_tool(name))
                 .unwrap_or(false)
         })
-        .map(annotate_read_only_tool)
+        .map(exposure::ensure_tool_annotations)
         .collect()
 }
 
@@ -454,6 +418,8 @@ struct Companion {
     socket_path: String,
     token: String,
     features: CompanionFeatures,
+    exposure_mode: ExposureMode,
+    all_tools: Vec<Value>,
     tools: Vec<Value>,
     server_url: Option<String>,
     server_token: Option<String>,
@@ -476,12 +442,15 @@ impl Companion {
             }
             _ => {}
         }
-        let tools = enabled_tools(&args.features);
+        let all_tools = enabled_tools(&args.features);
+        let tools = exposure::advertised_tools(&all_tools, args.exposure_mode);
         Self {
             parent_connection_id: args.parent_connection_id,
             socket_path: args.socket_path,
             token: args.token,
             features: args.features,
+            exposure_mode: args.exposure_mode,
+            all_tools,
             tools,
             server_url: args.server_url,
             server_token: args.server_token,
@@ -643,13 +612,13 @@ impl Companion {
         Ok(outcome)
     }
 
-    async fn run_pulse_call(
+    async fn run_pulse_call<W: AsyncWrite + Unpin>(
         &self,
         id: Option<Value>,
         name: &str,
         arguments: Value,
         meta: Option<Value>,
-        stdout: &Arc<Mutex<tokio::io::Stdout>>,
+        stdout: &Arc<Mutex<W>>,
     ) {
         let final_outcome = match self
             .execute_pulse_call(name, arguments, meta.as_ref(), id.as_ref(), None)
@@ -684,13 +653,13 @@ impl Companion {
             .await
     }
 
-    async fn run_workflow_call(
+    async fn run_workflow_call<W: AsyncWrite + Unpin>(
         &self,
         id: Option<Value>,
         name: &str,
         arguments: Value,
         meta: Option<Value>,
-        stdout: &Arc<Mutex<tokio::io::Stdout>>,
+        stdout: &Arc<Mutex<W>>,
     ) {
         let final_outcome = match self
             .execute_workflow_call(name, arguments, meta.as_ref(), id.as_ref())
@@ -724,6 +693,45 @@ impl Companion {
         inflight: Arc<Inflight>,
         stdout: Arc<Mutex<tokio::io::Stdout>>,
     ) {
+        self.run_call_into(id, name, arguments, meta, inflight, stdout)
+            .await;
+    }
+
+    async fn run_call_into<W: AsyncWrite + Unpin>(
+        self: &Arc<Self>,
+        id: Option<Value>,
+        mut name: String,
+        mut arguments: Value,
+        meta: Option<Value>,
+        inflight: Arc<Inflight>,
+        stdout: Arc<Mutex<W>>,
+    ) {
+        if self.exposure_mode == ExposureMode::DeferredProxy {
+            if name == exposure::TOOL_SEARCH_NAME {
+                let outcome = exposure::execute_tool_search(&self.all_tools, &arguments);
+                write_opt(
+                    &stdout,
+                    respond(
+                        id,
+                        modernize_result(meta.as_ref(), render_result(&outcome), &self.product),
+                    ),
+                )
+                .await;
+                return;
+            }
+            if name == exposure::TOOL_CALL_NAME {
+                match exposure::parse_tool_call_target(&arguments) {
+                    Ok((target_name, target_args)) => {
+                        name = target_name;
+                        arguments = target_args;
+                    }
+                    Err(err) => {
+                        write_opt(&stdout, respond_error(id, -32602, &err)).await;
+                        return;
+                    }
+                }
+            }
+        }
         if !self.features.allows_tool(&name) {
             write_opt(
                 &stdout,
@@ -747,7 +755,6 @@ impl Companion {
                 .await;
             return;
         }
-        let mut arguments = arguments;
         if collaboration_needs_operation_id(&name, &arguments) {
             self.ensure_call_operation_id(&name, &mut arguments, meta.as_ref(), id.as_ref());
         }
@@ -888,6 +895,16 @@ impl Companion {
             "ask_user_question" => {
                 let questions = delegation_proto::parse_questions(arguments)?;
                 Ok(BrokerMessage::Ask(BrokerAskRequest { token, questions }))
+            }
+            "request_secret" => {
+                let spec = delegation_proto::validate_secret_request(arguments)
+                    .map_err(|errors| errors.join("; "))?;
+                let request = serde_json::to_value(&spec)
+                    .map_err(|err| format!("failed to encode request_secret spec: {err}"))?;
+                Ok(BrokerMessage::RequestSecret(BrokerSecretRequest {
+                    token,
+                    request,
+                }))
             }
             "get_session_info" => {
                 let conversation_id = arguments
@@ -1067,15 +1084,15 @@ impl Companion {
         }
     }
 
-    /// Proxy the 17 unified orchestration tools directly to `dimo-server`'s
+    /// Proxy the 20 unified orchestration tools directly to `dimo-server`'s
     /// Streamable HTTP `/mcp` endpoint using the per-session Bearer token.
-    async fn run_orchestration_call(
+    async fn run_orchestration_call<W: AsyncWrite + Unpin>(
         &self,
         id: Option<Value>,
         name: &str,
         arguments: Value,
         meta: Option<Value>,
-        stdout: &Arc<Mutex<tokio::io::Stdout>>,
+        stdout: &Arc<Mutex<W>>,
     ) {
         let Some(server_url) = self.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
             write_opt(
@@ -1325,7 +1342,10 @@ fn respond_error(id: Option<Value>, code: i64, message: &str) -> Option<String> 
     .ok()
 }
 
-async fn write_opt(stdout: &Arc<Mutex<tokio::io::Stdout>>, response: Option<String>) -> bool {
+async fn write_opt<W: AsyncWrite + Unpin>(
+    stdout: &Arc<Mutex<W>>,
+    response: Option<String>,
+) -> bool {
     let Some(response) = response else {
         return false;
     };

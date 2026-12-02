@@ -561,12 +561,15 @@ async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, ena
     };
     let token = gate.superagent_token();
     let features = plugins::superagent_mcp_features(enabled, false, gate.session_features());
-    let spec = plugins::host_family_stdio_spec(
+    let exposure_mode =
+        plugins::resolve_mcp_exposure_mode(gate.mcp_exposure_mode_str(), "native");
+    let spec = plugins::host_family_stdio_spec_with_exposure(
         &command.to_string_lossy(),
         "superagent",
         &features,
         Some(&http_base),
         Some(&token),
+        Some(exposure_mode),
     );
     if let Err(error) = services::services::mcp::upsert_local_server(
         plugins::SUPERAGENT_MCP_NAME.to_string(),
@@ -597,6 +600,7 @@ pub(crate) fn apply_host_multi_agent(
             )
         })
         .collect();
+    gate.set_mcp_exposure_mode_str(config.mcp_exposure_mode.as_str());
     gate.set_host_delegation(
         config.multi_agent_enabled,
         plugins::HostDelegationLimits {

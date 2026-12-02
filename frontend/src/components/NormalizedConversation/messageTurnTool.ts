@@ -91,10 +91,18 @@ function unwrapMcpArguments(parsed: unknown, toolName?: string): unknown {
   const innerRecord = inner as Record<string, unknown>;
   const outerKeys = Object.keys(record).filter((key) => key !== 'arguments');
   const innerKeys = Object.keys(innerRecord);
+  const isDuplicateArg = (key: string) =>
+    key in record &&
+    (record[key] === innerRecord[key] ||
+      JSON.stringify(record[key]) === JSON.stringify(innerRecord[key]));
   if (
     outerKeys.length === 0 ||
     (outerKeys.length === innerKeys.length &&
-      innerKeys.every((key) => key in record))
+      innerKeys.every(isDuplicateArg)) ||
+    (outerKeys.length > 0 &&
+      outerKeys.length + 1 === innerKeys.length &&
+      'arguments' in innerRecord &&
+      outerKeys.every(isDuplicateArg))
   ) {
     return innerRecord;
   }
@@ -132,22 +140,10 @@ function parseRawInput(use: ToolUseBlock): unknown {
  * Tool outputs arrive as the agent's rawOutput serialized to JSON — surface the
  * human-readable text (stdout/stderr/output) instead of an escaped JSON blob.
  */
-const OUTPUT_TEXT_KEYS = [
-  'stdout',
-  'stderr',
-  'aggregatedOutput',
-  'aggregated_output',
-  'output',
-  'combinedOutput',
-  'formatted_output',
-  'text',
-  'FileContent',
-  'file_content',
-  'fileContent',
-  'content',
-  'result',
-  'value',
-];
+const OUTPUT_TEXT_KEYS =
+  'stdout stderr aggregatedOutput aggregated_output output combinedOutput formatted_output text FileContent file_content fileContent content result value'.split(
+    ' '
+  );
 
 function extractOutputParts(value: unknown, depth = 0): string[] {
   if (depth > 5 || value == null) return [];
@@ -205,23 +201,10 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-const FILE_PATH_KEYS = [
-  'file_path',
-  'target_file',
-  'targetFile',
-  'path',
-  'move_path',
-  'movePath',
-  'filename',
-  'file',
-  'abs_path',
-  'filepath',
-  'filePath',
-  'absolute_path',
-  'absolutePath',
-  'AbsolutePath',
-  'TargetFile',
-];
+const FILE_PATH_KEYS =
+  'file_path target_file targetFile path move_path movePath filename file abs_path filepath filePath absolute_path absolutePath AbsolutePath TargetFile'.split(
+    ' '
+  );
 
 const LINE_NUMBER_PREFIX = /^(?: {0,3}(\d+)(?:→|[|:]\s?|\t))/;
 
@@ -317,25 +300,21 @@ function firstNonNegativeInteger(
   return null;
 }
 
+const LINE_START_KEYS = 'line_start start_line startLine StartLine line'.split(
+  ' '
+);
+const LINE_END_KEYS = 'line_end end_line endLine EndLine'.split(' ');
+const COMMAND_KEYS =
+  'command cmd script shell_command commandLine command_line CommandLine'.split(
+    ' '
+  );
+
 function readRange(obj: Record<string, unknown>): {
   line_start?: number;
   line_end?: number;
 } {
-  const explicitStart = firstNonNegativeInteger(
-    obj,
-    'line_start',
-    'start_line',
-    'startLine',
-    'StartLine',
-    'line'
-  );
-  const explicitEnd = firstNonNegativeInteger(
-    obj,
-    'line_end',
-    'end_line',
-    'endLine',
-    'EndLine'
-  );
+  const explicitStart = firstNonNegativeInteger(obj, ...LINE_START_KEYS);
+  const explicitEnd = firstNonNegativeInteger(obj, ...LINE_END_KEYS);
   const offset = firstNonNegativeInteger(obj, 'offset');
   const limit = firstNonNegativeInteger(
     obj,
@@ -361,15 +340,7 @@ function readRange(obj: Record<string, unknown>): {
 
 /** Shell input arrives as a string or an argv array (OpenAI/Codex shell calls). */
 function firstCommand(obj: Record<string, unknown>): string | null {
-  for (const key of [
-    'command',
-    'cmd',
-    'script',
-    'shell_command',
-    'commandLine',
-    'command_line',
-    'CommandLine',
-  ]) {
+  for (const key of COMMAND_KEYS) {
     const value = obj[key];
     if (typeof value === 'string' && value.trim().length > 0) return value;
     if (Array.isArray(value) && value.length > 0) {
@@ -382,105 +353,41 @@ function firstCommand(obj: Record<string, unknown>): string | null {
   return null;
 }
 
+const EDIT_INPUT_KEYS =
+  'old_string new_string old_str new_str oldText newText content contents patch diff edits replacement'.split(
+    ' '
+  );
+
 /** An edit/write carries the new contents; a plain read never does. */
 function looksLikeEdit(obj: Record<string, unknown>): boolean {
   if (Array.isArray(obj.changes)) return true;
-  return [
-    'old_string',
-    'new_string',
-    'old_str',
-    'new_str',
-    'oldText',
-    'newText',
-    'content',
-    'contents',
-    'patch',
-    'diff',
-    'edits',
-    'replacement',
-  ].some((key) => key in obj);
+  return EDIT_INPUT_KEYS.some((key) => key in obj);
 }
 
-const SHELL_NAMES = new Set([
-  'bash',
-  'shell',
-  'sh',
-  'zsh',
-  'fish',
-  'pwsh',
-  'powershell',
-  'cmd',
-  'exec',
-  'execcommand',
-  'executecommand',
-  'execute',
-  'command',
-  'commandexecution',
-  'commandrun',
-  'runcommand',
-  'run',
-  'terminal',
-  'localshell',
-  'shellcommand',
-  'containerexec',
-]);
-
-const READ_NAMES = new Set([
-  'read',
-  'readfile',
-  'readtextfile',
-  'viewfile',
-  'view',
-  'cat',
-  'open',
-  'openfile',
-]);
-
-const SEARCH_NAMES = new Set([
-  'grep',
-  'glob',
-  'search',
-  'find',
-  'ripgrep',
-  'rg',
-  'filesearch',
-  'codesearch',
-  'websearch',
-]);
-
-const LIST_DIR_NAMES = new Set([
-  'listdir',
-  'listdirectory',
-  'listfolder',
-  'readdir',
-  'lsdir',
-]);
-
-const WEB_NAMES = new Set([
-  'webfetch',
-  'websearch',
-  'webfetchtool',
-  'fetch',
-  'httpfetch',
-  'browse',
-  'openurl',
-  'urlfetch',
-]);
-
-const EDIT_NAMES = new Set([
-  'edit',
-  'editfile',
-  'filechange',
-  'multiedit',
-  'write',
-  'writefile',
-  'createfile',
-  'applypatch',
-  'strreplace',
-  'strreplaceeditor',
-  'update',
-  'notebookedit',
-]);
+const SHELL_NAMES = new Set(
+  'bash shell sh zsh fish pwsh powershell cmd exec execcommand executecommand execute command commandexecution commandrun runcommand run terminal localshell shellcommand containerexec'.split(
+    ' '
+  )
+);
+const READ_NAMES = new Set(
+  'read readfile readtextfile viewfile view cat open openfile'.split(' ')
+);
+const SEARCH_NAMES = new Set(
+  'grep glob search find ripgrep rg filesearch codesearch websearch'.split(' ')
+);
+const LIST_DIR_NAMES = new Set(
+  'listdir listdirectory listfolder readdir lsdir'.split(' ')
+);
+const WEB_NAMES = new Set(
+  'webfetch websearch webfetchtool fetch httpfetch browse openurl urlfetch'.split(
+    ' '
+  )
+);
+const EDIT_NAMES = new Set(
+  'edit editfile filechange multiedit write writefile createfile applypatch strreplace strreplaceeditor update notebookedit'.split(
+    ' '
+  )
+);
 
 const PATCH_SENTINEL = '*** Begin Patch';
 
@@ -539,20 +446,11 @@ function editChanges(
 
   const oldStr = firstText(
     obj,
-    'old_string',
-    'old_str',
-    'oldText',
-    'old_text',
-    'old'
+    ...'old_string old_str oldText old_text old'.split(' ')
   );
   const newStr = firstText(
     obj,
-    'new_string',
-    'new_str',
-    'newText',
-    'new_text',
-    'new',
-    'replacement'
+    ...'new_string new_str newText new_text new replacement'.split(' ')
   );
   if (oldStr != null || newStr != null) {
     return {
@@ -784,7 +682,7 @@ function toolActionType(
       : null);
   const url = firstUrl(obj);
 
-  if (/(^|__)browser_/.test(toolName)) {
+  if (/(^|__)browser_/.test(toolName) || isDimoSemanticMcpTool(toolName)) {
     return {
       action: 'tool',
       tool_name: toolName,
@@ -934,6 +832,251 @@ type McpToolMeta = {
   prompt: string | null;
 };
 
+const DIMO_SEMANTIC_MCP_PATTERN =
+  /^(?:tool_search|worktree_(?:status|switch)|request_secret|thread_(?:launch|transfer)|(?:workflow|pulse)_[a-z0-9_]+)$/i;
+const SECRET_SAFE_KEY_PATTERN =
+  /^(?:title|label|prompt|message|description|reason|name|key|secret_?name|env_?var|scope|status|provided|declined|cancell?ed|stored|redacted|placeholder|required|fields|error|type)$/i;
+const SECRET_VALUE_KEY_PATTERN =
+  /(?:^|[_-])(?:secret|token|password|passwd|passphrase|credential|credentials|plaintext|value|answer|api_?key|private_?key)(?:$|[_-])|^(?:secret|raw|default)value$/i;
+const WORKTREE_STRATEGY_LABELS: Record<string, string> = {
+  new_worktree: 'new worktree',
+  existing_worktree: 'existing worktree',
+  root: 'project root',
+};
+const SECRET_TITLE_KEYS =
+  'title label prompt secret_name secretName name key env_var envVar'.split(
+    ' '
+  );
+const WORKFLOW_TARGET_KEYS =
+  'path sourcePath name runId definitionId definitionVersionId stepId debugStepId'.split(
+    ' '
+  );
+const PROXY_TARGET_KEYS = 'name tool tool_name toolName'.split(' ');
+
+function isDimoSemanticMcpTool(toolName: string): boolean {
+  return DIMO_SEMANTIC_MCP_PATTERN.test(toolName.trim());
+}
+
+function parseMcpQualifiedName(
+  raw: string
+): { server: string; tool: string } | null {
+  const t = raw.trim();
+  if (!t || /[\s\r\n]/.test(t)) return null;
+  if (t.startsWith('@')) {
+    const slash = t.indexOf('/');
+    return slash > 1 && slash < t.length - 1
+      ? { server: t.slice(1, slash), tool: t.slice(slash + 1) }
+      : null;
+  }
+  const normalized = /^mcp__/i.test(t) ? t.slice(5) : t;
+  const sep = normalized.indexOf('__');
+  return sep > 0 && sep < normalized.length - 2
+    ? { server: normalized.slice(0, sep), tool: normalized.slice(sep + 2) }
+    : null;
+}
+
+function sanitizeSecretText(text: string, isError: boolean): string {
+  const t = text.trim();
+  if (t.startsWith('{') || t.startsWith('[')) {
+    try {
+      return JSON.stringify(sanitizeRequestSecretData(JSON.parse(t), isError));
+    } catch {
+      /* fall through */
+    }
+  }
+  return isError ? text : '[REDACTED]';
+}
+
+function sanitizeRequestSecretData(
+  value: unknown,
+  isError = false,
+  depth = 0
+): JsonValue {
+  if (depth > 5 || value == null) return null;
+  if (typeof value !== 'object') return value as JsonValue;
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      sanitizeRequestSecretData(item, isError, depth + 1)
+    );
+  }
+  const out: Record<string, JsonValue> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const lower = k.toLowerCase();
+    if (lower === 'text' && typeof v === 'string') {
+      out[k] = sanitizeSecretText(v, isError);
+    } else if (
+      (lower === 'secrets' || lower === 'values') &&
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v)
+    ) {
+      out[k] = Object.fromEntries(
+        Object.keys(v).map((sk) => [sk, '[REDACTED]'])
+      );
+    } else if (
+      !SECRET_SAFE_KEY_PATTERN.test(k) &&
+      SECRET_VALUE_KEY_PATTERN.test(k)
+    ) {
+      out[k] = '[REDACTED]';
+    } else {
+      out[k] = sanitizeRequestSecretData(v, isError, depth + 1);
+    }
+  }
+  return out;
+}
+
+function summarizeDimoMcpTool(
+  toolName: string,
+  parsed: unknown,
+  resultValue: unknown
+): { detail: string; summary: string } | null {
+  const key = toolName.trim().toLowerCase();
+  if (!isDimoSemanticMcpTool(key)) return null;
+  const args = asRecord(parsed);
+  const rawRes = asRecord(resultValue);
+  const resText = extractOutputParts(resultValue)[0]?.trim();
+  const res =
+    Object.keys(rawRes).length > 0 &&
+    !('content' in rawRes && Object.keys(rawRes).length === 1)
+      ? rawRes
+      : resText?.startsWith('{')
+        ? asRecord(safeJsonParse(resText))
+        : rawRes;
+  const join = (...parts: (string | null | undefined)[]) =>
+    parts.filter(Boolean).join(' · ');
+  const fmt = (verb: string, detail: string) => ({
+    detail,
+    summary: detail ? `${verb}: ${detail}` : verb,
+  });
+
+  if (key === 'tool_search') {
+    const q = firstString(args, 'query', 'q', 'pattern', 'keywords');
+    const scope = firstString(args, 'category', 'server', 'namespace');
+    const detail = q && scope ? `${q} (${scope})` : (q ?? scope ?? 'all tools');
+    return {
+      detail,
+      summary: q ? `Search tools: ${detail}` : `Search tools (${detail})`,
+    };
+  }
+  if (key === 'worktree_status') {
+    const detail = join(
+      firstString(res, 'mode', 'workspace_mode', 'strategy'),
+      firstString(res, 'branch', 'current_branch')
+    );
+    return {
+      detail: detail || 'current workspace',
+      summary: detail
+        ? `Worktree status: ${detail}`
+        : 'Inspect worktree status',
+    };
+  }
+  if (key === 'worktree_switch') {
+    const strat = firstString(args, 'strategy');
+    const stratLabel = (strat && WORKTREE_STRATEGY_LABELS[strat]) ?? strat;
+    const target =
+      firstString(args, 'branch', 'title', 'worktree_path', 'workspace_id') ??
+      firstString(res, 'branch', 'target_branch');
+    return fmt('Switch worktree', join(stratLabel, target));
+  }
+  if (key === 'request_secret') {
+    const title = firstString(args, ...SECRET_TITLE_KEYS);
+    return {
+      detail: title ?? 'secret credential',
+      summary: title ? `Request secret: ${title}` : 'Request secret',
+    };
+  }
+  if (key === 'thread_launch') {
+    const detail =
+      join(
+        firstString(args, 'title'),
+        firstString(nestedRecord(args, 'target'), 'agent_id', 'agentId'),
+        firstString(nestedRecord(args, 'workspace_strategy'), 'branch')
+      ) || (args.scratch === true ? 'scratch' : '');
+    return fmt('Launch thread', detail);
+  }
+  if (key === 'thread_transfer') {
+    const action = firstString(args, 'action');
+    return fmt(
+      'Transfer thread',
+      join(
+        action === 'merge_back' ? 'merge back' : action,
+        firstString(args, 'title')
+      )
+    );
+  }
+  if (key.startsWith('workflow_')) {
+    const verb = `Workflow ${key.slice(9).replace(/_/g, ' ')}`;
+    const target =
+      firstString(args, ...WORKFLOW_TARGET_KEYS) ??
+      firstString(nestedRecord(args, 'definition'), 'name', 'id');
+    const ops = Array.isArray(args.operations) ? args.operations.length : 0;
+    return fmt(
+      verb,
+      target && ops
+        ? `${target} (${ops} ops)`
+        : target || (ops ? `${ops} ops` : '')
+    );
+  }
+  const verb = `Pulse ${key.slice(6).replace(/_/g, ' ')}`;
+  const detail =
+    firstString(args, 'event_type', 'name', 'thread_key', 'category') ??
+    firstString(nestedRecord(args, 'spec'), 'name') ??
+    firstString(nestedRecord(args, 'temporal'), 'kind') ??
+    '';
+  return fmt(verb, detail);
+}
+
+function safeJsonParse(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function unwrapDeferredToolCallProxy(
+  parsed: unknown,
+  resolvedToolName: string,
+  mcpMeta: McpToolMeta
+) {
+  if (
+    (canonicalName(mcpMeta.tool ?? '') !== 'toolcall' &&
+      canonicalName(resolvedToolName) !== 'toolcall') ||
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed)
+  ) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  const rawTarget = firstString(record, ...PROXY_TARGET_KEYS);
+  if (!rawTarget) return null;
+  const qualified = parseMcpQualifiedName(rawTarget.trim());
+  const targetTool = (qualified?.tool ?? rawTarget.trim()).trim();
+  if (!targetTool || canonicalName(targetTool) === 'toolcall') return null;
+  const rawArgs =
+    'arguments' in record
+      ? record.arguments
+      : 'input' in record
+        ? record.input
+        : undefined;
+  const innerArgs =
+    rawArgs == null
+      ? {}
+      : typeof rawArgs === 'string'
+        ? safeJsonParse(rawArgs)
+        : rawArgs;
+  if (!innerArgs || typeof innerArgs !== 'object' || Array.isArray(innerArgs)) {
+    return null;
+  }
+  return {
+    toolName: targetTool,
+    server: mcpMeta.server ?? qualified?.server ?? null,
+    arguments: innerArgs as Record<string, unknown>,
+    proxyTool: 'tool_call' as const,
+  };
+}
+
 function extractMcpToolMeta(
   meta: JsonValue | null | undefined,
   toolName?: string,
@@ -958,20 +1101,18 @@ function extractMcpToolMeta(
     'toolName',
     ...(inputServer || isMcpWireName ? ['tool_name'] : [])
   );
-  const prefixedMatch = (toolName ?? '')
-    .trim()
-    .match(/^mcp__([^_].*?)__(.+)$/i);
+  const qualified = parseMcpQualifiedName(toolName ?? '');
   const server =
     firstString(mcpRecord, 'server', 'server_name', 'serverName') ??
     firstString(airMcpRecord, 'server', 'server_name', 'serverName') ??
     (isMcpWireName || (inputServer && inputTool) ? inputServer : null) ??
-    prefixedMatch?.[1] ??
+    qualified?.server ??
     null;
   const tool =
     firstString(mcpRecord, 'tool', 'tool_name', 'toolName') ??
     firstString(airMcpRecord, 'tool', 'tool_name', 'toolName') ??
     (isMcpWireName || (inputServer && inputTool) ? inputTool : null) ??
-    prefixedMatch?.[2] ??
+    qualified?.tool ??
     null;
   const prompt = firstString(
     metaRecord,
@@ -1018,22 +1159,26 @@ function isAntigravityMcpActionSummary(
 
 function resolveMcpToolName(toolName: string, mcpMeta: McpToolMeta): string {
   const trimmed = toolName.trim();
+  const qualified = parseMcpQualifiedName(trimmed);
   if (mcpMeta.tool) {
     if (
       !trimmed ||
       OPAQUE_TOOL_ID.test(trimmed) ||
       canonicalName(trimmed) === 'mcptoolcall' ||
+      qualified?.tool === mcpMeta.tool ||
       (mcpMeta.server &&
         (trimmed === `${mcpMeta.server}_${mcpMeta.tool}` ||
           trimmed === `${mcpMeta.server}__${mcpMeta.tool}` ||
-          trimmed === `mcp__${mcpMeta.server}__${mcpMeta.tool}`))
+          trimmed === `mcp__${mcpMeta.server}__${mcpMeta.tool}` ||
+          trimmed === `@${mcpMeta.server}/${mcpMeta.tool}` ||
+          trimmed === `${mcpMeta.server}/${mcpMeta.tool}` ||
+          trimmed === `${mcpMeta.server}:${mcpMeta.tool}`))
     ) {
       return mcpMeta.tool;
     }
   }
-  const mcpMatch = trimmed.match(/^mcp__[^_].*?__(.+)$/i);
-  if (mcpMatch?.[1]) {
-    return mcpMatch[1];
+  if (qualified?.tool) {
+    return qualified.tool;
   }
   return toolName;
 }
@@ -1200,7 +1345,7 @@ export function toolBlockToNormalizedEntry(
   }
 
   const rawParsedInput = parseRawInput(use);
-  const parsed = unwrapMcpArguments(rawParsedInput, use.tool_name);
+  const outerParsed = unwrapMcpArguments(rawParsedInput, use.tool_name);
   const rawToolResult = toolResultFromPreview(outputPreview);
   const rawOutput = extractOutputText(outputPreview, rawToolResult);
   const status = resolveToolStatus(use, result, rawToolResult);
@@ -1208,6 +1353,20 @@ export function toolBlockToNormalizedEntry(
     status.status === 'pending_approval' ? 'created' : status.status;
 
   const mcpMeta = extractMcpToolMeta(use.meta, use.tool_name, rawParsedInput);
+  const resolvedOuterName = resolveMcpToolName(use.tool_name, mcpMeta);
+  const deferredProxy = unwrapDeferredToolCallProxy(
+    outerParsed,
+    resolvedOuterName,
+    mcpMeta
+  );
+  const effectiveToolName = deferredProxy?.toolName ?? resolvedOuterName;
+  const isRequestSecret =
+    effectiveToolName.trim().toLowerCase() === 'request_secret';
+  const unwrappedArgs = deferredProxy ? deferredProxy.arguments : outerParsed;
+  const parsed = isRequestSecret
+    ? sanitizeRequestSecretData(unwrappedArgs)
+    : unwrappedArgs;
+
   const outputIsActionSummary = isAntigravityMcpActionSummary(
     mcpMeta,
     statusKind,
@@ -1216,41 +1375,66 @@ export function toolBlockToNormalizedEntry(
   const inferredDescription = outputIsActionSummary
     ? (mcpMeta.prompt ?? rawOutput?.trim() ?? null)
     : mcpMeta.prompt;
-  const toolResult = outputIsActionSummary ? null : rawToolResult;
-  const output = outputIsActionSummary ? null : rawOutput;
-  const existingMetaRecord = asRecord(use.meta);
-  const needsMcpMetaBackfill =
-    Boolean(mcpMeta.server && mcpMeta.tool) &&
-    firstString(
-      asRecord(existingMetaRecord.mcp),
-      'tool',
-      'tool_name',
-      'toolName'
-    ) == null;
+  const baseResult = outputIsActionSummary ? null : rawToolResult;
+  const toolResult =
+    isRequestSecret && baseResult
+      ? {
+          ...baseResult,
+          value:
+            typeof baseResult.value === 'string'
+              ? sanitizeSecretText(baseResult.value, Boolean(isError))
+              : sanitizeRequestSecretData(baseResult.value, Boolean(isError)),
+        }
+      : baseResult;
+  const output = outputIsActionSummary || isRequestSecret ? null : rawOutput;
+
+  const semanticSummary = summarizeDimoMcpTool(
+    effectiveToolName,
+    parsed,
+    toolResult?.value ?? null
+  );
+  const existingMeta = asRecord(use.meta);
+  const existingMcp = asRecord(existingMeta.mcp);
+  const mcpPatch = deferredProxy
+    ? {
+        ...existingMcp,
+        ...(deferredProxy.server ? { server: deferredProxy.server } : {}),
+        tool: deferredProxy.toolName,
+        proxyTool: deferredProxy.proxyTool,
+      }
+    : Boolean(mcpMeta.server && mcpMeta.tool) &&
+        firstString(existingMcp, 'tool', 'tool_name', 'toolName') == null
+      ? { server: mcpMeta.server, tool: mcpMeta.tool }
+      : null;
+  const promptPatch =
+    inferredDescription && !mcpMeta.prompt ? inferredDescription : null;
+  const summaryPatch =
+    semanticSummary?.summary &&
+    !inferredDescription &&
+    !firstString(asRecord(parsed), 'description', 'toolSummary', 'toolAction')
+      ? semanticSummary.summary
+      : null;
   const effectiveMeta: JsonValue | null =
-    (inferredDescription && !mcpMeta.prompt) || needsMcpMetaBackfill
+    promptPatch || mcpPatch || summaryPatch
       ? ({
-          ...existingMetaRecord,
-          ...(inferredDescription && !mcpMeta.prompt
-            ? { prompt: inferredDescription }
-            : {}),
-          ...(needsMcpMetaBackfill
-            ? { mcp: { server: mcpMeta.server, tool: mcpMeta.tool } }
-            : {}),
+          ...existingMeta,
+          ...(promptPatch ? { prompt: promptPatch } : {}),
+          ...(summaryPatch ? { toolSummary: summaryPatch } : {}),
+          ...(mcpPatch ? { mcp: mcpPatch } : {}),
         } as JsonValue)
       : ((use.meta ?? null) as JsonValue);
-  const effectiveToolName = resolveMcpToolName(use.tool_name, mcpMeta);
 
+  const effectiveRawInput = deferredProxy ? null : (use.input_preview ?? null);
   let editPreviews: FileEditPreview[] | null = null;
   const getFileEdits = () =>
-    (editPreviews ??= fileEditPreviews(parsed, use.input_preview ?? null));
+    (editPreviews ??= fileEditPreviews(parsed, effectiveRawInput));
   const actionType = toolActionType(
     effectiveToolName,
     use.kind ?? null,
     parsed,
     output,
     statusKind,
-    use.input_preview ?? null,
+    effectiveRawInput,
     toolResult,
     getFileEdits
   );
@@ -1267,7 +1451,7 @@ export function toolBlockToNormalizedEntry(
           : actionType.action === 'web_fetch'
             ? actionType.url
             : actionType.action === 'tool'
-              ? ''
+              ? (semanticSummary?.detail ?? '')
               : effectiveToolName;
 
   const entry: ToolDisplayEntry = {

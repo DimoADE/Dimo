@@ -21,6 +21,7 @@ mod host_core;
 mod host_ops;
 mod host_runtime;
 mod host_token;
+pub mod mcp_oauth;
 mod pairing_cli;
 mod plugin_artifact;
 mod preview_proxy;
@@ -32,6 +33,7 @@ mod pulse_outbox;
 mod pulse_runtime;
 mod remote_mcp_forwarder;
 mod runtime;
+mod secret_routes;
 mod token_store;
 mod transport_session;
 mod update;
@@ -121,6 +123,7 @@ pub use preview_proxy::{
 pub use product_mcp::{
     ProductMcpCommandHost, ProductMcpSessionLookup, start_product_mcp_gateway,
     start_product_mcp_gateway_with_orchestration,
+    start_product_mcp_gateway_with_orchestration_and_secrets,
 };
 pub use pulse_connectors::{bridge_feishu_inbound_to_pulse, trigger_pulse_poll_for_source};
 pub use pulse_runtime::PULSE_DECK_CHANGED_EVENT;

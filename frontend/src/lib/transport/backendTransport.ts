@@ -381,6 +381,10 @@ export interface BackendTransport {
   ): Promise<DevicePairingChallenge>;
   listen?<T>(event: string, handler: (payload: T) => void): Promise<() => void>;
   emit?(event: string, payload?: unknown): Promise<void>;
+  requestJson?<T>(
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T>;
   artifactPreviewUrl?(lease: {
     leaseId: string;
     capabilityToken: string;

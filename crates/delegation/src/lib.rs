@@ -21,6 +21,7 @@ pub mod lookups;
 pub mod meta_writer;
 pub mod mode_limit;
 pub mod orchestration;
+pub mod secret_vault;
 pub mod service;
 pub mod spawner;
 pub mod steering;
@@ -48,6 +49,12 @@ pub use orchestration::{
     idempotency_scope_key, install_orchestration_before_turn_hook, is_orchestration_tool,
     orchestration_tool_schemas, run_startup_reconciler, run_startup_reconciler_with_remote,
     spawn_orchestration_reactors,
+};
+pub use secret_vault::{
+    DEFAULT_PENDING_REQUEST_TTL_SECS, DEFAULT_SECRET_FILE_TTL_SECS, DEFAULT_SECRET_REF_TTL_SECS,
+    DeliveredSecretField, PendingSecretRequest, PurgeSummary, RevokeSummary,
+    SecretResolutionSummary, SecretSubmissionOutcome, SecretVault, SecretVaultConfig,
+    SecretVaultError,
 };
 pub use service::DelegationService;
 pub use spawner::{ConnectionSpawner, SpawnerError};

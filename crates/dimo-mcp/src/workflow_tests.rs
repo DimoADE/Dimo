@@ -65,6 +65,7 @@ fn superagent_companion(workspace_root: Option<PathBuf>, server_url: Option<Stri
         conversation_id: Some("conv-super-1".to_string()),
         workspace_root,
         product: "superagent".to_string(),
+        exposure_mode: crate::exposure::ExposureMode::Full,
     })
 }
 

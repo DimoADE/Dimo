@@ -3,6 +3,10 @@ use delegation_proto::BrokerMessage;
 use super::*;
 
 fn companion(features: &str) -> Arc<Companion> {
+    companion_with_mode(features, ExposureMode::Full)
+}
+
+fn companion_with_mode(features: &str, exposure_mode: ExposureMode) -> Arc<Companion> {
     Arc::new(Companion::new(Args {
         parent_connection_id: "conn-1".to_string(),
         socket_path: "/tmp/does-not-matter.sock".to_string(),
@@ -13,6 +17,7 @@ fn companion(features: &str) -> Arc<Companion> {
         conversation_id: None,
         workspace_root: None,
         product: "delegation".to_string(),
+        exposure_mode,
     }))
 }
 
@@ -283,7 +288,10 @@ fn read_only_collaboration_tools_advertise_read_only_hint() {
         .iter()
         .find(|tool| tool["name"] == "manage_group")
         .expect("manage_group");
-    assert!(manage.get("annotations").is_none());
+    assert_eq!(manage["annotations"]["readOnlyHint"], false);
+    assert_eq!(manage["annotations"]["destructiveHint"], true);
+    assert_eq!(manage["annotations"]["idempotentHint"], false);
+    assert_eq!(manage["annotations"]["openWorldHint"], false);
 }
 
 #[test]
@@ -313,7 +321,7 @@ fn all_features_expose_orchestration_feedback_and_ask_tools() {
         "delegation,feedback,ask",
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
     ));
-    assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 22);
+    assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 23);
 }
 
 #[test]
@@ -372,6 +380,7 @@ fn collaboration_opens_same_workspace_tools_without_session_control() {
         names,
         vec![
             "ask_user_question",
+            "request_secret",
             "get_session_info",
             "thread_read_history",
             "send_session_input",
@@ -417,6 +426,7 @@ fn space_session_opens_the_full_collaboration_toolset() {
         names,
         vec![
             "ask_user_question",
+            "request_secret",
             "get_session_info",
             "thread_read_history",
             "send_session_input",
@@ -608,6 +618,7 @@ fn companion_prefers_http_when_a_server_url_is_present() {
         conversation_id: Some("conv".to_string()),
         workspace_root: None,
         product: "delegation".to_string(),
+        exposure_mode: ExposureMode::Full,
     });
     assert!(injected.uses_http());
     let native = Companion::new(Args {
@@ -620,6 +631,7 @@ fn companion_prefers_http_when_a_server_url_is_present() {
         conversation_id: None,
         workspace_root: None,
         product: "delegation".to_string(),
+        exposure_mode: ExposureMode::Full,
     });
     assert!(native.uses_http());
 }
@@ -811,3 +823,494 @@ fn thread_read_history_maps_item_ids_to_session_info_and_never_exposes_tool_sear
         .expect_err("empty item_ids must be rejected");
     assert!(err.contains("item_ids"));
 }
+
+const ALL_FEATURES: &str =
+    "delegation,feedback,ask,sessions,session-control,collaboration,space,pulse,workflow";
+
+async fn call_tool_json(
+    comp: &Arc<Companion>,
+    id: i64,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let inflight = Arc::new(Inflight::default());
+    let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
+    comp.run_call_into(
+        Some(json!(id)),
+        name.to_string(),
+        arguments,
+        None,
+        inflight,
+        sink.clone(),
+    )
+    .await;
+    let bytes = sink.lock().await.clone();
+    let line = String::from_utf8(bytes).expect("utf-8 json-rpc response");
+    serde_json::from_str(line.trim()).expect("valid json-rpc response")
+}
+
+fn assert_strict_json_schema_node(node: &Value, path: &str) {
+    let obj = node
+        .as_object()
+        .unwrap_or_else(|| panic!("{path}: schema node must be a JSON object"));
+    let ty = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{path}: schema node must declare a single string `type`"));
+    assert!(
+        matches!(
+            ty,
+            "object" | "array" | "string" | "integer" | "number" | "boolean"
+        ),
+        "{path}: unexpected JSON schema type `{ty}`"
+    );
+    if ty == "array" {
+        let items = obj
+            .get("items")
+            .unwrap_or_else(|| panic!("{path}: array schema must define `items`"));
+        assert_strict_json_schema_node(items, &format!("{path}.items"));
+    }
+    if ty == "object" {
+        if let Some(props) = obj.get("properties") {
+            let prop_map = props
+                .as_object()
+                .unwrap_or_else(|| panic!("{path}: `properties` must be a JSON object"));
+            for (key, value) in prop_map {
+                assert_strict_json_schema_node(value, &format!("{path}.properties.{key}"));
+            }
+        } else {
+            assert!(
+                obj.get("additionalProperties").is_some(),
+                "{path}: object schema without `properties` must declare `additionalProperties`"
+            );
+        }
+    }
+}
+
+#[test]
+fn exposure_mode_resolves_cli_env_and_default_full() {
+    assert_eq!(
+        ExposureMode::resolve_with_env(None, None).unwrap(),
+        ExposureMode::Full
+    );
+    assert_eq!(
+        ExposureMode::resolve_with_env(None, Some("deferred_proxy")).unwrap(),
+        ExposureMode::DeferredProxy
+    );
+    assert_eq!(
+        ExposureMode::resolve_with_env(None, Some("deferred-proxy")).unwrap(),
+        ExposureMode::DeferredProxy
+    );
+    assert_eq!(
+        ExposureMode::resolve_with_env(Some("full"), Some("deferred_proxy")).unwrap(),
+        ExposureMode::Full,
+        "explicit CLI flag must take precedence over env var"
+    );
+    assert_eq!(
+        ExposureMode::resolve_with_env(Some("deferred_proxy"), Some("full")).unwrap(),
+        ExposureMode::DeferredProxy
+    );
+    assert!(ExposureMode::resolve_with_env(Some("bogus"), None).is_err());
+    assert!(ExposureMode::resolve_with_env(None, Some("bogus")).is_err());
+}
+
+#[test]
+fn deferred_proxy_tools_list_is_compact_and_filters_core_tools_by_features() {
+    let full_comp = companion_with_mode(ALL_FEATURES, ExposureMode::Full);
+    let deferred_comp = companion_with_mode(ALL_FEATURES, ExposureMode::DeferredProxy);
+    let req = json!({ "jsonrpc": "2.0", "id": 100, "method": "tools/list" });
+
+    let LineAction::Respond(full_raw) = full_comp.classify(&req) else {
+        panic!("expected full Respond");
+    };
+    let LineAction::Respond(deferred_raw) = deferred_comp.classify(&req) else {
+        panic!("expected deferred Respond");
+    };
+
+    assert!(
+        deferred_raw.len() < 12 * 1024,
+        "DeferredProxy tools/list must stay < 12 KB, got {} bytes",
+        deferred_raw.len()
+    );
+    assert!(
+        full_raw.len() > 50 * 1024,
+        "expected full superagent tools/list to be > 50 KB for meaningful reduction check, got {} bytes",
+        full_raw.len()
+    );
+    assert!(
+        deferred_raw.len() * 4 < full_raw.len(),
+        "DeferredProxy ({} bytes) should be vastly smaller than Full ({} bytes)",
+        deferred_raw.len(),
+        full_raw.len()
+    );
+
+    let deferred_json: Value = serde_json::from_str(&deferred_raw).unwrap();
+    let names: Vec<&str> = deferred_json["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "orchestrator_capabilities",
+            "delegate_task",
+            "task_status",
+            "worktree_status",
+            "worktree_switch",
+            "ask_user_question",
+            "request_secret",
+            "tool_search",
+            "tool_call",
+        ]
+    );
+
+    // Feature filtering still applies to core tools in DeferredProxy mode.
+    let pulse_only = companion_with_mode("pulse", ExposureMode::DeferredProxy);
+    let pulse_listed = respond_text(pulse_only.classify(&req));
+    let pulse_names: Vec<&str> = pulse_listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(pulse_names, vec!["tool_search", "tool_call"]);
+}
+
+#[tokio::test]
+async fn full_exposure_mode_never_exposes_or_allows_proxy_tools() {
+    let comp = companion_with_mode(ALL_FEATURES, ExposureMode::Full);
+    let listed = respond_text(comp.classify(&json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/list"
+    })));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"tool_search"));
+    assert!(!names.contains(&"tool_call"));
+
+    let search_err = call_tool_json(&comp, 102, "tool_search", json!({ "query": "workflow" })).await;
+    assert_eq!(search_err["error"]["code"], -32601);
+
+    let call_err = call_tool_json(
+        &comp,
+        103,
+        "tool_call",
+        json!({ "name": "pulse_catalog_inspect", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(call_err["error"]["code"], -32601);
+}
+
+#[tokio::test]
+async fn tool_search_matches_by_name_description_group_and_empty_query() {
+    let comp = companion_with_mode(ALL_FEATURES, ExposureMode::DeferredProxy);
+
+    // 1. Exact/substring name match
+    let by_name = call_tool_json(
+        &comp,
+        201,
+        "tool_search",
+        json!({ "query": "workflow_cancel_run" }),
+    )
+    .await;
+    let matches = by_name["result"]["structuredContent"]["matches"]
+        .as_array()
+        .expect("matches array");
+    assert!(!matches.is_empty());
+    assert_eq!(matches[0]["name"], "workflow_cancel_run");
+    assert_eq!(matches[0]["group"], "workflow");
+    assert_eq!(matches[0]["deferred"], true);
+    assert_eq!(matches[0]["annotations"]["readOnlyHint"], false);
+    assert_eq!(matches[0]["annotations"]["destructiveHint"], true);
+    assert_eq!(matches[0]["inputSchema"]["type"], "object");
+    assert!(
+        matches[0]["inputSchema"]["properties"]
+            .get("runId")
+            .is_some()
+    );
+
+    // 2. Description keyword match
+    let by_desc = call_tool_json(
+        &comp,
+        202,
+        "tool_search",
+        json!({ "query": "BM25 long-term memory" }),
+    )
+    .await;
+    let desc_matches = by_desc["result"]["structuredContent"]["matches"]
+        .as_array()
+        .unwrap();
+    assert!(
+        desc_matches.iter().any(|m| m["name"] == "memory_search"),
+        "expected memory_search in description matches: {desc_matches:?}"
+    );
+
+    // 3. Group filter + query
+    let by_group = call_tool_json(
+        &comp,
+        203,
+        "tool_search",
+        json!({ "group": "pulse", "query": "dry_run" }),
+    )
+    .await;
+    let group_matches = by_group["result"]["structuredContent"]["matches"]
+        .as_array()
+        .unwrap();
+    assert!(!group_matches.is_empty());
+    assert_eq!(group_matches[0]["name"], "pulse_rule_dry_run");
+    assert_eq!(group_matches[0]["annotations"]["readOnlyHint"], true);
+    assert!(group_matches.iter().all(|m| m["group"] == "pulse"));
+
+    // 4. Empty/broad query honors default limit (10) and clamps max limit (25)
+    let default_list = call_tool_json(&comp, 204, "tool_search", json!({})).await;
+    let default_sc = &default_list["result"]["structuredContent"];
+    assert_eq!(default_sc["returned"], 10);
+    assert_eq!(default_sc["totalEnabled"], comp.all_tools.len());
+
+    let clamped_list = call_tool_json(&comp, 205, "tool_search", json!({ "limit": 999 })).await;
+    assert_eq!(clamped_list["result"]["structuredContent"]["returned"], 25);
+}
+
+#[tokio::test]
+async fn tool_call_proxies_enabled_tool_and_rejects_disabled_unknown_and_recursive_calls() {
+    let comp = Arc::new(Companion::new(Args {
+        parent_connection_id: "conn-1".to_string(),
+        socket_path: String::new(),
+        token: "tok".to_string(),
+        features: CompanionFeatures::parse(Some("delegation,pulse")),
+        server_url: None,
+        server_token: None,
+        conversation_id: None,
+        workspace_root: None,
+        product: "delegation".to_string(),
+        exposure_mode: ExposureMode::DeferredProxy,
+    }));
+
+    // 1. Proxies directly to enabled deferred tool (`pulse_catalog_inspect`) and returns exact real result.
+    let direct = call_tool_json(
+        &comp,
+        301,
+        "pulse_catalog_inspect",
+        json!({ "category": "presets" }),
+    )
+    .await;
+    let proxied = call_tool_json(
+        &comp,
+        302,
+        "tool_call",
+        json!({
+            "name": "pulse_catalog_inspect",
+            "arguments": { "category": "presets" }
+        }),
+    )
+    .await;
+    assert_eq!(proxied["result"], direct["result"]);
+    assert_eq!(
+        proxied["result"]["structuredContent"]["workflowPresets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+
+    // 2. Rejects disabled tool (workflow feature not enabled).
+    let disabled = call_tool_json(
+        &comp,
+        303,
+        "tool_call",
+        json!({
+            "name": "workflow_catalog",
+            "arguments": {}
+        }),
+    )
+    .await;
+    assert_eq!(disabled["error"]["code"], -32601);
+    assert!(
+        disabled["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workflow_catalog")
+    );
+
+    // 3. Rejects unknown tool.
+    let unknown = call_tool_json(
+        &comp,
+        304,
+        "tool_call",
+        json!({ "name": "nonexistent_tool", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(unknown["error"]["code"], -32601);
+
+    // 4. Rejects recursive tool_call and tool_search loops.
+    let recursive_call = call_tool_json(
+        &comp,
+        305,
+        "tool_call",
+        json!({
+            "name": "tool_call",
+            "arguments": { "name": "pulse_catalog_inspect", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(recursive_call["error"]["code"], -32602);
+    assert!(
+        recursive_call["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("recursive")
+    );
+
+    let recursive_search = call_tool_json(
+        &comp,
+        306,
+        "tool_call",
+        json!({
+            "name": "tool_search",
+            "arguments": { "query": "pulse" }
+        }),
+    )
+    .await;
+    assert_eq!(recursive_search["error"]["code"], -32602);
+
+    // 5. Rejects non-object arguments.
+    let bad_args = call_tool_json(
+        &comp,
+        307,
+        "tool_call",
+        json!({ "name": "pulse_catalog_inspect", "arguments": "not-an-object" }),
+    )
+    .await;
+    assert_eq!(bad_args["error"]["code"], -32602);
+}
+
+#[test]
+fn every_tool_in_full_and_deferred_modes_has_valid_annotations_and_strict_json_schema() {
+    let required_read_only = [
+        "orchestrator_capabilities",
+        "environment_links",
+        "task_status",
+        "thread_list",
+        "thread_read",
+        "thread_wait",
+        "project_list",
+        "project_read",
+        "worktree_status",
+        "get_session_info",
+        "thread_read_history",
+        "list_conversations",
+        "list_spaces",
+        "read_space_messages",
+        "memory_search",
+        "check_user_feedback",
+        "pulse_catalog_inspect",
+        "pulse_rule_dry_run",
+        "workflow_source_read",
+        "workflow_validate",
+        "workflow_catalog",
+        "workflow_run_inspect",
+        "tool_search",
+    ];
+    let required_destructive = [
+        "task_cancel",
+        "thread_interrupt",
+        "worktree_switch",
+        "workflow_cancel_run",
+        "manage_group",
+    ];
+
+    for mode in [ExposureMode::Full, ExposureMode::DeferredProxy] {
+        let comp = companion_with_mode(ALL_FEATURES, mode);
+        let listed = respond_text(comp.classify(&json!({
+            "jsonrpc": "2.0",
+            "id": 400,
+            "method": "tools/list"
+        })));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let schema = tool
+                .get("inputSchema")
+                .unwrap_or_else(|| panic!("{name}: missing inputSchema"));
+            assert_eq!(
+                schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "{name}: root inputSchema.type must be object"
+            );
+            assert_strict_json_schema_node(schema, &format!("{name}.inputSchema"));
+
+            let annotations = tool
+                .get("annotations")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{name}: missing annotations"));
+            for hint in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    annotations.get(hint).and_then(Value::as_bool).is_some(),
+                    "{name}: annotations.{hint} must be boolean"
+                );
+            }
+
+            let read_only = annotations["readOnlyHint"].as_bool().unwrap();
+            let destructive = annotations["destructiveHint"].as_bool().unwrap();
+            if required_read_only.contains(&name) {
+                assert!(read_only, "{name}: expected readOnlyHint == true");
+                assert!(!destructive, "{name}: expected destructiveHint == false");
+            }
+            if required_destructive.contains(&name) {
+                assert!(!read_only, "{name}: expected readOnlyHint == false");
+                assert!(destructive, "{name}: expected destructiveHint == true");
+            }
+        }
+    }
+}
+
+#[test]
+fn request_secret_validates_and_builds_broker_message() {
+    let comp = companion_with_mode("ask", ExposureMode::Full);
+    assert!(comp.features.allows_tool("request_secret"));
+
+    let valid = json!({
+        "title": "API Credentials",
+        "reason": "Needed to authenticate",
+        "fields": [
+            { "id": "api_key", "label": "API Key", "delivery": "secret_ref" },
+            { "id": "cert", "label": "TLS Cert", "required": false, "delivery": "file" }
+        ]
+    });
+    let msg = comp
+        .build_message("request_secret", &valid, None)
+        .expect("valid request_secret should build BrokerMessage::RequestSecret");
+    match msg {
+        BrokerMessage::RequestSecret(req) => {
+            assert_eq!(req.token, comp.token);
+            assert_eq!(req.request["title"], "API Credentials");
+            assert_eq!(req.request["fields"].as_array().unwrap().len(), 2);
+        }
+        other => panic!("expected BrokerMessage::RequestSecret, got {other:?}"),
+    }
+
+    let invalid = json!({
+        "title": "",
+        "fields": []
+    });
+    let err = comp
+        .build_message("request_secret", &invalid, None)
+        .expect_err("invalid request_secret should fail validation");
+    assert!(err.contains("title"), "expected title error: {err}");
+    assert!(err.contains("fields"), "expected fields error: {err}");
+}
+

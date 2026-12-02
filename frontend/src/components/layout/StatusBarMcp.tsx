@@ -29,7 +29,42 @@ import type {
 import { getInvokeErrorMessage } from '@/lib/errors';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
+import type { Config } from 'shared/types';
 import { pluginCatalogQueryKey } from '@/pages/plugins/pluginQueries';
+
+export type McpExposureMode = 'auto' | 'full' | 'deferred_proxy';
+
+type ConfigWithMcpExposureMode = Config & {
+  mcp_exposure_mode?: McpExposureMode;
+};
+
+const MCP_EXPOSURE_OPTIONS: ReadonlyArray<{
+  value: McpExposureMode;
+  labelKey: 'mcp.exposureMode.auto' | 'mcp.exposureMode.compact' | 'mcp.exposureMode.full';
+}> = [
+  { value: 'auto', labelKey: 'mcp.exposureMode.auto' },
+  { value: 'deferred_proxy', labelKey: 'mcp.exposureMode.compact' },
+  { value: 'full', labelKey: 'mcp.exposureMode.full' },
+];
+
+function isMcpExposureMode(value: unknown): value is McpExposureMode {
+  return value === 'auto' || value === 'full' || value === 'deferred_proxy';
+}
+
+function readMcpExposureMode(
+  config: ConfigWithMcpExposureMode | null | undefined
+): McpExposureMode {
+  return isMcpExposureMode(config?.mcp_exposure_mode)
+    ? config.mcp_exposure_mode
+    : 'auto';
+}
+
+function createMcpExposureModePatch(mode: McpExposureMode): Partial<Config> {
+  const patch: Partial<ConfigWithMcpExposureMode> = {
+    mcp_exposure_mode: mode,
+  };
+  return patch;
+}
 
 const POLL_MS = 60_000;
 export const pluginMcpStatusQueryKey = ['plugin-mcp-status'] as const;
@@ -123,15 +158,18 @@ export function StatusBarMcp() {
   const { t } = useTranslation('statusbar');
   const navigate = useNavigate();
   const transport = useBackendTransport();
-  const { updateAndSaveConfig } = useUserSystem();
+  const { config, updateAndSaveConfig } = useUserSystem();
   const api = useMemo(() => createPluginControlApi(transport), [transport]);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [descriptionOpen, setDescriptionOpen] = useState<string | null>(null);
   const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [pendingExposureMode, setPendingExposureMode] =
+    useState<McpExposureMode | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const exposureMode = pendingExposureMode ?? readMcpExposureMode(config);
 
   const query = useQuery({
     queryKey: pluginMcpStatusQueryKey,
@@ -252,6 +290,26 @@ export function StatusBarMcp() {
     }
   };
 
+  const handleExposureModeChange = async (mode: McpExposureMode) => {
+    if (mode === exposureMode || pendingExposureMode !== null) {
+      return;
+    }
+    setActionError(null);
+    setPendingExposureMode(mode);
+    try {
+      const saved = await updateAndSaveConfig(createMcpExposureModePatch(mode));
+      if (!saved) {
+        throw new Error(t('mcp.saveFailed'));
+      }
+    } catch (error) {
+      setActionError(
+        t('mcp.actionFailed', { message: getInvokeErrorMessage(error) })
+      );
+    } finally {
+      setPendingExposureMode(null);
+    }
+  };
+
   const isFetchingAny = query.isFetching || localQuery.isFetching;
   const hasAnyItems =
     report.plugins.length > 0 || connectedLocalServers.length > 0;
@@ -319,6 +377,39 @@ export function StatusBarMcp() {
               className={cn('h-3.5 w-3.5', isFetchingAny && 'animate-spin')}
             />
           </button>
+        </div>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[var(--surface-control)] px-2 py-1.5">
+          <span className="text-xs font-medium text-muted-foreground">
+            {t('mcp.exposureMode.label')}
+          </span>
+          <div
+            role="radiogroup"
+            aria-label={t('mcp.exposureMode.label')}
+            data-testid="mcp-exposure-mode-selector"
+            className="inline-flex items-center gap-0.5 rounded-md bg-background/70 p-0.5"
+          >
+            {MCP_EXPOSURE_OPTIONS.map((option) => {
+              const selected = exposureMode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={pendingExposureMode !== null}
+                  onClick={() => void handleExposureModeChange(option.value)}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    selected
+                      ? 'bg-[var(--surface-raised-control)] text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {t(option.labelKey)}
+                </button>
+              );
+            })}
+          </div>
         </div>
         {query.isError ? (
           <p className="text-[0.75rem] text-destructive">

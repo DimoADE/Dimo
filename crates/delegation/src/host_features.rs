@@ -46,6 +46,7 @@ pub struct HostCompanionFeatures {
     pub pool: SqlitePool,
     pub runtime: Arc<AgentRuntime>,
     pub conversations: ScopedConversationControl,
+    pub secret_vault: Arc<crate::SecretVault>,
     limits: Mutex<Arc<dyn Fn() -> CollaborationLimits + Send + Sync>>,
     space_changed: Mutex<Option<SpaceChangedCallback>>,
 }
@@ -70,9 +71,19 @@ impl HostCompanionFeatures {
             pool,
             runtime,
             conversations,
+            secret_vault: Arc::new(crate::SecretVault::new()),
             limits: Mutex::new(Arc::new(CollaborationLimits::default)),
             space_changed: Mutex::new(None),
         }
+    }
+
+    pub fn with_secret_vault(mut self, secret_vault: Arc<crate::SecretVault>) -> Self {
+        self.secret_vault = secret_vault;
+        self
+    }
+
+    pub fn secret_vault(&self) -> Arc<crate::SecretVault> {
+        Arc::clone(&self.secret_vault)
     }
 
     pub fn set_collaboration_limits(
@@ -469,6 +480,39 @@ impl CompanionFeaturePort for HostCompanionFeatures {
                 "answers": [],
             }),
         }
+    }
+
+    async fn request_secret(&self, scope: &DelegationScope, request: Value) -> Value {
+        let spec = match delegation_proto::validate_secret_request(&request) {
+            Ok(spec) => spec,
+            Err(errors) => {
+                return json!({
+                    "isError": true,
+                    "error_code": "invalid_secret_request",
+                    "errors": errors,
+                    "message": errors.join("; "),
+                });
+            }
+        };
+        let (request_id, rx) = self
+            .secret_vault
+            .create_request(scope.parent_conversation_id, spec);
+        let outcome = match tokio::time::timeout(std::time::Duration::from_secs(15 * 60), rx).await
+        {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => crate::SecretSubmissionOutcome::Declined {
+                request_id: request_id.clone(),
+            },
+            Err(_) => crate::SecretSubmissionOutcome::Expired {
+                request_id: request_id.clone(),
+            },
+        };
+        serde_json::to_value(&outcome).unwrap_or_else(|_| {
+            json!({
+                "status": "declined",
+                "request_id": request_id,
+            })
+        })
     }
 
     async fn session_info(

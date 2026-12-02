@@ -18,6 +18,7 @@ import {
   Check,
   CheckCircle2,
   Globe,
+  KeyRound,
   Loader2,
   Plus,
   RefreshCw,
@@ -51,10 +52,11 @@ import { useTemporaryFlag } from '@/hooks/useTemporaryFlag';
 import { cn } from '@/lib/utils';
 import { pluginControlApi, type PluginControlItem } from '@/lib/api/plugins';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ExternalMcpOAuthSection } from './ExternalMcpOAuthSection';
 
 /* ── constants & helpers ─────────────────────────────────── */
 
-type LeftTab = 'local' | 'market';
+type LeftTab = 'local' | 'market' | 'external';
 
 type Selection = { kind: 'local'; id: string } | { kind: 'draft' } | null;
 
@@ -176,7 +178,11 @@ export function McpSettings() {
   const pluginId = searchParams.get('plugin');
   const agentOptions = useManagedAgentOptions('native_mcp');
   const [leftTab, setLeftTab] = useState<LeftTab>(
-    pluginId ? 'local' : 'market'
+    pluginId
+      ? 'local'
+      : searchParams.get('tab') === 'external'
+        ? 'external'
+        : 'market'
   );
   const [selection, setSelection] = useState<Selection>(null);
   const [error, setError] = useState<string | null>(null);
@@ -460,11 +466,20 @@ export function McpSettings() {
               label={t('mcp.marketTab')}
               icon={<Store aria-hidden="true" />}
             />
+            <SegmentedControlItem
+              value="external"
+              label={t('mcp.externalTab')}
+              icon={<KeyRound aria-hidden="true" />}
+            />
           </SegmentedControl>
         </div>
       </div>
 
-      {leftTab === 'market' ? (
+      {leftTab === 'external' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+          <ExternalMcpOAuthSection />
+        </div>
+      ) : leftTab === 'market' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <ConnectorMarketplace
             mode="page"

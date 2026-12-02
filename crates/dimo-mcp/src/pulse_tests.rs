@@ -16,6 +16,7 @@ fn pulse_companion() -> Companion {
         conversation_id: Some("conv-pulse-1".to_string()),
         workspace_root: None,
         product: "pulse".to_string(),
+        exposure_mode: crate::exposure::ExposureMode::Full,
     })
 }
 
@@ -691,6 +692,7 @@ async fn http_host_bridge_maps_all_seven_pulse_tools_to_exact_domain_commands_an
         conversation_id: Some("conv-http-1".to_string()),
         workspace_root: None,
         product: "pulse".to_string(),
+        exposure_mode: crate::exposure::ExposureMode::Full,
     });
     assert!(comp.uses_http());
     assert!(comp.uses_host());
@@ -1009,6 +1011,7 @@ async fn http_host_400_validation_errors_propagate_as_real_mcp_errors_never_swal
         conversation_id: Some("conv-err".to_string()),
         workspace_root: None,
         product: "pulse".to_string(),
+        exposure_mode: crate::exposure::ExposureMode::Full,
     });
 
     let outcome = comp
@@ -1209,6 +1212,7 @@ async fn desktop_socket_ipc_routes_all_seven_pulse_tools_to_host_and_propagates_
         conversation_id: Some("conv-sock-1".to_string()),
         workspace_root: None,
         product: "pulse".to_string(),
+        exposure_mode: crate::exposure::ExposureMode::Full,
     });
     assert!(!comp.uses_http());
     assert!(comp.uses_socket());

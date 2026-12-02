@@ -94,12 +94,15 @@ impl HeadlessDelegationRuntime {
             locate_binary: utils::host_bin::locate_runnable_host_family_binary,
             space_session: DimoDelegationInjector::space_session_lookup(pool.clone()),
         }));
-        let runtime_features = Arc::new(delegation::HostCompanionFeatures::new(
-            features.clone(),
-            pool.clone(),
-            runtime.clone(),
-            ScopedConversationControl::new(conversation_context.clone()),
-        ));
+        let runtime_features = Arc::new(
+            delegation::HostCompanionFeatures::new(
+                features.clone(),
+                pool.clone(),
+                runtime.clone(),
+                ScopedConversationControl::new(conversation_context.clone()),
+            )
+            .with_secret_vault(broker.secret_vault()),
+        );
         runtime_features.set_collaboration_limits({
             let broker = broker.clone();
             move || {
@@ -178,7 +181,7 @@ impl HeadlessDelegationRuntime {
         // Bind the loopback MCP HTTP gateway synchronously before returning so
         // `official_mcp.http_base()` is always populated before any Agent session
         // starts or native MCP sync runs.
-        if let Err(error) = crate::start_product_mcp_gateway_with_orchestration(
+        if let Err(error) = crate::start_product_mcp_gateway_with_orchestration_and_secrets(
             listener.clone(),
             tokens.clone(),
             official_mcp.clone(),
@@ -188,6 +191,7 @@ impl HeadlessDelegationRuntime {
             }),
             command_host,
             Some(orchestration),
+            broker.secret_vault(),
         )
         .await
         {
@@ -925,6 +929,12 @@ impl DimoDelegationInjector {
                 args.push(plugin_token);
             }
         }
+        let exposure_mode = plugins::resolve_mcp_exposure_mode(
+            self.official_mcp.mcp_exposure_mode_str(),
+            context.agent_id.as_str(),
+        );
+        args.push("--exposure-mode".to_string());
+        args.push(exposure_mode.to_string());
         Some(InjectedMcpServer {
             name: name.to_string(),
             command,
@@ -1161,5 +1171,59 @@ mod official_mcp_tests {
             agents::CompanionInjectionList::Injected(Vec::new()),
             "leaf delegated child at depth >= depth_limit must omit Dimo-superagent-mcp"
         );
+    }
+
+    #[test]
+    fn exposure_mode_injection_respects_config_and_agent_auto_negotiation() {
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(binding("delegation"));
+        let injector = DimoDelegationInjector {
+            tokens: Arc::new(TokenRegistry::new()),
+            socket_path: PathBuf::from("/tmp/dimo-delegation-test.sock"),
+            official_mcp: gate.clone(),
+            locate_binary: |_| Some(PathBuf::from("/fake/dimo-mcp")),
+            space_session: SpaceSessionLookup::sync(|_| false),
+        };
+        let extract_mode = |agent: &str| -> String {
+            let agent_id = AgentId::parse(agent).unwrap();
+            let context = CompanionInjectionContext {
+                parent_connection_id: "conn-1",
+                parent_conversation_id: Uuid::new_v4(),
+                agent_id: &agent_id,
+                working_root: Path::new("/workspace"),
+                capabilities: CompanionCapabilities {
+                    accepts_session_mcp_servers: true,
+                },
+            };
+            let agents::CompanionInjectionList::Injected(servers) =
+                injector.injected_stdio_servers(context)
+            else {
+                panic!("expected injected server");
+            };
+            let idx = servers[0]
+                .args
+                .iter()
+                .position(|a| a == "--exposure-mode")
+                .expect("--exposure-mode flag present");
+            servers[0].args[idx + 1].clone()
+        };
+
+        // Default is Auto: claude_code -> full, all others -> deferred_proxy
+        assert_eq!(extract_mode("claude_code"), "full");
+        assert_eq!(extract_mode("antigravity"), "deferred_proxy");
+        assert_eq!(extract_mode("codex"), "deferred_proxy");
+        assert_eq!(extract_mode("copilot"), "deferred_proxy");
+
+        // Full overrides all agents
+        gate.set_mcp_exposure_mode_str("full");
+        assert_eq!(extract_mode("claude_code"), "full");
+        assert_eq!(extract_mode("antigravity"), "full");
+        assert_eq!(extract_mode("codex"), "full");
+
+        // DeferredProxy overrides all agents including claude_code
+        gate.set_mcp_exposure_mode_str("deferred_proxy");
+        assert_eq!(extract_mode("claude_code"), "deferred_proxy");
+        assert_eq!(extract_mode("antigravity"), "deferred_proxy");
+        assert_eq!(extract_mode("codex"), "deferred_proxy");
     }
 }

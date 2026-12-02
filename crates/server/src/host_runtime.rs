@@ -52,6 +52,7 @@ pub struct HostRuntime {
     pub automation_ownership: AutomationOwnership,
     pub agent_management_runtime: Arc<AgentManagementRuntimeState>,
     pub plugin_control_plane: Arc<PluginControlPlane>,
+    pub secret_vault: Arc<delegation::SecretVault>,
 }
 
 pub struct HostRuntimeParts {
@@ -112,6 +113,11 @@ impl HostRuntime {
                 ));
             }
         }
+        let secret_vault = parts
+            .delegation_broker
+            .as_ref()
+            .map(|broker| broker.secret_vault())
+            .unwrap_or_else(|| Arc::new(delegation::SecretVault::new()));
         let core = host_application_core_with_outbox_policy(
             parts.pool,
             parts.conversations,
@@ -148,6 +154,7 @@ impl HostRuntime {
             automation_ownership: parts.automation_ownership,
             agent_management_runtime,
             plugin_control_plane,
+            secret_vault,
         }
     }
 

@@ -141,8 +141,8 @@ use server::dto::{
 };
 use services::services::{
     config::{
-        CommitReminderMode, Config, LinkOpenBehavior, MultiAgentAgentDefault, NotificationConfig,
-        NotificationWhen,
+        CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode, MultiAgentAgentDefault,
+        NotificationConfig, NotificationWhen,
     },
     usage::{
         ProjectUsageAgentUsage, ProjectUsageDailyUsage, ProjectUsageFolderUsage,
@@ -604,6 +604,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<NotificationWhen>(&mut decls);
     insert_declaration::<LinkOpenBehavior>(&mut decls);
     insert_declaration::<CommitReminderMode>(&mut decls);
+    insert_declaration::<McpExposureMode>(&mut decls);
     insert_declaration::<DraftFollowUpData>(&mut decls);
     insert_declaration::<Scratch>(&mut decls);
     insert_declaration::<CreateScratch>(&mut decls);

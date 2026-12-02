@@ -10,6 +10,7 @@
 
 mod question;
 mod report;
+mod secret;
 mod transport;
 
 pub use question::{
@@ -17,10 +18,15 @@ pub use question::{
     parse_questions,
 };
 pub use report::{DelegationTaskReport, TaskStatus};
+pub use secret::{
+    MAX_SECRET_FIELD_ID_CHARS, MAX_SECRET_FIELDS, MAX_SECRET_LABEL_CHARS, MAX_SECRET_TEXT_CHARS,
+    MAX_SECRET_TITLE_CHARS, SecretDeliveryMode, SecretFieldSpec, SecretRequestSpec,
+    validate_secret_request,
+};
 pub use transport::{
     BrokerAskRequest, BrokerCancelRequest, BrokerCancelTaskRequest, BrokerCollaborateRequest,
     BrokerCommitFeedbackRequest, BrokerFeedbackRequest, BrokerMessage, BrokerRequest,
-    BrokerResponse, BrokerSessionCancelRequest, BrokerSessionRequest, BrokerSessionSendRequest,
-    BrokerSessionWaitRequest, BrokerStatusRequest, MAX_FRAME_BYTES, SessionHistoryRequest,
-    read_frame, write_frame,
+    BrokerResponse, BrokerSecretRequest, BrokerSessionCancelRequest, BrokerSessionRequest,
+    BrokerSessionSendRequest, BrokerSessionWaitRequest, BrokerStatusRequest, MAX_FRAME_BYTES,
+    SessionHistoryRequest, read_frame, write_frame,
 };

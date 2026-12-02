@@ -250,6 +250,32 @@
     "viewDetails": "View details",
     "kindTag": "Questions"
   },
+  "secretRequest": {
+    "title": "Secret request",
+    "securityNotice": "Values are injected securely and never saved to chat history.",
+    "required": "Required",
+    "optional": "Optional",
+    "showValue": "Show {{label}}",
+    "hideValue": "Hide {{label}}",
+    "submit": "Submit",
+    "submitting": "Submitting…",
+    "decline": "Decline",
+    "declining": "Declining…",
+    "waitingForRequest": "Waiting for secure input request…",
+    "status": {
+      "pending": "Pending",
+      "submitted": "Submitted",
+      "declined": "Declined",
+      "expired": "Expired"
+    },
+    "delivery": {
+      "secret_ref": "secret_ref",
+      "file": "file",
+      "omitted": "omitted"
+    },
+    "submitFailed": "Could not submit secrets: {{message}}",
+    "declineFailed": "Could not decline request: {{message}}"
+  },
   "permissionRequestCard": {
     "title": "Permission Request",
     "types": {

@@ -815,7 +815,7 @@ link_open_behavior: LinkOpenBehavior,
  * Host collaboration space. Default on. Only new sessions pick up
  * the MCP tools and skill.
  */
-multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, };
+multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, mcp_exposure_mode: McpExposureMode, };
 
 export type NotificationConfig = { sound_enabled: boolean, push_enabled: boolean, sound_file: SoundFile, notify_when: NotificationWhen, };
 
@@ -2577,3 +2577,5 @@ export type MusePluginSummaryView = { home: string, plugins: Array<MusePluginVie
 export type MusePluginView = { id: string, name: string, version: string | null, status: string, enabled: boolean, approved: boolean, path: string | null, source: string | null, marketplace: string | null, };
 
 export type ContextUsageCategory = { name: string, tokens: bigint, deferred?: boolean, };
+
+export type McpExposureMode = "auto" | "full" | "deferred_proxy";

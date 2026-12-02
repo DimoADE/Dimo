@@ -631,3 +631,368 @@ test('userdata settings UI is wired and MCP never exposes saved credentials or u
   );
 });
 
+test('all browser_* tools declare MCP annotations and browser_type supports optional secretRef', async () => {
+  const { allTools } = await import('../runtime/mcp-server.mjs');
+  assert.equal(allTools.length, 14);
+  for (const tool of allTools) {
+    assert.equal(
+      typeof tool.annotations?.readOnlyHint,
+      'boolean',
+      `${tool.name} missing annotations.readOnlyHint`
+    );
+    assert.equal(
+      typeof tool.annotations?.destructiveHint,
+      'boolean',
+      `${tool.name} missing annotations.destructiveHint`
+    );
+  }
+
+  const readOnlyNames = allTools
+    .filter((t) => t.annotations.readOnlyHint)
+    .map((t) => t.name);
+  assert.deepEqual(readOnlyNames, [
+    'browser_list_tabs',
+    'browser_snapshot',
+    'browser_console_messages',
+    'browser_screenshot',
+  ]);
+
+  const destructiveNames = allTools
+    .filter((t) => t.annotations.destructiveHint)
+    .map((t) => t.name);
+  assert.deepEqual(destructiveNames, ['browser_close_tab', 'browser_eval']);
+
+  const typeTool = allTools.find((t) => t.name === 'browser_type');
+  assert.deepEqual(typeTool.inputSchema.required, ['ref', 'generation']);
+  assert.equal(typeTool.inputSchema.properties.secretRef?.type, 'string');
+  assert.equal(typeTool.inputSchema.properties.text?.type, 'string');
+});
+
+test('browser_type secretRef resolves via injectable seam, validates args, and redacts success & error outputs', async () => {
+  const { allTools, invokeBrowserTool, resolveSecretRefFromHost } = await import(
+    '../runtime/mcp-server.mjs'
+  );
+  const typeTool = allTools.find((t) => t.name === 'browser_type');
+  const secretValue = 'ghp_SuperSecretToken_9981!@#';
+
+  // 1. Validation: missing both text and secretRef
+  await assert.rejects(
+    () =>
+      invokeBrowserTool(typeTool, {
+        ref: 'e3',
+        generation: 'g1',
+        kind: 'type',
+      }),
+    /requires either text or secretRef/
+  );
+
+  // 2. Validation: both text and secretRef supplied
+  await assert.rejects(
+    () =>
+      invokeBrowserTool(typeTool, {
+        ref: 'e3',
+        generation: 'g1',
+        kind: 'type',
+        text: 'plain',
+        secretRef: 'sec_123',
+      }),
+    /either text or secretRef, not both/
+  );
+
+  // 3. Validation: empty secretRef
+  await assert.rejects(
+    () =>
+      invokeBrowserTool(typeTool, {
+        ref: 'e3',
+        generation: 'g1',
+        kind: 'type',
+        secretRef: '   ',
+      }),
+    /secretRef must be a non-empty string/
+  );
+
+  // 4. Resolution + redaction on success (even if host echoes typed text)
+  const hostCalls = [];
+  const resolvedRefs = [];
+  const blocks = await invokeBrowserTool(
+    typeTool,
+    {
+      tabId: 'tab-1',
+      ref: 'e3',
+      generation: 'g1',
+      secretRef: 'sec_0001',
+      submit: true,
+    },
+    {
+      resolveSecretRef: async (ref) => {
+        resolvedRefs.push(ref);
+        return secretValue;
+      },
+      callHostImpl: async (capability, operation, input) => {
+        hostCalls.push({ capability, operation, input });
+        return {
+          ok: true,
+          url: `https://example.com/login?echo=${encodeURIComponent(secretValue)}`,
+          typedValue: secretValue,
+          nested: { detail: `filled ${secretValue}` },
+        };
+      },
+    }
+  );
+
+  assert.deepEqual(resolvedRefs, ['sec_0001']);
+  assert.equal(hostCalls.length, 1);
+  assert.equal(hostCalls[0].capability, 'browser');
+  assert.equal(hostCalls[0].operation, 'act');
+  assert.equal(hostCalls[0].input.kind, 'type');
+  assert.equal(hostCalls[0].input.text, secretValue);
+  assert.equal('secretRef' in hostCalls[0].input, false);
+
+  const outputText = blocks.map((b) => b.text).join('\n');
+  assert.doesNotMatch(outputText, /ghp_SuperSecretToken_9981/);
+  assert.ok(!outputText.includes(encodeURIComponent(secretValue)));
+  assert.match(outputText, /\[REDACTED\]/);
+
+  // 5. Redaction when callHost throws an error containing plaintext
+  await assert.rejects(
+    () =>
+      invokeBrowserTool(
+        typeTool,
+        {
+          ref: 'e3',
+          generation: 'g1',
+          secretRef: 'sec_0002',
+        },
+        {
+          resolveSecretRef: async () => secretValue,
+          callHostImpl: async () => {
+            throw new Error(`dom_type_failed for value "${secretValue}"`);
+          },
+        }
+      ),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!err.message.includes(secretValue));
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    }
+  );
+
+  // 6. Redaction when host returns { ok: false, error } containing plaintext
+  await assert.rejects(
+    () =>
+      invokeBrowserTool(
+        typeTool,
+        {
+          ref: 'e3',
+          generation: 'g1',
+          secretRef: 'sec_0003',
+        },
+        {
+          resolveSecretRef: async () => secretValue,
+          callHostImpl: async () => ({
+            ok: false,
+            error: `input rejected ${secretValue}`,
+          }),
+        }
+      ),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!err.message.includes(secretValue));
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    }
+  );
+
+  // 7. resolveSecretRefFromHost builds expected loopback request + headers
+  const capturedFetches = [];
+  const fetched = await resolveSecretRefFromHost('sec_abc/1', {
+    env: {
+      DIMO_HOST_MCP_URL: 'http://127.0.0.1:43123/',
+      DIMO_HOST_MCP_TOKEN: 'mcp-secret-tok',
+      DIMO_CONVERSATION_ID: 'conv-42',
+    },
+    fetchImpl: async (url, init) => {
+      capturedFetches.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ value: 'resolved-from-host' }),
+      };
+    },
+  });
+  assert.equal(fetched, 'resolved-from-host');
+  assert.equal(
+    capturedFetches[0].url,
+    'http://127.0.0.1:43123/internal/secrets/sec_abc%2F1'
+  );
+  assert.equal(
+    capturedFetches[0].init.headers.authorization,
+    'Bearer mcp-secret-tok'
+  );
+  assert.equal(
+    capturedFetches[0].init.headers['x-dimo-conversation-id'],
+    'conv-42'
+  );
+});
+
+test('browser_type secretRef works end-to-end over stdio MCP against Host loopback endpoints', async () => {
+  const { createServer } = await import('node:http');
+  const secretPlaintext = 'e2e_ultra_secret_password_777';
+  const recordedActInputs = [];
+  const secretRequests = [];
+  let failNextAct = false;
+
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && req.url?.startsWith('/internal/secrets/')) {
+      secretRequests.push({
+        url: req.url,
+        auth: req.headers.authorization,
+        conversationId: req.headers['x-dimo-conversation-id'],
+      });
+      const ref = decodeURIComponent(req.url.slice('/internal/secrets/'.length));
+      if (ref === 'sec_e2e_valid') {
+        res.end(JSON.stringify({ value: secretPlaintext }));
+      } else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ code: 'not_found', message: 'unknown secretRef' }));
+      }
+      return;
+    }
+
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      recordedActInputs.push(payload.input);
+      if (failNextAct) {
+        res.statusCode = 500;
+        res.end(
+          JSON.stringify({
+            code: 'act_failed',
+            message: `failed typing ${payload.input?.text}`,
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          ok: true,
+          url: 'https://example.com/login',
+          echoed: payload.input?.text,
+        })
+      );
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const child = spawn(process.execPath, [join(root, 'runtime/mcp-server.mjs')], {
+    env: {
+      ...process.env,
+      DIMO_HOST_CALL_URL: `${baseUrl}/host-call`,
+      DIMO_HOST_CALL_TOKEN: 'host-call-token',
+      DIMO_HOST_MCP_URL: baseUrl,
+      DIMO_HOST_MCP_TOKEN: 'host-mcp-token',
+      DIMO_CONVERSATION_ID: 'conv-e2e-99',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const stdout = [];
+  child.stdout.on('data', (chunk) => stdout.push(chunk));
+
+  const callRpc = (id, method, params) => {
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`
+    );
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`RPC ${id} timed out`)),
+        3000
+      );
+      const check = () => {
+        const lines = Buffer.concat(stdout)
+          .toString('utf8')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+        for (const line of lines) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed.id === id) {
+              clearTimeout(timer);
+              child.stdout.off('data', check);
+              resolve(parsed);
+              return;
+            }
+          } catch {
+            // ignore partial line
+          }
+        }
+      };
+      child.stdout.on('data', check);
+      check();
+    });
+  };
+
+  try {
+    // 1. Success path: plaintext sent to host, redacted in MCP response
+    const okReply = await callRpc(101, 'tools/call', {
+      name: 'browser_type',
+      arguments: {
+        ref: 'e7',
+        generation: 'gen-1',
+        secretRef: 'sec_e2e_valid',
+      },
+    });
+    assert.equal(okReply.error, undefined);
+    assert.equal(okReply.result.isError, undefined);
+    assert.equal(secretRequests.length, 1);
+    assert.equal(secretRequests[0].url, '/internal/secrets/sec_e2e_valid');
+    assert.equal(secretRequests[0].auth, 'Bearer host-mcp-token');
+    assert.equal(secretRequests[0].conversationId, 'conv-e2e-99');
+    assert.equal(recordedActInputs[0].text, secretPlaintext);
+    assert.equal('secretRef' in recordedActInputs[0], false);
+    const okText = okReply.result.content[0].text;
+    assert.ok(!okText.includes(secretPlaintext));
+    assert.match(okText, /\[REDACTED\]/);
+
+    // 2. Error path: host error echoes secret -> MCP tool error redacts it
+    failNextAct = true;
+    const errReply = await callRpc(102, 'tools/call', {
+      name: 'browser_type',
+      arguments: {
+        ref: 'e7',
+        generation: 'gen-1',
+        secretRef: 'sec_e2e_valid',
+      },
+    });
+    assert.equal(errReply.result.isError, true);
+    const errText = errReply.result.content[0].text;
+    assert.ok(!errText.includes(secretPlaintext));
+    assert.match(errText, /\[REDACTED\]/);
+
+    // 3. Missing both text and secretRef -> validation error
+    const missingReply = await callRpc(103, 'tools/call', {
+      name: 'browser_type',
+      arguments: {
+        ref: 'e7',
+        generation: 'gen-1',
+      },
+    });
+    assert.equal(missingReply.result.isError, true);
+    assert.match(
+      missingReply.result.content[0].text,
+      /requires either text or secretRef/
+    );
+  } finally {
+    child.kill();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+

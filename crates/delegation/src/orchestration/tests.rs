@@ -136,6 +136,107 @@ fn advertises_all_twenty_orchestration_tools() {
     assert!(!is_orchestration_tool("list_spaces"));
 }
 
+fn assert_strict_json_schema_node(node: &serde_json::Value, path: &str) {
+    let obj = node
+        .as_object()
+        .unwrap_or_else(|| panic!("{path}: schema node must be a JSON object"));
+    let ty = obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("{path}: schema node must declare a single string `type`"));
+    assert!(
+        matches!(
+            ty,
+            "object" | "array" | "string" | "integer" | "number" | "boolean"
+        ),
+        "{path}: unexpected JSON schema type `{ty}`"
+    );
+    if ty == "array" {
+        let items = obj
+            .get("items")
+            .unwrap_or_else(|| panic!("{path}: array schema must define `items`"));
+        assert_strict_json_schema_node(items, &format!("{path}.items"));
+    }
+    if ty == "object" {
+        if let Some(props) = obj.get("properties") {
+            let prop_map = props
+                .as_object()
+                .unwrap_or_else(|| panic!("{path}: `properties` must be a JSON object"));
+            for (key, value) in prop_map {
+                assert_strict_json_schema_node(value, &format!("{path}.properties.{key}"));
+            }
+        } else {
+            assert!(
+                obj.get("additionalProperties").is_some(),
+                "{path}: object schema without `properties` must declare `additionalProperties`"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_orchestration_tools_have_valid_annotations_and_strict_json_schemas() {
+    let schemas = orchestration_tool_schemas();
+    assert_eq!(schemas.len(), 20);
+
+    let expected_read_only = [
+        "orchestrator_capabilities",
+        "environment_links",
+        "task_status",
+        "thread_list",
+        "thread_read",
+        "thread_wait",
+        "project_list",
+        "project_read",
+        "worktree_status",
+    ];
+    let expected_destructive = ["task_cancel", "thread_interrupt", "worktree_switch"];
+
+    for schema in &schemas {
+        let name = schema
+            .get("name")
+            .and_then(|v| v.as_str())
+            .expect("tool name");
+        let input_schema = schema
+            .get("inputSchema")
+            .unwrap_or_else(|| panic!("{name}: missing inputSchema"));
+        assert_eq!(
+            input_schema.get("type").and_then(|v| v.as_str()),
+            Some("object"),
+            "{name}: root inputSchema.type must be 'object'"
+        );
+        assert_strict_json_schema_node(input_schema, &format!("{name}.inputSchema"));
+
+        let annotations = schema
+            .get("annotations")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("{name}: missing annotations object"));
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                annotations.get(hint).and_then(|v| v.as_bool()).is_some(),
+                "{name}: annotations.{hint} must be a boolean"
+            );
+        }
+
+        let read_only = annotations["readOnlyHint"].as_bool().unwrap();
+        let destructive = annotations["destructiveHint"].as_bool().unwrap();
+        if expected_read_only.contains(&name) {
+            assert!(read_only, "{name}: expected readOnlyHint == true");
+            assert!(!destructive, "{name}: expected destructiveHint == false");
+        } else {
+            assert!(!read_only, "{name}: expected readOnlyHint == false");
+        }
+        if expected_destructive.contains(&name) {
+            assert!(destructive, "{name}: expected destructiveHint == true");
+        }
+    }
+}
+
 #[test]
 fn link_and_idempotency_helpers_are_deterministic() {
     let id = Uuid::new_v4();

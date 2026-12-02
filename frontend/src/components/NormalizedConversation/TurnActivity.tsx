@@ -44,6 +44,10 @@ import {
 } from './messageTurnTool';
 import { SubagentCard } from './tools/SubagentCard';
 import { AskQuestionToolCard } from './tools/AskQuestionToolCard';
+import {
+  SecretRequestCard,
+  isRequestSecretTool,
+} from './tools/SecretRequestCard';
 import { GoalToolCall, isGoalToolUse } from './tools/GoalToolCall';
 import {
   groupConsecutiveBackgroundTasks,
@@ -558,6 +562,7 @@ export function TurnActivity({
             isHostDelegation: isHostDelegationTool(item.use),
             isSubagent: isNativeSubagentTool(item.use),
             isAskQuestion: isAskQuestionTool(item.use),
+            isSecretRequest: isRequestSecretTool(item.use),
             isGoal: isGoalToolUse(item.use),
           },
         ];
@@ -611,6 +616,7 @@ export function TurnActivity({
           return false;
         }
         if (entry.isSubagent) return false;
+        if (entry.isSecretRequest) return false;
         if (isRenderableAskQuestionEntry(entry)) return false;
         if (entry.toolUseId && folded.hiddenToolUseIds.has(entry.toolUseId)) {
           return false;
@@ -638,6 +644,10 @@ export function TurnActivity({
         return !(matched && !matched.response && !entry.result);
       }),
     [entries, isRenderableAskQuestionEntry, questions]
+  );
+  const secretRequestEntries = useMemo(
+    () => entries.filter((entry) => entry.isSecretRequest),
+    [entries]
   );
   const hostDelegationEntries = useMemo(
     () => entries.filter((entry) => entry.isHostDelegation),
@@ -1024,6 +1034,21 @@ export function TurnActivity({
           ),
         };
       }
+    ),
+    ...secretRequestEntries.map(
+      ({ use, result, toolUseId, index }): ActivityEntry => ({
+        kind: 'visible',
+        key: `tool-batch:${turnId}:${toolUseId || index}`,
+        index,
+        alwaysVisible: true,
+        content: (
+          <SecretRequestCard
+            use={use}
+            result={result}
+            conversationId={attempt.session?.id ?? null}
+          />
+        ),
+      })
     ),
     ...hostDelegationEntries.map(
       ({ use, result, toolUseId, index }): ActivityEntry => {

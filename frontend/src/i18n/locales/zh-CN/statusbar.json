@@ -116,6 +116,12 @@
     "openPlugins": "打开插件",
     "startService": "启动服务",
     "starting": "正在启动…",
+    "exposureMode": {
+      "label": "工具暴露模式",
+      "auto": "自动",
+      "compact": "精简",
+      "full": "完整"
+    },
     "tools": {
       "orchestrator_capabilities": "查询可用 Agent 与模型能力",
       "delegate_task": "委派给其他 Agent",
@@ -139,6 +145,7 @@
       "cancel_delegation": "取消委派",
       "check_user_feedback": "读取实时反馈",
       "ask_user_question": "向用户提问",
+      "request_secret": "安全请求凭据",
       "get_session_info": "获取会话信息",
       "send_session_input": "向会话发送输入",
       "cancel_session_turn": "取消会话回合",

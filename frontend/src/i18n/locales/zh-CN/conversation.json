@@ -250,6 +250,32 @@
     "viewDetails": "查看详情",
     "kindTag": "提问"
   },
+  "secretRequest": {
+    "title": "安全凭据请求",
+    "securityNotice": "输入值仅安全注入，绝不会保存到聊天记录。",
+    "required": "必填",
+    "optional": "可选",
+    "showValue": "显示 {{label}}",
+    "hideValue": "隐藏 {{label}}",
+    "submit": "提交",
+    "submitting": "提交中…",
+    "decline": "拒绝",
+    "declining": "处理中…",
+    "waitingForRequest": "正在等待安全输入请求…",
+    "status": {
+      "pending": "待输入",
+      "submitted": "已提交",
+      "declined": "已拒绝",
+      "expired": "已过期"
+    },
+    "delivery": {
+      "secret_ref": "secret_ref",
+      "file": "file",
+      "omitted": "omitted"
+    },
+    "submitFailed": "提交凭据失败：{{message}}",
+    "declineFailed": "拒绝请求失败：{{message}}"
+  },
   "permissionRequestCard": {
     "title": "权限申请",
     "types": {

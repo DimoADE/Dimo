@@ -488,4 +488,63 @@ describe('TurnActivity subagent expansion', () => {
       )
     ).toBe(false);
   });
+
+  it('mounts SecretRequestCard directly for request_secret tool blocks', () => {
+    const secretTool = toolItem(
+      'mcp__Dimo-superagent-mcp__request_secret',
+      {
+        title: 'API credentials',
+        fields: [
+          {
+            id: 'api_key',
+            label: 'API Key',
+            required: true,
+            delivery: 'secret_ref',
+          },
+        ],
+      },
+      JSON.stringify({
+        request_id: 'req-1',
+        conversation_id: 'conv-1',
+        fields: [
+          {
+            delivery: 'secret_ref',
+            field_id: 'api_key',
+            secret_ref: 'sec_abc',
+            expires_at: '2026-12-02T06:00:00Z',
+          },
+        ],
+      }),
+      0
+    );
+
+    render(
+      <TurnActivity
+        turnId="turn-secret-request"
+        timestamp="2026-12-02T05:00:00.000Z"
+        items={[secretTool]}
+        attempt={
+          {
+            id: 'ws-1',
+            container_ref: null,
+            session: { id: 'conv-1', agent_id: 'claude_code' },
+          } as never
+        }
+        task={null}
+      />
+    );
+
+    expect(screen.getByTestId('secret-request-card')).toHaveAttribute(
+      'data-status',
+      'submitted'
+    );
+    expect(screen.getByTestId('secret-request-title')).toHaveTextContent(
+      'API credentials'
+    );
+    expect(screen.getByTestId('secret-delivery-badge-api_key')).toHaveAttribute(
+      'data-delivery',
+      'secret_ref'
+    );
+    expect(renderedChipRowTexts()).toHaveLength(0);
+  });
 });

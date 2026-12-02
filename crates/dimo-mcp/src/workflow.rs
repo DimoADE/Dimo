@@ -17,7 +17,12 @@ use crate::{
 const WORKFLOW_TOOL_SCHEMA: &str = include_str!("../workflow_tool_schema.json");
 
 pub fn workflow_tool_schemas() -> Vec<Value> {
-    serde_json::from_str(WORKFLOW_TOOL_SCHEMA).expect("embedded workflow tool schema is valid")
+    let schemas: Vec<Value> =
+        serde_json::from_str(WORKFLOW_TOOL_SCHEMA).expect("embedded workflow tool schema is valid");
+    schemas
+        .into_iter()
+        .map(crate::exposure::ensure_tool_annotations)
+        .collect()
 }
 
 pub fn is_workflow_tool(name: &str) -> bool {
