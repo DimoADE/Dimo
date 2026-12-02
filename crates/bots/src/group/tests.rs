@@ -854,3 +854,35 @@ fn early_grace_detach_skip_turn_and_remote_bot_seat_support() {
     let decoded: RemoteBotSeat = serde_json::from_str(&json).expect("deserialize RemoteBotSeat");
     assert_eq!(decoded, remote_worker);
 }
+
+#[test]
+fn round_robin_scheduler_persists_cursor_across_instances() {
+    let seats = vec![
+        GroupSeatMember::local("bot-a", "a", "Bot A", GroupMemberRole::Member),
+        GroupSeatMember::local("bot-b", "b", "Bot B", GroupMemberRole::Member),
+        GroupSeatMember::local("bot-c", "c", "Bot C", GroupMemberRole::Member),
+    ];
+
+    let mut sched1 = GroupRoundScheduler::new(
+        "grp-rr",
+        GroupRoundPolicy::new(GroupGovernanceMode::PeerRoundRobin),
+        seats.clone(),
+    )
+    .with_round_robin_cursor(0);
+    let round1 = sched1.on_user_message("hello");
+    assert_eq!(round1.queue[0].seat, RemoteBotSeat::local("bot-a"));
+    let next_cursor = sched1.round_robin_cursor();
+    assert_eq!(next_cursor, 1);
+
+    let mut sched2 = GroupRoundScheduler::new(
+        "grp-rr",
+        GroupRoundPolicy::new(GroupGovernanceMode::PeerRoundRobin),
+        seats,
+    )
+    .with_round_robin_cursor(next_cursor);
+    let round2 = sched2.on_user_message("next");
+    assert_eq!(round2.queue[0].seat, RemoteBotSeat::local("bot-b"));
+    assert_eq!(sched2.round_robin_cursor(), 2);
+}
+
+

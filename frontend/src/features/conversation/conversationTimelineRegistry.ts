@@ -397,6 +397,14 @@ export function getConversationControlsAgentId(
   return state.byConversationId[id]?.controlsAgentId ?? null;
 }
 
+export function getConversationWorkspaceId(
+  conversationId: string | null
+): string | null {
+  const id = conversationId?.trim();
+  if (!id) return null;
+  return state.byConversationId[id]?.detail?.summary.workspace_id ?? null;
+}
+
 export function getConversationPromptSuggestion(
   conversationId: string | null
 ): string | null {

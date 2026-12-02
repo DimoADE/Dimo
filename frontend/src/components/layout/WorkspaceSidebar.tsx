@@ -12,9 +12,195 @@ import {
 import { WorkspaceActivityRail } from '@/components/layout/WorkspaceActivityRail';
 import { setDockviewGroupRole } from '@/utils/dockviewGroupRole';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
-import type { WorkspaceSidebarSide } from '@/lib/workspaceSidebarState';
-import type { SerializedDockview } from 'dockview-core';
+import {
+  MIN_SIDEBAR_PANEL_HEIGHT,
+  MIN_SIDEBAR_PANEL_WIDTH,
+  type WorkspaceSidebarSide,
+} from '@/lib/workspaceSidebarState';
+import { Orientation, type SerializedDockview } from 'dockview-core';
 import '@/styles/dockview-ayu.css';
+
+type SerializedSidebarGridNode =
+  | {
+      type: 'branch';
+      size?: number;
+      data?: SerializedSidebarGridNode[];
+    }
+  | {
+      type: 'leaf';
+      size?: number;
+      data?: { id?: string };
+    };
+
+export interface SidebarGridSnapshot {
+  root: SerializedSidebarGridNode;
+  orientation: 'HORIZONTAL' | 'VERTICAL';
+  groupWidths: Map<string, number>;
+  dockWidth: number;
+  columnCount: number;
+}
+
+function measureSidebarGridSubtree(
+  node: SerializedSidebarGridNode | undefined,
+  orientation: 'HORIZONTAL' | 'VERTICAL',
+  visibleGroupIds: ReadonlySet<string>,
+  groupWidths: ReadonlyMap<string, number>
+): { columns: number; width: number } {
+  if (!node) return { columns: 0, width: 0 };
+  if (node.type === 'leaf') {
+    const id = node.data?.id;
+    if (!id || !visibleGroupIds.has(id)) {
+      return { columns: 0, width: 0 };
+    }
+    const width =
+      groupWidths.get(id) ??
+      (orientation === 'HORIZONTAL' && typeof node.size === 'number'
+        ? node.size
+        : 0);
+    return { columns: 1, width: Math.max(0, width) };
+  }
+  if (node.type === 'branch' && Array.isArray(node.data)) {
+    const childOrientation =
+      orientation === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL';
+    const children = node.data
+      .map((child) =>
+        measureSidebarGridSubtree(
+          child,
+          childOrientation,
+          visibleGroupIds,
+          groupWidths
+        )
+      )
+      .filter((child) => child.columns > 0);
+    if (children.length === 0) return { columns: 0, width: 0 };
+    if (orientation === 'HORIZONTAL') {
+      return {
+        columns: children.reduce((sum, child) => sum + child.columns, 0),
+        width: children.reduce((sum, child) => sum + child.width, 0),
+      };
+    }
+    return {
+      columns: Math.max(...children.map((child) => child.columns)),
+      width: Math.max(...children.map((child) => child.width)),
+    };
+  }
+  return { columns: 0, width: 0 };
+}
+
+export function captureSidebarGridSnapshot(
+  api: DockviewApi | null | undefined
+): SidebarGridSnapshot | null {
+  if (!api || typeof api.toJSON !== 'function') return null;
+  let serialized: SerializedDockview;
+  try {
+    serialized = api.toJSON();
+  } catch {
+    return null;
+  }
+  const root = serialized?.grid?.root as SerializedSidebarGridNode | undefined;
+  if (!root) return null;
+
+  const orientation: 'HORIZONTAL' | 'VERTICAL' =
+    serialized.grid.orientation === Orientation.VERTICAL
+      ? 'VERTICAL'
+      : 'HORIZONTAL';
+  const visibleGroupIds = new Set<string>();
+  const groupWidths = new Map<string, number>();
+  for (const group of api.groups) {
+    if (!group.api.isVisible || group.panels.length === 0) continue;
+    visibleGroupIds.add(group.id);
+    const width =
+      group.api.width || group.element?.getBoundingClientRect().width || 0;
+    if (width > 0) {
+      groupWidths.set(group.id, Math.round(width));
+    }
+  }
+  const measured = measureSidebarGridSubtree(
+    root,
+    orientation,
+    visibleGroupIds,
+    groupWidths
+  );
+  return {
+    root,
+    orientation,
+    groupWidths,
+    dockWidth: measured.width,
+    columnCount: Math.max(1, measured.columns),
+  };
+}
+
+export function projectSurvivingSidebarLayout(
+  snapshot: SidebarGridSnapshot,
+  survivingGroupIds: ReadonlySet<string>
+): {
+  columnCount: number;
+  dockWidth: number;
+  survivingWidths: Array<{ groupId: string; width: number }>;
+} {
+  const measured = measureSidebarGridSubtree(
+    snapshot.root,
+    snapshot.orientation,
+    survivingGroupIds,
+    snapshot.groupWidths
+  );
+  const survivingWidths: Array<{ groupId: string; width: number }> = [];
+  for (const groupId of survivingGroupIds) {
+    const width = snapshot.groupWidths.get(groupId);
+    if (width && width > 0) {
+      survivingWidths.push({ groupId, width });
+    }
+  }
+  return {
+    columnCount: measured.columns,
+    dockWidth: measured.width,
+    survivingWidths,
+  };
+}
+
+export function countHorizontalSidebarColumns(
+  api: DockviewApi | null | undefined
+): number {
+  if (!api) return 1;
+  const visibleGroups = api.groups.filter(
+    (group) => group.api.isVisible && group.panels.length > 0
+  );
+  if (visibleGroups.length <= 1) return 1;
+
+  const snapshot = captureSidebarGridSnapshot(api);
+  if (snapshot) {
+    return snapshot.columnCount;
+  }
+
+  const columnLefts: number[] = [];
+  for (const group of visibleGroups) {
+    const rect = group.element?.getBoundingClientRect();
+    if (!rect || rect.width < 1) continue;
+    const matched = columnLefts.some((left) => Math.abs(left - rect.left) <= 8);
+    if (!matched) {
+      columnLefts.push(rect.left);
+    }
+  }
+  if (columnLefts.length > 0) {
+    return columnLefts.length;
+  }
+
+  // Fallback for mock Dockview APIs without toJSON() or DOM layout rects.
+  const totalWidth = visibleGroups.reduce(
+    (sum, group) => sum + Math.max(0, group.api.width),
+    0
+  );
+  if (api.width > 0 && totalWidth > api.width + 8) {
+    return Math.max(
+      1,
+      Math.min(
+        visibleGroups.length,
+        Math.round(totalWidth / Math.max(1, api.width))
+      )
+    );
+  }
+  return 1;
+}
 
 interface WorkspaceSidebarProps {
   side: WorkspaceSidebarSide;
@@ -75,6 +261,16 @@ export function WorkspaceSidebar({
 
   const handleReady = (event: DockviewReadyEvent) => {
     const api = event.api;
+    const markSidebarGroup = (group: (typeof api.groups)[number]) => {
+      setDockviewGroupRole(group, 'left');
+      group.header.hidden = true;
+      group.element?.setAttribute('data-left-dock', 'true');
+      group.element?.classList.add('dv-header-hidden');
+      group.api.setConstraints({
+        minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+        minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+      });
+    };
     if (initialLayout) {
       try {
         api.fromJSON(initialLayout);
@@ -82,13 +278,17 @@ export function WorkspaceSidebar({
         // Fall back to the default file-tree panel.
       }
     }
-    if (api.panels.length === 0) {
+    if (api.panels.length === 0 && (initialLayout === null || visible)) {
       const group = api.addGroup({
         id: 'group-sidebar',
         direction: 'right',
         hideHeader: true,
+        constraints: {
+          minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+          minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+        },
       });
-      setDockviewGroupRole(group, 'left');
+      markSidebarGroup(group);
       api.addPanel({
         id: 'file-tree',
         component: 'file-tree',
@@ -96,10 +296,22 @@ export function WorkspaceSidebar({
         renderer: 'onlyWhenVisible',
         position: { referenceGroup: group.id, direction: 'within' },
       });
+    } else {
+      api.groups.forEach(markSidebarGroup);
     }
-    layoutDisposableRef.current = api.onDidLayoutChange(() => {
+    const addGroupDisposable = api.onDidAddGroup((group) => {
+      markSidebarGroup(group);
+    });
+    const layoutDisposable = api.onDidLayoutChange(() => {
+      api.groups.forEach(markSidebarGroup);
       onLayoutChange(api.toJSON());
     });
+    layoutDisposableRef.current = {
+      dispose: () => {
+        addGroupDisposable.dispose();
+        layoutDisposable.dispose();
+      },
+    };
     onReady(api);
     onLayoutChange(api.toJSON());
   };
@@ -108,9 +320,9 @@ export function WorkspaceSidebar({
     <aside
       data-testid="workspace-sidebar"
       data-workspace-sidebar-side={side}
-      className={`workspace-sidebar ${visible ? '' : 'is-hidden'}`}
-      style={{ width: visible ? width : 0 }}
-      aria-hidden={!visible}
+      data-workspace-sidebar-panel-visible={visible ? 'true' : 'false'}
+      className={`workspace-sidebar ${visible ? '' : 'is-panel-hidden'}`}
+      style={visible ? { width } : undefined}
     >
       <div
         className={`workspace-sidebar-body ${
@@ -124,7 +336,11 @@ export function WorkspaceSidebar({
         />
         <div
           ref={dockviewRootRef}
-          className="workspace-sidebar-dockview min-h-0 min-w-0 flex-1"
+          data-testid="workspace-sidebar-panel"
+          className={`workspace-sidebar-dockview min-h-0 min-w-0 ${
+            visible ? 'flex-1' : 'is-hidden'
+          }`}
+          aria-hidden={!visible}
         >
           <DockviewReact
             components={panelComponents}

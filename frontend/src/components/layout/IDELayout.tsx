@@ -24,6 +24,7 @@ import {
   panelComponents,
 } from '@/components/layout/panels/PanelRegistry';
 import {
+  countHorizontalSidebarColumns,
   WorkspaceSidebar,
   WorkspaceSidebarSash,
 } from '@/components/layout/WorkspaceSidebar';
@@ -94,6 +95,7 @@ import { SearchPalette } from '@/components/search/SearchPalette';
 import { useWorkspaceShortcuts } from '@/hooks/useWorkspaceShortcuts';
 import {
   isPlaceholderPanelId,
+  listLeftDockGroups,
   listSessionGroups,
 } from '@/utils/dockviewGroupPolicy';
 import '@/styles/dockview-ayu.css';
@@ -101,15 +103,17 @@ import { useWorkspaceStageStyle } from '@/lib/workspaceStageStyle';
 import {
   clampWorkspaceSidebarWidth,
   extractSidebarLayout,
+  MIN_SIDEBAR_PANEL_WIDTH,
   readWorkspaceSidebarState,
+  removePanelsFromLayout,
   removeSidebarPanels,
+  WORKSPACE_ACTIVITY_RAIL_WIDTH,
   writeWorkspaceSidebarState,
   type WorkspaceSidebarState,
 } from '@/lib/workspaceSidebarState';
 import { useCanvasToTabsHandoff } from '@/components/layout/useCanvasToTabsHandoff';
 import { useTabsToCanvasHandoff } from '@/components/layout/useTabsToCanvasHandoff';
 import { useDockviewPanelActionsBinding } from '@/hooks/useDockviewPanelActionsBinding';
-import { OptionalCollaborationSpaceProvider } from '@/features/collaboration/space/SpaceContext';
 import { useWorkspaceStageInsets } from '@/components/layout/useWorkspaceStageInsets';
 import type { CanvasStageInsets } from '@/components/layout/canvasStageInsets';
 import { registerWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
@@ -281,26 +285,36 @@ export function IDELayout({
     workspaceSidebarState.layout ?? legacySidebarLayout;
   const updateWorkspaceSidebarState = useCallback(
     (patch: Partial<WorkspaceSidebarState>) => {
-      setWorkspaceSidebarState((current) => {
-        const next = { ...current, ...patch };
-        writeWorkspaceSidebarState(projectKey, next);
-        return next;
-      });
+      const next = { ...workspaceSidebarStateRef.current, ...patch };
+      workspaceSidebarStateRef.current = next;
+      writeWorkspaceSidebarState(projectKey, next);
+      setWorkspaceSidebarState(next);
     },
     [projectKey]
   );
+  const sidebarApiRef = useRef<DockviewApi | null>(null);
   const updateWorkspaceSidebarWidth = useCallback(
     (width: number) => {
       const key =
         workspaceSidebarStateRef.current.side === 'left'
           ? 'leftWidth'
           : 'rightWidth';
-      updateWorkspaceSidebarState({ [key]: clampWorkspaceSidebarWidth(width) });
+      const minWidth =
+        WORKSPACE_ACTIVITY_RAIL_WIDTH +
+        countHorizontalSidebarColumns(sidebarApiRef.current) *
+          MIN_SIDEBAR_PANEL_WIDTH;
+      updateWorkspaceSidebarState({
+        [key]: clampWorkspaceSidebarWidth(width, minWidth),
+      });
     },
     [updateWorkspaceSidebarState]
   );
+  const lastLoadedSidebarProjectKeyRef = useRef(projectKey);
   useEffect(() => {
+    if (lastLoadedSidebarProjectKeyRef.current === projectKey) return;
+    lastLoadedSidebarProjectKeyRef.current = projectKey;
     const next = readWorkspaceSidebarState(projectKey, isFileTreeVisible);
+    workspaceSidebarStateRef.current = next;
     setWorkspaceSidebarState(next);
   }, [isFileTreeVisible, projectKey]);
   const [isDockviewMounted, setIsDockviewMounted] = useState(
@@ -403,10 +417,17 @@ export function IDELayout({
     isLayoutScopeReady ? readyDockviewApi : null,
     setDockviewApi
   );
-  const disposeWorkspaceSidebar = useCallback(
-    () => setSidebarDockviewApi(null),
+  const handleSidebarReady = useCallback(
+    (api: DockviewApi) => {
+      sidebarApiRef.current = api;
+      setSidebarDockviewApi(api);
+    },
     [setSidebarDockviewApi]
   );
+  const disposeWorkspaceSidebar = useCallback(() => {
+    sidebarApiRef.current = null;
+    setSidebarDockviewApi(null);
+  }, [setSidebarDockviewApi]);
   useEffect(() => {
     setWorkspaceSidebarController({
       isVisible: () => workspaceSidebarStateRef.current.visible,
@@ -415,17 +436,24 @@ export function IDELayout({
         setFileTreeVisible(visible);
       },
       getSide: () => workspaceSidebarStateRef.current.side,
+      setSide: (side) => updateWorkspaceSidebarState({ side }),
       toggleSide: () =>
         updateWorkspaceSidebarState({
           side:
             workspaceSidebarStateRef.current.side === 'left' ? 'right' : 'left',
         }),
+      getWidth: () =>
+        workspaceSidebarStateRef.current.side === 'left'
+          ? workspaceSidebarStateRef.current.leftWidth
+          : workspaceSidebarStateRef.current.rightWidth,
+      setWidth: (width) => updateWorkspaceSidebarWidth(width),
     });
     return () => setWorkspaceSidebarController(null);
   }, [
     setFileTreeVisible,
     setWorkspaceSidebarController,
     updateWorkspaceSidebarState,
+    updateWorkspaceSidebarWidth,
   ]);
 
   useEffect(() => {
@@ -759,9 +787,16 @@ export function IDELayout({
       setDockviewApi(api);
 
       const layout = serializedLayoutRef.current;
-      const workspaceLayout = removeSidebarPanels(layout);
+      const persistedSidebarLayout = workspaceSidebarStateRef.current.layout;
+      const hasPersistedSidebar = Boolean(persistedSidebarLayout);
+      const sidebarPanelIds = new Set(
+        Object.keys(persistedSidebarLayout?.panels ?? {})
+      );
+      const workspaceLayout = hasPersistedSidebar
+        ? removePanelsFromLayout(layout, sidebarPanelIds)
+        : removeSidebarPanels(layout);
       const legacySidebar = extractSidebarLayout(layout);
-      if (legacySidebar && !workspaceSidebarStateRef.current.layout) {
+      if (legacySidebar && !persistedSidebarLayout) {
         updateWorkspaceSidebarState({ layout: legacySidebar });
       }
       const currentArrangement = getLayoutArrangement();
@@ -785,6 +820,21 @@ export function IDELayout({
                   buildArrangeOptions()
                 )
           );
+          if (hasPersistedSidebar) {
+            const oppositeSide =
+              workspaceSidebarStateRef.current.side === 'left'
+                ? 'right'
+                : 'left';
+            for (const dockGroup of listLeftDockGroups(api.groups)) {
+              dockGroup.element?.setAttribute('data-left-dock', 'true');
+              if (!dockGroup.element?.hasAttribute('data-shell-nav-side')) {
+                dockGroup.element?.setAttribute(
+                  'data-shell-nav-side',
+                  oppositeSide
+                );
+              }
+            }
+          }
           normalizeGroupIds(api);
         } catch (error) {
           console.warn(
@@ -939,7 +989,6 @@ export function IDELayout({
     isRightPanelVisible,
     isEditorAreaVisible: !isWorkspaceEditorAreaCollapsed,
   });
-  const collaborationEnabled = Boolean(config?.multi_agent_enabled);
   const isWorkspaceCanvasMode =
     hasProject &&
     effectiveActiveTab === 'workspace' &&
@@ -1145,15 +1194,14 @@ export function IDELayout({
       isEditorAreaVisible={isEditorAreaVisible}
       initialLayout={sidebarInitialLayout}
       onToggleEditorArea={toggleEditorArea}
-      onReady={setSidebarDockviewApi}
+      onReady={handleSidebarReady}
       onDispose={disposeWorkspaceSidebar}
       onLayoutChange={(layout) => updateWorkspaceSidebarState({ layout })}
     />
   ) : null;
-  const workspaceStageSidebarSide =
-    showWorkspaceSidebar && workspaceSidebarState.visible
-      ? workspaceSidebarState.side
-      : 'none';
+  const workspaceStageSidebarSide = showWorkspaceSidebar
+    ? workspaceSidebarState.side
+    : 'none';
   const workspaceSidebarSash = showWorkspaceSidebar ? (
     <WorkspaceSidebarSash
       side={workspaceSidebarState.side}
@@ -1337,14 +1385,7 @@ export function IDELayout({
         </div>
       )}
 
-      <ProjectLayoutScope>
-        <OptionalCollaborationSpaceProvider
-          enabled={collaborationEnabled}
-          workspaceId={surfaceWorkspaceId}
-        >
-          {layoutBody}
-        </OptionalCollaborationSpaceProvider>
-      </ProjectLayoutScope>
+      <ProjectLayoutScope>{layoutBody}</ProjectLayoutScope>
 
       {hasProject && rightPanelContent && sessionContentHost ? (
         <RightPanelSlotContext.Provider value={sessionPlacement}>

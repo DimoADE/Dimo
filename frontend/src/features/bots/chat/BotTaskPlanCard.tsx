@@ -12,7 +12,8 @@ export interface BotTaskPlanCardProps {
   workers: BotWorkerRunRecord[];
   onOpenWorkerTimeline?: (
     conversationId: string,
-    targetEnvironmentId: string | null
+    targetEnvironmentId: string | null,
+    targetProjectId?: string | null
   ) => void;
   onSelectItem?: (itemId: string) => void;
 }
@@ -88,6 +89,7 @@ export function BotTaskPlanCard({
         >
           {workers.map((worker) => {
             const workerMeta = WORKER_STATUS_META[worker.status];
+            const isFailed = worker.status === 'failed';
             const uri = worker.conversationId
               ? formatWorkerConversationUri(worker.conversationId)
               : null;
@@ -103,20 +105,27 @@ export function BotTaskPlanCard({
                   if (worker.conversationId && onOpenWorkerTimeline) {
                     onOpenWorkerTimeline(
                       worker.conversationId,
-                      worker.targetEnvironmentId
+                      worker.targetEnvironmentId,
+                      worker.targetProjectId
                     );
                   }
                 }}
                 className="raised-control inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-xs text-foreground disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <span
+                  data-testid={`bot-task-plan-worker-dot-${worker.id}`}
                   className={cn(
                     'h-1.5 w-1.5 shrink-0 rounded-full',
-                    workerMeta.dotClass
+                    isFailed ? 'bg-destructive' : workerMeta.dotClass
                   )}
                   aria-hidden="true"
                 />
-                <span className="truncate font-medium">
+                <span
+                  className={cn(
+                    'truncate font-medium',
+                    isFailed && 'text-destructive'
+                  )}
+                >
                   {worker.roleLabel ?? worker.agentId}
                 </span>
                 {worker.gitBranch && (

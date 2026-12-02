@@ -708,7 +708,9 @@ domain_commands! {
     BotV2ConnectorBindingsList => "bot_v2.connector_bindings_list" / "application.call",
     BotV2ConnectorBindingUpsert => "bot_v2.connector_binding_upsert" / "application.call",
     BotV2ConnectorBindingDelete => "bot_v2.connector_binding_delete" / "application.call",
+    BotV2ConnectorOffersList => "bot_v2.connector_offers_list" / "application.call",
     BotV2ConnectorOfferAccept => "bot_v2.connector_offer_accept" / "application.call",
+    BotV2ConnectorOfferDecide => "bot_v2.connector_offer_decide" / "application.call",
     BotV2ChatEnsure => "bot_v2.chat_ensure" / "conversation.write",
     BotV2ChatSend => "bot_v2.chat_send" / "conversation.write",
     BotV2ChatListSessions => "bot_v2.chat_list_sessions" / "conversation.read",
@@ -726,6 +728,10 @@ domain_commands! {
     GroupV2ChatSend => "group_v2.chat_send" / "conversation.write",
     GroupV2CharterRead => "group_v2.charter_read" / "application.call",
     GroupV2CharterWrite => "group_v2.charter_write" / "application.call",
+    GroupV2HomeList => "group_v2.home_list" / "application.call",
+    GroupV2HomeRead => "group_v2.home_read" / "application.call",
+    GroupV2HomeWrite => "group_v2.home_write" / "application.call",
+    GroupV2UsageSummary => "group_v2.usage_summary" / "conversation.read",
 }
 
 #[async_trait]

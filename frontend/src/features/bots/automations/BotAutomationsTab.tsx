@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BotAutomationRecord, JsonValue } from 'shared/types';
 
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -78,6 +82,48 @@ function extractRecordEventSource(
   return null;
 }
 
+const BUILTIN_USAGE_LIMIT_RESUME_ID = 'builtin:usage-limit-resume';
+const BUILTIN_PULSE_TEMPLATE_IDS = new Set<string>([
+  BUILTIN_MEMORY_TIDY_UP_ID,
+  BUILTIN_LOOK_AROUND_ID,
+  BUILTIN_USAGE_LIMIT_RESUME_ID,
+]);
+
+const EVENT_TOPIC_SUGGESTIONS: Partial<Record<EventSourceKind, readonly string[]>> = {
+  github: [
+    'github.pull_request.opened',
+    'github.pull_request.synchronize',
+    'github.issues.opened',
+    'github.issue_comment.created',
+    'github.push',
+  ],
+  feishu: [
+    'feishu.im.message.receive_v1',
+    'feishu.drive.file.edit_v1',
+  ],
+  jira: [
+    'jira.issue.created',
+    'jira.issue.updated',
+    'jira.comment.created',
+  ],
+  webhook_standard: ['webhook.event', 'alert.triggered', 'deploy.finished'],
+  sdk_custom: ['custom.event'],
+  system_internal: ['system.task.completed', 'system.alert'],
+};
+
+function getBuiltinTemplateIdForPulseRule(rule: PulseRuleView): string | null {
+  const boundTemplate = rule.spec.taskMeta?.boundRuleTemplateId?.trim();
+  if (boundTemplate && BUILTIN_PULSE_TEMPLATE_IDS.has(boundTemplate)) {
+    return boundTemplate;
+  }
+  for (const templateId of BUILTIN_PULSE_TEMPLATE_IDS) {
+    if (rule.id === templateId || rule.id.startsWith(`${templateId}:`)) {
+      return templateId;
+    }
+  }
+  return null;
+}
+
 function isPulseRuleSchedule(rule: PulseRuleView): boolean {
   if (
     rule.spec.temporal?.kind === 'cron' ||
@@ -115,10 +161,14 @@ export function BotAutomationsTab({
     initialCreateKind
   );
   const [createTitle, setCreateTitle] = useState('');
+  const [createPrompt, setCreatePrompt] = useState('');
   const [createSchedule, setCreateSchedule] = useState<EditableSchedule>(() =>
     parseEditableSchedule('0 9 * * *')
   );
   const [createSource, setCreateSource] = useState<EventSourceKind>('github');
+  const [createEventTopic, setCreateEventTopic] = useState(() =>
+    defaultEventTypeForSource('github')
+  );
   const [savingPulse, setSavingPulse] = useState(false);
   const [pulseActionError, setPulseActionError] = useState<string | null>(null);
 
@@ -126,8 +176,10 @@ export function BotAutomationsTab({
     if (!initialCreateKind) return;
     setCreatingKind(initialCreateKind);
     setCreateTitle('');
+    setCreatePrompt('');
     setCreateSchedule(parseEditableSchedule('0 9 * * *'));
     setCreateSource('github');
+    setCreateEventTopic(defaultEventTypeForSource('github'));
     setPulseActionError(null);
   }, [createNonce, initialCreateKind]);
 
@@ -141,28 +193,62 @@ export function BotAutomationsTab({
     );
   }, [botId, pulseSnapshot?.rules]);
 
-  const { memoryTidyUp, lookAround, customRecords, pulseOnlyRules } =
-    useMemo(() => {
-      const foundMemory = automations.find(isBuiltinMemoryTidyUp);
-      const foundLookAround = automations.find(isBuiltinLookAround);
-      const pulseById = new Set(pulseRules.map((rule) => rule.id));
-      const custom = automations.filter(
-        (item) =>
-          !isBuiltinMemoryTidyUp(item) &&
-          !isBuiltinLookAround(item) &&
-          !pulseById.has(item.id)
-      );
-      return {
-        memoryTidyUp:
-          foundMemory ??
-          createDefaultBuiltinAutomation(botId, BUILTIN_MEMORY_TIDY_UP_ID),
-        lookAround:
-          foundLookAround ??
-          createDefaultBuiltinAutomation(botId, BUILTIN_LOOK_AROUND_ID),
-        customRecords: custom,
-        pulseOnlyRules: pulseRules,
-      };
-    }, [automations, botId, pulseRules]);
+  const {
+    memoryTidyUp,
+    memoryTidyBackingRule,
+    lookAround,
+    lookAroundBackingRule,
+    customRecords,
+    pulseOnlyRules,
+  } = useMemo(() => {
+    const foundMemory = automations.find(isBuiltinMemoryTidyUp);
+    const foundLookAround = automations.find(isBuiltinLookAround);
+
+    let tidyRule: PulseRuleView | null = null;
+    let lookAroundRule: PulseRuleView | null = null;
+    const recordIds = new Set<string>();
+    for (const item of automations) {
+      recordIds.add(item.id);
+      recordIds.add(`${item.id}:${botId}`);
+    }
+
+    const dedupedPulseRules: PulseRuleView[] = [];
+    for (const rule of pulseRules) {
+      const builtinTemplate = getBuiltinTemplateIdForPulseRule(rule);
+      if (builtinTemplate === BUILTIN_MEMORY_TIDY_UP_ID) {
+        tidyRule ??= rule;
+        continue;
+      }
+      if (builtinTemplate === BUILTIN_LOOK_AROUND_ID) {
+        lookAroundRule ??= rule;
+        continue;
+      }
+      if (builtinTemplate !== null) {
+        // Internal built-in rules (e.g. one-shot usage-limit resume timers) are managed by Host.
+        continue;
+      }
+      if (recordIds.has(rule.id)) {
+        continue;
+      }
+      dedupedPulseRules.push(rule);
+    }
+
+    const custom = automations.filter(
+      (item) => !isBuiltinMemoryTidyUp(item) && !isBuiltinLookAround(item)
+    );
+    return {
+      memoryTidyUp:
+        foundMemory ??
+        createDefaultBuiltinAutomation(botId, BUILTIN_MEMORY_TIDY_UP_ID),
+      memoryTidyBackingRule: tidyRule,
+      lookAround:
+        foundLookAround ??
+        createDefaultBuiltinAutomation(botId, BUILTIN_LOOK_AROUND_ID),
+      lookAroundBackingRule: lookAroundRule,
+      customRecords: custom,
+      pulseOnlyRules: dedupedPulseRules,
+    };
+  }, [automations, botId, pulseRules]);
 
   const handleToggleRecord = (
     record: BotAutomationRecord,
@@ -287,6 +373,56 @@ export function BotAutomationsTab({
     }
   };
 
+  const handleSavePulseInterval = async (
+    rule: PulseRuleView,
+    everySeconds: number
+  ) => {
+    setPulseActionError(null);
+    setSavingPulse(true);
+    try {
+      const saved = await pulseApi.saveRule({
+        id: rule.id,
+        enabled: rule.enabled,
+        draftOnly: rule.draftOnly,
+        mandateOrigin: rule.mandateOrigin,
+        webhookRouteId: rule.webhookRouteId ?? null,
+        spec: {
+          ...rule.spec,
+          temporal: {
+            kind: 'interval',
+            everySeconds,
+            skipIfBusy:
+              rule.spec.temporal?.kind === 'interval'
+                ? rule.spec.temporal.skipIfBusy
+                : true,
+          },
+          filter: {
+            ...rule.spec.filter,
+            sourceKinds: ['time_interval'],
+            eventTypes: [defaultEventTypeForSource('time_interval')],
+          },
+        },
+      });
+      setSnapshotData((prev) =>
+        prev
+          ? {
+              ...prev,
+              rules: prev.rules.map((item) =>
+                item.id === rule.id ? saved : item
+              ),
+            }
+          : prev
+      );
+      void invalidateSnapshot();
+    } catch (error) {
+      setPulseActionError(
+        error instanceof Error ? error.message : t('automations.actionError')
+      );
+    } finally {
+      setSavingPulse(false);
+    }
+  };
+
   const handleSavePulseEventSource = async (
     rule: PulseRuleView,
     nextSource: EventSourceKind
@@ -364,14 +500,24 @@ export function BotAutomationsTab({
     try {
       const sourceKind: EventSourceKind =
         creatingKind === 'schedule' ? 'time_cron' : createSource;
+      const trimmedPrompt = createPrompt.trim();
       const baseSpec = buildBotPulseProposalSpec({
         memberId: botId,
         botName: botName ?? botId,
         sourceKind,
+        description: trimmedPrompt,
       });
+      const resolvedEventTopic =
+        creatingKind === 'event'
+          ? createEventTopic.trim() || defaultEventTypeForSource(sourceKind)
+          : defaultEventTypeForSource('time_cron');
       const spec = {
         ...baseSpec,
         name: trimmedTitle,
+        filter: {
+          ...baseSpec.filter,
+          eventTypes: resolvedEventTopic ? [resolvedEventTopic] : [],
+        },
         temporal:
           creatingKind === 'schedule'
             ? {
@@ -399,6 +545,8 @@ export function BotAutomationsTab({
       void invalidateSnapshot();
       setCreatingKind(null);
       setCreateTitle('');
+      setCreatePrompt('');
+      setCreateEventTopic(defaultEventTypeForSource('github'));
     } catch (error) {
       setPulseActionError(
         error instanceof Error ? error.message : t('automations.actionError')
@@ -408,9 +556,31 @@ export function BotAutomationsTab({
     }
   };
 
+  const resolveRecordDescription = (
+    record: BotAutomationRecord,
+    overrideDescription?: string | null
+  ): string | null => {
+    if (overrideDescription) return overrideDescription;
+    const cfg = readConfigObject(record.configJson);
+    if (typeof cfg.description === 'string' && cfg.description.trim()) {
+      return cfg.description.trim();
+    }
+    const lowerId = record.id.toLowerCase();
+    const lowerKind = record.kind.toLowerCase();
+    if (lowerId.includes('heartbeat') || lowerKind === 'heartbeat') {
+      return t('automations.builtin.heartbeat.desc');
+    }
+    if (lowerId.includes('digest') || lowerKind === 'digest') {
+      return t('automations.builtin.digest.desc');
+    }
+    return null;
+  };
+
   const buildRecordRowModel = (
     record: BotAutomationRecord,
-    overrideTitle?: string
+    overrideTitle?: string,
+    backingPulseRule?: PulseRuleView | null,
+    overrideDescription?: string | null
   ): AutomationTaskRowModel => {
     const isLookAround = isBuiltinLookAround(record);
     const failures = record.consecutiveFailures;
@@ -433,9 +603,17 @@ export function BotAutomationsTab({
       statusLabel = t('automations.failuresCount', { count: failures });
     }
 
+    const runCount = Math.max(
+      extractRecordRunCount(record),
+      backingPulseRule?.matchedCount ?? 0
+    );
+    const lastRunAt =
+      record.lastRunAt ?? backingPulseRule?.spec.taskMeta?.lastRunAt ?? null;
+
     return {
       id: record.id,
       title: overrideTitle ?? record.name,
+      description: resolveRecordDescription(record, overrideDescription),
       triggerKind: isScheduled ? 'schedule' : 'event',
       enabled: record.enabled,
       scheduleCron: record.schedule,
@@ -446,8 +624,8 @@ export function BotAutomationsTab({
       statusTestId: isLookAround
         ? `${BUILTIN_LOOK_AROUND_ID}-failures`
         : undefined,
-      runCount: extractRecordRunCount(record),
-      lastRunAt: record.lastRunAt,
+      runCount,
+      lastRunAt,
       canEditTrigger: true,
       canDelete: false,
     };
@@ -485,6 +663,7 @@ export function BotAutomationsTab({
     return {
       id: rule.id,
       title: rule.spec.name,
+      description: rule.spec.description ?? null,
       triggerKind: isScheduled ? 'schedule' : 'event',
       enabled,
       scheduleCron: cron,
@@ -501,9 +680,44 @@ export function BotAutomationsTab({
 
   const actionError = pulseActionError ?? updateAutomation.error ?? loadError;
   const isMutating = updateAutomation.isPending || savingPulse;
+  const topicSuggestions = EVENT_TOPIC_SUGGESTIONS[createSource] ?? [
+    defaultEventTypeForSource(createSource),
+  ];
 
   return (
     <div className="flex flex-col gap-3" data-testid="bot-automations-list">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          data-testid="automation-create-schedule-btn"
+          onClick={() => {
+            setCreatingKind('schedule');
+            setCreateTitle('');
+            setCreatePrompt('');
+            setPulseActionError(null);
+          }}
+        >
+          {t('automations.quickCreate.scheduleTitle')}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          data-testid="automation-create-event-btn"
+          onClick={() => {
+            setCreatingKind('event');
+            setCreateTitle('');
+            setCreatePrompt('');
+            setCreateEventTopic(defaultEventTypeForSource(createSource));
+            setPulseActionError(null);
+          }}
+        >
+          {t('automations.quickCreate.eventTitle')}
+        </Button>
+      </div>
+
       {actionError && (
         <div
           role="alert"
@@ -536,6 +750,14 @@ export function BotAutomationsTab({
             className="h-8 text-xs"
             autoFocus
           />
+          <textarea
+            value={createPrompt}
+            onChange={(event) => setCreatePrompt(event.target.value)}
+            placeholder={t('automations.quickCreate.promptPlaceholder')}
+            aria-label={t('automations.quickCreate.promptLabel')}
+            rows={2}
+            className="w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
           <div className="flex flex-wrap items-center justify-between gap-2">
             {creatingKind === 'schedule' ? (
               <ScheduleEditorFields
@@ -544,20 +766,39 @@ export function BotAutomationsTab({
                 onChange={setCreateSchedule}
               />
             ) : (
-              <select
-                aria-label={t('automations.eventSourceAria')}
-                className="raised-control h-7 rounded-md px-2 text-xs text-foreground"
-                value={createSource}
-                onChange={(event) =>
-                  setCreateSource(event.target.value as EventSourceKind)
-                }
-              >
-                {EVENT_SOURCE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {t(option.labelKey as never)}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                <AstryxSelect
+                  id="automation-create-source"
+                  size="compact"
+                  ariaLabel={t('automations.eventSourceAria')}
+                  className="w-auto min-w-[130px]"
+                  value={createSource}
+                  options={EVENT_SOURCE_OPTIONS.map(
+                    (option): AstryxSelectOption => ({
+                      value: option.value,
+                      label: t(option.labelKey as never),
+                    })
+                  )}
+                  onChange={(next) => {
+                    const nextSource = next as EventSourceKind;
+                    setCreateSource(nextSource);
+                    setCreateEventTopic(defaultEventTypeForSource(nextSource));
+                  }}
+                />
+                <Input
+                  value={createEventTopic}
+                  onChange={(event) => setCreateEventTopic(event.target.value)}
+                  placeholder={t('automations.quickCreate.eventTopicPlaceholder')}
+                  aria-label={t('automations.quickCreate.eventTopicLabel')}
+                  list="automation-event-topic-suggestions"
+                  className="h-7 min-w-[180px] flex-1 font-mono text-xs"
+                />
+                <datalist id="automation-event-topic-suggestions">
+                  {topicSuggestions.map((topic) => (
+                    <option key={topic} value={topic} />
+                  ))}
+                </datalist>
+              </div>
             )}
 
             <div className="flex items-center gap-1.5">
@@ -591,7 +832,9 @@ export function BotAutomationsTab({
           <AutomationTaskRow
             task={buildRecordRowModel(
               memoryTidyUp,
-              t('automations.builtin.memory_tidy.title')
+              t('automations.builtin.memory_tidy.title'),
+              memoryTidyBackingRule,
+              t('automations.builtin.memory_tidy.desc')
             )}
             isUpdating={isMutating}
             onToggleEnabled={(next) => handleToggleRecord(memoryTidyUp, next)}
@@ -602,7 +845,9 @@ export function BotAutomationsTab({
           <AutomationTaskRow
             task={buildRecordRowModel(
               lookAround,
-              t('automations.builtin.look_around.title')
+              t('automations.builtin.look_around.title'),
+              lookAroundBackingRule,
+              t('automations.builtin.look_around.desc')
             )}
             isUpdating={isMutating}
             onToggleEnabled={(next) => handleToggleRecord(lookAround, next)}
@@ -630,6 +875,9 @@ export function BotAutomationsTab({
               onToggleEnabled={(next) => void handleTogglePulseRule(rule, next)}
               onSaveSchedule={(cron) =>
                 void handleSavePulseSchedule(rule, cron)
+              }
+              onSaveInterval={(everySeconds) =>
+                void handleSavePulseInterval(rule, everySeconds)
               }
               onSaveEventSource={(source) =>
                 void handleSavePulseEventSource(rule, source)

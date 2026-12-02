@@ -50,6 +50,17 @@ import {
 } from '@/components/layout/panels/workspaceTabContextMenu';
 import { requestPreviewTabRefresh } from '@/utils/previewTabRefresh';
 import { markReviewSessionViewed } from '@/lib/sessionQueryCache';
+import {
+  deriveFallbackGroupAvatars,
+  getBotAvatar,
+  useBotAvatar,
+  useBotAvatarVersion,
+  useGroupTagHue,
+} from '@/features/bots/api/botAvatarStore';
+import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import type { GroupSpaceV2Detail } from '@/features/groups/useGlobalGroups';
+import type { BotRecord } from 'shared/types';
 
 const PLUGIN_PANEL_COMPONENT = 'plugin-panel';
 
@@ -71,6 +82,9 @@ export interface WorkspaceTabParams {
   tabId?: string | null;
   shell?: string | null;
   cwd?: string | null;
+  targetType?: 'bot' | 'direct' | 'group' | null;
+  botId?: string | null;
+  spaceId?: string | null;
 }
 
 const PANEL_TAB_ICONS: Partial<Record<string, [LucideIcon, string]>> = {
@@ -118,9 +132,90 @@ function BoundSessionTabMarker({ sessionId }: { sessionId: string }) {
   return <SessionTabMarkerBadge marker={ensureSessionTabSlot(sessionId)} />;
 }
 
+function BotTabAvatarIcon({
+  botId,
+  botName,
+  className,
+}: {
+  botId: string;
+  botName?: string | null;
+  className?: string;
+}) {
+  const avatar = useBotAvatar(botId, botName || botId);
+  return (
+    <span
+      className={cn(
+        'workspace-tab-icon inline-flex h-4 w-4 shrink-0 items-center justify-center',
+        className
+      )}
+      data-tab-icon="bot-avatar"
+      data-testid="workspace-tab-icon"
+    >
+      <MemberBotAvatar config={avatar} animated={false} className="h-4 w-4" />
+    </span>
+  );
+}
+
+function GroupTabAvatarIcon({
+  groupId,
+  groupName,
+  className,
+}: {
+  groupId: string;
+  groupName?: string | null;
+  className?: string;
+}) {
+  const avatarVersion = useBotAvatarVersion();
+  const tagHue = useGroupTagHue(groupId);
+  const queryClient = React.useContext(QueryClientContext);
+
+  const avatars = React.useMemo(() => {
+    void avatarVersion;
+    const detail = queryClient?.getQueryData<GroupSpaceV2Detail>([
+      'group_v2',
+      'detail',
+      groupId,
+    ]);
+    if (detail && detail.memberships.length > 0) {
+      const bots =
+        queryClient?.getQueryData<BotRecord[]>(['bot_v2', 'list', 'all']) ??
+        queryClient?.getQueryData<BotRecord[]>([
+          'bot_v2',
+          'list',
+          'for-groups',
+        ]) ??
+        [];
+      const botsById = new Map(bots.map((bot) => [bot.id, bot]));
+      return detail.memberships.slice(0, 4).map((membership) => {
+        const memberBot = botsById.get(membership.botId);
+        return getBotAvatar(
+          membership.botId,
+          memberBot?.name ?? membership.botId,
+          avatarVersion
+        );
+      });
+    }
+    return deriveFallbackGroupAvatars(groupId, groupName || groupId);
+  }, [avatarVersion, groupId, groupName, queryClient]);
+
+  return (
+    <span
+      className={cn(
+        'workspace-tab-icon inline-flex h-4 w-4 shrink-0 items-center justify-center',
+        className
+      )}
+      data-tab-icon="group-avatar"
+      data-testid="workspace-tab-icon"
+    >
+      <GroupAvatar avatars={avatars} tagHue={tagHue} size={16} />
+    </span>
+  );
+}
+
 export function WorkspaceTabIcon({
   component,
   params,
+  title,
   isBoundSessionTab,
   sessionId,
   sessionMarker,
@@ -128,6 +223,7 @@ export function WorkspaceTabIcon({
 }: {
   component: string;
   params: WorkspaceTabParams;
+  title?: string | null;
   isBoundSessionTab?: boolean;
   sessionId?: string | null;
   sessionMarker?: { bar: string; hue?: string } | null;
@@ -166,6 +262,35 @@ export function WorkspaceTabIcon({
         />
       </span>
     );
+  }
+
+  if (component === PANEL_IDS.COLLABORATION_SPACE) {
+    if (
+      params.targetType === 'group' &&
+      typeof params.spaceId === 'string' &&
+      params.spaceId.trim().length > 0
+    ) {
+      return (
+        <GroupTabAvatarIcon
+          groupId={params.spaceId}
+          groupName={title}
+          className={className}
+        />
+      );
+    }
+    if (
+      params.targetType !== 'group' &&
+      typeof params.botId === 'string' &&
+      params.botId.trim().length > 0
+    ) {
+      return (
+        <BotTabAvatarIcon
+          botId={params.botId}
+          botName={title}
+          className={className}
+        />
+      );
+    }
   }
 
   if (isBoundSessionTab) {
@@ -473,6 +598,7 @@ export function WorkspaceDockviewTab({
       <WorkspaceTabIcon
         component={api.component}
         params={tabParams}
+        title={title}
         isBoundSessionTab={isBoundSessionTab}
         sessionId={sessionId}
       />

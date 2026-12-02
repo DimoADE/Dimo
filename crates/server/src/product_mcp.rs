@@ -263,8 +263,8 @@ pub fn bot_coordinator_token_permissions() -> TokenPermissions {
         session_info: true,
         session_control: false,
         workspace_write: false,
-        collaboration: true,
-        space_session: true,
+        collaboration: false,
+        space_session: false,
     }
 }
 

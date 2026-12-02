@@ -766,16 +766,44 @@ pub fn advertised_mcp_tools(product: &str, features: u8) -> Vec<PluginMcpToolSta
         .map(|name| tool(name, "workflow"))
         .collect(),
         "pulse" => [
-            "pulse_rule_list",
-            "pulse_rule_upsert",
-            "pulse_rule_toggle",
-            "pulse_event_list",
+            "pulse_catalog_inspect",
+            "pulse_event_define",
             "pulse_event_emit",
-            "pulse_outbox_list",
-            "pulse_connector_health",
+            "pulse_timer_schedule",
+            "pulse_rule_propose_or_save",
+            "pulse_rule_dry_run",
+            "pulse_thread_subscribe",
         ]
         .into_iter()
         .map(|name| tool(name, "pulse"))
+        .collect(),
+        "bot-coordinator" => [
+            "bot_item_create",
+            "bot_item_update",
+            "bot_item_list",
+            "worker_dispatch",
+            "worker_batch_dispatch",
+            "worker_inspect",
+            "worker_steer",
+            "worker_respond",
+            "worker_cancel",
+            "workspace_topology",
+            "connector_offer",
+            "memory_read",
+            "memory_write",
+            "memory_search",
+        ]
+        .into_iter()
+        .map(|name| tool(name, "bot"))
+        .collect(),
+        "bot-worker" => [
+            "worker_inspect",
+            "workspace_topology",
+            "memory_read",
+            "memory_search",
+        ]
+        .into_iter()
+        .map(|name| tool(name, "bot"))
         .collect(),
         "superagent" => {
             let mut tools = advertised_mcp_tools("delegation", features);
@@ -1429,12 +1457,24 @@ mod tests {
         );
         let tools = advertised_mcp_tools("superagent", SESSION_FEAT_ASK);
         assert!(tools.iter().any(|t| t.name == "workflow_graph_patch"));
-        assert!(tools.iter().any(|t| t.name == "pulse_rule_upsert"));
+        assert!(tools.iter().any(|t| t.name == "pulse_rule_propose_or_save"));
         assert!(tools.iter().any(|t| t.name == "delegate_task"));
         assert!(tools.iter().any(|t| t.name == "thread_launch"));
         assert!(tools.iter().any(|t| t.name == "orchestrator_capabilities"));
         assert!(tools.iter().any(|t| t.name == "environment_links"));
         assert!(tools.iter().any(|t| t.name == "ask_user_question"));
+
+        let coordinator_tools = advertised_mcp_tools("bot-coordinator", 0);
+        assert!(coordinator_tools.iter().any(|t| t.name == "worker_dispatch"));
+        assert!(coordinator_tools.iter().any(|t| t.name == "bot_item_create"));
+        assert!(coordinator_tools.iter().any(|t| t.name == "memory_write"));
+        assert!(coordinator_tools.iter().any(|t| t.name == "connector_offer"));
+        assert!(coordinator_tools.iter().any(|t| t.name == "workspace_topology"));
+
+        let worker_tools = advertised_mcp_tools("bot-worker", 0);
+        assert!(worker_tools.iter().any(|t| t.name == "memory_read"));
+        assert!(worker_tools.iter().any(|t| t.name == "memory_search"));
+        assert!(!worker_tools.iter().any(|t| t.name == "worker_dispatch"));
     }
 
     #[test]

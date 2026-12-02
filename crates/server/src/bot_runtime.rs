@@ -6,21 +6,25 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock as StdRwLock},
 };
 
 use agents::{
-    AgentId, AgentSessionConfigOverride, ContentBlock, ConversationInputPayload,
-    ConversationTimelineRow, TimelineRow, TurnRole,
+    AgentId, AgentSessionConfigOverride, CollaborationSpaceOrigin, ContentBlock,
+    ConversationFileRef, ConversationInputPayload, ConversationTimelineRow, MessageTurn,
+    TimelineRow, TurnRole,
 };
 use api_types::{
     AgentLifecycleState,
     bot_v2::{
-        BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary, BotHostEvent, BotItemStatus,
-        BotMigrationStatusResult, BotRecord, BotStatus, BotWorktreeStrategy, ConnectorOwnerKind,
-        GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
-        GroupSpaceV2Record, UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
-        WorkspaceTopologyProject, WorkspaceTopologySnapshot,
+        BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary,
+        BotConnectorOfferDecisionResult, BotConnectorOfferRecord, BotHomeFileContent,
+        BotHomeFileEntry, BotHostEvent, BotItemStatus, BotMigrationStatusResult, BotRecord,
+        BotStatus, BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorBindingKind,
+        ConnectorOwnerKind, GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord,
+        GroupChatSendResult, GroupGovernanceMode, GroupMemberUsageSummary, GroupSpaceV2Record,
+        GroupUsageSummary, MemoryTidyRunRecord, UpdateBotItemRequest, WorkspaceTopologyAgent,
+        WorkspaceTopologyHost, WorkspaceTopologyProject, WorkspaceTopologySnapshot,
     },
 };
 use application::{
@@ -31,24 +35,28 @@ use async_trait::async_trait;
 use bots::{
     BotConnectorService, BotError, BotHomeService, BotItemService, BotMemoryService, BotResult,
     BotWorkerOrchestrator,
-    connectors::DefaultBotConnectorService,
+    connectors::{DefaultBotConnectorService, UpsertConnectorBindingInput},
     group::{
         DefaultGroupSpaceV2Service, GROUP_CHARTER_FILE, GroupRoundPolicy, GroupRoundScheduler,
-        GroupSpaceV2Service, default_groups_root,
+        GroupSpaceV2Service, RemoteBotSeat, RoundAdvance, RoundState, ScheduledTurn,
+        default_groups_root,
     },
     home::{
-        BotHomeWatcher, CONNECTORS_FILE, FsBotHomeService, atomic_write_str, default_bots_root,
+        ATOMIC_TMP_PREFIX, BotHomeWatcher, CONNECTORS_FILE, FsBotHomeService, RUNTIME_STATE_DIR,
+        atomic_write_str, default_bots_root, normalize_relative_posix, resolve_safe_dir,
+        resolve_safe_path, sha256_hex,
     },
     items::{
         DefaultBotWorkerOrchestrator, SqliteBotItemService, WorkerExecutionAdapter,
         WorkerLaunchHandle, WorkerLaunchSpec, WorkerRespondOutcome,
     },
-    memory::DefaultBotMemoryService,
+    memory::{DefaultBotMemoryService, MemoryTidyTriggerRequest},
     migration::{BotV2MigrationConfig, DefaultBotV2Migrator, default_legacy_spaces_root},
 };
-use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use conversations::{
-    AfterTurnEvent, ConversationContext, ConversationSteerInput, SubmitConversationInput,
+    AfterTurnEvent, ConversationContext, ConversationProjector, ConversationSteerInput,
+    SubmitConversationInput,
     isolated_workspace::{IsolatedWorkspaceError, create_isolated_workspace},
 };
 use db::{
@@ -61,6 +69,7 @@ use db::{
             BotConnectorBindingDb, BotDb, BotWorkerRunDb, GroupChatMessageV2Db,
             NewGroupChatMessageV2Row, ensure_bot_v2_schema,
         },
+        conversation_usage::ConversationUsageSnapshotRecord,
         project::{CreateProject, Project},
         project_repo::ProjectRepo,
         session::{CreateSession, Session},
@@ -78,7 +87,10 @@ use services::{
     },
 };
 use sqlx::{Row, SqlitePool};
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{
+    sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -98,9 +110,18 @@ use crate::{
 const BOT_EVENT_CHANNEL_CAPACITY: usize = 512;
 const WORKER_INSPECT_RECENT_LIMIT: i64 = 12;
 const GROUP_CHARTER_PROMPT_MAX_CHARS: usize = 2_000;
+const GROUP_REPLY_CONTEXT_MAX_CHARS: usize = 2_000;
+const GROUP_REPLY_EXTRACT_MAX_CHARS: usize = 8_000;
 const COORDINATOR_CHAT_KEY_PREFIX: &str = "coordinator_chat:";
+const GROUP_CHAT_CONV_KEY_PREFIX: &str = "group_chat_conv:";
+const GROUP_RR_CURSOR_KEY_PREFIX: &str = "group_rr_cursor:";
+const WORKER_WAKE_KEY_PREFIX: &str = "worker_wake:";
+const CONNECTOR_OFFERS_KEY_PREFIX: &str = "connector_offers:";
 const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
 const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
+
+pub const BOOTSTRAP_GREETING_PREFIX: &str = "<dimo-private-bootstrap>";
+pub const BOOTSTRAP_GREETING_SUFFIX: &str = "</dimo-private-bootstrap>";
 
 fn short_prefix(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
@@ -130,6 +151,37 @@ fn model_config_overrides(model_id: Option<&str>) -> Vec<AgentSessionConfigOverr
     }]
 }
 
+fn pulse_rule_targets_bot(rule: &api_types::pulse::PulseRuleView, bot_id: &str) -> bool {
+    if rule.id == pulse::MemoryTidyUpAutomationConfig::rule_id_for_bot(bot_id)
+        || rule.id == pulse::LookAroundAutomationConfig::rule_id_for_bot(bot_id)
+    {
+        return true;
+    }
+    let direct_thread_prefix = format!("direct:{bot_id}/");
+    rule.spec.targets.iter().any(|target| {
+        matches!(
+            target,
+            api_types::pulse::PulseTargetSpec::Bot {
+                member_id,
+                thread_id,
+                ..
+            } if member_id == bot_id
+                || thread_id.as_deref().is_some_and(|tid| {
+                    tid == bot_id || tid.starts_with(direct_thread_prefix.as_str())
+                })
+        )
+    })
+}
+
+fn pulse_rule_targets_group(rule: &api_types::pulse::PulseRuleView, group_id: &str) -> bool {
+    rule.spec.targets.iter().any(|target| {
+        matches!(
+            target,
+            api_types::pulse::PulseTargetSpec::Group { space_id, .. } if space_id == group_id
+        )
+    })
+}
+
 /// Concrete `crates/server` [`WorkerExecutionAdapter`] binding Bot v2 worker
 /// orchestration to local conversations/workspaces and paired remote profiles.
 #[derive(Clone)]
@@ -140,6 +192,8 @@ pub struct ServerWorkerExecutionAdapter {
     local_host_label: String,
     relay_tokens: Option<Arc<BotRelayTokenRegistry>>,
     issued_worker_tokens: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
+    worker_runs_by_conversation: Arc<Mutex<HashMap<Uuid, String>>>,
+    global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
 }
 
 impl ServerWorkerExecutionAdapter {
@@ -152,6 +206,22 @@ impl ServerWorkerExecutionAdapter {
         conversations: ConversationContext,
         data_dir: PathBuf,
         relay_tokens: Option<Arc<BotRelayTokenRegistry>>,
+    ) -> Self {
+        Self::with_relay_tokens_and_default_agent(
+            pool,
+            conversations,
+            data_dir,
+            relay_tokens,
+            Arc::new(StdRwLock::new(None)),
+        )
+    }
+
+    pub fn with_relay_tokens_and_default_agent(
+        pool: SqlitePool,
+        conversations: ConversationContext,
+        data_dir: PathBuf,
+        relay_tokens: Option<Arc<BotRelayTokenRegistry>>,
+        global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
     ) -> Self {
         let local_host_label = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
@@ -166,6 +236,8 @@ impl ServerWorkerExecutionAdapter {
             local_host_label,
             relay_tokens,
             issued_worker_tokens: Arc::new(Mutex::new(HashMap::new())),
+            worker_runs_by_conversation: Arc::new(Mutex::new(HashMap::new())),
+            global_default_agent,
         }
     }
 
@@ -489,8 +561,26 @@ impl ServerWorkerExecutionAdapter {
         }
     }
 
+    fn resolve_agent_id(&self, explicit: &str) -> BotResult<AgentId> {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return parse_worker_agent_id(trimmed);
+        }
+        if let Ok(guard) = self.global_default_agent.read()
+            && let Some(default_agent) = guard.as_ref()
+        {
+            return Ok(default_agent.clone());
+        }
+        parse_worker_agent_id("")
+    }
+
     fn revoke_worker_tokens_for_conversation(&self, conversation_id: Uuid) {
         if let Some(registry) = self.relay_tokens.as_ref() {
+            if let Ok(mut runs) = self.worker_runs_by_conversation.lock()
+                && let Some(worker_run_id) = runs.remove(&conversation_id)
+            {
+                registry.revoke_by_worker_run_id(&worker_run_id);
+            }
             if let Ok(mut guard) = self.issued_worker_tokens.lock()
                 && let Some(tokens) = guard.remove(&conversation_id)
             {
@@ -499,6 +589,18 @@ impl ServerWorkerExecutionAdapter {
                 }
             }
             registry.prune_expired();
+        }
+    }
+
+    async fn revoke_worker_tokens_for_conversation_async(&self, conversation_id: Uuid) {
+        self.revoke_worker_tokens_for_conversation(conversation_id);
+        if let Some(registry) = self.relay_tokens.as_ref() {
+            let conv_id_str = conversation_id.to_string();
+            if let Ok(Some(worker)) =
+                BotWorkerRunDb::get_by_conversation_id(&self.pool, &conv_id_str).await
+            {
+                registry.revoke_by_worker_run_id(&worker.id);
+            }
         }
     }
 }
@@ -563,8 +665,9 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
             };
         }
 
-        let agent_id = parse_worker_agent_id(&spec.agent_id)?;
+        let agent_id = self.resolve_agent_id(&spec.agent_id)?;
         let config_overrides = model_config_overrides(spec.model_id.as_deref());
+        persist_worker_completion_wake(&self.pool, &spec.worker_run_id, spec.completion_wake).await;
 
         let bot = BotDb::get_by_id(&self.pool, &spec.bot_id).await?;
         let bot_home_path = bot.as_ref().map(|record| PathBuf::from(&record.home_path));
@@ -597,6 +700,9 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         .await
         .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
+        if let Ok(mut runs) = self.worker_runs_by_conversation.lock() {
+            runs.insert(conversation_id, spec.worker_run_id.clone());
+        }
         register_bot_worker_session(
             conversation_id,
             spec.bot_id.clone(),
@@ -646,6 +752,9 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
 
         if let Err(err) = submit_result {
             unregister_bot_session(conversation_id);
+            if let Some(registry) = self.relay_tokens.as_ref() {
+                registry.revoke_by_worker_run_id(&spec.worker_run_id);
+            }
             self.revoke_worker_tokens_for_conversation(conversation_id);
             return Err(BotError::Internal(anyhow::anyhow!(
                 "failed to submit initial turn for bot worker `{}` (conversation `{}`): {err}",
@@ -672,9 +781,10 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         };
 
         let rows = sqlx::query(
-            "SELECT payload_json FROM conversation_timeline_rows
+            "SELECT row_json FROM conversation_timeline_rows
              WHERE conversation_id = ?
-             ORDER BY row_seq DESC
+               AND deleted_sequence IS NULL
+             ORDER BY sort_index DESC
              LIMIT ?",
         )
         .bind(conv_uuid)
@@ -685,19 +795,126 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
 
         let mut messages: Vec<String> = rows
             .into_iter()
-            .filter_map(|row| row.try_get::<String, _>("payload_json").ok())
+            .filter_map(|row| row.try_get::<String, _>("row_json").ok())
             .filter_map(|raw| {
-                let parsed: Value = serde_json::from_str(&raw).ok()?;
-                parsed
-                    .get("text")
-                    .or_else(|| parsed.get("content"))
-                    .or_else(|| parsed.get("summary"))
-                    .and_then(Value::as_str)
-                    .map(|text| text.trim().to_string())
-                    .filter(|text| !text.is_empty())
+                let timeline_row = serde_json::from_str::<TimelineRow>(&raw).ok()?;
+                let ConversationTimelineRow::MessageTurn { turn, .. } = timeline_row.row else {
+                    return None;
+                };
+                if turn.role == TurnRole::System {
+                    return None;
+                }
+                let text_parts: Vec<&str> = turn
+                    .blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => {
+                            let trimmed = text.trim();
+                            if trimmed.is_empty() {
+                                None
+                            } else {
+                                Some(trimmed)
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if text_parts.is_empty() {
+                    return None;
+                }
+                Some(text_parts.join("\n"))
             })
             .collect();
         messages.reverse();
+
+        // Query concrete pending permission request from `conversation_permissions`.
+        let pending_permission = sqlx::query(
+            "SELECT permission_id, turn_id, title, details_json, options_json, created_at
+             FROM conversation_permissions
+             WHERE conversation_id = ?
+               AND status = 'pending'
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(conv_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            let permission_id = row.try_get::<String, _>("permission_id").ok()?;
+            let turn_id = row
+                .try_get::<Option<Uuid>, _>("turn_id")
+                .ok()
+                .flatten()
+                .map(|id| id.to_string());
+            let title = row.try_get::<String, _>("title").unwrap_or_default();
+            let details: Value = row
+                .try_get::<Option<String>, _>("details_json")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or(Value::Null);
+            let options: Value = row
+                .try_get::<Option<String>, _>("options_json")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| json!([]));
+            let created_at = row
+                .try_get::<DateTime<Utc>, _>("created_at")
+                .ok()
+                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                .or_else(|| row.try_get::<String, _>("created_at").ok());
+            let tool_name = details
+                .get("toolName")
+                .or_else(|| details.get("tool_name"))
+                .or_else(|| details.get("tool"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(title.as_str())
+                .to_string();
+            let reason = details
+                .get("reason")
+                .or_else(|| details.get("description"))
+                .or_else(|| details.get("summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(title.as_str())
+                .to_string();
+            Some(json!({
+                "permissionId": permission_id,
+                "turnId": turn_id,
+                "toolName": tool_name,
+                "title": title,
+                "reason": reason,
+                "details": details,
+                "options": options,
+                "createdAt": created_at,
+            }))
+        });
+
+        // Query concrete pending agent question from persisted side rows.
+        let pending_question = ConversationProjector::persisted_side_rows(&self.pool, conv_uuid)
+            .await
+            .ok()
+            .and_then(|side_rows| {
+                side_rows.into_iter().rev().find_map(|row| match row.row {
+                    ConversationTimelineRow::QuestionRequest {
+                        request,
+                        response: None,
+                    } => Some(json!({
+                        "questionId": request.question_id,
+                        "prompt": request.prompt,
+                        "options": request.options,
+                        "schema": request.schema,
+                        "askedAt": request.asked_at.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                    })),
+                    _ => None,
+                })
+            });
 
         let pending_turn = sqlx::query(
             "SELECT id, status FROM conversation_turns
@@ -712,20 +929,42 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         .ok()
         .flatten();
 
-        let pending_request = pending_turn.map(|row| {
-            let turn_id = row
-                .try_get::<Uuid, _>("id")
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| conversation_id.to_string());
-            let status = row
-                .try_get::<String, _>("status")
-                .unwrap_or_else(|_| "blocked".to_string());
-            json!({
+        let pending_request = if pending_permission.is_some()
+            || pending_question.is_some()
+            || pending_turn.is_some()
+        {
+            let turn_id = pending_turn
+                .as_ref()
+                .and_then(|row| row.try_get::<Uuid, _>("id").ok().map(|id| id.to_string()))
+                .or_else(|| {
+                    pending_permission
+                        .as_ref()
+                        .and_then(|p| p.get("turnId").and_then(Value::as_str).map(str::to_string))
+                });
+            let status = pending_turn
+                .as_ref()
+                .and_then(|row| row.try_get::<String, _>("status").ok())
+                .unwrap_or_else(|| "blocked".to_string());
+            let permission_id = pending_permission
+                .as_ref()
+                .and_then(|p| p.get("permissionId").and_then(Value::as_str))
+                .map(str::to_string);
+            let question_id = pending_question
+                .as_ref()
+                .and_then(|q| q.get("questionId").and_then(Value::as_str))
+                .map(str::to_string);
+            Some(json!({
                 "turnId": turn_id,
                 "status": status,
                 "conversationId": conversation_id,
-            })
-        });
+                "permissionId": permission_id,
+                "questionId": question_id,
+                "pendingPermission": pending_permission,
+                "pendingQuestion": pending_question,
+            }))
+        } else {
+            None
+        };
 
         Ok((messages, pending_request))
     }
@@ -752,7 +991,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
             .map(|id| id.as_str())
             .or(session.executor.as_deref())
             .unwrap_or("");
-        let agent_id = parse_worker_agent_id(raw_agent)?;
+        let agent_id = self.resolve_agent_id(raw_agent)?;
 
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
         if let Some(expected_turn_id) = find_active_turn_id(&self.pool, conv_uuid).await
@@ -901,7 +1140,8 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         // Always unregister the bot session and revoke/prune relay tokens before
         // returning, even if turn cancellation reports an error.
         unregister_bot_session(conv_uuid);
-        self.revoke_worker_tokens_for_conversation(conv_uuid);
+        self.revoke_worker_tokens_for_conversation_async(conv_uuid)
+            .await;
 
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
         if let Err(err) = port
@@ -944,7 +1184,8 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     ) -> BotResult<String> {
         if let Ok(conv_uuid) = Uuid::parse_str(conversation_id) {
             unregister_bot_session(conv_uuid);
-            self.revoke_worker_tokens_for_conversation(conv_uuid);
+            self.revoke_worker_tokens_for_conversation_async(conv_uuid)
+                .await;
         }
         Ok(conversation_id.to_string())
     }
@@ -1023,6 +1264,63 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ActiveGroupTurnSlot {
+    conversation_id: Uuid,
+    turn_id: Option<Uuid>,
+    queued_input_id: Option<Uuid>,
+    ignore_turn_ids: Vec<Uuid>,
+    seat: RemoteBotSeat,
+    bot_id: String,
+    bot_name: String,
+    #[allow(dead_code)]
+    seat_index: usize,
+    round_number: u32,
+}
+
+impl ActiveGroupTurnSlot {
+    fn allows_turn_id(&self, event_turn_id: Uuid) -> bool {
+        if let Some(expected) = self.turn_id {
+            expected == event_turn_id
+        } else {
+            !self.ignore_turn_ids.contains(&event_turn_id)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DispatchedGroupTurn {
+    result: BotChatSendResult,
+    exact_turn_id: Option<Uuid>,
+    queued_input_id: Option<Uuid>,
+    prior_active_turn_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+struct GroupRoundReplyEntry {
+    bot_name: String,
+    round_number: u32,
+    reply_text: String,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveGroupRoundState {
+    group_id: String,
+    group_name: String,
+    governance_mode: GroupGovernanceMode,
+    message_id: String,
+    sender_label: String,
+    original_message: String,
+    charter_excerpt: Option<String>,
+    images: Vec<String>,
+    file_refs: Vec<ConversationFileRef>,
+    scheduler: GroupRoundScheduler,
+    active_slot: Option<ActiveGroupTurnSlot>,
+    routed_bot_ids: Vec<String>,
+    dispatched_turns: Vec<GroupChatDispatchedTurn>,
+    prior_replies: Vec<GroupRoundReplyEntry>,
+}
+
 /// Composed Bot v2 service container owned by `HostRuntime` and `ServerApplicationDomains`.
 #[derive(Clone)]
 pub struct BotRuntime {
@@ -1042,7 +1340,11 @@ pub struct BotRuntime {
     pub groups_root: PathBuf,
     pool: SqlitePool,
     conversations: ConversationContext,
+    global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
     watchers: Arc<Mutex<HashMap<String, BotHomeWatcher>>>,
+    group_round_cursors: Arc<Mutex<HashMap<String, usize>>>,
+    active_group_rounds: Arc<AsyncRwLock<HashMap<String, ActiveGroupRoundState>>>,
+    chat_ensure_lock: Arc<AsyncMutex<()>>,
     event_bridge_task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -1061,15 +1363,18 @@ impl BotRuntime {
         let (bots_root, groups_root, legacy_spaces_root) = resolve_bot_v2_roots(data_dir);
         let vault = open_credential_vault().await;
         let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-        let adapter: Arc<dyn WorkerExecutionAdapter> =
-            Arc::new(ServerWorkerExecutionAdapter::with_relay_tokens(
+        let global_default_agent = Arc::new(StdRwLock::new(None));
+        let adapter: Arc<dyn WorkerExecutionAdapter> = Arc::new(
+            ServerWorkerExecutionAdapter::with_relay_tokens_and_default_agent(
                 pool.clone(),
                 conversations.clone(),
                 data_dir.to_path_buf(),
                 Some(relay_tokens.clone()),
-            ));
+                global_default_agent.clone(),
+            ),
+        );
 
-        Self::from_parts_with_tokens(
+        Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
             bots_root,
@@ -1079,6 +1384,7 @@ impl BotRuntime {
             vault,
             adapter,
             relay_tokens,
+            global_default_agent,
             events,
         )
     }
@@ -1093,15 +1399,18 @@ impl BotRuntime {
         let (bots_root, groups_root, legacy_spaces_root) = resolve_bot_v2_roots(data_dir);
         let vault = open_credential_vault_sync();
         let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-        let adapter: Arc<dyn WorkerExecutionAdapter> =
-            Arc::new(ServerWorkerExecutionAdapter::with_relay_tokens(
+        let global_default_agent = Arc::new(StdRwLock::new(None));
+        let adapter: Arc<dyn WorkerExecutionAdapter> = Arc::new(
+            ServerWorkerExecutionAdapter::with_relay_tokens_and_default_agent(
                 pool.clone(),
                 conversations.clone(),
                 data_dir.to_path_buf(),
                 Some(relay_tokens.clone()),
-            ));
+                global_default_agent.clone(),
+            ),
+        );
 
-        Self::from_parts_with_tokens(
+        Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
             bots_root,
@@ -1111,6 +1420,7 @@ impl BotRuntime {
             vault,
             adapter,
             relay_tokens,
+            global_default_agent,
             events,
         )
     }
@@ -1144,7 +1454,8 @@ impl BotRuntime {
         events: Arc<HostEventBus>,
     ) -> anyhow::Result<Self> {
         let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
-        Self::from_parts_with_tokens(
+        let global_default_agent = Arc::new(StdRwLock::new(None));
+        Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
             bots_root,
@@ -1154,12 +1465,13 @@ impl BotRuntime {
             vault,
             adapter,
             relay_tokens,
+            global_default_agent,
             events,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn from_parts_with_tokens(
+    fn from_parts_with_tokens_and_default_agent(
         pool: SqlitePool,
         conversations: ConversationContext,
         bots_root: PathBuf,
@@ -1169,6 +1481,7 @@ impl BotRuntime {
         vault: Arc<dyn CredentialVault>,
         adapter: Arc<dyn WorkerExecutionAdapter>,
         relay_tokens: Arc<BotRelayTokenRegistry>,
+        global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
         events: Arc<HostEventBus>,
     ) -> anyhow::Result<Self> {
         let (event_tx, _) = broadcast::channel::<BotHostEvent>(BOT_EVENT_CHANNEL_CAPACITY);
@@ -1207,7 +1520,8 @@ impl BotRuntime {
         )
         .map_err(|err| {
             anyhow::anyhow!("failed to build loopback bot MCP relay HTTP client: {err}")
-        })?;
+        })?
+        .with_allow_loopback_upstreams(true);
 
         let bridge_handle =
             spawn_bot_event_bridge(event_tx.subscribe(), events, connectors.clone());
@@ -1229,9 +1543,76 @@ impl BotRuntime {
             groups_root,
             pool,
             conversations,
+            global_default_agent,
             watchers: Arc::new(Mutex::new(HashMap::new())),
+            group_round_cursors: Arc::new(Mutex::new(HashMap::new())),
+            active_group_rounds: Arc::new(AsyncRwLock::new(HashMap::new())),
+            chat_ensure_lock: Arc::new(AsyncMutex::new(())),
             event_bridge_task: Arc::new(Mutex::new(bridge_handle)),
         })
+    }
+
+    /// Updates the fallback global default coding agent (synced from user `config.executor_profile.executor`).
+    pub fn set_global_default_agent(&self, agent_id: Option<AgentId>) {
+        if let Ok(mut guard) = self.global_default_agent.write() {
+            *guard = agent_id;
+        }
+    }
+
+    /// Returns the currently configured global default coding agent, if set.
+    pub fn global_default_agent(&self) -> Option<AgentId> {
+        self.global_default_agent
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Resolves the effective coding agent for a Bot or Worker:
+    /// 1. Explicit `default_agent_id` / override when non-empty.
+    /// 2. User's configured global default executor profile (`config.executor_profile.executor`).
+    /// 3. Built-in `claude_code` fallback when no global default has been configured.
+    pub fn resolve_effective_agent_id(&self, explicit: Option<&str>) -> BotResult<AgentId> {
+        if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return parse_worker_agent_id(trimmed);
+        }
+        if let Some(global) = self.global_default_agent() {
+            return Ok(global);
+        }
+        parse_worker_agent_id("")
+    }
+
+    /// Revokes all active MCP relay bearer tokens for `bot_id` and terminates any pooled
+    /// stdio MCP subprocesses associated with `bot_id`.
+    pub async fn revoke_and_evict_bot_mcp(&self, bot_id: &str) {
+        self.relay_tokens.revoke_by_bot_id(bot_id);
+        let _ = self.relay_state.evict_stdio_sessions_for_bot(bot_id).await;
+    }
+
+    /// Terminates any pooled stdio MCP subprocesses associated with `binding_id` so
+    /// updated or deleted connector bindings never keep stale child processes alive.
+    pub async fn evict_connector_binding_stdio(&self, binding_id: &str) {
+        let _ = self
+            .relay_state
+            .evict_stdio_sessions_for_binding(binding_id)
+            .await;
+    }
+
+    /// Triggers guarded memory tidy-up for `request.bot_id` using real recent turns from SQLite
+    /// and forwarding `request.model_override`.
+    pub async fn trigger_tidy_up(
+        &self,
+        request: MemoryTidyTriggerRequest,
+    ) -> BotResult<MemoryTidyRunRecord> {
+        let bot_id = request.bot_id.clone();
+        let run = self.memory.trigger_tidy_up(request).await?;
+        if run.status == api_types::bot_v2::MemoryTidyRunStatus::Committed {
+            self.emit_event(BotHostEvent::BotMemoryTidyUpdated {
+                bot_id,
+                run_id: run.id.clone(),
+                status: run.status,
+            });
+        }
+        Ok(run)
     }
 
     /// Broadcasts a [`BotHostEvent`] onto the shared Bot v2 bus (bridged to `HostEventBus`).
@@ -1311,13 +1692,12 @@ impl BotRuntime {
     }
 
     /// Spawns the `HostEventBus` observer that bridges Worker conversation turn completion
-    /// and rate-limit events back to `DefaultBotWorkerOrchestrator` and parent `BotItem`s.
+    /// and rate-limit events back to `DefaultBotWorkerOrchestrator`, parent `BotItem`s,
+    /// Coordinator wake-ups, and outbound IM reply delivery.
     pub fn spawn_worker_event_bridge(&self, events: Arc<HostEventBus>) -> JoinHandle<()> {
         let mut rx = events.subscribe();
         let events_for_task = Arc::clone(&events);
-        let pool = self.pool.clone();
-        let workers = self.workers.clone();
-        let items = self.items.clone();
+        let runtime = self.clone();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
@@ -1327,10 +1707,12 @@ impl BotRuntime {
                                 serde_json::from_value::<AfterTurnEvent>(event.payload)
                             {
                                 let conv_id = after_turn.conversation_id;
-                                handle_worker_after_turn_event(&pool, &workers, &items, after_turn)
-                                    .await;
+                                let turn_id = after_turn.turn_id;
+                                runtime.handle_group_round_after_turn_event(&after_turn).await;
+                                handle_worker_after_turn_event(&runtime, after_turn).await;
+                                deliver_pending_im_reply_for_turn(&runtime, conv_id, turn_id).await;
                                 emit_bot_changed_for_coordinator_conversation(
-                                    &pool,
+                                    &runtime.pool,
                                     &events_for_task,
                                     conv_id,
                                 )
@@ -1340,8 +1722,8 @@ impl BotRuntime {
                             event.channel.strip_prefix("conversation-rate-limit:")
                         {
                             handle_worker_rate_limit_event(
-                                &pool,
-                                &workers,
+                                &runtime.pool,
+                                &runtime.workers,
                                 channel_conv_id,
                                 &event.payload,
                             )
@@ -1364,6 +1746,7 @@ impl BotRuntime {
     /// `bot.home_path`, persists the link in `bot_v2_migration_state`, and registers the
     /// Coordinator session with `delegation_runtime`.
     pub async fn ensure_bot_chat(&self, bot_id: &str) -> BotResult<BotChatEnsureResult> {
+        let _ensure_guard = self.chat_ensure_lock.lock().await;
         let bot = self.homes.get_bot(bot_id).await?;
         ensure_migration_state_table(&self.pool)
             .await
@@ -1410,7 +1793,7 @@ impl BotRuntime {
             existing
         } else {
             let (workspace_id, task_id) = self.ensure_bot_home_workspace(&bot).await?;
-            let agent_id = parse_worker_agent_id(bot.default_agent_id.as_deref().unwrap_or(""))?;
+            let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
             let conversation_id = Uuid::new_v4();
             Session::create(
                 &self.pool,
@@ -1459,6 +1842,93 @@ impl BotRuntime {
             bot_id: bot.id,
             session_id: Some(conversation_id.clone()),
             conversation_id,
+        })
+    }
+
+    /// Idempotently creates or retrieves a dedicated per-`(group_id, bot_id)` conversation
+    /// isolated from the Bot's private 1-on-1 DM (`coordinator_chat:{bot_id}`), persisted in
+    /// `bot_v2_migration_state` under `group_chat_conv:{group_id}:{bot_id}`.
+    pub async fn ensure_bot_group_chat(
+        &self,
+        group_id: &str,
+        bot_id: &str,
+    ) -> BotResult<BotChatEnsureResult> {
+        let _ensure_guard = self.chat_ensure_lock.lock().await;
+        let bot = self.homes.get_bot(bot_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let group_conv_key = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{group_id}:{}", bot.id);
+        let mut resolved_conv_uuid: Option<Uuid> = None;
+
+        if let Ok(Some(mapping)) =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Run, &group_conv_key).await
+            && let Some(raw_cid) = mapping.primary_conversation_id.as_deref()
+            && let Ok(uuid) = Uuid::parse_str(raw_cid)
+            && Session::find_by_id(&self.pool, uuid)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            resolved_conv_uuid = Some(uuid);
+        }
+
+        let conv_uuid = if let Some(existing) = resolved_conv_uuid {
+            existing
+        } else {
+            let (workspace_id, task_id) = self.ensure_bot_home_workspace(&bot).await?;
+            let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
+            let conversation_id = Uuid::new_v4();
+            Session::create(
+                &self.pool,
+                &CreateSession {
+                    executor: Some(agent_id.as_str().to_string()),
+                    agent_id: Some(agent_id),
+                    provider_instance_id: None,
+                    task_id: Some(task_id),
+                    name: Some(format!("{} Group ({})", bot.name, short_prefix(group_id, 8))),
+                    initial_prompt: None,
+                    status: None,
+                },
+                conversation_id,
+                workspace_id,
+            )
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+            conversation_id
+        };
+
+        let conv_id_str = conv_uuid.to_string();
+        let metadata = json!({
+            "kind": "bot_group_chat",
+            "groupId": group_id,
+            "botId": bot.id,
+            "homePath": bot.home_path,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Run,
+            &group_conv_key,
+            &bot.id,
+            Some(conv_id_str.as_str()),
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        register_bot_coordinator_session(
+            conv_uuid,
+            bot.id.clone(),
+            Some(PathBuf::from(&bot.home_path)),
+        );
+
+        Ok(BotChatEnsureResult {
+            bot_id: bot.id,
+            session_id: Some(conv_id_str.clone()),
+            conversation_id: conv_id_str,
         })
     }
 
@@ -1540,7 +2010,7 @@ impl BotRuntime {
         Ok((workspace.id, task.id))
     }
 
-    /// Sends a user (or mailbox/group) message to a Bot's durable Coordinator conversation,
+    /// Sends a user (or mailbox) message to a Bot's durable Coordinator conversation,
     /// honoring `bot.default_agent_id` and `bot.default_model`.
     pub async fn send_bot_chat_message(
         &self,
@@ -1548,14 +2018,40 @@ impl BotRuntime {
         content: &str,
         principal_source: &str,
     ) -> BotResult<BotChatSendResult> {
+        self.send_bot_chat_message_with_attachments(
+            bot_id,
+            content,
+            Vec::new(),
+            Vec::new(),
+            principal_source,
+        )
+        .await
+    }
+
+    /// Sends a user message with optional multimodal `images` and `file_refs` to a Bot's
+    /// durable 1-on-1 Coordinator conversation.
+    pub async fn send_bot_chat_message_with_attachments(
+        &self,
+        bot_id: &str,
+        content: &str,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+        principal_source: &str,
+    ) -> BotResult<BotChatSendResult> {
         let trimmed = content.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
             return Err(BotError::InvalidInput(
                 "message content cannot be empty".to_string(),
             ));
         }
 
         let bot = self.homes.get_bot(bot_id).await?;
+        if bot.status == BotStatus::Archived {
+            return Err(BotError::InvalidInput(format!(
+                "bot `{}` is archived and cannot accept new messages",
+                bot.id
+            )));
+        }
         let ensured = self.ensure_bot_chat(&bot.id).await?;
         let conv_uuid = Uuid::parse_str(&ensured.conversation_id).map_err(|err| {
             BotError::Internal(anyhow::anyhow!(
@@ -1570,7 +2066,7 @@ impl BotRuntime {
                 BotError::NotFound(format!("conversation `{}`", ensured.conversation_id))
             })?;
 
-        let agent_id = parse_worker_agent_id(bot.default_agent_id.as_deref().unwrap_or(""))?;
+        let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
 
@@ -1592,11 +2088,11 @@ impl BotRuntime {
                     provider_instance_id: session.provider_instance_id,
                     text: trimmed.to_string(),
                     display_text: None,
-                    images: Vec::new(),
+                    images,
                     mode_override: None,
                     config_overrides,
                     workflow_refs: Vec::new(),
-                    file_refs: Vec::new(),
+                    file_refs,
                     internal_prompt_contributions: Vec::new(),
                     collaboration_origin: None,
                 },
@@ -1627,8 +2123,193 @@ impl BotRuntime {
         })
     }
 
-    /// Lists all Coordinator conversation sessions for `bot_id` (active session + historical
-    /// sessions under the bot's home workspace), ordered newest activity first.
+    /// Best-effort proactive first-turn greeting submitted asynchronously after Bot creation.
+    /// Initializes the Bot's primary conversation via `ensure_bot_chat` and dispatches a
+    /// lightweight `<dimo-private-bootstrap>` turn when the target agent runtime is ready.
+    /// Never propagates errors to `bot_v2.create`.
+    pub async fn dispatch_bot_bootstrap_greeting(&self, bot: &BotRecord) {
+        if let Err(error) = self.ensure_bot_chat(&bot.id).await {
+            tracing::debug!(
+                bot_id = %bot.id,
+                %error,
+                "skipping bot bootstrap greeting: failed to ensure bot chat"
+            );
+            return;
+        }
+
+        let target_agent_id =
+            match self.resolve_effective_agent_id(bot.default_agent_id.as_deref()) {
+                Ok(id) => id,
+                Err(error) => {
+                    tracing::debug!(
+                        bot_id = %bot.id,
+                        %error,
+                        "skipping bot bootstrap greeting: invalid default agent id"
+                    );
+                    return;
+                }
+            };
+
+        let agent_ready = AgentManagementApplicationService::new(self.pool.clone())
+            .list()
+            .await
+            .map(|views| {
+                views.into_iter().any(|view| {
+                    view.enabled
+                        && !view.retired
+                        && view.agent_id == target_agent_id
+                        && view.lifecycle == AgentLifecycleState::Ready
+                })
+            })
+            .unwrap_or(false);
+
+        if !agent_ready {
+            tracing::debug!(
+                bot_id = %bot.id,
+                agent_id = %target_agent_id.as_str(),
+                "skipping bot bootstrap greeting: no ready agent runtime available"
+            );
+            return;
+        }
+
+        let prompt = build_bot_bootstrap_greeting_prompt(bot);
+        if let Err(error) = self
+            .send_bot_chat_message(&bot.id, &prompt, "bot_v2_bootstrap_greeting")
+            .await
+        {
+            tracing::debug!(
+                bot_id = %bot.id,
+                %error,
+                "best-effort bot bootstrap greeting dispatch did not start"
+            );
+        }
+    }
+
+    /// Sends a GroupSpace turn into the Bot's dedicated per-`(group_id, bot_id)` conversation
+    /// with `collaboration_origin`, keeping group history strictly isolated from 1-on-1 DMs.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_bot_group_chat_turn(
+        &self,
+        group_id: &str,
+        bot_id: &str,
+        prompt: &str,
+        display_text: Option<String>,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+        origin: CollaborationSpaceOrigin,
+        principal_source: &str,
+    ) -> BotResult<DispatchedGroupTurn> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
+            return Err(BotError::InvalidInput(
+                "group turn prompt cannot be empty".to_string(),
+            ));
+        }
+
+        let detail = self.groups.get_group(group_id).await?;
+        if detail.group.status != BotStatus::Active {
+            return Err(BotError::InvalidInput(format!(
+                "group `{}` is {} and cannot accept new messages",
+                detail.group.id,
+                detail.group.status.as_str()
+            )));
+        }
+
+        let bot = self.homes.get_bot(bot_id).await?;
+        if bot.status != BotStatus::Active {
+            return Err(BotError::InvalidInput(format!(
+                "bot `{}` is {} and cannot accept group turns",
+                bot.id,
+                bot.status.as_str()
+            )));
+        }
+        let ensured = self.ensure_bot_group_chat(group_id, &bot.id).await?;
+        let conv_uuid = Uuid::parse_str(&ensured.conversation_id).map_err(|err| {
+            BotError::Internal(anyhow::anyhow!(
+                "invalid ensured group conversation_id `{}`: {err}",
+                ensured.conversation_id
+            ))
+        })?;
+        let session = Session::find_by_id(&self.pool, conv_uuid)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+            .ok_or_else(|| {
+                BotError::NotFound(format!("conversation `{}`", ensured.conversation_id))
+            })?;
+
+        let prior_active_turn_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversation_turns
+             WHERE conversation_id = ?
+               AND status IN ('pending', 'queued', 'running', 'blocked')",
+        )
+        .bind(conv_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
+        let config_overrides = model_config_overrides(bot.default_model.as_deref());
+        let bot_home_path = Some(PathBuf::from(&bot.home_path));
+
+        register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
+
+        let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
+        let port = ConversationSessionExecutionPort::new(self.conversations.clone());
+        let submission = with_bot_session_mcp_scope(
+            identity,
+            port.submit_input(SubmitConversationInput {
+                conversation_id: conv_uuid,
+                operation_id: Uuid::new_v4(),
+                payload: ConversationInputPayload {
+                    continuation_policy: None,
+                    expected_binding_revision: None,
+                    agent_id,
+                    workspace_id: session.workspace_id,
+                    executor_profile_id: None,
+                    provider_instance_id: session.provider_instance_id,
+                    text: trimmed.to_string(),
+                    display_text,
+                    images,
+                    mode_override: None,
+                    config_overrides,
+                    workflow_refs: Vec::new(),
+                    file_refs,
+                    internal_prompt_contributions: Vec::new(),
+                    collaboration_origin: Some(origin),
+                },
+                principal: json!({
+                    "source": principal_source,
+                    "botId": bot.id,
+                    "groupId": group_id,
+                }),
+            }),
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err.to_string())))?;
+
+        let exact_turn_id = submission.turn.as_ref().map(|turn| turn.turn_id);
+        let queued_input_id = if exact_turn_id.is_none() {
+            Some(submission.input.id)
+        } else {
+            None
+        };
+        let turn_id = exact_turn_id.unwrap_or(submission.input.id).to_string();
+
+        Ok(DispatchedGroupTurn {
+            result: BotChatSendResult {
+                bot_id: bot.id,
+                conversation_id: ensured.conversation_id,
+                turn_id,
+            },
+            exact_turn_id,
+            queued_input_id,
+            prior_active_turn_ids,
+        })
+    }
+
+    /// Lists all private 1-on-1 Coordinator conversation sessions for `bot_id` (active session
+    /// and historical DM sessions under the bot's home workspace), excluding isolated GroupSpace
+    /// conversations, ordered newest activity first.
     pub async fn list_bot_chat_sessions(&self, bot_id: &str) -> BotResult<Vec<BotChatSessionSummary>> {
         let bot = self.homes.get_bot(bot_id).await?;
         ensure_migration_state_table(&self.pool)
@@ -1641,6 +2322,20 @@ impl BotRuntime {
             .ok()
             .flatten()
             .and_then(|mapping| mapping.primary_conversation_id);
+
+        let mut excluded_group_convs: HashSet<Uuid> = HashSet::new();
+        if let Ok(run_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            for entry in run_mappings {
+                if entry.legacy_id.starts_with(GROUP_CHAT_CONV_KEY_PREFIX)
+                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(uuid) = Uuid::parse_str(raw_cid)
+                {
+                    excluded_group_convs.insert(uuid);
+                }
+            }
+        }
 
         let mut sessions_by_id: HashMap<Uuid, Session> = HashMap::new();
         if let Some(project) = Project::find_any_by_root_path(&self.pool, &bot.home_path)
@@ -1655,7 +2350,9 @@ impl BotRuntime {
                     .await
                     .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
                 for session in ws_sessions {
-                    sessions_by_id.insert(session.id, session);
+                    if !excluded_group_convs.contains(&session.id) {
+                        sessions_by_id.insert(session.id, session);
+                    }
                 }
             }
         }
@@ -1706,7 +2403,7 @@ impl BotRuntime {
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
         let (workspace_id, task_id) = self.ensure_bot_home_workspace(&bot).await?;
-        let agent_id = parse_worker_agent_id(bot.default_agent_id.as_deref().unwrap_or(""))?;
+        let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
         let conversation_id = Uuid::new_v4();
         Session::create(
             &self.pool,
@@ -1758,7 +2455,9 @@ impl BotRuntime {
         })
     }
 
-    /// Switches the active Coordinator conversation for `bot_id` to an existing session.
+    /// Switches the active Coordinator conversation for `bot_id` to an existing private DM session
+    /// owned strictly by `bot_id` (rejecting other Bots' conversations, Group chat conversations,
+    /// Worker conversations, and unrelated workspaces).
     pub async fn switch_bot_chat_session(
         &self,
         bot_id: &str,
@@ -1768,19 +2467,95 @@ impl BotRuntime {
         let conv_uuid = Uuid::parse_str(conversation_id.trim()).map_err(|err| {
             BotError::InvalidInput(format!("invalid conversation_id `{conversation_id}`: {err}"))
         })?;
-        let existing = Session::find_by_id(&self.pool, conv_uuid)
+        let Some(existing_session) = Session::find_by_id(&self.pool, conv_uuid)
             .await
-            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
-        if existing.is_none() {
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        else {
             return Err(BotError::NotFound(format!(
                 "conversation `{conversation_id}`"
             )));
-        }
+        };
 
         ensure_migration_state_table(&self.pool)
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
         let conv_id_str = conv_uuid.to_string();
+
+        // 1. Reject worker conversations.
+        if let Ok(Some(_)) = BotWorkerRunDb::get_by_conversation_id(&self.pool, &conv_id_str).await
+        {
+            return Err(BotError::InvalidInput(format!(
+                "conversation `{conversation_id}` is a worker run conversation and cannot be bound as bot `{}` chat session",
+                bot.id
+            )));
+        }
+
+        // 2. Inspect migration mappings for group chat exclusion & cross-bot ownership checks.
+        let mut owned_via_mapping = false;
+        if let Ok(run_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            for entry in run_mappings {
+                if entry.primary_conversation_id.as_deref() != Some(conv_id_str.as_str()) {
+                    continue;
+                }
+                if entry.legacy_id.starts_with(GROUP_CHAT_CONV_KEY_PREFIX) {
+                    return Err(BotError::InvalidInput(format!(
+                        "conversation `{conversation_id}` belongs to a group chat and cannot be used as bot `{}` private chat session",
+                        bot.id
+                    )));
+                }
+                if let Some(mapped_bot_id) = entry.legacy_id.strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
+                {
+                    if mapped_bot_id != bot.id {
+                        return Err(BotError::InvalidInput(format!(
+                            "conversation `{conversation_id}` belongs to another bot (`{mapped_bot_id}`), not `{}`",
+                            bot.id
+                        )));
+                    }
+                    owned_via_mapping = true;
+                }
+            }
+        }
+        if let Ok(bot_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Bot).await
+        {
+            for entry in bot_mappings {
+                if entry.primary_conversation_id.as_deref() != Some(conv_id_str.as_str()) {
+                    continue;
+                }
+                if entry.v2_id != bot.id {
+                    return Err(BotError::InvalidInput(format!(
+                        "conversation `{conversation_id}` belongs to another bot (`{}`), not `{}`",
+                        entry.v2_id, bot.id
+                    )));
+                }
+                owned_via_mapping = true;
+            }
+        }
+
+        // 3. Verify workspace ownership under `bot.home_path` if not already explicitly mapped to this bot.
+        let owned_via_workspace = if let Some(project) =
+            Project::find_any_by_root_path(&self.pool, &bot.home_path)
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        {
+            Workspace::find_by_project_id_with_status(&self.pool, project.id)
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+                .into_iter()
+                .any(|entry| entry.workspace.id == existing_session.workspace_id)
+        } else {
+            false
+        };
+
+        if !owned_via_workspace && !owned_via_mapping {
+            return Err(BotError::InvalidInput(format!(
+                "conversation `{conversation_id}` does not belong to bot `{}` workspace",
+                bot.id
+            )));
+        }
+
         let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
         let metadata = json!({
             "kind": "bot_coordinator_chat",
@@ -2000,25 +2775,125 @@ impl BotRuntime {
             .map_err(BotError::from)
     }
 
-    /// Routes a Group chat message using `GroupRoundScheduler` (respecting `@mentions` and
-    /// `group.governance_mode`), prepends concise Group Charter (`GROUP.md`) context,
-    /// dispatches turns to each selected Bot Coordinator, persists the message record,
-    /// and emits `GroupSpaceChanged`.
+    /// Persists a Worker run's `completion_wake` policy so settlement wakeups honor
+    /// `Always`, `SettledOnly`, and `Silent` across adapters and restarts.
+    pub async fn record_worker_completion_wake(
+        &self,
+        worker_run_id: &str,
+        completion_wake: BotWorkerCompletionWake,
+    ) {
+        persist_worker_completion_wake(&self.pool, worker_run_id, completion_wake).await;
+    }
+
+    /// Drops any active sequential round state for `group_id` (e.g. on group deletion).
+    pub async fn clear_active_group_round(&self, group_id: &str) {
+        self.active_group_rounds.write().await.remove(group_id);
+    }
+
+    async fn load_group_round_robin_cursor(&self, group_id: &str) -> usize {
+        if let Ok(map) = self.group_round_cursors.lock()
+            && let Some(&cursor) = map.get(group_id)
+        {
+            return cursor;
+        }
+        if ensure_migration_state_table(&self.pool).await.is_ok() {
+            let cursor_key = format!("{GROUP_RR_CURSOR_KEY_PREFIX}{group_id}");
+            if let Ok(Some(mapping)) =
+                get_migration_mapping(&self.pool, MigrationEntityKind::Group, &cursor_key).await
+                && let Some(cursor) = mapping.metadata_json.get("cursor").and_then(Value::as_u64)
+            {
+                let cursor_usize = cursor as usize;
+                if let Ok(mut map) = self.group_round_cursors.lock() {
+                    map.insert(group_id.to_string(), cursor_usize);
+                }
+                return cursor_usize;
+            }
+        }
+        0
+    }
+
+    async fn persist_group_round_robin_cursor(&self, group_id: &str, cursor: usize) {
+        if let Ok(mut map) = self.group_round_cursors.lock() {
+            map.insert(group_id.to_string(), cursor);
+        }
+        if ensure_migration_state_table(&self.pool).await.is_ok() {
+            let cursor_key = format!("{GROUP_RR_CURSOR_KEY_PREFIX}{group_id}");
+            let metadata = json!({
+                "kind": "group_rr_cursor",
+                "cursor": cursor,
+            });
+            if let Err(error) = upsert_migration_mapping(
+                &self.pool,
+                MigrationEntityKind::Group,
+                &cursor_key,
+                group_id,
+                None,
+                &metadata,
+            )
+            .await
+            {
+                tracing::warn!(
+                    group_id = %group_id,
+                    cursor,
+                    %error,
+                    "failed to persist group round-robin cursor"
+                );
+            }
+        }
+    }
+
+    /// Routes a Group chat message sequentially using `GroupRoundScheduler` (respecting
+    /// `@mentions` and `group.governance_mode`), dispatching only the first active seat
+    /// initially and advancing subsequent seats/handoffs as each turn settles.
     pub async fn send_group_chat_message(
         &self,
         group_id: &str,
         content: &str,
         sender_name: Option<&str>,
     ) -> BotResult<GroupChatSendResult> {
+        self.send_group_chat_message_with_attachments(
+            group_id,
+            content,
+            sender_name,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// Routes a Group chat message with optional multimodal `images` and `file_refs` using
+    /// sequential `GroupRoundScheduler` orchestration in isolated per-`(group_id, bot_id)`
+    /// conversations.
+    pub async fn send_group_chat_message_with_attachments(
+        &self,
+        group_id: &str,
+        content: &str,
+        sender_name: Option<&str>,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+    ) -> BotResult<GroupChatSendResult> {
         let trimmed = content.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
             return Err(BotError::InvalidInput(
                 "group message content cannot be empty".to_string(),
             ));
         }
 
         let detail = self.groups.get_group(group_id).await?;
-        let roster = self.groups.load_group_roster(group_id).await?;
+        if detail.group.status != BotStatus::Active {
+            return Err(BotError::InvalidInput(format!(
+                "group `{}` is {} and cannot accept new messages",
+                detail.group.id,
+                detail.group.status.as_str()
+            )));
+        }
+        let roster: Vec<_> = self
+            .groups
+            .load_group_roster(group_id)
+            .await?
+            .into_iter()
+            .filter(|member| member.active)
+            .collect();
         if roster.is_empty() {
             return Err(BotError::InvalidInput(format!(
                 "group `{}` has no active member bots",
@@ -2026,23 +2901,27 @@ impl BotRuntime {
             )));
         }
 
+        let initial_cursor = self.load_group_round_robin_cursor(&detail.group.id).await;
         let mut scheduler = GroupRoundScheduler::new(
             detail.group.id.clone(),
             GroupRoundPolicy::new(detail.group.governance_mode),
             roster,
-        );
+        )
+        .with_round_robin_cursor(initial_cursor);
         let plan = scheduler.on_user_message(trimmed);
+        self.persist_group_round_robin_cursor(&detail.group.id, scheduler.round_robin_cursor())
+            .await;
 
         let mut seen = HashSet::new();
         let mut routed_bot_ids = Vec::new();
-        for scheduled in plan.queue {
+        for scheduled in &plan.queue {
             let bot_id = scheduled.seat.bot_id().to_string();
             if seen.insert(bot_id.clone()) {
                 routed_bot_ids.push(bot_id);
             }
         }
         if routed_bot_ids.is_empty()
-            && let Some(active) = plan.active_turn
+            && let Some(active) = &plan.active_turn
         {
             routed_bot_ids.push(active.seat.bot_id().to_string());
         }
@@ -2065,45 +2944,182 @@ impl BotRuntime {
         let sender_label = sender_name
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .unwrap_or("User");
-        let mut prompt_sections = vec![format!(
-            "[Group Space: {} ({}) | Governance: {} | Sender: {}]",
-            detail.group.name,
-            detail.group.id,
-            detail.group.governance_mode.as_str(),
-            sender_label
-        )];
-        if let Some(excerpt) = charter_excerpt {
-            prompt_sections.push(format!("## Group Charter (GROUP.md)\n{excerpt}"));
-        }
-        prompt_sections.push(format!("## Message\n{trimmed}"));
-        let formatted_prompt = prompt_sections.join("\n\n");
+            .unwrap_or("User")
+            .to_string();
 
-        let mut dispatched_turns = Vec::with_capacity(routed_bot_ids.len());
-        for bot_id in &routed_bot_ids {
-            let sent = self
-                .send_bot_chat_message(bot_id, &formatted_prompt, "group_v2_chat")
-                .await?;
-            dispatched_turns.push(GroupChatDispatchedTurn {
-                bot_id: sent.bot_id,
-                conversation_id: sent.conversation_id,
-                turn_id: sent.turn_id,
-            });
-        }
+        let message_id = Uuid::new_v4().to_string();
+        let mut dispatched_turns = Vec::new();
+        let mut active_slot: Option<ActiveGroupTurnSlot> = None;
+        let mut last_dispatch_error: Option<BotError> = None;
 
-        let persisted = GroupChatMessageV2Db::insert(
-            &self.pool,
-            NewGroupChatMessageV2Row {
-                id: Uuid::new_v4().to_string(),
-                group_id: detail.group.id.clone(),
-                sender_name: Some(sender_label.to_string()),
-                content: trimmed.to_string(),
-                routed_bot_ids: routed_bot_ids.clone(),
-                dispatched_turns: dispatched_turns.clone(),
-            },
-        )
-        .await
-        .map_err(BotError::from)?;
+        // Hold the active rounds write guard across initial dispatch + DB insert so the
+        // `conversation-after-turn` bridge cannot observe turn completion before round state
+        // and message row are recorded.
+        let persisted = {
+            let mut active_rounds = self.active_group_rounds.write().await;
+            let prior_round_slot = active_rounds
+                .get(&detail.group.id)
+                .and_then(|state| state.active_slot.clone());
+
+            let mut candidate_turn = plan.active_turn;
+            while let Some(scheduled) = candidate_turn.take() {
+                let bot_id = scheduled.seat.bot_id().to_string();
+                let bot_name = scheduler
+                    .member_by_seat(&scheduled.seat)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| bot_id.clone());
+                let prompt = format_group_turn_prompt(
+                    &detail.group.name,
+                    &detail.group.id,
+                    detail.group.governance_mode,
+                    scheduled.round_number,
+                    &sender_label,
+                    charter_excerpt.as_deref(),
+                    trimmed,
+                    &[],
+                    None,
+                );
+                let origin = CollaborationSpaceOrigin {
+                    space_id: detail.group.id.clone(),
+                    thread_kind: "group".to_string(),
+                    sender_kind: "user".to_string(),
+                    sender_nickname: sender_label.clone(),
+                    sender_conversation_id: None,
+                    sender_member_id: None,
+                };
+                match self
+                    .send_bot_group_chat_turn(
+                        &detail.group.id,
+                        &bot_id,
+                        &prompt,
+                        Some(trimmed.to_string()),
+                        images.clone(),
+                        file_refs.clone(),
+                        origin,
+                        "group_v2_chat",
+                    )
+                    .await
+                {
+                    Ok(dispatched) => {
+                        let sent = dispatched.result;
+                        let conv_uuid = Uuid::parse_str(&sent.conversation_id).map_err(|err| {
+                            BotError::Internal(anyhow::anyhow!(
+                                "invalid group conversation_id `{}`: {err}",
+                                sent.conversation_id
+                            ))
+                        })?;
+                        let mut ignore_turn_ids = dispatched.prior_active_turn_ids;
+                        if let Some(ref prev_slot) = prior_round_slot
+                            && prev_slot.conversation_id == conv_uuid
+                        {
+                            if let Some(prev_tid) = prev_slot.turn_id
+                                && !ignore_turn_ids.contains(&prev_tid)
+                            {
+                                ignore_turn_ids.push(prev_tid);
+                            }
+                            for prev_ignored in &prev_slot.ignore_turn_ids {
+                                if !ignore_turn_ids.contains(prev_ignored) {
+                                    ignore_turn_ids.push(*prev_ignored);
+                                }
+                            }
+                        }
+                        if let Some(exact_tid) = dispatched.exact_turn_id {
+                            ignore_turn_ids.retain(|tid| *tid != exact_tid);
+                        }
+                        dispatched_turns.push(GroupChatDispatchedTurn {
+                            bot_id: sent.bot_id.clone(),
+                            conversation_id: sent.conversation_id,
+                            turn_id: sent.turn_id,
+                        });
+                        active_slot = Some(ActiveGroupTurnSlot {
+                            conversation_id: conv_uuid,
+                            turn_id: dispatched.exact_turn_id,
+                            queued_input_id: dispatched.queued_input_id,
+                            ignore_turn_ids,
+                            seat: scheduled.seat,
+                            bot_id,
+                            bot_name,
+                            seat_index: scheduled.ordinal,
+                            round_number: scheduled.round_number,
+                        });
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            group_id = %detail.group.id,
+                            bot_id = %bot_id,
+                            %error,
+                            "failed to dispatch initial sequential group chat turn; skipping seat"
+                        );
+                        last_dispatch_error = Some(error);
+                        match scheduler.skip_turn(
+                            &scheduled.seat,
+                            Some("dispatch failed for initial seat".to_string()),
+                        ) {
+                            Ok(RoundAdvance::NextTurn { turn }) => {
+                                candidate_turn = Some(turn);
+                            }
+                            Ok(RoundAdvance::NextRoundStarted { active_turn, .. }) => {
+                                candidate_turn = Some(active_turn);
+                            }
+                            Ok(RoundAdvance::EscalatedToSupervisor { turn, .. }) => {
+                                candidate_turn = Some(turn);
+                            }
+                            Ok(
+                                RoundAdvance::RoundCompleted { .. } | RoundAdvance::Halted { .. },
+                            )
+                            | Err(_) => break,
+                        }
+                    }
+                }
+            }
+
+            if dispatched_turns.is_empty()
+                && let Some(err) = last_dispatch_error
+            {
+                return Err(err);
+            }
+
+            let persisted = GroupChatMessageV2Db::insert(
+                &self.pool,
+                NewGroupChatMessageV2Row {
+                    id: message_id.clone(),
+                    group_id: detail.group.id.clone(),
+                    sender_name: Some(sender_label.clone()),
+                    content: trimmed.to_string(),
+                    routed_bot_ids: routed_bot_ids.clone(),
+                    dispatched_turns: dispatched_turns.clone(),
+                },
+            )
+            .await
+            .map_err(BotError::from)?;
+
+            if active_slot.is_some() && scheduler.state() == RoundState::Active {
+                active_rounds.insert(
+                    detail.group.id.clone(),
+                    ActiveGroupRoundState {
+                        group_id: detail.group.id.clone(),
+                        group_name: detail.group.name.clone(),
+                        governance_mode: detail.group.governance_mode,
+                        message_id: persisted.id.clone(),
+                        sender_label,
+                        original_message: trimmed.to_string(),
+                        charter_excerpt,
+                        images,
+                        file_refs,
+                        scheduler,
+                        active_slot,
+                        routed_bot_ids: routed_bot_ids.clone(),
+                        dispatched_turns: dispatched_turns.clone(),
+                        prior_replies: Vec::new(),
+                    },
+                );
+            } else {
+                active_rounds.remove(&detail.group.id);
+            }
+
+            persisted
+        };
 
         self.emit_event(BotHostEvent::GroupSpaceChanged {
             group_id: detail.group.id.clone(),
@@ -2116,6 +3132,379 @@ impl BotRuntime {
             routed_bot_ids,
             dispatched_turns,
         })
+    }
+
+    /// Advances an active sequential `GroupRoundScheduler` cycle when a tracked group Bot
+    /// turn finishes (completed, `[PASS]` skipped, failed, or bot-to-bot `@mention` handoff).
+    pub(crate) async fn handle_group_round_after_turn_event(&self, event: &AfterTurnEvent) {
+        let matched = {
+            let rounds = self.active_group_rounds.read().await;
+            rounds.iter().find_map(|(group_id, state)| {
+                let slot = state.active_slot.as_ref()?;
+                if slot.conversation_id == event.conversation_id
+                    && slot.allows_turn_id(event.turn_id)
+                {
+                    Some((group_id.clone(), slot.clone()))
+                } else {
+                    None
+                }
+            })
+        };
+        let Some((group_id, candidate_slot)) = matched else {
+            return;
+        };
+
+        if candidate_slot.turn_id.is_none()
+            && !queued_slot_matches_after_turn_event(&self.pool, &candidate_slot, event.turn_id)
+                .await
+        {
+            return;
+        }
+
+        let normalized_status = event.status.trim().to_ascii_lowercase();
+        let succeeded = match normalized_status.as_str() {
+            "completed" | "done" => true,
+            "failed" | "error" | "cancelled" | "canceled" => false,
+            _ => return,
+        };
+
+        let reply_text = if succeeded {
+            extract_assistant_reply_for_turn(&self.pool, event.conversation_id, event.turn_id).await
+        } else {
+            None
+        };
+
+        let mut rounds = self.active_group_rounds.write().await;
+        let Some(state) = rounds.get_mut(&group_id) else {
+            return;
+        };
+        let Some(completed_slot) = state.active_slot.clone() else {
+            rounds.remove(&group_id);
+            return;
+        };
+        // Re-verify in case a newer user message superseded this round while reading SQLite.
+        if completed_slot.conversation_id != event.conversation_id
+            || completed_slot.turn_id != candidate_slot.turn_id
+            || completed_slot.queued_input_id != candidate_slot.queued_input_id
+            || !completed_slot.allows_turn_id(event.turn_id)
+        {
+            return;
+        }
+
+        let prev_cursor = state.scheduler.round_robin_cursor();
+        let advance_result = if succeeded {
+            if let Some(ref reply) = reply_text {
+                let trimmed_reply = reply.trim();
+                if !trimmed_reply.is_empty()
+                    && !bots::group::is_skip_turn_declaration(trimmed_reply)
+                {
+                    state.prior_replies.push(GroupRoundReplyEntry {
+                        bot_name: completed_slot.bot_name.clone(),
+                        round_number: completed_slot.round_number,
+                        reply_text: trimmed_reply.to_string(),
+                    });
+                }
+                state.scheduler.complete_turn(&completed_slot.seat, reply)
+            } else {
+                state.scheduler.skip_turn(
+                    &completed_slot.seat,
+                    Some("empty assistant reply".to_string()),
+                )
+            }
+        } else {
+            let reason = event
+                .error_message
+                .clone()
+                .or_else(|| event.stop_reason.clone())
+                .unwrap_or_else(|| format!("group turn ended with status `{}`", event.status));
+            state.scheduler.skip_turn(&completed_slot.seat, Some(reason))
+        };
+
+        let new_cursor = state.scheduler.round_robin_cursor();
+        if new_cursor != prev_cursor {
+            self.persist_group_round_robin_cursor(&group_id, new_cursor)
+                .await;
+        }
+
+        let mut next_advance = match advance_result {
+            Ok(advance) => advance,
+            Err(error) => {
+                tracing::warn!(
+                    group_id = %group_id,
+                    bot_id = %completed_slot.bot_id,
+                    %error,
+                    "failed to advance GroupRoundScheduler; cleaning up active round"
+                );
+                rounds.remove(&group_id);
+                drop(rounds);
+                self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+                return;
+            }
+        };
+
+        let mut should_remove = false;
+        let mut turns_changed = false;
+
+        if matches!(
+            self.groups.get_group(&group_id).await,
+            Ok(ref detail) if detail.group.status != BotStatus::Active
+        ) {
+            should_remove = true;
+        }
+
+        while !should_remove {
+            let (next_turn, escalation_reason, is_handoff): (
+                ScheduledTurn,
+                Option<String>,
+                bool,
+            ) = match next_advance {
+                RoundAdvance::NextTurn { turn } => (turn, None, false),
+                RoundAdvance::NextRoundStarted {
+                    active_turn, queue, ..
+                } => {
+                    for slot in &queue {
+                        let bid = slot.seat.bot_id().to_string();
+                        if !state.routed_bot_ids.contains(&bid) {
+                            state.routed_bot_ids.push(bid);
+                        }
+                    }
+                    (active_turn, None, true)
+                }
+                RoundAdvance::EscalatedToSupervisor { turn, reason, .. } => {
+                    let bid = turn.seat.bot_id().to_string();
+                    if !state.routed_bot_ids.contains(&bid) {
+                        state.routed_bot_ids.push(bid);
+                    }
+                    (turn, Some(reason), true)
+                }
+                RoundAdvance::RoundCompleted { .. } | RoundAdvance::Halted { .. } => {
+                    should_remove = true;
+                    break;
+                }
+            };
+
+            let bot_id = next_turn.seat.bot_id().to_string();
+            let bot_name = state
+                .scheduler
+                .member_by_seat(&next_turn.seat)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| bot_id.clone());
+            let prompt = format_group_turn_prompt(
+                &state.group_name,
+                &state.group_id,
+                state.governance_mode,
+                next_turn.round_number,
+                &state.sender_label,
+                state.charter_excerpt.as_deref(),
+                &state.original_message,
+                &state.prior_replies,
+                escalation_reason.as_deref(),
+            );
+            let origin = if is_handoff {
+                CollaborationSpaceOrigin {
+                    space_id: state.group_id.clone(),
+                    thread_kind: "group".to_string(),
+                    sender_kind: "member".to_string(),
+                    sender_nickname: completed_slot.bot_name.clone(),
+                    sender_conversation_id: Some(completed_slot.conversation_id.to_string()),
+                    sender_member_id: Some(completed_slot.bot_id.clone()),
+                }
+            } else {
+                CollaborationSpaceOrigin {
+                    space_id: state.group_id.clone(),
+                    thread_kind: "group".to_string(),
+                    sender_kind: "user".to_string(),
+                    sender_nickname: state.sender_label.clone(),
+                    sender_conversation_id: None,
+                    sender_member_id: None,
+                }
+            };
+            let (turn_images, turn_file_refs) = if is_handoff {
+                (Vec::new(), Vec::new())
+            } else {
+                (state.images.clone(), state.file_refs.clone())
+            };
+
+            match self
+                .send_bot_group_chat_turn(
+                    &state.group_id,
+                    &bot_id,
+                    &prompt,
+                    Some(state.original_message.clone()),
+                    turn_images,
+                    turn_file_refs,
+                    origin,
+                    if is_handoff {
+                        "group_v2_handoff"
+                    } else {
+                        "group_v2_chat"
+                    },
+                )
+                .await
+            {
+                Ok(dispatched) => {
+                    let sent = dispatched.result;
+                    if let Ok(conv_uuid) = Uuid::parse_str(&sent.conversation_id) {
+                        let mut ignore_turn_ids = dispatched.prior_active_turn_ids;
+                        if completed_slot.conversation_id == conv_uuid
+                            && !ignore_turn_ids.contains(&event.turn_id)
+                        {
+                            ignore_turn_ids.push(event.turn_id);
+                        }
+                        if let Some(exact_tid) = dispatched.exact_turn_id {
+                            ignore_turn_ids.retain(|tid| *tid != exact_tid);
+                        }
+                        if !state.routed_bot_ids.contains(&bot_id) {
+                            state.routed_bot_ids.push(bot_id.clone());
+                        }
+                        state.dispatched_turns.push(GroupChatDispatchedTurn {
+                            bot_id: sent.bot_id,
+                            conversation_id: sent.conversation_id,
+                            turn_id: sent.turn_id,
+                        });
+                        state.active_slot = Some(ActiveGroupTurnSlot {
+                            conversation_id: conv_uuid,
+                            turn_id: dispatched.exact_turn_id,
+                            queued_input_id: dispatched.queued_input_id,
+                            ignore_turn_ids,
+                            seat: next_turn.seat,
+                            bot_id,
+                            bot_name,
+                            seat_index: next_turn.ordinal,
+                            round_number: next_turn.round_number,
+                        });
+                        turns_changed = true;
+                        break;
+                    } else {
+                        should_remove = true;
+                        break;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        group_id = %state.group_id,
+                        bot_id = %bot_id,
+                        %error,
+                        "failed to dispatch sequential follow-up group turn; skipping seat"
+                    );
+                    match state.scheduler.skip_turn(
+                        &next_turn.seat,
+                        Some(format!("dispatch failed: {error}")),
+                    ) {
+                        Ok(advance) => {
+                            next_advance = advance;
+                        }
+                        Err(_) => {
+                            should_remove = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let persisted_update = if turns_changed {
+            Some((
+                state.message_id.clone(),
+                state.routed_bot_ids.clone(),
+                state.dispatched_turns.clone(),
+            ))
+        } else {
+            None
+        };
+
+        if should_remove {
+            rounds.remove(&group_id);
+        }
+        drop(rounds);
+
+        if let Some((message_id, routed_bot_ids, dispatched_turns)) = persisted_update
+            && let Err(error) = update_group_chat_message_turns(
+                &self.pool,
+                &message_id,
+                &routed_bot_ids,
+                &dispatched_turns,
+            )
+            .await
+        {
+            tracing::warn!(
+                group_id = %group_id,
+                message_id = %message_id,
+                %error,
+                "failed to persist updated dispatched_turns for sequential group round"
+            );
+        }
+
+        self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+    }
+
+    /// Removes a Bot from all GroupSpaces it belongs to, syncing each group's `group.json`
+    /// and broadcasting `GroupSpaceChanged` so no stale memberships remain after Bot deletion.
+    pub async fn remove_bot_from_all_groups(&self, bot_id: &str) -> BotResult<usize> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT group_id FROM group_memberships_v2 WHERE bot_id = ?",
+        )
+        .bind(bot_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let mut removed = 0usize;
+        for row in rows {
+            if let Ok(group_id) = row.try_get::<String, _>("group_id") {
+                match self.groups.remove_membership(&group_id, bot_id).await {
+                    Ok(true) => removed += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            group_id = %group_id,
+                            bot_id = %bot_id,
+                            %error,
+                            "failed to remove deleted bot from group membership"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Wakes the Bot Coordinator after the user resolves a `NeedsYou` gate on a `BotItem`.
+    pub async fn on_needs_you_resolved(
+        &self,
+        item: &api_types::bot_v2::BotItemRecord,
+        decision: &str,
+        note: Option<&str>,
+    ) {
+        let note_line = note
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("\n- User note: {v}"))
+            .unwrap_or_default();
+        let prompt = format!(
+            "[NeedsYou Resolved]\n\
+             - item_id: {}\n\
+             - title: {}\n\
+             - decision: {}\n\
+             - new_status: {}{}\n\n\
+             Resume or finalize this item accordingly.",
+            item.id,
+            item.title,
+            decision.trim(),
+            item.status.as_str(),
+            note_line
+        );
+        if let Err(error) = self
+            .send_bot_chat_message(&item.bot_id, &prompt, "bot_v2_needs_you_resolved")
+            .await
+        {
+            tracing::warn!(
+                bot_id = %item.bot_id,
+                item_id = %item.id,
+                %error,
+                "failed to wake bot coordinator after NeedsYou resolution"
+            );
+        }
     }
 
     /// Deletes all polymorphic `bot_connector_bindings` owned by a Bot or GroupSpace.
@@ -2138,6 +3527,8 @@ impl BotRuntime {
             .await
             .map_err(BotError::from)?
             {
+                self.evict_connector_binding_stdio(&binding.binding_id)
+                    .await;
                 deleted += 1;
             }
         }
@@ -2150,6 +3541,568 @@ impl BotRuntime {
         Ok(deleted)
     }
 
+    /// Cascade-deletes all Pulse rules targeting a deleted Bot (both built-in automations
+    /// and user-created rules referencing `bot_id`), returning deleted rule IDs so the caller
+    /// can disarm any active Pulse SLAs.
+    pub async fn cleanup_bot_pulse_rules(&self, bot_id: &str) -> BotResult<Vec<String>> {
+        db::models::pulse::ensure_pulse_schema(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(err.into()))?;
+        let store = db::models::pulse::SqlitePulseStore::new(self.pool.clone());
+        let rules = store
+            .list_rules(None)
+            .await
+            .map_err(|err| BotError::Internal(err.into()))?;
+        let mut deleted_ids = Vec::new();
+        for rule in rules {
+            if pulse_rule_targets_bot(&rule, bot_id)
+                && store
+                    .delete_rule(&rule.id)
+                    .await
+                    .map_err(|err| BotError::Internal(err.into()))?
+            {
+                deleted_ids.push(rule.id);
+            }
+        }
+        Ok(deleted_ids)
+    }
+
+    /// Cascade-deletes all Pulse rules targeting a deleted Group (`PulseTargetSpec::Group`
+    /// with `space_id == group_id`), returning deleted rule IDs so the caller can disarm SLAs.
+    pub async fn cleanup_group_pulse_rules(&self, group_id: &str) -> BotResult<Vec<String>> {
+        db::models::pulse::ensure_pulse_schema(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(err.into()))?;
+        let store = db::models::pulse::SqlitePulseStore::new(self.pool.clone());
+        let rules = store
+            .list_rules(None)
+            .await
+            .map_err(|err| BotError::Internal(err.into()))?;
+        let mut deleted_ids = Vec::new();
+        for rule in rules {
+            if pulse_rule_targets_group(&rule, group_id)
+                && store
+                    .delete_rule(&rule.id)
+                    .await
+                    .map_err(|err| BotError::Internal(err.into()))?
+            {
+                deleted_ids.push(rule.id);
+            }
+        }
+        Ok(deleted_ids)
+    }
+
+    /// Persists an inline [`BotConnectorOfferRecord`] for `offer.bot_id` in `bot_v2_migration_state`
+    /// under key `connector_offers:{bot_id}` so it survives reloads and can be listed via
+    /// `bot_v2.connector_offers_list` and accepted/dismissed via `bot_v2.connector_offer_decide`.
+    pub async fn persist_connector_offer(
+        &self,
+        offer: BotConnectorOfferRecord,
+    ) -> BotResult<BotConnectorOfferRecord> {
+        let _ = self.homes.get_bot(&offer.bot_id).await?;
+        let mut offers = self.list_connector_offers(&offer.bot_id).await?;
+        offers.retain(|existing| existing.offer_id != offer.offer_id);
+        offers.push(offer.clone());
+        self.save_connector_offers(&offer.bot_id, &offers).await?;
+        Ok(offer)
+    }
+
+    /// Lists all pending persisted connector offers for `bot_id`.
+    pub async fn list_connector_offers(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Vec<BotConnectorOfferRecord>> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let key = format!("{CONNECTOR_OFFERS_KEY_PREFIX}{bot_id}");
+        let Some(mapping) = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &key)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        else {
+            return Ok(Vec::new());
+        };
+        let offers = mapping
+            .metadata_json
+            .get("offers")
+            .cloned()
+            .and_then(|val| serde_json::from_value::<Vec<BotConnectorOfferRecord>>(val).ok())
+            .unwrap_or_default();
+        Ok(offers)
+    }
+
+    async fn save_connector_offers(
+        &self,
+        bot_id: &str,
+        offers: &[BotConnectorOfferRecord],
+    ) -> BotResult<()> {
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let key = format!("{CONNECTOR_OFFERS_KEY_PREFIX}{bot_id}");
+        let metadata = json!({
+            "kind": "bot_connector_offers",
+            "offers": offers,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Run,
+            &key,
+            bot_id,
+            None,
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        Ok(())
+    }
+
+    /// Accepts or dismisses a persisted [`BotConnectorOfferRecord`].
+    ///
+    /// - On `dismiss`: removes the offer from persisted storage without creating a binding.
+    /// - On `accept`: merges optional `endpoint_url`, `account_id`, and `config_json` overrides
+    ///   with `offer.suggested_config`, validates that `mcp_server` offers have a valid HTTP
+    ///   endpoint or stdio `command` (never silently creating a broken MCP binding), upserts the
+    ///   connector binding, and removes the decided offer from persisted storage.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn decide_connector_offer(
+        &self,
+        bot_id: &str,
+        offer_id: &str,
+        decision: &str,
+        binding_id_override: Option<&str>,
+        connector_kind_override: Option<ConnectorBindingKind>,
+        account_id_override: Option<String>,
+        endpoint_url_override: Option<String>,
+        config_json_override: Option<Value>,
+        allowed_tools_override: Option<Vec<String>>,
+        inheritable_override: Option<bool>,
+    ) -> BotResult<BotConnectorOfferDecisionResult> {
+        let trimmed_offer_id = offer_id.trim();
+        if trimmed_offer_id.is_empty() {
+            return Err(BotError::InvalidInput(
+                "offer_id cannot be empty".to_string(),
+            ));
+        }
+
+        let normalized_decision = match decision.trim().to_ascii_lowercase().as_str() {
+            "accept" | "accepted" | "approve" => "accept",
+            "dismiss" | "dismissed" | "reject" | "decline" => "dismiss",
+            other => {
+                return Err(BotError::InvalidInput(format!(
+                    "invalid connector offer decision `{other}` (expected `accept` or `dismiss`)"
+                )));
+            }
+        };
+
+        let mut offers = self.list_connector_offers(bot_id).await?;
+        let existing_idx = offers.iter().position(|o| o.offer_id == trimmed_offer_id);
+
+        if normalized_decision == "dismiss" {
+            if let Some(idx) = existing_idx {
+                offers.remove(idx);
+                self.save_connector_offers(bot_id, &offers).await?;
+                self.emit_event(BotHostEvent::BotChanged {
+                    bot_id: bot_id.to_string(),
+                });
+            }
+            return Ok(BotConnectorOfferDecisionResult {
+                offer_id: trimmed_offer_id.to_string(),
+                bot_id: bot_id.to_string(),
+                decision: "dismiss".to_string(),
+                binding: None,
+                needs_configuration: false,
+            });
+        }
+
+        let stored_offer = existing_idx.map(|idx| offers[idx].clone());
+        if stored_offer.is_none()
+            && (binding_id_override.is_none() || connector_kind_override.is_none())
+        {
+            return Err(BotError::NotFound(format!(
+                "connector offer `{trimmed_offer_id}` for bot `{bot_id}`"
+            )));
+        }
+
+        let connector_kind = connector_kind_override
+            .or_else(|| stored_offer.as_ref().map(|o| o.connector_kind))
+            .unwrap_or(ConnectorBindingKind::McpServer);
+
+        let binding_id = binding_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                stored_offer
+                    .as_ref()
+                    .and_then(|o| o.suggested_binding_id.clone())
+            })
+            .or_else(|| stored_offer.as_ref().map(|o| o.name.clone()))
+            .ok_or_else(|| {
+                BotError::InvalidInput("binding_id is required to accept offer".to_string())
+            })?;
+
+        let account_id = account_id_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                stored_offer
+                    .as_ref()
+                    .and_then(|o| o.suggested_account_id.clone())
+            });
+
+        let allowed_tools = allowed_tools_override.unwrap_or_else(|| {
+            stored_offer
+                .as_ref()
+                .map(|o| o.suggested_allowed_tools.clone())
+                .unwrap_or_default()
+        });
+        let inheritable_by_workers = inheritable_override.unwrap_or_else(|| {
+            stored_offer
+                .as_ref()
+                .map(|o| o.inheritable_by_workers)
+                .unwrap_or(false)
+        });
+
+        let mut merged_config = match stored_offer
+            .as_ref()
+            .and_then(|o| o.suggested_config.clone())
+        {
+            Some(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        let mut override_requests_stdio = false;
+        if let Some(Value::Object(override_map)) = config_json_override {
+            let override_has_endpoint = ["endpoint", "endpointUrl", "endpoint_url", "url"]
+                .iter()
+                .any(|key| {
+                    override_map
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty())
+                });
+            let override_transport_is_stdio = override_map
+                .get("transport")
+                .or_else(|| override_map.get("type"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().eq_ignore_ascii_case("stdio"))
+                .unwrap_or(false);
+            let override_has_command = override_map
+                .get("command")
+                .or_else(|| override_map.get("stdio").and_then(|s| s.get("command")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            override_requests_stdio =
+                (override_transport_is_stdio || override_has_command) && !override_has_endpoint;
+            for (k, v) in override_map {
+                merged_config.insert(k, v);
+            }
+        }
+        if let Some(url) = endpoint_url_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            merged_config.insert("endpoint".to_string(), Value::String(url.to_string()));
+            merged_config.insert("endpointUrl".to_string(), Value::String(url.to_string()));
+            merged_config.remove("endpoint_url");
+            merged_config.remove("url");
+        } else if override_requests_stdio {
+            for key in ["endpoint", "endpointUrl", "endpoint_url", "url"] {
+                merged_config.remove(key);
+            }
+        } else {
+            let existing_endpoint = merged_config
+                .get("endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if existing_endpoint.is_none()
+                && let Some(normalized_url) = ["endpointUrl", "endpoint_url", "url"]
+                    .iter()
+                    .find_map(|key| {
+                        merged_config
+                            .get(*key)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+            {
+                merged_config.insert("endpoint".to_string(), Value::String(normalized_url));
+            }
+        }
+        merged_config.insert(
+            "acceptedFromOfferId".to_string(),
+            Value::String(trimmed_offer_id.to_string()),
+        );
+
+        let config_value = Value::Object(merged_config);
+
+        if connector_kind == ConnectorBindingKind::McpServer
+            && !mcp_config_has_transport(&config_value)
+        {
+            return Err(BotError::InvalidInput(format!(
+                "cannot accept MCP server offer `{trimmed_offer_id}` without an `endpointUrl` or stdio `command`; provide transport configuration before enabling"
+            )));
+        }
+
+        let binding = self
+            .connectors
+            .upsert_binding(UpsertConnectorBindingInput {
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: bot_id.to_string(),
+                binding_id,
+                connector_kind,
+                account_id,
+                config_json: config_value,
+                allowed_tools,
+                inheritable_by_workers,
+                who_can_ask: None,
+                enabled: true,
+            })
+            .await?;
+
+        if let Some(idx) = existing_idx {
+            offers.remove(idx);
+            self.save_connector_offers(bot_id, &offers).await?;
+        }
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot_id.to_string(),
+        });
+
+        Ok(BotConnectorOfferDecisionResult {
+            offer_id: trimmed_offer_id.to_string(),
+            bot_id: bot_id.to_string(),
+            decision: "accept".to_string(),
+            binding: Some(binding),
+            needs_configuration: false,
+        })
+    }
+
+    /// Lists files and subdirectories under a GroupSpace's home directory (`GROUP.md`,
+    /// `MEMORY.md`, `collection/*`, etc.), safely rejecting path traversal.
+    pub async fn list_group_home_files(
+        &self,
+        group_id: &str,
+        prefix: Option<&str>,
+    ) -> BotResult<Vec<BotHomeFileEntry>> {
+        let detail = self.groups.get_group(group_id).await?;
+        let home_dir = PathBuf::from(&detail.group.home_path);
+        std::fs::create_dir_all(&home_dir)?;
+
+        let canonical_root = home_dir
+            .canonicalize()
+            .unwrap_or_else(|_| home_dir.clone());
+        let search_dir = resolve_safe_dir(&home_dir, prefix)?;
+        if !search_dir.exists() {
+            return Ok(Vec::new());
+        }
+        if !search_dir.is_dir() {
+            return Err(BotError::InvalidInput(format!(
+                "prefix `{}` is not a directory",
+                prefix.unwrap_or("")
+            )));
+        }
+
+        let mut entries = Vec::new();
+        collect_home_entries_recursive(&canonical_root, &search_dir, &mut entries)?;
+        entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        Ok(entries)
+    }
+
+    /// Reads a UTF-8 file from a GroupSpace's home directory, strictly rejecting path traversal.
+    pub async fn read_group_home_file(
+        &self,
+        group_id: &str,
+        relative_path: &str,
+    ) -> BotResult<BotHomeFileContent> {
+        let detail = self.groups.get_group(group_id).await?;
+        let home_dir = PathBuf::from(&detail.group.home_path);
+        let normalized = normalize_relative_posix(relative_path)?;
+        let abs_path = resolve_safe_path(&home_dir, &normalized)?;
+        if !abs_path.exists() {
+            return Err(BotError::NotFound(format!(
+                "group home file `{normalized}`"
+            )));
+        }
+        if abs_path.is_dir() {
+            return Err(BotError::InvalidInput(format!(
+                "`{normalized}` is a directory, not a file"
+            )));
+        }
+        let bytes = std::fs::read(&abs_path)?;
+        let content = String::from_utf8(bytes.clone()).map_err(|err| {
+            BotError::InvalidInput(format!("file `{normalized}` is not valid UTF-8: {err}"))
+        })?;
+        Ok(BotHomeFileContent {
+            relative_path: normalized,
+            content,
+            sha256: sha256_hex(&bytes),
+            size_bytes: bytes.len() as u64,
+        })
+    }
+
+    /// Atomically writes a UTF-8 file inside a GroupSpace's home directory, enforcing path safety
+    /// and optional optimistic concurrency via `expected_sha256`.
+    pub async fn write_group_home_file(
+        &self,
+        group_id: &str,
+        relative_path: &str,
+        content: &str,
+        expected_sha256: Option<&str>,
+    ) -> BotResult<BotHomeFileContent> {
+        let detail = self.groups.get_group(group_id).await?;
+        let home_dir = PathBuf::from(&detail.group.home_path);
+        std::fs::create_dir_all(&home_dir)?;
+
+        let normalized = normalize_relative_posix(relative_path)?;
+        let abs_path = resolve_safe_path(&home_dir, &normalized)?;
+
+        if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+            let existing_hash = if abs_path.exists() {
+                let existing_bytes = std::fs::read(&abs_path)?;
+                sha256_hex(&existing_bytes)
+            } else {
+                sha256_hex(&[])
+            };
+            if !existing_hash.eq_ignore_ascii_case(expected) {
+                return Err(BotError::GuardRejected {
+                    guard: "expected_sha256".to_string(),
+                    reason: format!(
+                        "group home file `{normalized}` changed on disk (expected {expected}, found {existing_hash})"
+                    ),
+                });
+            }
+        }
+
+        atomic_write_str(&abs_path, content)?;
+        self.emit_event(BotHostEvent::GroupSpaceChanged {
+            group_id: detail.group.id,
+        });
+
+        let bytes = content.as_bytes();
+        Ok(BotHomeFileContent {
+            relative_path: normalized,
+            content: content.to_string(),
+            sha256: sha256_hex(bytes),
+            size_bytes: bytes.len() as u64,
+        })
+    }
+
+    /// Aggregates token usage for `group_id` strictly from each member's isolated
+    /// `group_chat_conv:{group_id}:{bot_id}` conversation in SQLite (NEVER mixing 1-on-1 DM tokens).
+    pub async fn group_usage_summary(&self, group_id: &str) -> BotResult<GroupUsageSummary> {
+        let detail = self.groups.get_group(group_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let mut members = Vec::with_capacity(detail.memberships.len());
+        let mut total_input_tokens = 0u64;
+        let mut total_output_tokens = 0u64;
+        let mut total_tokens = 0u64;
+
+        for member in &detail.memberships {
+            let bot_name = self
+                .homes
+                .get_bot(&member.bot_id)
+                .await
+                .map(|bot| bot.name)
+                .unwrap_or_else(|_| member.bot_id.clone());
+
+            let group_conv_key = format!(
+                "{GROUP_CHAT_CONV_KEY_PREFIX}{}:{}",
+                detail.group.id, member.bot_id
+            );
+            let conv_id =
+                get_migration_mapping(&self.pool, MigrationEntityKind::Run, &group_conv_key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|mapping| mapping.primary_conversation_id);
+
+            let conv_uuid = conv_id
+                .as_deref()
+                .and_then(|raw| Uuid::parse_str(raw.trim()).ok());
+
+            let (input_tokens, output_tokens, member_total, cache_read_tokens, cache_write_tokens) =
+                if let Some(conv_uuid) = conv_uuid
+                    && let Ok(Some(snapshot)) =
+                        ConversationUsageSnapshotRecord::find(&self.pool, conv_uuid).await
+                {
+                    let input = snapshot.protocol_input_tokens.unwrap_or(0).max(0) as u64;
+                    let output = snapshot.protocol_output_tokens.unwrap_or(0).max(0) as u64;
+                    let cache_read = snapshot.protocol_cache_read_tokens.unwrap_or(0).max(0) as u64;
+                    let cache_write =
+                        snapshot.protocol_cache_write_tokens.unwrap_or(0).max(0) as u64;
+                    let total = snapshot
+                        .protocol_total_tokens
+                        .map(|v| v.max(0) as u64)
+                        .unwrap_or_else(|| input.saturating_add(output));
+                    (input, output, total, cache_read, cache_write)
+                } else {
+                    (0, 0, 0, 0, 0)
+                };
+
+            let turn_count = if let Some(conv_uuid) = conv_uuid {
+                let turns: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?",
+                )
+                .bind(conv_uuid)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(0);
+                if turns > 0 {
+                    turns as u64
+                } else {
+                    let assistant_rows: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM conversation_timeline_rows
+                         WHERE conversation_id = ?
+                           AND deleted_sequence IS NULL
+                           AND json_extract(row_json, '$.row.kind') = 'message_turn'
+                           AND json_extract(row_json, '$.row.turn.role') = 'assistant'",
+                    )
+                    .bind(conv_uuid)
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap_or(0);
+                    assistant_rows.max(0) as u64
+                }
+            } else {
+                0
+            };
+
+            total_input_tokens = total_input_tokens.saturating_add(input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(output_tokens);
+            total_tokens = total_tokens.saturating_add(member_total);
+
+            members.push(GroupMemberUsageSummary {
+                bot_id: member.bot_id.clone(),
+                bot_name,
+                conversation_id: conv_id,
+                input_tokens,
+                output_tokens,
+                total_tokens: member_total,
+                cache_read_tokens,
+                cache_write_tokens,
+                turn_count,
+            });
+        }
+
+        Ok(GroupUsageSummary {
+            group_id: detail.group.id,
+            total_input_tokens,
+            total_output_tokens,
+            total_tokens,
+            members,
+        })
+    }
+
     /// Wires all Wave 3 integration hooks (product MCP Bot tools, Coordinator preamble deps,
     /// IM outbound credential vault, and optional loopback relay base URL).
     pub async fn attach_wave3_hooks(
@@ -2157,6 +4110,16 @@ impl BotRuntime {
         events: Arc<HostEventBus>,
         relay_base_url: Option<String>,
     ) {
+        let runtime_for_offers = self.clone();
+        let offer_persister: crate::bot_mcp_tools::ConnectorOfferPersister =
+            Arc::new(move |offer: BotConnectorOfferRecord| {
+                let runtime = runtime_for_offers.clone();
+                Box::pin(async move {
+                    runtime.persist_connector_offer(offer).await?;
+                    Ok(())
+                })
+            });
+
         let mcp_context = Arc::new(
             BotMcpToolsContext::new(
                 self.homes.clone() as Arc<dyn BotHomeService>,
@@ -2165,7 +4128,9 @@ impl BotRuntime {
                 self.memory.clone() as Arc<dyn BotMemoryService>,
                 self.connectors.clone() as Arc<dyn BotConnectorService>,
             )
-            .with_events(events),
+            .with_events(events)
+            .with_relay_tokens(self.relay_tokens.clone())
+            .with_offer_persister(offer_persister),
         );
         crate::product_mcp::attach_product_mcp_bot_tools(mcp_context).await;
 
@@ -2190,12 +4155,302 @@ impl BotRuntime {
     }
 }
 
-async fn handle_worker_after_turn_event(
+fn mcp_config_has_transport(config: &Value) -> bool {
+    let has_http_endpoint = ["endpoint", "endpointUrl", "endpoint_url", "url"]
+        .iter()
+        .any(|key| {
+            config
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        });
+    let has_stdio_command = config
+        .get("command")
+        .or_else(|| config.get("stdio").and_then(|s| s.get("command")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    has_http_endpoint || has_stdio_command
+}
+
+fn collect_home_entries_recursive(
+    canonical_root: &Path,
+    dir: &Path,
+    out: &mut Vec<BotHomeFileEntry>,
+) -> BotResult<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if name == RUNTIME_STATE_DIR || name.starts_with(ATOMIC_TMP_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = entry.metadata()?;
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !canonical.starts_with(canonical_root) {
+            continue;
+        }
+        let rel = canonical
+            .strip_prefix(canonical_root)
+            .unwrap_or(&path)
+            .components()
+            .filter_map(|comp| comp.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        if rel.is_empty() {
+            continue;
+        }
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .map(|t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Millis, true));
+        let is_dir = metadata.is_dir();
+        out.push(BotHomeFileEntry {
+            relative_path: rel,
+            is_dir,
+            size_bytes: if is_dir { 0 } else { metadata.len() },
+            modified_at,
+            sha256: None,
+        });
+        if is_dir {
+            collect_home_entries_recursive(canonical_root, &path, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the lightweight synthetic first-turn prompt instructing a newly created Bot to
+/// introduce itself proactively. The frontend filters user turns prefixed with
+/// [`BOOTSTRAP_GREETING_PREFIX`] so only the Bot's greeting is displayed.
+pub fn build_bot_bootstrap_greeting_prompt(bot: &BotRecord) -> String {
+    format!(
+        "{BOOTSTRAP_GREETING_PREFIX}\n\
+         You were just created as \"{}\". Send your first proactive greeting to the user:\n\
+         1. Introduce yourself in 2 concise sentences matching the language and tone of your SOUL.md, name, and persona.\n\
+         2. Ask what the user wants to focus on first.\n\
+         3. Suggest 2-3 concrete next steps (such as connecting tools or channels, setting up a recurring task, or starting a first project task).\n\
+         Keep it natural and concise. Do not mention this bootstrap prompt.\n\
+         {BOOTSTRAP_GREETING_SUFFIX}",
+        bot.name.trim()
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_group_turn_prompt(
+    group_name: &str,
+    group_id: &str,
+    governance_mode: GroupGovernanceMode,
+    round_number: u32,
+    sender_label: &str,
+    charter_excerpt: Option<&str>,
+    original_message: &str,
+    prior_replies: &[GroupRoundReplyEntry],
+    escalation_reason: Option<&str>,
+) -> String {
+    let mut sections = vec![format!(
+        "[Group Space: {} | group_id: {} | Governance: {} | Round: {} | Sender: {}]",
+        group_name,
+        group_id,
+        governance_mode.as_str(),
+        round_number,
+        sender_label
+    )];
+    if let Some(excerpt) = charter_excerpt {
+        sections.push(format!("## Group Charter (GROUP.md)\n{excerpt}"));
+    }
+    if let Some(reason) = escalation_reason {
+        sections.push(format!(
+            "## Supervisor Escalation\n{reason}. Synthesize the discussion, make a decision, and conclude."
+        ));
+    }
+    sections.push(format!("## Message\n{original_message}"));
+    if !prior_replies.is_empty() {
+        let formatted_prior: Vec<String> = prior_replies
+            .iter()
+            .map(|entry| {
+                let body = if entry.reply_text.chars().count() > GROUP_REPLY_CONTEXT_MAX_CHARS {
+                    format!(
+                        "{}…",
+                        short_prefix(&entry.reply_text, GROUP_REPLY_CONTEXT_MAX_CHARS)
+                    )
+                } else {
+                    entry.reply_text.clone()
+                };
+                format!("### {} (Round {})\n{}", entry.bot_name, entry.round_number, body)
+            })
+            .collect();
+        sections.push(format!(
+            "## Prior Replies in This Cycle\n{}",
+            formatted_prior.join("\n\n")
+        ));
+    }
+    sections.push(
+        "Sequential turn rules: reply with `[PASS]` if you have nothing incremental to add; mention another member with `@slug` to hand off after your turn."
+            .to_string(),
+    );
+    sections.join("\n\n")
+}
+
+async fn update_group_chat_message_turns(
     pool: &SqlitePool,
-    workers: &Arc<DefaultBotWorkerOrchestrator>,
-    items: &Arc<SqliteBotItemService>,
-    event: AfterTurnEvent,
+    message_id: &str,
+    routed_bot_ids: &[String],
+    dispatched_turns: &[GroupChatDispatchedTurn],
+) -> BotResult<()> {
+    let routed_json = serde_json::to_string(routed_bot_ids)?;
+    let turns_json = serde_json::to_string(dispatched_turns)?;
+    sqlx::query(
+        "UPDATE group_chat_messages_v2
+         SET routed_bot_ids_json = ?, dispatched_turns_json = ?
+         WHERE id = ?",
+    )
+    .bind(routed_json)
+    .bind(turns_json)
+    .bind(message_id)
+    .execute(pool)
+    .await
+    .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+    Ok(())
+}
+
+async fn persist_worker_completion_wake(
+    pool: &SqlitePool,
+    worker_run_id: &str,
+    completion_wake: BotWorkerCompletionWake,
 ) {
+    if ensure_migration_state_table(pool).await.is_err() {
+        return;
+    }
+    let key = format!("{WORKER_WAKE_KEY_PREFIX}{worker_run_id}");
+    let metadata = json!({
+        "kind": "worker_completion_wake",
+        "completionWake": completion_wake.as_str(),
+    });
+    if let Err(error) = upsert_migration_mapping(
+        pool,
+        MigrationEntityKind::Run,
+        &key,
+        worker_run_id,
+        None,
+        &metadata,
+    )
+    .await
+    {
+        tracing::warn!(
+            worker_run_id = %worker_run_id,
+            %error,
+            "failed to persist worker completion_wake policy"
+        );
+    }
+}
+
+async fn load_worker_completion_wake(
+    pool: &SqlitePool,
+    worker_run_id: &str,
+) -> BotWorkerCompletionWake {
+    if ensure_migration_state_table(pool).await.is_err() {
+        return BotWorkerCompletionWake::Always;
+    }
+    let key = format!("{WORKER_WAKE_KEY_PREFIX}{worker_run_id}");
+    if let Ok(Some(mapping)) =
+        get_migration_mapping(pool, MigrationEntityKind::Run, &key).await
+        && let Some(raw) = mapping
+            .metadata_json
+            .get("completionWake")
+            .and_then(Value::as_str)
+        && let Ok(parsed) = raw.parse::<BotWorkerCompletionWake>()
+    {
+        return parsed;
+    }
+    BotWorkerCompletionWake::Always
+}
+
+/// Decides whether settling a Worker run should wake its Bot Coordinator based on the
+/// worker's [`BotWorkerCompletionWake`] policy, batch settlement state, and whether the
+/// parent `BotItem` requires human/Coordinator escalation (`NeedsYou`).
+pub(crate) const fn should_wake_coordinator_on_worker_settlement(
+    policy: BotWorkerCompletionWake,
+    all_settled: bool,
+    parent_needs_you: bool,
+) -> bool {
+    match policy {
+        BotWorkerCompletionWake::Always => true,
+        BotWorkerCompletionWake::SettledOnly => all_settled || parent_needs_you,
+        BotWorkerCompletionWake::Silent => parent_needs_you,
+    }
+}
+
+fn build_worker_settlement_wake_prompt(
+    worker: &api_types::bot_v2::BotWorkerRunRecord,
+    succeeded: bool,
+    summary_or_err: Option<&str>,
+    all_workers: &[api_types::bot_v2::BotWorkerRunRecord],
+) -> String {
+    let outcome = if succeeded { "completed" } else { "failed" };
+    let summary_text = summary_or_err
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("(no summary)");
+    let role_label = worker
+        .role_label
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("worker");
+    let settled_count = all_workers.iter().filter(|w| w.status.is_terminal()).count();
+    let remaining_workers: Vec<String> = all_workers
+        .iter()
+        .filter(|w| !w.status.is_terminal())
+        .map(|w| {
+            let label = w
+                .role_label
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or("worker");
+            format!("{} ({}: {})", w.id, label, w.status.as_str())
+        })
+        .collect();
+    let remaining_line = if remaining_workers.is_empty() {
+        "- remaining_workers: 0 (all workers settled)".to_string()
+    } else {
+        format!(
+            "- remaining_workers: {} [{}]",
+            remaining_workers.len(),
+            remaining_workers.join(", ")
+        )
+    };
+    let guidance = if remaining_workers.is_empty() {
+        "Review the settled worker output, update the BotItem if needed, and report concisely to the user."
+    } else {
+        "Review this worker's output while sibling workers continue running; coordinate or update the user if needed."
+    };
+
+    format!(
+        "[Worker Settled]\n\
+         - item_id: {}\n\
+         - worker_run_id: {} ({})\n\
+         - outcome: {}\n\
+         - settled_workers: {}/{}\n\
+         {}\n\
+         - summary: {}\n\n\
+         {}",
+        worker.item_id,
+        worker.id,
+        role_label,
+        outcome,
+        settled_count,
+        all_workers.len(),
+        remaining_line,
+        summary_text,
+        guidance
+    )
+}
+
+async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEvent) {
+    let pool = &runtime.pool;
+    let workers = &runtime.workers;
+    let items = &runtime.items;
     let conv_id_str = event.conversation_id.to_string();
     let Ok(Some(worker)) = BotWorkerRunDb::get_by_conversation_id(pool, &conv_id_str).await else {
         return;
@@ -2210,6 +4465,7 @@ async fn handle_worker_after_turn_event(
         "failed" | "error" | "cancelled" | "canceled" => false,
         _ => return,
     };
+    let was_cancelled = matches!(normalized_status.as_str(), "cancelled" | "canceled");
 
     let summary_or_err = if succeeded {
         extract_latest_conversation_summary(pool, event.conversation_id)
@@ -2222,6 +4478,10 @@ async fn handle_worker_after_turn_event(
             .or_else(|| event.stop_reason.clone())
             .or_else(|| Some(format!("worker turn ended with status `{}`", event.status)))
     };
+
+    // Immediately revoke ephemeral worker relay tokens once the worker reaches a terminal turn.
+    runtime.relay_tokens.revoke_by_worker_run_id(&worker.id);
+    unregister_bot_session(event.conversation_id);
 
     if let Err(error) = workers
         .handle_worker_completion(&worker.id, succeeded, summary_or_err.as_deref())
@@ -2236,8 +4496,124 @@ async fn handle_worker_after_turn_event(
         return;
     }
 
-    reconcile_parent_item_after_worker_settlement(workers, items, &worker.item_id, summary_or_err)
-        .await;
+    let reconciled_status = reconcile_parent_item_after_worker_settlement(
+        workers,
+        items,
+        &worker.item_id,
+        summary_or_err.clone(),
+    )
+    .await;
+
+    if !was_cancelled && worker.handed_over_at.is_none() {
+        let all_workers = workers
+            .list_item_workers(&worker.item_id)
+            .await
+            .unwrap_or_default();
+        let all_settled =
+            !all_workers.is_empty() && all_workers.iter().all(|w| w.status.is_terminal());
+        let parent_needs_you = reconciled_status == Some(BotItemStatus::NeedsYou);
+        let completion_wake = load_worker_completion_wake(pool, &worker.id).await;
+
+        if should_wake_coordinator_on_worker_settlement(
+            completion_wake,
+            all_settled,
+            parent_needs_you,
+        ) {
+            let wake_prompt = build_worker_settlement_wake_prompt(
+                &worker,
+                succeeded,
+                summary_or_err.as_deref(),
+                &all_workers,
+            );
+            if let Err(error) = runtime
+                .send_bot_chat_message(&worker.bot_id, &wake_prompt, "bot_v2_worker_settled")
+                .await
+            {
+                tracing::warn!(
+                    bot_id = %worker.bot_id,
+                    item_id = %worker.item_id,
+                    worker_run_id = %worker.id,
+                    %error,
+                    "failed to wake bot coordinator after worker settlement"
+                );
+            }
+        }
+    }
+}
+
+async fn deliver_pending_im_reply_for_turn(runtime: &BotRuntime, conv_id: Uuid, turn_id: Uuid) {
+    let Some(route) = crate::chat_inbound::take_im_reply_route_for_turn(conv_id, turn_id) else {
+        return;
+    };
+
+    let Some(reply_text) = crate::chat_inbound::extract_im_assistant_reply_for_turn(
+        &runtime.pool,
+        conv_id,
+        Some(turn_id),
+        4000,
+    )
+    .await
+    else {
+        return;
+    };
+    let trimmed = reply_text.trim();
+    if trimmed.is_empty() || bots::group::is_skip_turn_declaration(trimmed) {
+        return;
+    }
+
+    let binding_config = if let Some(binding_id) = route.binding_id.as_deref() {
+        runtime
+            .connectors
+            .list_bindings(route.owner_kind, &route.owner_id)
+            .await
+            .ok()
+            .and_then(|list| list.into_iter().find(|b| b.binding_id == binding_id))
+            .map(|b| b.config_json)
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+
+    let creds = crate::chat_notify::resolve_im_credentials(
+        &runtime.pool,
+        Some(runtime.vault.as_ref()),
+        route.account_id.as_deref(),
+        Some(&route.channel_id),
+        Some(route.platform),
+        &binding_config,
+    )
+    .await;
+
+    let target = crate::chat_notify::ImReplyTarget {
+        platform: route.platform,
+        channel_id: Some(route.channel_id.clone()),
+        chat_id: route.chat_id.clone(),
+        reply_to_message_id: route.reply_to_message_id.clone(),
+        thread_id: route.thread_id.clone(),
+        message_type: route.message_type.clone(),
+        ack_handle: route.ack_handle.clone(),
+    };
+    let payload = crate::chat_notify::ImReplyPayload::plain(trimmed.to_string());
+    let reaction_adapter = crate::chat_notify::HttpImReactionAdapter::new(false);
+
+    if let Err(error) = crate::chat_notify::deliver_im_reply(
+        &target,
+        &payload,
+        &creds,
+        Some(&reaction_adapter),
+        false,
+        None,
+    )
+    .await
+    {
+        tracing::warn!(
+            platform = route.platform.as_str(),
+            channel_id = %route.channel_id,
+            chat_id = %route.chat_id,
+            %error,
+            "failed to deliver Bot v2 reply back to IM"
+        );
+    }
 }
 
 async fn handle_worker_rate_limit_event(
@@ -2322,6 +4698,164 @@ async fn emit_bot_changed_for_coordinator_conversation(
     }
 }
 
+async fn queued_slot_matches_after_turn_event(
+    pool: &SqlitePool,
+    slot: &ActiveGroupTurnSlot,
+    event_turn_id: Uuid,
+) -> bool {
+    if !slot.allows_turn_id(event_turn_id) {
+        return false;
+    }
+    if slot.turn_id.is_some() {
+        return true;
+    }
+    let Some(input_id) = slot.queued_input_id else {
+        return true;
+    };
+    let row = sqlx::query(
+        "SELECT turn_id FROM conversation_inputs
+         WHERE id = ? AND conversation_id = ?",
+    )
+    .bind(input_id)
+    .bind(slot.conversation_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    match row {
+        Some(record) => {
+            let bound_turn_id = record.try_get::<Option<Uuid>, _>("turn_id").ok().flatten();
+            if let Some(bound) = bound_turn_id {
+                bound == event_turn_id
+            } else {
+                // Input has not been dispatched into a real turn yet. Any real turn in
+                // `conversation_turns` (such as an older in-flight turn or an earlier queued
+                // turn) MUST be rejected so Message 2 never consumes Message 1's completion.
+                let is_real_turn: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE id = ? AND conversation_id = ?)",
+                )
+                .bind(event_turn_id)
+                .bind(slot.conversation_id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(true);
+                !is_real_turn
+            }
+        }
+        None => true,
+    }
+}
+
+fn turn_id_contradicts(candidate_id: &str, expected_turn_id: &str) -> bool {
+    let trimmed = candidate_id.trim();
+    if trimmed.is_empty() || trimmed == expected_turn_id || trimmed.contains(expected_turn_id) {
+        return false;
+    }
+    let prefix = trimmed.split(':').next().unwrap_or(trimmed);
+    Uuid::parse_str(prefix).is_ok_and(|parsed| parsed.to_string() != expected_turn_id)
+}
+
+async fn extract_assistant_reply_for_turn(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+) -> Option<String> {
+    let rows = sqlx::query(
+        "SELECT row_id, row_json FROM conversation_timeline_rows
+         WHERE conversation_id = ?
+           AND deleted_sequence IS NULL
+         ORDER BY sort_index DESC
+         LIMIT 32",
+    )
+    .bind(conversation_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+
+    let turn_id_str = turn_id.to_string();
+    let parsed_rows: Vec<(String, MessageTurn)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let raw = row.try_get::<String, _>("row_json").ok()?;
+            let row_id = row.try_get::<String, _>("row_id").unwrap_or_default();
+            let timeline_row = serde_json::from_str::<TimelineRow>(&raw).ok()?;
+            match timeline_row.row {
+                ConversationTimelineRow::MessageTurn { turn, .. } => Some((row_id, turn)),
+                _ => None,
+            }
+        })
+        .collect();
+
+    let extract_text = |turn: &MessageTurn| -> Option<String> {
+        let text_parts: Vec<&str> = turn
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        if text_parts.is_empty() {
+            return None;
+        }
+        let joined = text_parts.join("\n");
+        Some(if joined.chars().count() > GROUP_REPLY_EXTRACT_MAX_CHARS {
+            short_prefix(&joined, GROUP_REPLY_EXTRACT_MAX_CHARS)
+        } else {
+            joined
+        })
+    };
+
+    // Pass 1: exact `turn_id` match on an Assistant row.
+    let mut saw_exact_assistant_row = false;
+    for (row_id, turn) in &parsed_rows {
+        if turn.role != TurnRole::Assistant {
+            continue;
+        }
+        if turn.id == turn_id_str
+            || row_id == &turn_id_str
+            || row_id.contains(&turn_id_str)
+            || turn.id.contains(&turn_id_str)
+        {
+            saw_exact_assistant_row = true;
+            if let Some(clipped) = extract_text(turn) {
+                return Some(clipped);
+            }
+        }
+    }
+    if saw_exact_assistant_row {
+        // The exact turn existed as a tool-only / empty assistant row; do not fall back.
+        return None;
+    }
+
+    // Pass 2: bounded fallback strictly before crossing any `TurnRole::User` boundary.
+    for (row_id, turn) in &parsed_rows {
+        if turn.role == TurnRole::User {
+            break;
+        }
+        if turn.role != TurnRole::Assistant {
+            continue;
+        }
+        if turn_id_contradicts(&turn.id, &turn_id_str)
+            || turn_id_contradicts(row_id, &turn_id_str)
+        {
+            continue;
+        }
+        if let Some(clipped) = extract_text(turn) {
+            return Some(clipped);
+        }
+    }
+    None
+}
+
 async fn extract_latest_conversation_message_preview(
     pool: &SqlitePool,
     conversation_id: Uuid,
@@ -2383,6 +4917,10 @@ async fn extract_latest_conversation_message_preview_with_limit(
             continue;
         }
         let joined = text_parts.join(" ");
+        if turn.role == TurnRole::User && joined.trim_start().starts_with(BOOTSTRAP_GREETING_PREFIX)
+        {
+            continue;
+        }
         if let Some(preview) = format_single_line_preview(&joined, max_chars) {
             let timestamp = turn
                 .completed_at
@@ -2408,12 +4946,12 @@ async fn reconcile_parent_item_after_worker_settlement(
     items: &Arc<SqliteBotItemService>,
     item_id: &str,
     last_summary_or_err: Option<String>,
-) {
+) -> Option<BotItemStatus> {
     let Ok(all_workers) = workers.list_item_workers(item_id).await else {
-        return;
+        return None;
     };
     if all_workers.is_empty() || all_workers.iter().any(|w| !w.status.is_terminal()) {
-        return;
+        return items.get_item(item_id).await.ok().map(|item| item.status);
     }
 
     let any_failed = all_workers
@@ -2422,18 +4960,23 @@ async fn reconcile_parent_item_after_worker_settlement(
 
     for attempt in 0..ITEM_RECONCILE_RETRY_ATTEMPTS {
         let Ok(item) = items.get_item(item_id).await else {
-            return;
+            return None;
         };
         if !matches!(item.status, BotItemStatus::Working | BotItemStatus::Waiting) {
-            return;
+            return Some(item.status);
         }
+        let target_status = if any_failed {
+            BotItemStatus::NeedsYou
+        } else {
+            BotItemStatus::Done
+        };
         let req = if any_failed {
             UpdateBotItemRequest {
                 item_id: item.id.clone(),
                 expected_version: item.version,
                 title: None,
                 summary: None,
-                status: Some(BotItemStatus::NeedsYou),
+                status: Some(target_status),
                 priority: None,
                 needs_you_reason: Some(Some(
                     last_summary_or_err
@@ -2450,7 +4993,7 @@ async fn reconcile_parent_item_after_worker_settlement(
                 expected_version: item.version,
                 title: None,
                 summary: last_summary_or_err.clone(),
-                status: Some(BotItemStatus::Done),
+                status: Some(target_status),
                 priority: None,
                 needs_you_reason: Some(None),
                 needs_you_payload: Some(None),
@@ -2460,7 +5003,7 @@ async fn reconcile_parent_item_after_worker_settlement(
         };
 
         match items.update_item(req).await {
-            Ok(_) => return,
+            Ok(updated) => return Some(updated.status),
             Err(BotError::OptimisticLockConflict { .. })
                 if attempt + 1 < ITEM_RECONCILE_RETRY_ATTEMPTS =>
             {
@@ -2472,10 +5015,11 @@ async fn reconcile_parent_item_after_worker_settlement(
                     %error,
                     "failed to reconcile parent bot_item status after worker settlement"
                 );
-                return;
+                return Some(item.status);
             }
         }
     }
+    None
 }
 
 fn resolve_bot_v2_roots(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -2790,4 +5334,2381 @@ pub(crate) mod test_support {
             .expect("created bot present");
         assert!(entry_after_new["lastMessagePreview"].is_null());
     }
+
+    #[test]
+    fn completion_wake_decision_honors_always_settled_only_and_silent_policies() {
+        // Always wakes immediately even while sibling workers are still running.
+        assert!(should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::Always,
+            false,
+            false
+        ));
+        assert!(should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::Always,
+            true,
+            false
+        ));
+
+        // SettledOnly (alias batch_only) waits until all sibling workers settle (unless NeedsYou).
+        assert!(!should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::SettledOnly,
+            false,
+            false
+        ));
+        assert!(should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::SettledOnly,
+            true,
+            false
+        ));
+        assert!(should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::SettledOnly,
+            false,
+            true
+        ));
+
+        // Silent suppresses automatic wake even when all workers settle, except on NeedsYou escalation.
+        assert!(!should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::Silent,
+            false,
+            false
+        ));
+        assert!(!should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::Silent,
+            true,
+            false
+        ));
+        assert!(should_wake_coordinator_on_worker_settlement(
+            BotWorkerCompletionWake::Silent,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn worker_settlement_wake_prompt_reports_settled_and_remaining_workers() {
+        use api_types::bot_v2::{BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy};
+
+        let make_worker = |id: &str, role: &str, status: BotWorkerStatus| BotWorkerRunRecord {
+            id: id.to_string(),
+            item_id: "item-42".to_string(),
+            bot_id: "bot-1".to_string(),
+            delegation_run_id: None,
+            conversation_id: None,
+            role_label: Some(role.to_string()),
+            target_environment_id: None,
+            target_project_id: None,
+            worktree_strategy: BotWorktreeStrategy::NewWorktree,
+            worktree_path: None,
+            git_branch: None,
+            agent_id: "claude_code".to_string(),
+            model_id: None,
+            status,
+            progress_phase: None,
+            result_summary: None,
+            error_message: None,
+            handed_over_at: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            finished_at: None,
+        };
+
+        let w1 = make_worker("w-1", "backend", BotWorkerStatus::Completed);
+        let w2 = make_worker("w-2", "frontend", BotWorkerStatus::Running);
+
+        let partial = build_worker_settlement_wake_prompt(
+            &w1,
+            true,
+            Some("API ready"),
+            &[w1.clone(), w2],
+        );
+        assert!(partial.contains("settled_workers: 1/2"));
+        assert!(partial.contains("remaining_workers: 1 [w-2 (frontend: running)]"));
+        assert!(partial.contains("while sibling workers continue running"));
+
+        let w2_done = make_worker("w-2", "frontend", BotWorkerStatus::Completed);
+        let complete = build_worker_settlement_wake_prompt(
+            &w2_done,
+            true,
+            Some("UI ready"),
+            &[w1, w2_done.clone()],
+        );
+        assert!(complete.contains("settled_workers: 2/2"));
+        assert!(complete.contains("remaining_workers: 0 (all workers settled)"));
+    }
+
+    #[tokio::test]
+    async fn worker_completion_wake_roundtrips_through_migration_state_persistence() {
+        let harness = build_bot_host_test_harness().await;
+
+        // Default fallback when nothing recorded is Always
+        assert_eq!(
+            load_worker_completion_wake(&harness.bots.pool, "wrk-unrecorded").await,
+            BotWorkerCompletionWake::Always
+        );
+
+        harness
+            .bots
+            .record_worker_completion_wake("wrk-silent", BotWorkerCompletionWake::Silent)
+            .await;
+        assert_eq!(
+            load_worker_completion_wake(&harness.bots.pool, "wrk-silent").await,
+            BotWorkerCompletionWake::Silent
+        );
+
+        harness
+            .bots
+            .record_worker_completion_wake("wrk-batch", BotWorkerCompletionWake::SettledOnly)
+            .await;
+        assert_eq!(
+            load_worker_completion_wake(&harness.bots.pool, "wrk-batch").await,
+            BotWorkerCompletionWake::SettledOnly
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_greeting_prompt_uses_private_tags_and_preview_extractor_skips_it() {
+        use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
+        use api_types::bot_v2::CreateBotRequest;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Nova".to_string(),
+                slug: Some("nova".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        let prompt = build_bot_bootstrap_greeting_prompt(&bot);
+        assert!(prompt.starts_with(BOOTSTRAP_GREETING_PREFIX));
+        assert!(prompt.ends_with(BOOTSTRAP_GREETING_SUFFIX));
+        assert!(prompt.contains("Nova"));
+        assert!(prompt.contains("SOUL.md"));
+
+        let ensured = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure bot chat");
+        let conv_id = Uuid::parse_str(&ensured.conversation_id).expect("valid conversation uuid");
+        let now = Utc::now();
+
+        let bootstrap_user_row = TimelineRow {
+            row_id: "turn-boot-user".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-boot-user".to_string(),
+                    role: TurnRole::User,
+                    blocks: vec![ContentBlock::Text { text: prompt }],
+                    timestamp: now,
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: Some(now),
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+        let row_json = serde_json::to_string(&bootstrap_user_row).expect("serialize row");
+        sqlx::query(
+            "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+             VALUES (?, 1, ?, 1, ?)",
+        )
+        .bind(conv_id)
+        .bind(&bootstrap_user_row.row_id)
+        .bind(&row_json)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert bootstrap user row");
+
+        // Synthetic <dimo-private-bootstrap> user message alone must not appear as preview
+        assert_eq!(
+            extract_latest_conversation_message_preview(&harness.bots.pool, conv_id).await,
+            None
+        );
+
+        let greeting_row = TimelineRow {
+            row_id: "turn-boot-assistant".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-boot-assistant".to_string(),
+                    role: TurnRole::Assistant,
+                    blocks: vec![ContentBlock::Text {
+                        text: "Hi! I'm Nova. What should we tackle first?".to_string(),
+                    }],
+                    timestamp: now,
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: Some(now),
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+        let greeting_json = serde_json::to_string(&greeting_row).expect("serialize greeting");
+        sqlx::query(
+            "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+             VALUES (?, 2, ?, 1, ?)",
+        )
+        .bind(conv_id)
+        .bind(&greeting_row.row_id)
+        .bind(&greeting_json)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert greeting row");
+
+        let preview =
+            extract_latest_conversation_message_preview(&harness.bots.pool, conv_id).await;
+        assert_eq!(
+            preview.map(|(text, _)| text),
+            Some("Hi! I'm Nova. What should we tackle first?".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn group_conversation_is_isolated_from_bot_dm_and_excluded_from_dm_sessions() {
+        use api_types::bot_v2::CreateBotRequest;
+        use bots::group::CreateGroupSpaceV2Input;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Iso Bot".to_string(),
+                slug: Some("iso-bot".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Iso Squad".to_string(),
+                slug: Some("iso-squad".to_string()),
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![],
+            })
+            .await
+            .expect("create group");
+
+        let dm_conv = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure DM chat");
+        let group_conv_first = harness
+            .bots
+            .ensure_bot_group_chat(&group.group.id, &bot.id)
+            .await
+            .expect("ensure group chat");
+        let group_conv_second = harness
+            .bots
+            .ensure_bot_group_chat(&group.group.id, &bot.id)
+            .await
+            .expect("ensure group chat idempotent");
+
+        assert_ne!(
+            dm_conv.conversation_id, group_conv_first.conversation_id,
+            "group conversation must be strictly isolated from 1-on-1 DM conversation"
+        );
+        assert_eq!(
+            group_conv_first.conversation_id, group_conv_second.conversation_id,
+            "ensure_bot_group_chat must be idempotent per (group_id, bot_id)"
+        );
+
+        let expected_key = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{}:{}", group.group.id, bot.id);
+        let mapping =
+            get_migration_mapping(&harness.bots.pool, MigrationEntityKind::Run, &expected_key)
+                .await
+                .expect("query migration mapping")
+                .expect("group_chat_conv mapping persisted");
+        assert_eq!(
+            mapping.primary_conversation_id.as_deref(),
+            Some(group_conv_first.conversation_id.as_str())
+        );
+
+        let dm_sessions = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list DM sessions");
+        assert_eq!(dm_sessions.len(), 1);
+        assert_eq!(dm_sessions[0].conversation_id, dm_conv.conversation_id);
+        assert!(
+            dm_sessions
+                .iter()
+                .all(|s| s.conversation_id != group_conv_first.conversation_id),
+            "DM session list must never leak isolated group conversations"
+        );
+    }
+
+    #[tokio::test]
+    async fn sequential_group_round_dispatches_single_seat_advances_on_pass_and_handoff() {
+        use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+
+        let alpha = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Alpha".to_string(),
+                slug: Some("alpha".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+        let beta = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Beta".to_string(),
+                slug: Some("beta".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create beta");
+        let boss = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Boss".to_string(),
+                slug: Some("boss".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create boss");
+
+        let detail = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Seq Squad".to_string(),
+                slug: Some("seq-squad".to_string()),
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: Some("# Charter\nBe concise.".to_string()),
+                members: vec![
+                    GroupMemberAssignment {
+                        bot_id: alpha.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: beta.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: boss.id.clone(),
+                        role: GroupMemberRole::Supervisor,
+                    },
+                ],
+            })
+            .await
+            .expect("create group");
+        let group_id = detail.group.id.clone();
+
+        // Pre-verify DM conversations remain untouched throughout the group round
+        let alpha_dm = harness.bots.ensure_bot_chat(&alpha.id).await.expect("alpha dm");
+        let beta_dm = harness.bots.ensure_bot_chat(&beta.id).await.expect("beta dm");
+
+        // 1. Broadcast `@all`: must dispatch ONLY the first active seat initially (NOT all 3 concurrently!)
+        let sent = harness
+            .bots
+            .send_group_chat_message(&group_id, "@all please triage", Some("Tester"))
+            .await
+            .expect("send_group_chat_message");
+        assert_eq!(sent.routed_bot_ids.len(), 3);
+        assert_eq!(
+            sent.dispatched_turns.len(),
+            1,
+            "sequential scheduler must dispatch ONLY the first active seat initially"
+        );
+        let first_turn = &sent.dispatched_turns[0];
+        assert_ne!(
+            first_turn.conversation_id, alpha_dm.conversation_id,
+            "group turn must use isolated group conversation, not alpha DM"
+        );
+        assert_ne!(
+            first_turn.conversation_id, beta_dm.conversation_id,
+            "group turn must use isolated group conversation, not beta DM"
+        );
+
+        // Verify persisted round_robin_cursor reloads even after clearing in-memory cache
+        let persisted_cursor = harness.bots.load_group_round_robin_cursor(&group_id).await;
+        if let Ok(mut map) = harness.bots.group_round_cursors.lock() {
+            map.clear();
+        }
+        assert_eq!(
+            harness.bots.load_group_round_robin_cursor(&group_id).await,
+            persisted_cursor
+        );
+
+        let helper_insert_reply = |pool: SqlitePool, conv_id: Uuid, turn_id: Uuid, sort_idx: i64, text: String| async move {
+            let now = Utc::now();
+            let row = TimelineRow {
+                row_id: turn_id.to_string(),
+                revision: 1,
+                row: ConversationTimelineRow::MessageTurn {
+                    turn: MessageTurn {
+                        id: turn_id.to_string(),
+                        role: TurnRole::Assistant,
+                        blocks: vec![ContentBlock::Text { text }],
+                        timestamp: now,
+                        usage: None,
+                        duration_ms: None,
+                        model: None,
+                        completed_at: Some(now),
+                        agent_message_id: None,
+                    },
+                    phase: "completed".to_string(),
+                    fork_point_status: None,
+                },
+            };
+            let row_json = serde_json::to_string(&row).expect("serialize reply row");
+            sqlx::query(
+                "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+                 VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(conv_id)
+            .bind(sort_idx)
+            .bind(&row.row_id)
+            .bind(&row_json)
+            .execute(&pool)
+            .await
+            .expect("insert assistant reply row");
+        };
+
+        // 2. Seat 0 replies `[PASS]` -> scheduler advances cleanly to seat 1
+        let active_slot_0 = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("active slot 0");
+        let turn_0_id = active_slot_0.turn_id.unwrap_or_else(Uuid::new_v4);
+        helper_insert_reply(
+            harness.bots.pool.clone(),
+            active_slot_0.conversation_id,
+            turn_0_id,
+            100,
+            "[PASS]".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: active_slot_0.conversation_id,
+                turn_id: turn_0_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        let messages_after_seat_0 = harness
+            .bots
+            .list_group_chat_messages(&group_id, Some(10))
+            .await
+            .expect("list group messages");
+        assert_eq!(messages_after_seat_0.len(), 1);
+        assert_eq!(
+            messages_after_seat_0[0].dispatched_turns.len(),
+            2,
+            "persisted GroupMessageRecord must record seat 1 after seat 0 [PASS]"
+        );
+
+        // 3. Seat 1 replies with substantive content -> advances to seat 2 (and records prior reply)
+        let active_slot_1 = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("active slot 1");
+        assert_ne!(active_slot_1.bot_id, active_slot_0.bot_id);
+        let turn_1_id = active_slot_1.turn_id.unwrap_or_else(Uuid::new_v4);
+        helper_insert_reply(
+            harness.bots.pool.clone(),
+            active_slot_1.conversation_id,
+            turn_1_id,
+            101,
+            "Investigated logs; handing over to next seat.".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: active_slot_1.conversation_id,
+                turn_id: turn_1_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        let messages_after_seat_1 = harness
+            .bots
+            .list_group_chat_messages(&group_id, Some(10))
+            .await
+            .expect("list group messages");
+        assert_eq!(messages_after_seat_1[0].dispatched_turns.len(), 3);
+
+        // 4. Seat 2 replies with `@alpha` handoff -> starts NextRoundStarted targeting alpha
+        let active_slot_2 = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("active slot 2");
+        let turn_2_id = active_slot_2.turn_id.unwrap_or_else(Uuid::new_v4);
+        helper_insert_reply(
+            harness.bots.pool.clone(),
+            active_slot_2.conversation_id,
+            turn_2_id,
+            102,
+            "Please double-check @alpha".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: active_slot_2.conversation_id,
+                turn_id: turn_2_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        let active_slot_3 = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("handoff active slot 3");
+        assert_eq!(
+            active_slot_3.bot_id, alpha.id,
+            "bot-to-bot @alpha mention must start NextRoundStarted targeting alpha"
+        );
+        assert_eq!(active_slot_3.round_number, 2);
+
+        // 5. Alpha finishes with no @mentions -> round completes and active state is cleaned up
+        let turn_3_id = active_slot_3.turn_id.unwrap_or_else(Uuid::new_v4);
+        helper_insert_reply(
+            harness.bots.pool.clone(),
+            active_slot_3.conversation_id,
+            turn_3_id,
+            103,
+            "Verified and resolved.".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: active_slot_3.conversation_id,
+                turn_id: turn_3_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        assert!(
+            !harness
+                .bots
+                .active_group_rounds
+                .read()
+                .await
+                .contains_key(&group_id),
+            "completed group round must be cleaned up from active_group_rounds"
+        );
+    }
+
+    #[tokio::test]
+    async fn sequential_group_round_enforces_chain_limit_and_escalates_to_supervisor() {
+        use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+
+        let alpha = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Alpha".to_string(),
+                slug: Some("alpha".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+        let beta = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Beta".to_string(),
+                slug: Some("beta".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create beta");
+        let boss = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Boss".to_string(),
+                slug: Some("boss".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create boss");
+
+        let detail = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Chain Squad".to_string(),
+                slug: Some("chain-squad".to_string()),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![
+                    GroupMemberAssignment {
+                        bot_id: alpha.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: beta.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: boss.id.clone(),
+                        role: GroupMemberRole::Supervisor,
+                    },
+                ],
+            })
+            .await
+            .expect("create group");
+        let group_id = detail.group.id.clone();
+
+        // Start directly on `@alpha`, then ping-pong `@beta` <-> `@alpha` until chain_limit triggers escalation to Boss
+        harness
+            .bots
+            .send_group_chat_message(&group_id, "@alpha start ping-pong", Some("Tester"))
+            .await
+            .expect("send initial mention");
+
+        let mut escalated_to_boss = false;
+        for step in 0..8_i64 {
+            let slot = harness
+                .bots
+                .active_group_rounds
+                .read()
+                .await
+                .get(&group_id)
+                .and_then(|s| s.active_slot.clone())
+                .expect("active slot during chain");
+
+            if slot.bot_id == boss.id {
+                escalated_to_boss = true;
+                // Boss closes out the escalated round cleanly
+                let turn_id = slot.turn_id.unwrap_or_else(Uuid::new_v4);
+                let now = Utc::now();
+                let row = TimelineRow {
+                    row_id: turn_id.to_string(),
+                    revision: 1,
+                    row: ConversationTimelineRow::MessageTurn {
+                        turn: MessageTurn {
+                            id: turn_id.to_string(),
+                            role: TurnRole::Assistant,
+                            blocks: vec![ContentBlock::Text {
+                                text: "Supervisor decision: stop ping-pong and ship.".to_string(),
+                            }],
+                            timestamp: now,
+                            usage: None,
+                            duration_ms: None,
+                            model: None,
+                            completed_at: Some(now),
+                            agent_message_id: None,
+                        },
+                        phase: "completed".to_string(),
+                        fork_point_status: None,
+                    },
+                };
+                sqlx::query(
+                    "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+                     VALUES (?, ?, ?, 1, ?)",
+                )
+                .bind(slot.conversation_id)
+                .bind(200 + step)
+                .bind(&row.row_id)
+                .bind(serde_json::to_string(&row).expect("serialize row"))
+                .execute(&harness.bots.pool)
+                .await
+                .expect("insert boss reply");
+
+                harness
+                    .bots
+                    .handle_group_round_after_turn_event(&AfterTurnEvent {
+                        conversation_id: slot.conversation_id,
+                        turn_id,
+                        status: "completed".to_string(),
+                        stop_reason: None,
+                        error_message: None,
+                    })
+                    .await;
+                break;
+            }
+
+            let handoff_reply = if slot.bot_id == alpha.id {
+                "Your turn @beta"
+            } else {
+                "Back to you @alpha"
+            };
+            let turn_id = slot.turn_id.unwrap_or_else(Uuid::new_v4);
+            let now = Utc::now();
+            let row = TimelineRow {
+                row_id: turn_id.to_string(),
+                revision: 1,
+                row: ConversationTimelineRow::MessageTurn {
+                    turn: MessageTurn {
+                        id: turn_id.to_string(),
+                        role: TurnRole::Assistant,
+                        blocks: vec![ContentBlock::Text {
+                            text: handoff_reply.to_string(),
+                        }],
+                        timestamp: now,
+                        usage: None,
+                        duration_ms: None,
+                        model: None,
+                        completed_at: Some(now),
+                        agent_message_id: None,
+                    },
+                    phase: "completed".to_string(),
+                    fork_point_status: None,
+                },
+            };
+            sqlx::query(
+                "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+                 VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(slot.conversation_id)
+            .bind(200 + step)
+            .bind(&row.row_id)
+            .bind(serde_json::to_string(&row).expect("serialize row"))
+            .execute(&harness.bots.pool)
+            .await
+            .expect("insert handoff reply");
+
+            harness
+                .bots
+                .handle_group_round_after_turn_event(&AfterTurnEvent {
+                    conversation_id: slot.conversation_id,
+                    turn_id,
+                    status: "completed".to_string(),
+                    stop_reason: None,
+                    error_message: None,
+                })
+                .await;
+        }
+
+        assert!(
+            escalated_to_boss,
+            "ping-pong @mention chain must hit chain_limit and escalate to Supervisor Boss"
+        );
+        assert!(
+            !harness
+                .bots
+                .active_group_rounds
+                .read()
+                .await
+                .contains_key(&group_id),
+            "escalated round must clean up after supervisor concludes"
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_bot_chat_session_rejects_cross_bot_and_group_sessions_and_allows_own() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+
+        let bot_a = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Bot Alpha".to_string(),
+                slug: Some("bot-alpha-own".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create bot_a");
+
+        let bot_b = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Bot Beta".to_string(),
+                slug: Some("bot-beta-own".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create bot_b");
+
+        let a_dm_1 = harness
+            .bots
+            .ensure_bot_chat(&bot_a.id)
+            .await
+            .expect("ensure bot_a dm 1");
+        let a_dm_2 = harness
+            .bots
+            .new_bot_chat_session(&bot_a.id)
+            .await
+            .expect("new bot_a dm 2");
+        assert_ne!(a_dm_1.conversation_id, a_dm_2.conversation_id);
+
+        let b_dm = harness
+            .bots
+            .ensure_bot_chat(&bot_b.id)
+            .await
+            .expect("ensure bot_b dm");
+
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Ownership Group".to_string(),
+                slug: None,
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![GroupMemberAssignment {
+                    bot_id: bot_a.id.clone(),
+                    role: GroupMemberRole::Member,
+                }],
+            })
+            .await
+            .expect("create group");
+        let a_group_conv = harness
+            .bots
+            .ensure_bot_group_chat(&group.group.id, &bot_a.id)
+            .await
+            .expect("ensure bot_a group chat");
+
+        // 1. Cross-bot switch must be rejected.
+        let cross_err = harness
+            .bots
+            .switch_bot_chat_session(&bot_a.id, &b_dm.conversation_id)
+            .await
+            .expect_err("switching bot_a to bot_b DM must fail");
+        assert!(
+            matches!(cross_err, BotError::InvalidInput(_)),
+            "expected InvalidInput for cross-bot switch, got {cross_err:?}"
+        );
+
+        // 2. Switching DM to a group chat conversation must be rejected.
+        let group_err = harness
+            .bots
+            .switch_bot_chat_session(&bot_a.id, &a_group_conv.conversation_id)
+            .await
+            .expect_err("switching bot_a DM to group conversation must fail");
+        assert!(
+            matches!(group_err, BotError::InvalidInput(_)),
+            "expected InvalidInput for group conversation switch, got {group_err:?}"
+        );
+
+        // 3. Switching back to bot_a's own earlier DM session must succeed.
+        let switched = harness
+            .bots
+            .switch_bot_chat_session(&bot_a.id, &a_dm_1.conversation_id)
+            .await
+            .expect("switching back to own DM session must succeed");
+        assert_eq!(switched.conversation_id, a_dm_1.conversation_id);
+    }
+
+    #[tokio::test]
+    async fn inspect_conversation_returns_pending_permission_and_pending_question_ids() {
+        use agents::conversation::ConversationQuestionRequest;
+        use api_types::bot_v2::CreateBotRequest;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Inspector Bot".to_string(),
+                slug: Some("inspector-bot".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create bot");
+
+        let chat = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure chat session");
+        let conv_uuid = Uuid::parse_str(&chat.conversation_id).expect("parse conv uuid");
+        let turn_id = Uuid::new_v4();
+
+        // Insert blocked turn + pending permission in conversation_permissions.
+        sqlx::query(
+            "INSERT INTO conversation_turns (id, conversation_id, ordinal, role, status)
+             VALUES (?, ?, 1, 'user_prompt', 'blocked')",
+        )
+        .bind(turn_id)
+        .bind(conv_uuid)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert blocked turn");
+
+        let perm_row_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversation_permissions
+                (id, conversation_id, turn_id, permission_id, title, details_json, options_json, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
+        )
+        .bind(perm_row_id)
+        .bind(conv_uuid)
+        .bind(turn_id)
+        .bind("perm_exec_shell_42")
+        .bind("Allow shell command")
+        .bind(
+            json!({
+                "toolName": "bash_exec",
+                "reason": "Need to run cargo check"
+            })
+            .to_string(),
+        )
+        .bind(json!(["allow_once", "deny"]).to_string())
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert pending permission");
+
+        // Insert pending QuestionRequest side row in conversation_timeline_rows.
+        let asked_at = Utc::now();
+        let q_row = TimelineRow {
+            row_id: "question:q_deploy_env_99".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::QuestionRequest {
+                request: ConversationQuestionRequest {
+                    question_id: "q_deploy_env_99".to_string(),
+                    prompt: "Deploy to staging or production?".to_string(),
+                    options: vec!["staging".to_string(), "production".to_string()],
+                    asked_at: Some(asked_at),
+                    schema: None,
+                },
+                response: None,
+            },
+        };
+        sqlx::query(
+            "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+             VALUES (?, 5, ?, 1, ?)",
+        )
+        .bind(conv_uuid)
+        .bind(&q_row.row_id)
+        .bind(serde_json::to_string(&q_row).expect("serialize question row"))
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert question side row");
+
+        let adapter = ServerWorkerExecutionAdapter::new(
+            harness.bots.pool.clone(),
+            harness.bots.conversations.clone(),
+            harness._temp.path().to_path_buf(),
+        );
+        let (_messages, pending) = adapter
+            .inspect_conversation(&chat.conversation_id, None)
+            .await
+            .expect("inspect_conversation");
+
+        let pending = pending.expect("expected pending payload");
+        assert_eq!(pending["permissionId"], "perm_exec_shell_42");
+        assert_eq!(pending["questionId"], "q_deploy_env_99");
+        assert_eq!(
+            pending["pendingPermission"]["permissionId"],
+            "perm_exec_shell_42"
+        );
+        assert_eq!(pending["pendingPermission"]["toolName"], "bash_exec");
+        assert_eq!(
+            pending["pendingPermission"]["reason"],
+            "Need to run cargo check"
+        );
+        assert_eq!(
+            pending["pendingQuestion"]["questionId"],
+            "q_deploy_env_99"
+        );
+        assert_eq!(
+            pending["pendingQuestion"]["prompt"],
+            "Deploy to staging or production?"
+        );
+        assert_eq!(
+            pending["pendingQuestion"]["options"],
+            json!(["staging", "production"])
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_offer_persistence_decide_cleanup_and_mcp_validation() {
+        use api_types::bot_v2::CreateBotRequest;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Offer Bot".to_string(),
+                slug: Some("offer-bot".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create bot");
+
+        let offer_incomplete = BotConnectorOfferRecord {
+            offer_id: "offer_mcp_1".to_string(),
+            bot_id: bot.id.clone(),
+            connector_kind: ConnectorBindingKind::McpServer,
+            name: "GitHub MCP".to_string(),
+            summary: "Read repository issues".to_string(),
+            suggested_config: Some(json!({})),
+            provider: Some("github".to_string()),
+            suggested_binding_id: Some("github-mcp".to_string()),
+            suggested_account_id: None,
+            suggested_allowed_tools: vec!["list_issues".to_string()],
+            inheritable_by_workers: true,
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        };
+        harness
+            .bots
+            .persist_connector_offer(offer_incomplete)
+            .await
+            .expect("persist offer 1");
+
+        let listed = harness
+            .bots
+            .list_connector_offers(&bot.id)
+            .await
+            .expect("list offers");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].offer_id, "offer_mcp_1");
+
+        // Accepting an MCP offer with neither endpointUrl nor stdio command must fail cleanly
+        // and leave the offer persisted so the owner can retry with transport details.
+        let invalid_err = harness
+            .bots
+            .decide_connector_offer(
+                &bot.id,
+                "offer_mcp_1",
+                "accept",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("accepting incomplete mcp_server offer must error");
+        assert!(matches!(invalid_err, BotError::InvalidInput(_)));
+        assert_eq!(
+            harness
+                .bots
+                .list_connector_offers(&bot.id)
+                .await
+                .expect("list offers after failed accept")
+                .len(),
+            1
+        );
+
+        // Accepting with an explicit endpointUrl override creates an enabled binding and removes the offer.
+        let accepted = harness
+            .bots
+            .decide_connector_offer(
+                &bot.id,
+                "offer_mcp_1",
+                "accept",
+                None,
+                None,
+                None,
+                Some("https://mcp.github.example/sse".to_string()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("accept offer with endpointUrl");
+        assert_eq!(accepted.decision, "accept");
+        assert!(!accepted.needs_configuration);
+        let binding = accepted.binding.expect("binding created on accept");
+        assert_eq!(binding.binding_id, "github-mcp");
+        assert!(binding.enabled);
+        assert_eq!(
+            binding.config_json["endpoint"],
+            "https://mcp.github.example/sse"
+        );
+        assert_eq!(
+            binding.config_json["endpointUrl"],
+            "https://mcp.github.example/sse"
+        );
+        assert!(
+            harness
+                .bots
+                .list_connector_offers(&bot.id)
+                .await
+                .expect("list offers after accept")
+                .is_empty(),
+            "accepted offer must be removed from persisted storage"
+        );
+
+        // Persist a second offer and dismiss it — must remove without creating a binding.
+        let offer_dismiss = BotConnectorOfferRecord {
+            offer_id: "offer_mcp_2".to_string(),
+            bot_id: bot.id.clone(),
+            connector_kind: ConnectorBindingKind::McpServer,
+            name: "Linear MCP".to_string(),
+            summary: "Track issues".to_string(),
+            suggested_config: Some(json!({ "url": "https://mcp.linear.example" })),
+            provider: Some("linear".to_string()),
+            suggested_binding_id: Some("linear-mcp".to_string()),
+            suggested_account_id: None,
+            suggested_allowed_tools: vec![],
+            inheritable_by_workers: false,
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        };
+        harness
+            .bots
+            .persist_connector_offer(offer_dismiss)
+            .await
+            .expect("persist offer 2");
+
+        let dismissed = harness
+            .bots
+            .decide_connector_offer(
+                &bot.id,
+                "offer_mcp_2",
+                "dismiss",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("dismiss offer 2");
+        assert_eq!(dismissed.decision, "dismiss");
+        assert!(dismissed.binding.is_none());
+        assert!(
+            harness
+                .bots
+                .list_connector_offers(&bot.id)
+                .await
+                .expect("list offers after dismiss")
+                .is_empty()
+        );
+        let bindings = harness
+            .bots
+            .connectors
+            .list_bindings(ConnectorOwnerKind::Bot, &bot.id)
+            .await
+            .expect("list bindings");
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].binding_id, "github-mcp");
+
+        // Persist an offer whose suggested_config only provides `endpointUrl` and accept without overrides.
+        let offer_camel = BotConnectorOfferRecord {
+            offer_id: "offer_mcp_camel".to_string(),
+            bot_id: bot.id.clone(),
+            connector_kind: ConnectorBindingKind::McpServer,
+            name: "Notion MCP".to_string(),
+            summary: "Query docs".to_string(),
+            suggested_config: Some(json!({ "endpointUrl": "https://mcp.notion.example/sse" })),
+            provider: Some("notion".to_string()),
+            suggested_binding_id: Some("notion-mcp".to_string()),
+            suggested_account_id: None,
+            suggested_allowed_tools: vec![],
+            inheritable_by_workers: false,
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        };
+        harness
+            .bots
+            .persist_connector_offer(offer_camel)
+            .await
+            .expect("persist camel offer");
+        let accepted_camel = harness
+            .bots
+            .decide_connector_offer(
+                &bot.id,
+                "offer_mcp_camel",
+                "accept",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("accept offer with suggested endpointUrl");
+        let camel_binding = accepted_camel.binding.expect("camel binding");
+        assert_eq!(
+            camel_binding.config_json["endpoint"],
+            "https://mcp.notion.example/sse"
+        );
+
+        // Persist an offer and accept it with a stdio config_json override (stripping inherited endpointUrl).
+        let offer_stdio = BotConnectorOfferRecord {
+            offer_id: "offer_mcp_stdio".to_string(),
+            bot_id: bot.id.clone(),
+            connector_kind: ConnectorBindingKind::McpServer,
+            name: "Local Stdio MCP".to_string(),
+            summary: "Run local stdio tool".to_string(),
+            suggested_config: Some(json!({ "endpointUrl": "https://stale.example/sse" })),
+            provider: Some("local-stdio".to_string()),
+            suggested_binding_id: Some("local-stdio".to_string()),
+            suggested_account_id: None,
+            suggested_allowed_tools: vec![],
+            inheritable_by_workers: false,
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        };
+        harness
+            .bots
+            .persist_connector_offer(offer_stdio)
+            .await
+            .expect("persist stdio offer");
+        let accepted_stdio = harness
+            .bots
+            .decide_connector_offer(
+                &bot.id,
+                "offer_mcp_stdio",
+                "accept",
+                None,
+                None,
+                None,
+                None,
+                Some(json!({
+                    "transport": "stdio",
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem"]
+                })),
+                None,
+                None,
+            )
+            .await
+            .expect("accept offer with stdio config_json override");
+        let stdio_binding = accepted_stdio.binding.expect("stdio binding");
+        assert_eq!(stdio_binding.config_json["transport"], "stdio");
+        assert_eq!(stdio_binding.config_json["command"], "npx");
+        assert!(stdio_binding.config_json.get("endpoint").is_none());
+        assert!(stdio_binding.config_json.get("endpointUrl").is_none());
+    }
+
+    #[tokio::test]
+    async fn group_home_files_and_isolated_usage_summary() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+
+        let alpha = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Alpha".to_string(),
+                slug: Some("alpha-usage".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create alpha");
+        let beta = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Beta".to_string(),
+                slug: Some("beta-usage".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create beta");
+
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Usage & Home Squad".to_string(),
+                slug: None,
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![
+                    GroupMemberAssignment {
+                        bot_id: alpha.id.clone(),
+                        role: GroupMemberRole::Lead,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: beta.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                ],
+            })
+            .await
+            .expect("create group");
+        let group_id = group.group.id.clone();
+
+        // 1. Group Home file list / write / read / path-traversal / expected_sha256 check
+        let written = harness
+            .bots
+            .write_group_home_file(
+                &group_id,
+                "collection/runbook.md",
+                "# Incident Runbook\nCheck metrics first.\n",
+                None,
+            )
+            .await
+            .expect("write group home file");
+        assert_eq!(written.relative_path, "collection/runbook.md");
+
+        let read_back = harness
+            .bots
+            .read_group_home_file(&group_id, "collection/runbook.md")
+            .await
+            .expect("read group home file");
+        assert_eq!(read_back.content, written.content);
+        assert_eq!(read_back.sha256, written.sha256);
+
+        let entries = harness
+            .bots
+            .list_group_home_files(&group_id, Some("collection"))
+            .await
+            .expect("list group home files");
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.relative_path == "collection/runbook.md")
+        );
+
+        let traversal_err = harness
+            .bots
+            .write_group_home_file(&group_id, "../escape.txt", "nope", None)
+            .await
+            .expect_err("path traversal must be rejected");
+        assert!(matches!(traversal_err, BotError::PathTraversal(_)));
+
+        let sha_err = harness
+            .bots
+            .write_group_home_file(
+                &group_id,
+                "collection/runbook.md",
+                "overwrite",
+                Some("deadbeef"),
+            )
+            .await
+            .expect_err("mismatched expected_sha256 must fail");
+        assert!(matches!(sha_err, BotError::GuardRejected { .. }));
+
+        // 2. Group Usage Summary strictly isolated from 1-on-1 DM tokens
+        let alpha_dm = harness
+            .bots
+            .ensure_bot_chat(&alpha.id)
+            .await
+            .expect("alpha dm");
+        let beta_dm = harness
+            .bots
+            .ensure_bot_chat(&beta.id)
+            .await
+            .expect("beta dm");
+        let alpha_group_chat = harness
+            .bots
+            .ensure_bot_group_chat(&group_id, &alpha.id)
+            .await
+            .expect("alpha group chat");
+        let beta_group_chat = harness
+            .bots
+            .ensure_bot_group_chat(&group_id, &beta.id)
+            .await
+            .expect("beta group chat");
+
+        let mut conn = harness.bots.pool.acquire().await.expect("acquire sqlite conn");
+        for (conv_str, input_toks, output_toks, total_toks, turn_total) in [
+            (&alpha_dm.conversation_id, 50_000_i64, 49_999_i64, 99_999_i64, 7_i64),
+            (&beta_dm.conversation_id, 40_000_i64, 10_000_i64, 50_000_i64, 5_i64),
+            (&alpha_group_chat.conversation_id, 100_i64, 50_i64, 150_i64, 2_i64),
+            (&beta_group_chat.conversation_id, 200_i64, 80_i64, 280_i64, 1_i64),
+        ] {
+            let conv_uuid = Uuid::parse_str(conv_str).expect("parse conv uuid");
+            ConversationUsageSnapshotRecord::upsert(
+                &mut conn,
+                &ConversationUsageSnapshotRecord {
+                    conversation_id: conv_uuid,
+                    last_sequence: 1,
+                    protocol_input_tokens: Some(input_toks),
+                    protocol_output_tokens: Some(output_toks),
+                    protocol_cache_write_tokens: None,
+                    protocol_cache_read_tokens: None,
+                    protocol_total_tokens: Some(total_toks),
+                    context_used: None,
+                    context_window_max: None,
+                    protocol_cost_amount: None,
+                    protocol_cost_currency: None,
+                    model: Some("claude-sonnet-4-5".to_string()),
+                    last_usage_at: None,
+                },
+            )
+            .await
+            .expect("upsert usage snapshot");
+            for ordinal in 1..=turn_total {
+                sqlx::query(
+                    "INSERT INTO conversation_turns (id, conversation_id, ordinal, status)
+                     VALUES (?, ?, ?, 'completed')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(conv_uuid)
+                .bind(ordinal)
+                .execute(&mut *conn)
+                .await
+                .expect("insert conversation turn");
+            }
+        }
+        drop(conn);
+
+        let summary = harness
+            .bots
+            .group_usage_summary(&group_id)
+            .await
+            .expect("group_usage_summary");
+        assert_eq!(summary.group_id, group_id);
+        assert_eq!(summary.total_input_tokens, 300);
+        assert_eq!(summary.total_output_tokens, 130);
+        assert_eq!(summary.total_tokens, 430);
+        assert_eq!(summary.members.len(), 2);
+        let alpha_usage = summary
+            .members
+            .iter()
+            .find(|m| m.bot_id == alpha.id)
+            .expect("alpha member usage");
+        assert_eq!(alpha_usage.input_tokens, 100);
+        assert_eq!(alpha_usage.output_tokens, 50);
+        assert_eq!(alpha_usage.total_tokens, 150);
+        assert_eq!(alpha_usage.turn_count, 2);
+        let beta_usage = summary
+            .members
+            .iter()
+            .find(|m| m.bot_id == beta.id)
+            .expect("beta member usage");
+        assert_eq!(beta_usage.turn_count, 1);
+    }
+
+    #[tokio::test]
+    async fn global_default_agent_fallback_and_archived_guards() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole, UpdateBotRequest};
+        use bots::group::{
+            CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input,
+        };
+
+        let harness = build_bot_host_test_harness().await;
+
+        // Global default agent fallback when default_agent_id is None
+        harness
+            .bots
+            .set_global_default_agent(Some(AgentId::parse("codex").expect("parse codex")));
+        assert_eq!(
+            harness
+                .bots
+                .resolve_effective_agent_id(None)
+                .expect("fallback to global default")
+                .as_str(),
+            "codex"
+        );
+        assert_eq!(
+            harness
+                .bots
+                .resolve_effective_agent_id(Some("claude_code"))
+                .expect("explicit override wins")
+                .as_str(),
+            "claude_code"
+        );
+
+        // Archived Bot guard in send_bot_chat_message
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Archivable Bot".to_string(),
+                slug: Some("archivable-bot".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create bot");
+
+        harness
+            .bots
+            .homes
+            .update_bot(
+                &bot.id,
+                UpdateBotRequest {
+                    status: Some(BotStatus::Archived),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive bot");
+
+        let bot_err = harness
+            .bots
+            .send_bot_chat_message(&bot.id, "hello archived bot", "local_desktop")
+            .await
+            .expect_err("sending to archived bot must fail");
+        assert!(
+            matches!(bot_err, BotError::InvalidInput(ref msg) if msg.to_ascii_lowercase().contains("archived")),
+            "expected archived InvalidInput error, got {bot_err:?}"
+        );
+
+        // Archived Group guard in send_group_chat_message
+        let active_bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Group Member".to_string(),
+                slug: Some("group-member-arch".to_string()),
+                avatar_json: None,
+                default_agent_id: None,
+                default_model: None,
+                soul_markdown: None,
+                memory_markdown: None,
+                is_supervisor: None,
+                skip_bootstrap_greeting: true,
+            })
+            .await
+            .expect("create active bot");
+
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Archivable Group".to_string(),
+                slug: None,
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![GroupMemberAssignment {
+                    bot_id: active_bot.id.clone(),
+                    role: GroupMemberRole::Lead,
+                }],
+            })
+            .await
+            .expect("create group");
+        harness
+            .bots
+            .groups
+            .update_group(
+                &group.group.id,
+                UpdateGroupSpaceV2Input {
+                    status: Some(BotStatus::Archived),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive group");
+
+        let group_err = harness
+            .bots
+            .send_group_chat_message(&group.group.id, "hello archived group", None)
+            .await
+            .expect_err("sending to archived group must fail");
+        assert!(
+            matches!(group_err, BotError::InvalidInput(ref msg) if msg.to_ascii_lowercase().contains("archived")),
+            "expected archived InvalidInput error for group, got {group_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_and_archived_group_and_member_guards() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole, UpdateBotRequest};
+        use bots::group::{
+            CreateGroupSpaceV2Input, GroupMemberAssignment, UpdateGroupSpaceV2Input,
+        };
+
+        let harness = build_bot_host_test_harness().await;
+
+        // Startup bootstrap must seed global_default_agent from deployment config.
+        assert!(
+            harness.bots.global_default_agent().is_some(),
+            "BotRuntime global_default_agent must be initialized at startup"
+        );
+
+        let active_bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Active Seat".to_string(),
+                slug: Some("active-seat".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create active bot");
+        let paused_bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Paused Seat".to_string(),
+                slug: Some("paused-seat".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create paused bot");
+        let archived_bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Archived Seat".to_string(),
+                slug: Some("archived-seat".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create archived bot");
+
+        harness
+            .bots
+            .homes
+            .update_bot(
+                &paused_bot.id,
+                UpdateBotRequest {
+                    status: Some(BotStatus::Paused),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("pause bot");
+        harness
+            .bots
+            .homes
+            .update_bot(
+                &archived_bot.id,
+                UpdateBotRequest {
+                    status: Some(BotStatus::Archived),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive bot");
+
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Guarded Squad".to_string(),
+                slug: Some("guarded-squad".to_string()),
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![
+                    GroupMemberAssignment {
+                        bot_id: paused_bot.id.clone(),
+                        role: GroupMemberRole::Lead,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: archived_bot.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: active_bot.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                ],
+            })
+            .await
+            .expect("create group");
+
+        // 1. Paused group rejects send_group_chat_message_with_attachments.
+        harness
+            .bots
+            .groups
+            .update_group(
+                &group.group.id,
+                UpdateGroupSpaceV2Input {
+                    status: Some(BotStatus::Paused),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("pause group");
+        let paused_err = harness
+            .bots
+            .send_group_chat_message_with_attachments(
+                &group.group.id,
+                "@all hello paused group",
+                Some("Owner"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect_err("sending to paused group must fail");
+        assert!(
+            matches!(paused_err, BotError::InvalidInput(ref msg) if msg.to_ascii_lowercase().contains("paused")),
+            "expected paused InvalidInput error, got {paused_err:?}"
+        );
+
+        // 2. Archived group rejects send_group_chat_message_with_attachments.
+        harness
+            .bots
+            .groups
+            .update_group(
+                &group.group.id,
+                UpdateGroupSpaceV2Input {
+                    status: Some(BotStatus::Archived),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive group");
+        let archived_err = harness
+            .bots
+            .send_group_chat_message_with_attachments(
+                &group.group.id,
+                "@all hello archived group",
+                Some("Owner"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect_err("sending to archived group must fail");
+        assert!(
+            matches!(archived_err, BotError::InvalidInput(ref msg) if msg.to_ascii_lowercase().contains("archived")),
+            "expected archived InvalidInput error, got {archived_err:?}"
+        );
+
+        // 3. Active group skips paused/archived member bots and routes only to active_bot.
+        harness
+            .bots
+            .groups
+            .update_group(
+                &group.group.id,
+                UpdateGroupSpaceV2Input {
+                    status: Some(BotStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("reactivate group");
+        let sent = harness
+            .bots
+            .send_group_chat_message_with_attachments(
+                &group.group.id,
+                "@all status update",
+                Some("Owner"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("active group with one active bot should succeed");
+        assert_eq!(sent.routed_bot_ids, vec![active_bot.id.clone()]);
+        assert_eq!(sent.dispatched_turns.len(), 1);
+        assert_eq!(sent.dispatched_turns[0].bot_id, active_bot.id);
+
+        // 4. Direct send_bot_group_chat_turn rejects paused/archived bots.
+        let origin = CollaborationSpaceOrigin {
+            space_id: group.group.id.clone(),
+            thread_kind: "group".to_string(),
+            sender_kind: "user".to_string(),
+            sender_nickname: "Owner".to_string(),
+            sender_conversation_id: None,
+            sender_member_id: None,
+        };
+        let direct_paused_err = harness
+            .bots
+            .send_bot_group_chat_turn(
+                &group.group.id,
+                &paused_bot.id,
+                "direct turn to paused bot",
+                None,
+                Vec::new(),
+                Vec::new(),
+                origin,
+                "group_v2_chat",
+            )
+            .await
+            .expect_err("direct group turn to paused bot must fail");
+        assert!(
+            matches!(direct_paused_err, BotError::InvalidInput(ref msg) if msg.to_ascii_lowercase().contains("paused")),
+            "expected paused bot InvalidInput error, got {direct_paused_err:?}"
+        );
+
+        // 5. Active group with NO active member bots remaining rejects with explicit error.
+        harness
+            .bots
+            .homes
+            .update_bot(
+                &active_bot.id,
+                UpdateBotRequest {
+                    status: Some(BotStatus::Paused),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("pause last active bot");
+        let no_active_err = harness
+            .bots
+            .send_group_chat_message_with_attachments(
+                &group.group.id,
+                "@all anyone home?",
+                Some("Owner"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect_err("group with no active member bots must fail");
+        assert!(
+            matches!(no_active_err, BotError::InvalidInput(ref msg) if msg.contains("no active member bots")),
+            "expected no active member bots error, got {no_active_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_bot_and_group_pulse_rules_cascade_deletes_only_targeted_rules() {
+        let harness = build_bot_host_test_harness().await;
+        db::models::pulse::ensure_pulse_schema(&harness.bots.pool)
+            .await
+            .expect("pulse schema");
+        let store = db::models::pulse::SqlitePulseStore::new(harness.bots.pool.clone());
+        let now = Utc::now().to_rfc3339();
+
+        let make_bot_rule = |id: &str, member_id: &str| db::models::pulse::PulseRuleUpsert {
+            id: id.to_string(),
+            enabled: true,
+            draft_only: false,
+            mandate_origin: api_types::pulse::MandateOrigin::ExplicitHuman,
+            spec: api_types::pulse::PulseRuleSpec {
+                name: format!("Rule {id}"),
+                description: None,
+                project_id: None,
+                workspace_id: None,
+                eval_mode: api_types::pulse::PulseEvalMode::Auto,
+                orchestrator: api_types::pulse::PresetOrchestratorKind::DirectReflex,
+                filter: api_types::pulse::GateFilterAst::default(),
+                temporal: None,
+                debounce_ms: 0,
+                claim_exclusive: false,
+                targets: vec![api_types::pulse::PulseTargetSpec::Bot {
+                    member_id: member_id.to_string(),
+                    conversation_scope: api_types::pulse::BotConversationScope::FixedPrimary,
+                    mailbox_policy: api_types::pulse::BotMailboxPolicy::FifoSerial,
+                    subscribe_thread: false,
+                    prompt_template: "handle event".to_string(),
+                    thread_id: None,
+                }],
+                callback: None,
+                task_meta: None,
+            },
+            webhook_route_id: None,
+            next_fire_at: None,
+            now: now.clone(),
+        };
+
+        let make_group_rule = |id: &str, space_id: &str| db::models::pulse::PulseRuleUpsert {
+            id: id.to_string(),
+            enabled: true,
+            draft_only: false,
+            mandate_origin: api_types::pulse::MandateOrigin::ExplicitHuman,
+            spec: api_types::pulse::PulseRuleSpec {
+                name: format!("Group Rule {id}"),
+                description: None,
+                project_id: None,
+                workspace_id: None,
+                eval_mode: api_types::pulse::PulseEvalMode::Auto,
+                orchestrator: api_types::pulse::PresetOrchestratorKind::DirectReflex,
+                filter: api_types::pulse::GateFilterAst::default(),
+                temporal: None,
+                debounce_ms: 0,
+                claim_exclusive: false,
+                targets: vec![api_types::pulse::PulseTargetSpec::Group {
+                    space_id: space_id.to_string(),
+                    dispatch_mode: api_types::pulse::GroupDispatchMode::BroadcastLogOnly,
+                    message_template: "notify group".to_string(),
+                }],
+                callback: None,
+                task_meta: None,
+            },
+            webhook_route_id: None,
+            next_fire_at: None,
+            now: now.clone(),
+        };
+
+        // Seed built-in + user-created rules for bot-a, plus unrelated bot-b, group-a, group-b.
+        let builtin_tidy_id = pulse::MemoryTidyUpAutomationConfig::rule_id_for_bot("bot-a");
+        store
+            .save_rule(make_bot_rule(&builtin_tidy_id, "bot-a"))
+            .await
+            .expect("save builtin bot-a rule");
+        store
+            .save_rule(make_bot_rule("rule-user-bot-a", "bot-a"))
+            .await
+            .expect("save user bot-a rule");
+        store
+            .save_rule(make_bot_rule("rule-user-bot-b", "bot-b"))
+            .await
+            .expect("save user bot-b rule");
+        store
+            .save_rule(make_group_rule("rule-user-group-a", "grp-a"))
+            .await
+            .expect("save user group-a rule");
+        store
+            .save_rule(make_group_rule("rule-user-group-b", "grp-b"))
+            .await
+            .expect("save user group-b rule");
+
+        let deleted_bot_rules = harness
+            .bots
+            .cleanup_bot_pulse_rules("bot-a")
+            .await
+            .expect("cleanup bot-a rules");
+        assert_eq!(deleted_bot_rules.len(), 2);
+        assert!(deleted_bot_rules.contains(&builtin_tidy_id));
+        assert!(deleted_bot_rules.contains(&"rule-user-bot-a".to_string()));
+        assert!(store.get_rule(&builtin_tidy_id).await.unwrap().is_none());
+        assert!(store.get_rule("rule-user-bot-a").await.unwrap().is_none());
+        assert!(store.get_rule("rule-user-bot-b").await.unwrap().is_some());
+        assert!(store.get_rule("rule-user-group-a").await.unwrap().is_some());
+
+        let deleted_group_rules = harness
+            .bots
+            .cleanup_group_pulse_rules("grp-a")
+            .await
+            .expect("cleanup grp-a rules");
+        assert_eq!(deleted_group_rules, vec!["rule-user-group-a".to_string()]);
+        assert!(store.get_rule("rule-user-group-a").await.unwrap().is_none());
+        assert!(store.get_rule("rule-user-group-b").await.unwrap().is_some());
+        assert!(store.get_rule("rule-user-bot-b").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn extract_assistant_reply_for_turn_does_not_leak_prior_round_on_tool_only_turn() {
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(api_types::bot_v2::CreateBotRequest {
+                name: "Boundary Bot".to_string(),
+                slug: Some("boundary-bot".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+        let ensured = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure chat");
+        let conv_id = Uuid::parse_str(&ensured.conversation_id).expect("conv uuid");
+
+        let round_1_turn = Uuid::new_v4();
+        let round_2_turn = Uuid::new_v4();
+        let now = Utc::now();
+
+        let insert_row = |pool: SqlitePool, sort_idx: i64, row_id: String, role: TurnRole, turn_id: String, blocks: Vec<ContentBlock>| async move {
+            let row = TimelineRow {
+                row_id: row_id.clone(),
+                revision: 1,
+                row: ConversationTimelineRow::MessageTurn {
+                    turn: MessageTurn {
+                        id: turn_id,
+                        role,
+                        blocks,
+                        timestamp: now,
+                        usage: None,
+                        duration_ms: None,
+                        model: None,
+                        completed_at: Some(now),
+                        agent_message_id: None,
+                    },
+                    phase: "completed".to_string(),
+                    fork_point_status: None,
+                },
+            };
+            sqlx::query(
+                "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+                 VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(conv_id)
+            .bind(sort_idx)
+            .bind(&row_id)
+            .bind(serde_json::to_string(&row).expect("serialize timeline row"))
+            .execute(&pool)
+            .await
+            .expect("insert timeline row");
+        };
+
+        // Round 1: User asks, Assistant replies mentioning @BotB.
+        insert_row(
+            harness.bots.pool.clone(),
+            10,
+            format!("{round_1_turn}:user"),
+            TurnRole::User,
+            format!("{round_1_turn}:user"),
+            vec![ContentBlock::Text {
+                text: "Round 1 prompt".to_string(),
+            }],
+        )
+        .await;
+        insert_row(
+            harness.bots.pool.clone(),
+            20,
+            format!("{round_1_turn}:assistant"),
+            TurnRole::Assistant,
+            format!("{round_1_turn}:assistant"),
+            vec![ContentBlock::Text {
+                text: "Please check @BotB".to_string(),
+            }],
+        )
+        .await;
+
+        // Round 2: New User message followed by a tool-only (no Text blocks) Assistant row.
+        insert_row(
+            harness.bots.pool.clone(),
+            30,
+            format!("{round_2_turn}:user"),
+            TurnRole::User,
+            format!("{round_2_turn}:user"),
+            vec![ContentBlock::Text {
+                text: "Round 2 prompt".to_string(),
+            }],
+        )
+        .await;
+        insert_row(
+            harness.bots.pool.clone(),
+            40,
+            format!("{round_2_turn}:assistant"),
+            TurnRole::Assistant,
+            format!("{round_2_turn}:assistant"),
+            vec![],
+        )
+        .await;
+
+        // Extracting Round 2 MUST return None instead of leaking Round 1's "Please check @BotB"!
+        let round_2_reply =
+            extract_assistant_reply_for_turn(&harness.bots.pool, conv_id, round_2_turn).await;
+        assert_eq!(
+            round_2_reply, None,
+            "tool-only Round 2 must NOT leak Round 1 assistant reply across User boundary"
+        );
+
+        // Even for a turn_3 that has no assistant row at all after Round 2's User boundary,
+        // extraction MUST stop at TurnRole::User and return None.
+        let round_3_turn = Uuid::new_v4();
+        let round_3_reply =
+            extract_assistant_reply_for_turn(&harness.bots.pool, conv_id, round_3_turn).await;
+        assert_eq!(round_3_reply, None);
+
+        // Exact lookup for Round 1 still succeeds even though Round 2 User row sits on top.
+        let round_1_reply =
+            extract_assistant_reply_for_turn(&harness.bots.pool, conv_id, round_1_turn).await;
+        assert_eq!(round_1_reply.as_deref(), Some("Please check @BotB"));
+    }
+
+    #[tokio::test]
+    async fn group_round_queued_second_message_ignores_first_turn_completion() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+
+        let alpha = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Alpha".to_string(),
+                slug: Some("alpha-race".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+        let beta = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Beta".to_string(),
+                slug: Some("beta-race".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create beta");
+
+        let detail = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Concurrent Squad".to_string(),
+                slug: None,
+                governance_mode: GroupGovernanceMode::LeadCoordinated,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![
+                    GroupMemberAssignment {
+                        bot_id: alpha.id.clone(),
+                        role: GroupMemberRole::Lead,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: beta.id.clone(),
+                        role: GroupMemberRole::Member,
+                    },
+                ],
+            })
+            .await
+            .expect("create group");
+        let group_id = detail.group.id.clone();
+
+        // Message 1 dispatches immediately to Lead (Alpha), leaving Alpha's group turn in-flight.
+        let msg1 = harness
+            .bots
+            .send_group_chat_message(&group_id, "@all message one", Some("Owner"))
+            .await
+            .expect("send message 1");
+        assert_eq!(msg1.dispatched_turns.len(), 1);
+        let msg1_slot = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("msg1 active slot");
+        let conv_alpha = msg1_slot.conversation_id;
+        let turn_1_id = msg1_slot.turn_id.expect("msg1 must have exact turn_1_id");
+        assert_eq!(msg1_slot.bot_id, alpha.id);
+
+        // Message 2 arrives while Message 1's turn on Alpha is still in-flight!
+        // `submit_input` queues Message 2 (`turn_id: None`, `queued_input_id: Some(input_2)`).
+        let msg2 = harness
+            .bots
+            .send_group_chat_message(&group_id, "@all message two", Some("Owner"))
+            .await
+            .expect("send message 2 while msg1 is in-flight");
+        let msg2_slot = harness
+            .bots
+            .active_group_rounds
+            .read()
+            .await
+            .get(&group_id)
+            .and_then(|s| s.active_slot.clone())
+            .expect("msg2 active slot");
+        assert_eq!(msg2_slot.conversation_id, conv_alpha);
+        assert_eq!(msg2_slot.turn_id, None, "queued msg2 slot has turn_id=None");
+        let queued_input_2 = msg2_slot
+            .queued_input_id
+            .expect("queued msg2 slot must record queued_input_id");
+        assert!(
+            msg2_slot.ignore_turn_ids.contains(&turn_1_id),
+            "msg2 slot must ignore superseded in-flight turn_1_id"
+        );
+
+        let insert_reply = |pool: SqlitePool, conv_id: Uuid, turn_id: Uuid, sort_idx: i64, text: String| async move {
+            let now = Utc::now();
+            let row = TimelineRow {
+                row_id: turn_id.to_string(),
+                revision: 1,
+                row: ConversationTimelineRow::MessageTurn {
+                    turn: MessageTurn {
+                        id: turn_id.to_string(),
+                        role: TurnRole::Assistant,
+                        blocks: vec![ContentBlock::Text { text }],
+                        timestamp: now,
+                        usage: None,
+                        duration_ms: None,
+                        model: None,
+                        completed_at: Some(now),
+                        agent_message_id: None,
+                    },
+                    phase: "completed".to_string(),
+                    fork_point_status: None,
+                },
+            };
+            sqlx::query(
+                "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+                 VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(conv_id)
+            .bind(sort_idx)
+            .bind(&row.row_id)
+            .bind(serde_json::to_string(&row).expect("serialize reply"))
+            .execute(&pool)
+            .await
+            .expect("insert reply row");
+        };
+
+        // 1. Message 1's turn completes first! Message 2's round MUST IGNORE it completely.
+        insert_reply(
+            harness.bots.pool.clone(),
+            conv_alpha,
+            turn_1_id,
+            100,
+            "Reply to message ONE".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: conv_alpha,
+                turn_id: turn_1_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        {
+            let rounds = harness.bots.active_group_rounds.read().await;
+            let state = rounds
+                .get(&group_id)
+                .expect("msg2 round must remain active on Alpha");
+            assert_eq!(state.message_id, msg2.message_id.clone().unwrap());
+            assert_eq!(
+                state.active_slot.as_ref().map(|s| s.bot_id.as_str()),
+                Some(alpha.id.as_str()),
+                "msg2 must NOT advance to Beta when msg1's turn completes"
+            );
+            assert!(
+                state.prior_replies.is_empty(),
+                "msg1's reply must NOT leak into msg2's prior_replies"
+            );
+        }
+
+        // 2. Now simulate the conversation queue worker dispatching `queued_input_2` as `turn_2_id`.
+        let turn_2_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversation_turns (id, conversation_id, ordinal, status)
+             VALUES (?, ?, 2, 'completed')",
+        )
+        .bind(turn_2_id)
+        .bind(conv_alpha)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert turn_2");
+        sqlx::query(
+            "UPDATE conversation_inputs SET status = 'dispatched', turn_id = ?
+             WHERE id = ? AND conversation_id = ?",
+        )
+        .bind(turn_2_id)
+        .bind(queued_input_2)
+        .bind(conv_alpha)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("bind queued_input_2 to turn_2");
+
+        insert_reply(
+            harness.bots.pool.clone(),
+            conv_alpha,
+            turn_2_id,
+            200,
+            "Reply to message TWO".to_string(),
+        )
+        .await;
+        harness
+            .bots
+            .handle_group_round_after_turn_event(&AfterTurnEvent {
+                conversation_id: conv_alpha,
+                turn_id: turn_2_id,
+                status: "completed".to_string(),
+                stop_reason: None,
+                error_message: None,
+            })
+            .await;
+
+        // Message 2's round MUST now have advanced to Beta with Alpha's Message 2 reply recorded!
+        let rounds = harness.bots.active_group_rounds.read().await;
+        let state = rounds
+            .get(&group_id)
+            .expect("msg2 round must advance to Beta");
+        assert_eq!(
+            state.active_slot.as_ref().map(|s| s.bot_id.as_str()),
+            Some(beta.id.as_str()),
+            "msg2 must advance to Beta once turn_2 completes"
+        );
+        assert_eq!(state.prior_replies.len(), 1);
+        assert_eq!(state.prior_replies[0].reply_text, "Reply to message TWO");
+    }
 }
+
+
+

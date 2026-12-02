@@ -69,9 +69,14 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
   >(null);
 
   const effectiveAgentIdRef = useRef('');
+  const lastSyncedModelRef = useRef<{
+    targetKey: string;
+    model: string | null;
+  }>({ targetKey: '', model: null });
 
   const targetKey = `${bot.id}::${conversationId ?? ''}`;
   useEffect(() => {
+    lastSyncedModelRef.current = { targetKey: '', model: null };
     setSwitchedAgentId(null);
     setSelectedMode(null);
     setSelectedConfigValues({});
@@ -88,6 +93,7 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
         ? canonicalSessionAgentId(effectiveAgentIdRef.current)
         : '';
       if (prevCanonical !== nextCanonical) {
+        lastSyncedModelRef.current = { targetKey: '', model: null };
         setSelectedMode(null);
         setSelectedConfigValues({});
       }
@@ -338,20 +344,35 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
     [displayControls.sessionConfigOptions]
   );
 
-  // Seed bot's configured defaultModel into selectedConfigValues if a model option exists
+  // Seed & re-sync bot's configured defaultModel into selectedConfigValues whenever targetKey or defaultModel changes externally
   useEffect(() => {
-    const configuredModel = bot.defaultModel?.trim();
-    if (!configuredModel) return;
+    const configuredModel = bot.defaultModel?.trim() || null;
     const modelOption = displaySessionConfigOptions.find(
       (option) =>
         option.category === 'model' ||
         `${option.key} ${option.label}`.toLowerCase().includes('model')
     );
     if (!modelOption) return;
+    const prevSync = lastSyncedModelRef.current;
+    const changedExternally =
+      prevSync.targetKey !== targetKey || prevSync.model !== configuredModel;
+    if (!changedExternally) return;
+    lastSyncedModelRef.current = { targetKey, model: configuredModel };
+    if (!configuredModel) {
+      setSelectedConfigValues((prev) => {
+        if (!(modelOption.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[modelOption.key];
+        return next;
+      });
+      return;
+    }
     setSelectedConfigValues((prev) =>
-      modelOption.key in prev ? prev : { ...prev, [modelOption.key]: configuredModel }
+      prev[modelOption.key] === configuredModel
+        ? prev
+        : { ...prev, [modelOption.key]: configuredModel }
     );
-  }, [bot.defaultModel, displaySessionConfigOptions]);
+  }, [targetKey, bot.defaultModel, displaySessionConfigOptions]);
 
   useEffect(() => {
     if (!conversationId) return;
@@ -531,7 +552,6 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
             botId: bot.id,
             request: {
               name: null,
-              defaultAgentId: null,
               defaultModel: value || null,
               status: null,
             },

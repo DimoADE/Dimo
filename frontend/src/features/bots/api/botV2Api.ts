@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import type {
   BotConnectorBindingRecord,
+  BotConnectorOfferDecisionResult,
   BotItemRecord,
   BotRecord,
   BotStatus,
   BotWorkerRunRecord,
+  ConnectorBindingKind,
   CreateBotItemRequest,
   CreateBotRequest,
   DispatchWorkerRequest,
@@ -20,7 +22,7 @@ import {
 
 import {
   normalizeBotItemsResponse,
-  type AcceptConnectorOfferInput,
+  type AcceptConnectorOfferInput as BaseAcceptConnectorOfferInput,
   type BotChatEnsureResult,
   type BotChatSendResult,
   type BotChatSessionSummary,
@@ -31,6 +33,53 @@ import {
   type WorkerHandOverResult,
   type WorkerInspectionSnapshot,
 } from './botV2Types';
+
+export interface AcceptConnectorOfferInput
+  extends Omit<BaseAcceptConnectorOfferInput, 'accountId'> {
+  accountId?: string | null;
+  endpointUrl?: string | null;
+  configJson?: Record<string, unknown> | null;
+}
+
+export interface DecideConnectorOfferInput {
+  botId: string;
+  offerId: string;
+  decision: 'accept' | 'dismiss';
+  bindingId?: string | null;
+  connectorKind?: ConnectorBindingKind | null;
+  accountId?: string | null;
+  endpointUrl?: string | null;
+  configJson?: Record<string, unknown> | null;
+  allowedTools?: string[] | null;
+  inheritableByWorkers?: boolean | null;
+}
+
+export interface BotChatFileRef {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+export interface BotChatSendAttachments {
+  images?: string[];
+  fileRefs?: BotChatFileRef[];
+}
+
+export interface PersistedConnectorOffer {
+  offerId: string;
+  botId: string;
+  connectorKind: string;
+  name: string;
+  summary: string;
+  suggestedConfig?: Record<string, unknown> | null;
+  createdAt: string;
+  provider?: string | null;
+  suggestedBindingId?: string | null;
+  reason?: string | null;
+  suggestedAccountId?: string | null;
+  suggestedAllowedTools?: string[];
+  inheritableByWorkers?: boolean;
+}
 
 export interface BotV2CommandMap {
   'bot_v2.list': {
@@ -93,16 +142,29 @@ export interface BotV2CommandMap {
     args: Record<string, never>;
     result: WorkspaceTopologySnapshot;
   };
+  'bot_v2.connector_offers_list': {
+    args: { botId: string };
+    result: PersistedConnectorOffer[];
+  };
   'bot_v2.connector_offer_accept': {
     args: { input: AcceptConnectorOfferInput };
     result: BotConnectorBindingRecord;
+  };
+  'bot_v2.connector_offer_decide': {
+    args: DecideConnectorOfferInput;
+    result: BotConnectorOfferDecisionResult;
   };
   'bot_v2.chat_ensure': {
     args: { botId: string };
     result: BotChatEnsureResult;
   };
   'bot_v2.chat_send': {
-    args: { botId: string; content: string };
+    args: {
+      botId: string;
+      content: string;
+      images?: string[];
+      fileRefs?: BotChatFileRef[];
+    };
     result: BotChatSendResult;
   };
   'bot_v2.chat_list_sessions': {
@@ -262,6 +324,22 @@ export function getWorkspaceTopology(
   return callBotV2Command(transport, 'bot_v2.workspace_topology', {});
 }
 
+export async function listConnectorOffers(
+  transport: BackendTransport,
+  botId: string
+): Promise<PersistedConnectorOffer[]> {
+  try {
+    const result = await callBotV2Command(
+      transport,
+      'bot_v2.connector_offers_list',
+      { botId }
+    );
+    return Array.isArray(result) ? result : [];
+  } catch {
+    return [];
+  }
+}
+
 export function acceptConnectorOffer(
   transport: BackendTransport,
   input: AcceptConnectorOfferInput
@@ -269,6 +347,13 @@ export function acceptConnectorOffer(
   return callBotV2Command(transport, 'bot_v2.connector_offer_accept', {
     input,
   });
+}
+
+export function decideConnectorOffer(
+  transport: BackendTransport,
+  input: DecideConnectorOfferInput
+): Promise<BotConnectorOfferDecisionResult> {
+  return callBotV2Command(transport, 'bot_v2.connector_offer_decide', input);
 }
 
 export function ensureBotChat(
@@ -281,9 +366,19 @@ export function ensureBotChat(
 export function sendBotChat(
   transport: BackendTransport,
   botId: string,
-  content: string
+  content: string,
+  attachments?: BotChatSendAttachments
 ): Promise<BotChatSendResult> {
-  return callBotV2Command(transport, 'bot_v2.chat_send', { botId, content });
+  const images = attachments?.images?.filter(Boolean);
+  const fileRefs = attachments?.fileRefs?.filter((ref) =>
+    Boolean(ref.path?.trim())
+  );
+  return callBotV2Command(transport, 'bot_v2.chat_send', {
+    botId,
+    content,
+    ...(images && images.length > 0 ? { images } : {}),
+    ...(fileRefs && fileRefs.length > 0 ? { fileRefs } : {}),
+  });
 }
 
 export function listBotChatSessions(
@@ -351,11 +446,18 @@ export function createBotV2Api(transport: BackendTransport) {
     handOverWorker: (workerRunId: string) =>
       handOverWorker(transport, workerRunId),
     getWorkspaceTopology: () => getWorkspaceTopology(transport),
+    listConnectorOffers: (botId: string) =>
+      listConnectorOffers(transport, botId),
     acceptConnectorOffer: (input: AcceptConnectorOfferInput) =>
       acceptConnectorOffer(transport, input),
+    decideConnectorOffer: (input: DecideConnectorOfferInput) =>
+      decideConnectorOffer(transport, input),
     ensureBotChat: (botId: string) => ensureBotChat(transport, botId),
-    sendBotChat: (botId: string, content: string) =>
-      sendBotChat(transport, botId, content),
+    sendBotChat: (
+      botId: string,
+      content: string,
+      attachments?: BotChatSendAttachments
+    ) => sendBotChat(transport, botId, content, attachments),
     listBotChatSessions: (botId: string) =>
       listBotChatSessions(transport, botId),
     newBotChatSession: (botId: string) => newBotChatSession(transport, botId),

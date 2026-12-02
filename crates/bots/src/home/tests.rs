@@ -196,8 +196,8 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
             &bot.id,
             UpdateBotRequest {
                 name: Some("Ops Guardian Prime".to_string()),
-                default_agent_id: Some("codex".to_string()),
-                default_model: Some("gpt-5".to_string()),
+                default_agent_id: Some(Some("codex".to_string())),
+                default_model: Some(Some("gpt-5".to_string())),
                 avatar_json: Some(Some(r##"{"shape":"star","color":"#f43f5e"}"##.to_string())),
                 is_supervisor: Some(true),
                 status: Some(BotStatus::Paused),
@@ -984,5 +984,60 @@ async fn delete_home_file_deletes_user_files_and_rejects_host_managed_files() {
             "expected GuardRejected for {protected}, got {err:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn update_bot_preserves_omitted_agent_and_model_and_clears_explicit_null() {
+    let (_temp, _pool, service, _rx) = test_env().await;
+
+    let bot = service
+        .create_bot(CreateBotRequest {
+            name: "Partial Update Bot".to_string(),
+            slug: Some("partial-update-bot".to_string()),
+            default_agent_id: Some("claude_code".to_string()),
+            default_model: Some("claude-sonnet-4-5".to_string()),
+            soul_markdown: None,
+            memory_markdown: None,
+            ..Default::default()
+        })
+        .await
+        .expect("create_bot");
+
+    // Partial payload omitting defaultAgentId and defaultModel must preserve both.
+    let partial_req: UpdateBotRequest = serde_json::from_value(json!({
+        "name": "Partial Update Bot Renamed",
+        "status": "paused"
+    }))
+    .expect("deserialize partial UpdateBotRequest");
+    assert_eq!(partial_req.default_agent_id, None);
+    assert_eq!(partial_req.default_model, None);
+
+    let preserved = service
+        .update_bot(&bot.id, partial_req)
+        .await
+        .expect("partial update_bot");
+    assert_eq!(preserved.name, "Partial Update Bot Renamed");
+    assert_eq!(preserved.status, BotStatus::Paused);
+    assert_eq!(preserved.default_agent_id.as_deref(), Some("claude_code"));
+    assert_eq!(
+        preserved.default_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+
+    // Explicit null values clear defaultAgentId and defaultModel.
+    let clear_req: UpdateBotRequest = serde_json::from_value(json!({
+        "defaultAgentId": null,
+        "defaultModel": null
+    }))
+    .expect("deserialize explicit-null UpdateBotRequest");
+    assert_eq!(clear_req.default_agent_id, Some(None));
+    assert_eq!(clear_req.default_model, Some(None));
+
+    let cleared = service
+        .update_bot(&bot.id, clear_req)
+        .await
+        .expect("clear update_bot");
+    assert_eq!(cleared.default_agent_id, None);
+    assert_eq!(cleared.default_model, None);
 }
 

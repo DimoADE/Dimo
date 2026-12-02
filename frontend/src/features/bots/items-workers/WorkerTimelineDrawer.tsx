@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Check, Copy, ExternalLink } from 'lucide-react';
@@ -11,26 +11,41 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { getConversationWorkspaceId } from '@/features/conversation/conversationTimelineRegistry';
+import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import { useBackendTransport } from '@/lib/transport';
 
 import { formatLocaleDateTime } from '../api';
-import { extractMessagesFromConversationDetail } from '../chat/useBotChat';
+import {
+  extractMessagesFromConversationDetail,
+  extractMessagesFromTimeline,
+} from '../chat/useBotChat';
 
 export interface WorkerTimelineDrawerProps {
   conversationId: string | null;
   targetEnvironmentId?: string | null;
+  targetProjectId?: string | null;
   onClose: () => void;
-  onOpenInWorkspace?: (workspaceId: string, conversationId: string) => void;
+  onOpenInWorkspace?: (
+    workspaceId: string,
+    conversationId: string,
+    projectId?: string | null
+  ) => void;
 }
 
 export function WorkerTimelineDrawer({
   conversationId,
+  targetProjectId = null,
   onClose,
   onOpenInWorkspace,
 }: WorkerTimelineDrawerProps) {
   const { t, i18n } = useTranslation('bots');
   const transport = useBackendTransport();
   const [copied, setCopied] = useState(false);
+
+  const liveTimeline = useConversationTimeline(conversationId, {
+    active: Boolean(conversationId),
+  });
 
   const detailQuery = useQuery({
     queryKey: ['bot_v2', 'worker_timeline_detail', conversationId],
@@ -44,8 +59,15 @@ export function WorkerTimelineDrawer({
     },
   });
 
-  const messages = extractMessagesFromConversationDetail(detailQuery.data);
-  const workspaceId = detailQuery.data?.summary?.workspace_id ?? null;
+  const messages = useMemo(() => {
+    const fromLive = extractMessagesFromTimeline(liveTimeline.timeline);
+    if (fromLive.length > 0) return fromLive;
+    return extractMessagesFromConversationDetail(detailQuery.data);
+  }, [detailQuery.data, liveTimeline.timeline]);
+  const workspaceId =
+    getConversationWorkspaceId(conversationId) ??
+    detailQuery.data?.summary?.workspace_id ??
+    null;
   const uri = conversationId ? `dimo://conversation/${conversationId}` : '';
 
   const handleCopyUri = async () => {
@@ -93,7 +115,10 @@ export function WorkerTimelineDrawer({
                 type="button"
                 variant="secondary"
                 size="xs"
-                onClick={() => onOpenInWorkspace(workspaceId, conversationId)}
+                data-testid="worker-timeline-open-workspace"
+                onClick={() =>
+                  onOpenInWorkspace(workspaceId, conversationId, targetProjectId)
+                }
               >
                 <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 {t('workers.timelineDrawer.openInWorkspace')}
@@ -103,11 +128,11 @@ export function WorkerTimelineDrawer({
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-          {detailQuery.isLoading ? (
+          {detailQuery.isLoading && messages.length === 0 ? (
             <p className="text-xs text-muted-foreground py-4">
               {t('workers.timelineDrawer.loading')}
             </p>
-          ) : detailQuery.isError ? (
+          ) : detailQuery.isError && messages.length === 0 ? (
             <p
               className="text-xs text-[var(--status-danger-text)] py-2"
               role="alert"

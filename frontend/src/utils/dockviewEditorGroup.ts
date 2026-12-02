@@ -476,7 +476,7 @@ function defaultDockColumnWidth(gridWidth: number): number {
   return Math.max(MIN_LEFT_PANEL_WIDTH, Math.round(gridWidth * 0.1));
 }
 
-function intendedDockColumnWidth(
+export function intendedDockColumnWidth(
   gridWidth: number,
   currentWidth: number,
   preferredWidth?: number

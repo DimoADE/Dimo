@@ -4,11 +4,12 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import type {
+  BotHomeFileContent,
+  BotHomeFileEntry,
   BotItemRecord,
   BotItemStatus,
-  BotRecord,
   BotStatus,
   GroupGovernanceMode,
   GroupMemberRole,
@@ -18,6 +19,7 @@ import type {
 
 import { useBackendTransport } from '@/lib/transport';
 import { hydrateGroupTagHuesFromBackend } from '@/features/bots/api/botAvatarStore';
+import { useBotsQuery } from '@/features/bots/api/botV2Queries';
 
 export interface GroupMemberAssignment {
   botId: string;
@@ -55,6 +57,28 @@ export interface GroupSpaceV2Detail {
 export interface GroupCharterSnapshot {
   content: string;
   path: string;
+}
+
+export interface GroupHomeFileContent extends BotHomeFileContent {
+  fullPath?: string;
+  loadedViaCharterFallback?: boolean;
+}
+
+export interface GroupMemberUsageSummary {
+  botId: string;
+  conversationId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  turnCount: number;
+}
+
+export interface GroupUsageSummary {
+  groupId: string;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalTokens: number;
+  members: GroupMemberUsageSummary[];
 }
 
 export interface GroupDispatchedTurn {
@@ -124,7 +148,12 @@ export const globalGroupsQueryKeys = {
     ['group_v2', 'items', groupId, status ?? 'all'] as const,
   chat: (groupId: string) => ['group_v2', 'chat', groupId] as const,
   charter: (groupId: string) => ['group_v2', 'charter', groupId] as const,
-  availableBots: () => ['bot_v2', 'list', 'for-groups'] as const,
+  homeList: (groupId: string, prefix?: string) =>
+    ['group_v2', 'home_list', groupId, prefix ?? ''] as const,
+  homeFile: (groupId: string, path: string) =>
+    ['group_v2', 'home_file', groupId, path] as const,
+  usageSummary: (groupId: string) =>
+    ['group_v2', 'usage_summary', groupId] as const,
 };
 
 export function useGlobalGroups(status?: BotStatus) {
@@ -162,31 +191,64 @@ export function useGlobalGroupDetailsMap(
   groupIds: readonly string[]
 ): Record<string, GroupSpaceV2Detail> {
   const transport = useBackendTransport();
-  const uniqueIds = useMemo(
-    () => Array.from(new Set(groupIds.filter(Boolean))),
-    [groupIds]
+  const dedupedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of groupIds) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      dedupedIds.push(id);
+    }
+  }
+  const idsKey = dedupedIds.join('\u0000');
+  const stableUniqueIds = useMemo(
+    () => (idsKey ? idsKey.split('\u0000') : []),
+    [idsKey]
   );
-  const results = useQueries({
-    queries: uniqueIds.map((groupId) => ({
-      queryKey: globalGroupsQueryKeys.detail(groupId),
-      staleTime: 30_000,
-      queryFn: async () => {
-        const result = await transport.call('group_v2.get', { groupId });
-        return result as GroupSpaceV2Detail;
-      },
-    })),
-  });
 
-  return useMemo(() => {
-    const map: Record<string, GroupSpaceV2Detail> = {};
-    uniqueIds.forEach((groupId, index) => {
-      const data = results[index]?.data;
-      if (data) {
-        map[groupId] = data;
+  const queries = useMemo(
+    () =>
+      stableUniqueIds.map((groupId) => ({
+        queryKey: globalGroupsQueryKeys.detail(groupId),
+        staleTime: 30_000,
+        queryFn: async () => {
+          const result = await transport.call('group_v2.get', { groupId });
+          return result as GroupSpaceV2Detail;
+        },
+      })),
+    [stableUniqueIds, transport]
+  );
+
+  const prevMapRef = useRef<Record<string, GroupSpaceV2Detail>>({});
+
+  return useQueries({
+    queries,
+    combine: (results) => {
+      const prev = prevMapRef.current;
+      let count = 0;
+      let same = true;
+      for (let i = 0; i < stableUniqueIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          count += 1;
+          if (prev[stableUniqueIds[i]] !== data) {
+            same = false;
+          }
+        }
       }
-    });
-    return map;
-  }, [results, uniqueIds]);
+      if (same && Object.keys(prev).length === count) {
+        return prev;
+      }
+      const next: Record<string, GroupSpaceV2Detail> = {};
+      for (let i = 0; i < stableUniqueIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          next[stableUniqueIds[i]] = data;
+        }
+      }
+      prevMapRef.current = next;
+      return next;
+    },
+  });
 }
 
 export function useCreateGlobalGroup() {
@@ -241,15 +303,18 @@ export function useUpdateGlobalGroup() {
       return result as GroupSpaceV2Detail;
     },
     onSuccess: (detail, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: globalGroupsQueryKeys.all(),
-      });
       if (detail?.group?.id) {
         queryClient.setQueryData(
           globalGroupsQueryKeys.detail(variables.groupId),
           detail
         );
       }
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.detail(variables.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'list'],
+      });
     },
   });
 }
@@ -325,6 +390,160 @@ export function useSaveGroupCharter() {
   });
 }
 
+const DEFAULT_GROUP_CHARTER_ENTRY: BotHomeFileEntry = {
+  relativePath: 'GROUP.md',
+  isDir: false,
+  sizeBytes: 0,
+  modifiedAt: null,
+  sha256: null,
+};
+
+function isUnsupportedCommandError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /unexpected command|unknown command|not implemented|command.*not found/i.test(
+    message
+  );
+}
+
+export function useGroupHomeList(groupId: string | null, prefix?: string) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.homeList(groupId ?? '', prefix),
+    enabled: Boolean(groupId),
+    queryFn: async () => {
+      try {
+        const args: Record<string, unknown> = { groupId };
+        if (prefix) {
+          args.prefix = prefix;
+        }
+        const result = await transport.call('group_v2.home_list', args);
+        const entries = Array.isArray(result)
+          ? (result as BotHomeFileEntry[])
+          : [];
+        return entries.length > 0 ? entries : [DEFAULT_GROUP_CHARTER_ENTRY];
+      } catch {
+        return [DEFAULT_GROUP_CHARTER_ENTRY];
+      }
+    },
+  });
+}
+
+export function useGroupHomeFile(groupId: string | null, path: string | null) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.homeFile(groupId ?? '', path ?? ''),
+    enabled: Boolean(groupId && path),
+    queryFn: async (): Promise<GroupHomeFileContent> => {
+      try {
+        const result = (await transport.call('group_v2.home_read', {
+          groupId,
+          path,
+        })) as BotHomeFileContent;
+        return result;
+      } catch (error) {
+        if (path === 'GROUP.md') {
+          const snapshot = (await transport.call('group_v2.charter_read', {
+            groupId,
+          })) as GroupCharterSnapshot;
+          return {
+            relativePath: 'GROUP.md',
+            content: snapshot.content,
+            sha256: '',
+            sizeBytes: snapshot.content.length,
+            fullPath: snapshot.path,
+            loadedViaCharterFallback: true,
+          };
+        }
+        throw error;
+      }
+    },
+  });
+}
+
+export function useSaveGroupHomeFile() {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: {
+      groupId: string;
+      path: string;
+      content: string;
+      expectedSha256?: string | null;
+      preferCharterFallback?: boolean;
+    }): Promise<GroupHomeFileContent> => {
+      try {
+        const result = (await transport.call('group_v2.home_write', {
+          groupId: input.groupId,
+          path: input.path,
+          content: input.content,
+          expectedSha256: input.expectedSha256 ?? null,
+        })) as BotHomeFileContent;
+        return result;
+      } catch (error) {
+        if (
+          input.path === 'GROUP.md' &&
+          (input.preferCharterFallback || isUnsupportedCommandError(error))
+        ) {
+          const snapshot = (await transport.call('group_v2.charter_write', {
+            groupId: input.groupId,
+            content: input.content,
+          })) as GroupCharterSnapshot;
+          return {
+            relativePath: 'GROUP.md',
+            content: snapshot.content,
+            sha256: '',
+            sizeBytes: snapshot.content.length,
+            fullPath: snapshot.path,
+            loadedViaCharterFallback: true,
+          };
+        }
+        throw error;
+      }
+    },
+    onSuccess: (saved, variables) => {
+      queryClient.setQueryData(
+        globalGroupsQueryKeys.homeFile(variables.groupId, variables.path),
+        saved
+      );
+      if (variables.path === 'GROUP.md') {
+        queryClient.setQueryData(
+          globalGroupsQueryKeys.charter(variables.groupId),
+          {
+            content: saved.content,
+            path: saved.fullPath ?? saved.relativePath,
+          } satisfies GroupCharterSnapshot
+        );
+      }
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.homeList(variables.groupId),
+      });
+    },
+  });
+}
+
+export function useGroupUsageSummary(groupId: string | null) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.usageSummary(groupId ?? ''),
+    enabled: Boolean(groupId),
+    staleTime: 15_000,
+    retry: false,
+    queryFn: async (): Promise<GroupUsageSummary | null> => {
+      try {
+        const result = await transport.call('group_v2.usage_summary', {
+          groupId,
+        });
+        if (!result || typeof result !== 'object') {
+          return null;
+        }
+        return result as GroupUsageSummary;
+      } catch {
+        return null;
+      }
+    },
+  });
+}
+
 export function useGroupChatMessages(groupId: string | null, limit = 100) {
   const transport = useBackendTransport();
   return useQuery({
@@ -341,20 +560,42 @@ export function useGroupChatMessages(groupId: string | null, limit = 100) {
   });
 }
 
+export interface GroupChatFileRefInput {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+export interface GroupChatSendAttachments {
+  images?: string[];
+  fileRefs?: GroupChatFileRefInput[];
+}
+
+export interface SendGroupChatInput {
+  groupId: string;
+  content: string;
+  senderName?: string | null;
+  images?: string[];
+  fileRefs?: GroupChatFileRefInput[];
+}
+
 export function useSendGroupChat() {
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: {
-      groupId: string;
-      content: string;
-      senderName?: string | null;
-    }) => {
-      const result = await transport.call('group_v2.chat_send', {
+    mutationFn: async (input: SendGroupChatInput) => {
+      const payload: Record<string, unknown> = {
         groupId: input.groupId,
         content: input.content,
         senderName: input.senderName ?? null,
-      });
+      };
+      if (input.images && input.images.length > 0) {
+        payload.images = input.images;
+      }
+      if (input.fileRefs && input.fileRefs.length > 0) {
+        payload.fileRefs = input.fileRefs;
+      }
+      const result = await transport.call('group_v2.chat_send', payload);
       return result as GroupChatSendResult;
     },
     onSuccess: (_result, variables) => {
@@ -362,20 +603,15 @@ export function useSendGroupChat() {
         queryKey: globalGroupsQueryKeys.chat(variables.groupId),
       });
       void queryClient.invalidateQueries({
-        queryKey: globalGroupsQueryKeys.all(),
+        queryKey: globalGroupsQueryKeys.usageSummary(variables.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'list'],
       });
     },
   });
 }
 
 export function useAvailableBotsForGroups(enabled = true) {
-  const transport = useBackendTransport();
-  return useQuery({
-    queryKey: globalGroupsQueryKeys.availableBots(),
-    enabled,
-    queryFn: async () => {
-      const result = await transport.call('bot_v2.list', {});
-      return (result ?? []) as BotRecord[];
-    },
-  });
+  return useBotsQuery(undefined, { enabled });
 }

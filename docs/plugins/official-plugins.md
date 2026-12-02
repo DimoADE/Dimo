@@ -92,12 +92,12 @@
 
 ## 三、宿主内置能力（非插件）
 
-### 协作空间（Collaboration Space）
+### 协作空间（Bot 与 GroupSpace）
 
-**协作空间（Collaboration Space）** 与 `&Agent` 委派属于 **Dimo Host 内置核心能力**（开关位于「设置 → 常规 → 协作空间」，默认开启，无需安装插件）：
+**Bot、GroupSpace 与 `&Agent` 委派**属于 **Dimo Host 内置核心能力**（无需安装插件）：
 
-- 开启后，新建或重绑定的会话自动获得 `delegate_to_agent` / `create_conversation` 等协同工具，Composer 可通过 `&` 点名已就绪的 Agent；
-- 协作空间中的「助手（Bot）」是持久身份（`collaboration_members`），维护一对一私聊隐藏会话（`direct:<member_id>`）与每个群组座位的独立隐藏会话，群聊经共享房间日志与逐收件人投递回执（`DeliveryReceipt`）协同。详细身份与架构见 [`docs/architecture.md#collaboration-member-identity`](../architecture.md#collaboration-member-identity)。
+- 普通工作区会话开启委派能力后自动获得 `delegate_task` / `thread_launch` 等协同工具，Composer 可通过 `&` 点名已就绪的 Agent；
+- 每个 **Bot** 拥有文件优先的 **Bot Home**（`~/.dimo/bots/<slug>/`）、持久 Coordinator 对话、可追踪 `BotItem` 与隔离 worktree 的 1:N Worker、四层受护记忆及独立连接器回环中继；多 Bot 协作运行在全局 **GroupSpace**（`~/.dimo/groups/<slug>/`），支持三种治理模式、`@mention` 路由与 `[PASS]` 早停。详细架构见 [`docs/architecture.md#bot-home-and-groupspace`](../architecture.md#bot-home-and-groupspace)。
 
 ### SSH 远程 Host 供给与隧道
 

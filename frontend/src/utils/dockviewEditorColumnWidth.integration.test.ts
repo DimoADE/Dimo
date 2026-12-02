@@ -1141,4 +1141,66 @@ describe('tab split column widths', () => {
     cleanup();
     api.dispose();
   });
+
+  it('preserves sibling shellNav panel width and returns freed space to editors when one of two horizontal shellNav columns is removed', async () => {
+    const api = createApi(1400);
+    const rebalance = installEditorColumnWidthRebalance(api);
+
+    const welcome = api.addPanel({
+      id: 'welcome',
+      component: 'welcome',
+      title: 'Welcome',
+    });
+    (welcome.group as { id: string }).id = 'group-editor-1';
+    syncDockviewGroupRegistry(api);
+
+    const rightDockA = api.addGroup({
+      id: 'group-left-1',
+      referencePanel: welcome,
+      direction: 'right',
+      initialWidth: 240,
+    });
+    rightDockA.element?.setAttribute('data-left-dock', 'true');
+    rightDockA.element?.setAttribute('data-shell-nav-side', 'right');
+    const fileTree = api.addPanel({
+      id: 'file-tree',
+      component: 'file-tree',
+      title: 'Files',
+      position: { referenceGroup: rightDockA, direction: 'within' },
+    });
+
+    const rightDockB = api.addGroup({
+      id: 'group-left-2',
+      referencePanel: fileTree,
+      direction: 'right',
+      initialWidth: 240,
+    });
+    rightDockB.element?.setAttribute('data-left-dock', 'true');
+    rightDockB.element?.setAttribute('data-shell-nav-side', 'right');
+    api.addPanel({
+      id: 'git',
+      component: 'git',
+      title: 'Git',
+      position: { referenceGroup: rightDockB, direction: 'within' },
+    });
+
+    settleDockviewGroupWidths([
+      { group: welcome.group, width: 920 },
+      { group: rightDockA, width: 240 },
+      { group: rightDockB, width: 240 },
+    ]);
+    await flushMicrotasks();
+
+    const editorWidthBefore = welcome.group.api.width;
+    const removedWidth = rightDockA.api.width;
+    const siblingWidthBefore = rightDockB.api.width;
+
+    api.removePanel(fileTree);
+
+    expectNear(rightDockB.api.width, siblingWidthBefore);
+    expectNear(welcome.group.api.width, editorWidthBefore + removedWidth);
+
+    rebalance.dispose();
+    api.dispose();
+  });
 });

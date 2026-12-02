@@ -28,7 +28,7 @@ flowchart TB
   subgraph Core["Rust Application Core (HostRuntime / dimo-server)"]
     Agents["crates/agents\\nDedicated Native Agent Engines (Primary)\\n+ ACP v1/v2 Fallback (20 Built-in + Registry)"]
     Conv["crates/conversations\\nSQLite Single-Authority Projections\\n+ Turn Control + Cross-Agent Handoff"]
-    Collab["crates/delegation + crates/dimo-mcp\\nCollaboration Space + &Agent Delegation"]
+    Collab["crates/bots + crates/delegation + crates/dimo-mcp\\nBot Home + GroupSpace + &Agent Delegation"]
     Flow["crates/pulse + crates/workflows + crates/automation\\nEvent Engine + Dual-Primitive DAGs + Lease Scheduler"]
     Plug["crates/plugins + crates/artifacts + crates/browser-host\\nPlugin Kernel v4 + Full-Trust Workers + Browser Bridge"]
     GitSvc["crates/git + crates/services\\nGit Worktrees + PTY + File Ranking + Diffs"]
@@ -98,16 +98,18 @@ Conversations persist both control-plane state and user-visible timeline project
 
 ## 5. Multi-Agent Collaboration, Pulse Event Automation & Dual-Primitive Workflows
 
-### Collaboration Member Identity {#collaboration-member-identity}
+### Bot Home & GroupSpace (`crates/bots`) {#bot-home-and-groupspace}
 
-**Collaboration Space** is a built-in Host capability (`Settings → General → Collaboration Space`, enabled by default):
+Dimo Bots and GroupSpaces are built-in Host capabilities ([`docs/specs/dimo-bot-v2.md`](specs/dimo-bot-v2.md), [ADR-0093](adr/0093-file-first-bot-home-and-global-groupspace.md), [ADR-0094](adr/0094-bot-coordinator-worker-separation-and-workspace-handover.md), [ADR-0095](adr/0095-guarded-bot-memory-and-prompt-injection-fencing.md), [ADR-0096](adr/0096-per-bot-connector-isolation-and-loopback-mcp-relay.md)):
 
-- **Bot (`collaboration_members` / `member_id`)**: A persistent collaborator identity configured with display name, optional persona/role seed, bound Agent profile, and workspace scope. UI copy labels it **助手 / Bot** (`member` in Rust/TS identifiers).
-- **Hidden Seat Conversations**: Users interact with bots and rooms rather than raw session IDs. Each bot owns a primary direct thread (`direct:<member_id>`, `kind: dm`) plus one hidden seat conversation per group (`space` / `kind: group`), backed by an append-only room log (`space_messages`) and per-recipient `DeliveryReceipt` tracking (`queued → processing → replied | passed | timed_out | cancelled`, with derived `failed` / `limit_reached`). Users can open extra Bot/Group sessions (`thread.createSession`): extra BotSpaces are `direct:<member_id>/<session_uuid>`; extra GroupSpaces are cloned rooms whose `collaboration_threads.parent_thread_id` points at the primary. The contact list nests extra sessions under the Bot/Group and hides the nested list when only the primary exists. Pulse topic threads (`pulse:<member_id>:<topic>`) stay off that list.
+- **File-First Bot Home (`~/.dimo/bots/<slug>/`)**: Each Bot owns a portable directory (`bot.json`, `SOUL.md`, `MEMORY.md`, `connectors.json`, Host-managed `AGENTS.md`/`CLAUDE.md`, `memory/`, `skills/`, `automations/`, `artifacts/`, `collection/`) synced with SQLite (`bots_v2`).
+- **Coordinator + Isolated Workers**: Each Bot runs a durable Coordinator conversation rooted at its Bot Home that triages work into optimistic-locked `BotItem`s (`bot_items`) and dispatches 1..N observable `BotWorkerRun`s (`bot_worker_runs`) across local/remote hosts and projects with Git `worktree` isolation and one-click **Workspace Hand-over**.
+- **Guarded 4-Tier Memory & Per-Bot Loopback Relay**: Memory tiers (`MEMORY.md` 80/120 line caps, `memory/topics/`, `memory/journal/`, `memory/archive.md`) enforce `<untrusted_memory_data>` prompt-injection fencing, `SecretScanner`, a 14-day Re-add Guard, and `builtin:memory-tidy-up`. Connectors isolate per Bot/Group via `/mcp/bot/<bot_id>` with Vault-backed secret injection and `connector_offer` proposals.
+- **Global GroupSpace (`~/.dimo/groups/<slug>/`)**: Multi-Bot spaces (`group_spaces_v2`, `group_memberships_v2`, `group_chat_messages_v2`) with `GROUP.md`, three governance modes (`supervisor_led` | `lead_coordinated` | `peer_round_robin`), 3-tier member roles (`supervisor` | `lead` | `member`), Markdown AST `@mention` routing, and `[PASS]` early turn yield.
 
 ### `&Agent` LLM-Mediated Delegation (`crates/delegation` + `crates/dimo-mcp`)
 
-Typing `&Agent` in the Composer inserts a structured mention ([ADR-0031](adr/0031-llm-mediated-delegation-and-ampersand-agent-mentions.md), [ADR-0065](adr/0065-composer-at-reference-panel.md)). The parent agent invokes `delegate_to_agent` via `dimo-mcp` to spin up an audited, bounded child `DelegatedConversation`, or `create_conversation` for a persistent peer `SpawnedConversation`.
+Typing `&Agent` in the Composer inserts a structured mention ([ADR-0031](adr/0031-llm-mediated-delegation-and-ampersand-agent-mentions.md), [ADR-0065](adr/0065-composer-at-reference-panel.md)). The parent agent invokes `delegate_task` via `dimo-mcp` to spin up an audited, bounded child `DelegatedConversation`, or `thread_launch` / `create_threads` for durable top-level conversations.
 
 ### Pulse Event-Driven Automation, Dual-Primitive Workflows & Scheduled Automations
 
@@ -129,17 +131,18 @@ Under **Everything is a Plugin** ([ADR-0046](adr/0046-full-stack-plugin-platform
 
 ## 7. Repository & Workspace Map
 
-### Rust Cargo Workspace (24 Members)
+### Rust Cargo Workspace (25 Members)
 
 | Crate / Binary | Responsibility |
 | --- | --- |
-| `crates/server` (`dimo-server`) | Unified Axum HTTP + WebSocket Host binary serving Remote Protocol v1, desktop sidecar mode (`--desktop`), Pulse webhooks (`/api/pulse/*`), static WebUI (`web/`), and host upgrade logic. |
+| `crates/server` (`dimo-server`) | Unified Axum HTTP + WebSocket Host binary serving Remote Protocol v1, desktop sidecar mode (`--desktop`), Pulse webhooks (`/api/pulse/*`), Bot Loopback MCP Relay (`/mcp/bot/*`), static WebUI (`web/`), and host upgrade logic. |
 | `crates/application` | Transport-agnostic `ApplicationCore`, `HostRuntime`, and `HostCommandRegistry` use-case facade. |
 | `crates/remote-protocol` | Versioned Remote Protocol v1 DTOs, capability bitsets, pairing envelopes, durable attach frames, and OpenAPI/JSON Schema generator. |
 | `crates/agents` | Unified `AgentRuntime`: dedicated native Agent engine drivers (primary) + ACP v1/v2 compatibility runtime (secondary), 20 built-in profiles, ACP Registry client, auth/provider projection, and plan/usage probes. |
+| `crates/bots` | File-first Bot Homes (`~/.dimo/bots/<slug>/`), global GroupSpaces (`~/.dimo/groups/<slug>/`), `BotItem` & `BotWorkerRun` orchestrator, 4-tier Guarded Memory (`SecretScanner`, Re-add Guard, Tidy-Up), and per-Bot connector/account bindings. |
 | `crates/conversations` | SQLite single-authority Turn lifecycle, `StreamingThrottleCoalescer`, `DirtyRowMap` projections, durable input queue, Turn Steering, and deterministic cross-agent handoff. |
-| `crates/delegation` & `crates/delegation-proto` | Broker, spawner, Collaboration Space message/receipt engine, and wire protocol for agent-to-agent delegation. |
-| `crates/dimo-mcp` (`dimo-mcp`) | Unified Host-managed stdio/HTTP MCP companion (`Dimo-superagent-mcp`) exposing delegation, Collaboration Space, Pulse, `workflow_*` authoring/debug, and `dimo.session-enhance` tools to agent sessions. |
+| `crates/delegation` & `crates/delegation-proto` | Broker, spawner, cross-Host delegation engine, and wire protocol for agent-to-agent delegation. |
+| `crates/dimo-mcp` (`dimo-mcp`) | Unified Host-managed stdio/HTTP MCP companion (`Dimo-superagent-mcp`) exposing Bot Coordinator/Worker, delegation, Pulse, `workflow_*` authoring/debug, and `dimo.session-enhance` tools to agent sessions. |
 | `crates/pulse` | Event-driven automation engine: `EventEnvelope` bus, `StandardWebhookGateway`, source normalizers, bounded AST filters, 3-layer anti-loop & mandate guards, and `TemporalSource`. |
 | `crates/workflows` | Immutable Dual-Primitive DAG `WorkflowDefinition` compiler, checkpointed `WorkflowRun` state machine, `WorkflowGraphPatch`, debug runs, and run subscriptions. |
 | `crates/automation` | Single-owner lease scheduler, due-claim transactions, recovery reconciliation, and worktree/disk retention GC. |

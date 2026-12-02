@@ -384,11 +384,13 @@ fn write_manifest_in_home(canonical_home: &Path, manifest: &GroupManifest) -> Bo
 fn default_group_charter(name: &str, governance_mode: GroupGovernanceMode) -> String {
     format!(
         "# {name}\n\n\
-         ## Mission\n\n\
-         Coordinate member Bots across workspaces and hosts toward shared outcomes.\n\n\
-         ## Governance\n\n\
+         ## Mission\n\
+         Coordinate member Bots across workspaces and hosts to deliver shared outcomes cleanly.\n\n\
+         ## Governance\n\
          - Mode: `{}`\n\
-         - Turns proceed sequentially; declare `[PASS]` / `skip_turn` when you have no incremental contribution.\n",
+         - Turns run sequentially; output `[PASS]` alone when you have no incremental findings, decisions, or actions.\n\
+         - Address peer Bots with bare `@BotName ` (never in backticks); never repeat peer conclusions.\n\
+         - Track shared multi-step work as `BotItem`s tagged with this group's `group_id`; put long drafts in `collection/` and link the filename.\n",
         governance_mode.as_str()
     )
 }
@@ -396,7 +398,8 @@ fn default_group_charter(name: &str, governance_mode: GroupGovernanceMode) -> St
 fn default_group_memory(name: &str) -> String {
     format!(
         "# {name} — Shared Memory\n\n\
-         ## Pinned Rules\n\n\
+         ## Pinned Rules\n\
+         - Record only shared group agreements, ownership boundaries, and verified conventions.\n\n\
          ## Shared Facts\n"
     )
 }

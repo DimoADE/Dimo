@@ -16,7 +16,6 @@ import { BranchInfoHeader } from '@/components/layout/BranchInfoHeader';
 import { useWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import { KanbanSessionConversationView } from '@/components/kanban/KanbanSessionConversationView';
 import { useUserSystem } from '@/components/ConfigProvider';
-import { useOptionalCollaborationSpaceStore } from '@/features/collaboration/space/SpaceStoreContext';
 import { effectiveWorkspaceTab } from '@/lib/hostSurfaceIds';
 import { useKanbanSessionContext } from '@/contexts/KanbanSessionContext';
 import { kanbanBindsExecutionConversation } from '@/lib/kanbanViews';
@@ -500,7 +499,6 @@ export function RightPanelContent() {
 
   const { openSessionTab } = usePanelActionsContext();
   const stageCreationHost = useWorkspaceStageCreationHost();
-  const collaborationStore = useOptionalCollaborationSpaceStore();
   const pendingTargetGroupIdRef = useRef<string | null>(null);
 
   const handleCreatedSession = useCallback(
@@ -746,7 +744,6 @@ export function RightPanelContent() {
         return;
       }
       if (!isCreateOverlayOpen && originProjectId) {
-        collaborationStore?.getSnapshot().closeAllOverlays();
         dismissCollaborationCreateOverlays();
         setIsCreateOverlayOpen(true);
         setCreateOverlayProjectId(originProjectId);
@@ -784,7 +781,6 @@ export function RightPanelContent() {
       setCreateOverlayWorkspaceId(open ? currentOverlayWorkspaceId : null);
 
       if (open) {
-        collaborationStore?.getSnapshot().closeAllOverlays();
         dismissCollaborationCreateOverlays();
         sessionControlsPresetRef.current = null;
         setCreateWorkspaceValue(defaultWorkspaceValue);
@@ -798,7 +794,6 @@ export function RightPanelContent() {
       resetCreateSessionMutation();
     },
     [
-      collaborationStore,
       currentOverlayWorkspaceId,
       defaultWorkspaceValue,
       effectiveProjectId,

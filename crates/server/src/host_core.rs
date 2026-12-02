@@ -310,6 +310,11 @@ pub(crate) fn host_application_core_with_outbox_policy(
             events.clone(),
         )
     });
+    if bots.global_default_agent().is_none()
+        && let Ok(cfg) = deployment.config().try_read()
+    {
+        bots.set_global_default_agent(Some(cfg.executor_profile.executor.clone()));
+    }
     let domains = Arc::new(ServerApplicationDomains {
         pool: pool.clone(),
         plugin_updates: Arc::new(crate::host::plugin_updates::PluginUpdates::load(

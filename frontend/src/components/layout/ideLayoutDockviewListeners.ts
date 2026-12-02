@@ -395,9 +395,68 @@ export function registerDockviewOverlayDropGuard(
         : null;
   });
 
+  const willDropDisposable = api.onWillDrop((event) => {
+    const panelData = event.getData?.();
+    if (!panelData?.panelId || !panelData.groupId) {
+      return;
+    }
+    const sourceGroup = api.getGroup(panelData.groupId);
+    const draggedPanel = api.getPanel(panelData.panelId);
+    const targetGroup = event.group;
+    if (!sourceGroup || !draggedPanel || !targetGroup) {
+      return;
+    }
+
+    // Only keep inactive tabs inactive — dragging the already-active tab
+    // should follow Dockview's default activation behavior.
+    if (sourceGroup.activePanel?.id === draggedPanel.id) {
+      return;
+    }
+
+    const isInGroupDrop =
+      event.kind === 'tab' ||
+      event.kind === 'header_space' ||
+      (event.kind === 'content' && event.position === 'center');
+    if (!isInGroupDrop || targetGroup.panels.length === 0) {
+      return;
+    }
+
+    const isSameGroup = sourceGroup.id === targetGroup.id;
+    if (
+      isSameGroup &&
+      (event.kind === 'content' || targetGroup.panels.length <= 1)
+    ) {
+      event.preventDefault();
+      return;
+    }
+
+    const targetIndex =
+      event.kind === 'tab' && event.panel
+        ? targetGroup.panels.indexOf(event.panel)
+        : undefined;
+    if (
+      isSameGroup &&
+      targetIndex !== undefined &&
+      targetGroup.panels.indexOf(draggedPanel) === targetIndex
+    ) {
+      event.preventDefault();
+      return;
+    }
+
+    event.preventDefault();
+    draggedPanel.api.moveTo({
+      group: targetGroup,
+      position: 'center',
+      index:
+        targetIndex !== undefined && targetIndex >= 0 ? targetIndex : undefined,
+      skipSetActive: true,
+    });
+  });
+
   return {
     dispose() {
       overlayDisposable.dispose();
+      willDropDisposable.dispose();
       lastDropTargetZoneRef.current = null;
       if (typeof window !== 'undefined') {
         window.removeEventListener('dragend', clearDropTargetZone, true);

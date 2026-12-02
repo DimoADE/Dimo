@@ -1,7 +1,12 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KeyRound, Plus } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
 import { Button } from '@/components/ui/button';
 
 export interface BotCompactSwitcherProps {
@@ -18,30 +23,33 @@ export function BotCompactSwitcher({
   onOpenCreate,
 }: BotCompactSwitcherProps) {
   const { t } = useTranslation('bots');
+  const botOptions = useMemo<AstryxSelectOption[]>(
+    () =>
+      bots.map((bot) => ({
+        value: bot.id,
+        label: `${bot.name} (@${bot.slug})`,
+      })),
+    [bots]
+  );
+
   return (
     <div className="flex items-center justify-between gap-2">
-      <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
         <span className="shrink-0">{t('shell.compactSwitcherLabel')}</span>
-        <select
-          aria-label={t('sidebar.switchBot')}
+        <AstryxSelect
+          size="compact"
+          ariaLabel={t('sidebar.switchBot')}
           value={selectedBotId ?? ''}
-          onChange={(event) => {
-            const next = bots.find((bot) => bot.id === event.target.value);
+          placeholder={t('sidebar.noBots')}
+          disabled={bots.length === 0}
+          options={botOptions}
+          className="min-w-0 flex-1"
+          onChange={(nextId) => {
+            const next = bots.find((bot) => bot.id === nextId);
             if (next) onSelectBot(next);
           }}
-          className="flex h-8 min-w-0 flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-xs text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
-        >
-          {bots.length === 0 ? (
-            <option value="">{t('sidebar.noBots')}</option>
-          ) : (
-            bots.map((bot) => (
-              <option key={bot.id} value={bot.id}>
-                {bot.name} (@{bot.slug})
-              </option>
-            ))
-          )}
-        </select>
-      </label>
+        />
+      </div>
       <Button
         type="button"
         variant="secondary"

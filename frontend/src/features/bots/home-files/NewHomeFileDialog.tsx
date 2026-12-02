@@ -1,5 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -54,6 +58,15 @@ export function NewHomeFileDialog({
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const saveMutation = useSaveBotHomeFile(botId);
+
+  const templateOptions = useMemo<AstryxSelectOption[]>(
+    () => [
+      { value: 'topic', label: t('homeFiles.newFileDialog.templateTopic') },
+      { value: 'skill', label: t('homeFiles.newFileDialog.templateSkill') },
+      { value: 'custom', label: t('homeFiles.newFileDialog.templateCustom') },
+    ],
+    [t]
+  );
 
   useEffect(() => {
     if (open) {
@@ -118,24 +131,13 @@ export function NewHomeFileDialog({
             >
               {t('homeFiles.newFileDialog.templateLabel')}
             </Label>
-            <select
+            <AstryxSelect
               id="home-file-template"
+              ariaLabel={t('homeFiles.newFileDialog.templateLabel')}
               value={template}
-              onChange={(event) =>
-                handleTemplateChange(event.target.value as FileTemplate)
-              }
-              className="raised-control h-8 w-full rounded-md px-2.5 text-xs text-foreground"
-            >
-              <option value="topic">
-                {t('homeFiles.newFileDialog.templateTopic')}
-              </option>
-              <option value="skill">
-                {t('homeFiles.newFileDialog.templateSkill')}
-              </option>
-              <option value="custom">
-                {t('homeFiles.newFileDialog.templateCustom')}
-              </option>
-            </select>
+              options={templateOptions}
+              onChange={(next) => handleTemplateChange(next as FileTemplate)}
+            />
           </div>
 
           <div className="space-y-1">

@@ -45,14 +45,15 @@ use workflows::{DecideUserGate, WorkflowCore, WorkflowStore, notify_workflow_wor
 use crate::{
     domains::ServerApplicationDomains,
     pulse_dispatch::{
-        LookAroundDispatchOutcome, LookAroundInspector, NoopLookAroundInspector,
-        dispatch_builtin_look_around_with, dispatch_builtin_memory_tidy_up_with,
-        dispatch_usage_limit_resume_with,
+        LookAroundDispatchOutcome, LookAroundInspector, dispatch_builtin_look_around_with,
+        dispatch_builtin_memory_tidy_up_with, dispatch_usage_limit_resume_with,
     },
     pulse_http::{
         lowercase_headers, normalize_platform_webhook_payload, verify_platform_webhook_secret,
     },
 };
+#[cfg(test)]
+use crate::pulse_dispatch::ServerLookAroundInspector;
 
 pub const PULSE_DECK_CHANGED_EVENT: &str = "vibex://pulse-deck-changed";
 
@@ -100,6 +101,7 @@ impl ServerApplicationDomains {
     }
 
     pub(crate) fn spawn_pulse_temporal_worker(self: &Arc<Self>) {
+        crate::chat_inbound::register_bot_v2_event_bus(self.events.clone());
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -300,7 +302,7 @@ impl ServerApplicationDomains {
             &request,
             &busy_rule_ids,
             Arc::new(RuleBasedMemoryTidyModel::default()),
-            Arc::new(NoopLookAroundInspector),
+            self.look_around_inspector(),
             self.worker_resume_adapter(),
             Utc::now(),
         )
@@ -2054,7 +2056,7 @@ mod power_resume_catchup_tests {
     use api_types::{
         bot_v2::{
             BotItemPriority, BotItemSourceKind, BotItemStatus, BotStatus, BotWorkerCompletionWake,
-            BotWorktreeStrategy, CreateBotItemRequest, DispatchWorkerRequest,
+            BotWorkerStatus, BotWorktreeStrategy, CreateBotItemRequest, DispatchWorkerRequest,
         },
         pulse::{
             BotConversationScope, BotMailboxPolicy, GateFilterAst, GateFilterCondition,
@@ -2069,8 +2071,11 @@ mod power_resume_catchup_tests {
         memory::NoopMemoryTidyModel,
     };
     use chrono::Duration;
-    use db::models::bot_v2::{BotDb, BotItemDb, NewBotRow};
-    use pulse::MEMORY_TIDY_UP_AUTOMATION_REL_PATH;
+    use db::models::bot_v2::{
+        BotDb, BotItemDb, BotItemListFilter, BotWorkerRunDb, NewBotRow, NewBotWorkerRunRow,
+        UpdateBotWorkerRunRow,
+    };
+    use pulse::{LOOK_AROUND_AUTOMATION_REL_PATH, MEMORY_TIDY_UP_AUTOMATION_REL_PATH};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use super::*;
@@ -2293,7 +2298,7 @@ mod power_resume_catchup_tests {
             &req,
             &HashSet::new(),
             Arc::new(NoopMemoryTidyModel),
-            Arc::new(NoopLookAroundInspector),
+            Arc::new(ServerLookAroundInspector::new(pool.clone())),
             adapter.clone(),
             wake_at,
         )
@@ -2357,7 +2362,7 @@ mod power_resume_catchup_tests {
             &req,
             &HashSet::new(),
             Arc::new(NoopMemoryTidyModel),
-            Arc::new(NoopLookAroundInspector),
+            Arc::new(ServerLookAroundInspector::new(pool.clone())),
             adapter,
             wake_at,
         )
@@ -2365,5 +2370,225 @@ mod power_resume_catchup_tests {
         .expect("second catch-up is idempotent");
         assert!(second.report.executed_rule_ids.is_empty());
         assert!(second.report.resumed_worker_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn power_resume_catchup_runs_server_look_around_inspector_and_emits_deduped_findings() {
+        let pool = setup_pool().await;
+        let engine = PulseEngine::new(pool.clone());
+        let home = ScratchDir::new("catchup-look-around");
+        fs::create_dir_all(home.0.join("automations")).expect("automations dir");
+        fs::create_dir_all(home.0.join("memory")).expect("memory dir");
+
+        let mut look_cfg = LookAroundAutomationConfig::default_for_bot("bot-look-wake");
+        look_cfg.enabled = true;
+        look_cfg.catch_up_once = true;
+        look_cfg.schedule = "0 */4 * * *".into();
+        look_cfg.model_id = Some("claude-haiku-4-5".into());
+        let look_rec = look_cfg.to_automation_record();
+        fs::write(
+            home.0.join(LOOK_AROUND_AUTOMATION_REL_PATH),
+            serde_json::to_string_pretty(&look_rec).expect("look json"),
+        )
+        .expect("write look-around.json");
+
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-look-wake".into(),
+                slug: "bot-look-wake".into(),
+                name: "Look Wake Bot".into(),
+                home_path: home.0.to_string_lossy().into_owned(),
+                default_agent_id: Some("claude_code".into()),
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert bot");
+
+        // Align sleep/wake timestamps around `Utc::now()` so item/worker timestamps are consistent.
+        let now = Utc::now();
+        let sleep_at = now - Duration::minutes(10);
+        let wake_at = now;
+        let look_rule_id = look_cfg.rule_id();
+
+        let synced = sync_bot_builtin_automations_with(
+            &engine,
+            "bot-look-wake",
+            None,
+            Some(&look_rec),
+            sleep_at,
+        )
+        .await
+        .expect("sync look-around rule");
+        assert!(synced.iter().any(|r| r.id == look_rule_id && r.enabled));
+
+        // Force look-around rule's next_fire_at to 5 minutes before wake_at (inside 15m grace window).
+        let due_fire_at = (wake_at - Duration::minutes(5)).to_rfc3339();
+        let now_iso = wake_at.to_rfc3339();
+        engine
+            .store()
+            .update_rule_schedule(&look_rule_id, Some(&due_fire_at), false, &now_iso)
+            .await
+            .expect("schedule look-around rule due");
+
+        // Seed a stale NeedsYou item (waiting 3h) and a recently failed worker run.
+        let item_service = SqliteBotItemService::new(pool.clone());
+        let needs_you = item_service
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-look-wake".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Confirm staging cutover".into(),
+                summary: "Waiting for approval".into(),
+                status: BotItemStatus::NeedsYou,
+                priority: BotItemPriority::High,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: Some("Manual approval required".into()),
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create needs_you item");
+        let three_hours_ago =
+            (wake_at - Duration::hours(3)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        sqlx::query("UPDATE bot_items SET updated_at = ? WHERE id = ?")
+            .bind(&three_hours_ago)
+            .bind(&needs_you.id)
+            .execute(&pool)
+            .await
+            .expect("backdate needs_you item");
+
+        let active_item = item_service
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-look-wake".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Run nightly smoke suite".into(),
+                summary: "Execute end-to-end tests".into(),
+                status: BotItemStatus::Working,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::Pulse,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create active item");
+        let failed_worker = BotWorkerRunDb::insert(
+            &pool,
+            NewBotWorkerRunRow {
+                id: "wrk-wake-fail-1".into(),
+                item_id: active_item.id.clone(),
+                bot_id: "bot-look-wake".into(),
+                delegation_run_id: None,
+                conversation_id: None,
+                role_label: Some("qa-worker".into()),
+                target_environment_id: None,
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::Scratch,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: "claude_code".into(),
+                model_id: None,
+                status: BotWorkerStatus::Running,
+                progress_phase: Some("smoke tests".into()),
+            },
+        )
+        .await
+        .expect("insert worker");
+        BotWorkerRunDb::update_status(
+            &pool,
+            &failed_worker.id,
+            UpdateBotWorkerRunRow {
+                status: BotWorkerStatus::Failed,
+                error_message: Some(Some("smoke suite exited with code 1".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("fail worker");
+
+        let req = PowerResumeCatchupRequest {
+            event: Some("resume".into()),
+            resumed_at: Some(wake_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            sleep_duration_secs: Some(600),
+            ..Default::default()
+        };
+        let adapter = Arc::new(InMemoryWorkerExecutionAdapter::new());
+        let execution = run_power_resume_catchup_with(
+            &pool,
+            &engine,
+            &req,
+            &HashSet::new(),
+            Arc::new(NoopMemoryTidyModel),
+            Arc::new(ServerLookAroundInspector::new(pool.clone())),
+            adapter.clone(),
+            wake_at,
+        )
+        .await
+        .expect("power resume catch-up with real look-around inspector");
+
+        assert!(execution.report.executed_rule_ids.contains(&look_rule_id));
+        assert_eq!(
+            execution.bot_item_events.len(),
+            2,
+            "expected 2 look-around findings (NeedsYou + Failed worker), got: {:?}",
+            execution.bot_item_events
+        );
+
+        let all_items =
+            BotItemDb::list_by_bot(&pool, "bot-look-wake", BotItemListFilter::default())
+                .await
+                .expect("list bot items");
+        let look_around_refs: HashSet<String> = all_items
+            .iter()
+            .filter(|i| i.source_kind == BotItemSourceKind::LookAround)
+            .filter_map(|i| i.source_ref.clone())
+            .collect();
+        assert!(look_around_refs.contains(&format!("look-around:needs-you:{}", needs_you.id)));
+        assert!(
+            look_around_refs.contains(&format!("look-around:worker-failed:{}", failed_worker.id))
+        );
+
+        // Next due catch-up slot 2h later deduplicates cleanly and emits zero duplicate events.
+        let later_wake = wake_at + Duration::hours(2);
+        let later_due = (later_wake - Duration::minutes(2)).to_rfc3339();
+        let later_iso = later_wake.to_rfc3339();
+        engine
+            .store()
+            .update_rule_schedule(&look_rule_id, Some(&later_due), false, &later_iso)
+            .await
+            .expect("reschedule look-around due again");
+        let later_req = PowerResumeCatchupRequest {
+            event: Some("resume".into()),
+            resumed_at: Some(later_wake.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            sleep_duration_secs: Some(300),
+            ..Default::default()
+        };
+        let second = run_power_resume_catchup_with(
+            &pool,
+            &engine,
+            &later_req,
+            &HashSet::new(),
+            Arc::new(NoopMemoryTidyModel),
+            Arc::new(ServerLookAroundInspector::new(pool.clone())),
+            adapter,
+            later_wake,
+        )
+        .await
+        .expect("second catch-up deduplicates");
+        assert!(second.report.executed_rule_ids.contains(&look_rule_id));
+        assert!(
+            second.bot_item_events.is_empty(),
+            "consecutive catch-up pass must deduplicate findings without spamming"
+        );
     }
 }

@@ -1,9 +1,14 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   ConnectorAccountStatus,
   ConnectorAuthKind,
 } from 'shared/types';
 
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
@@ -65,6 +70,22 @@ export function VaultAccountForm({
   formError,
 }: VaultAccountFormProps) {
   const { t } = useTranslation('bots');
+  const authKindOptions = useMemo<AstryxSelectOption[]>(
+    () =>
+      AUTH_KIND_VALUES.map((value) => ({
+        value,
+        label: translateAuthKind(t, value),
+      })),
+    [t]
+  );
+  const statusOptions = useMemo<AstryxSelectOption[]>(
+    () =>
+      STATUS_VALUES.map((value) => ({
+        value,
+        label: translateAccountStatus(t, value),
+      })),
+    [t]
+  );
 
   return (
     <section className="settings-surface flex flex-col gap-3 rounded-lg p-3.5">
@@ -109,40 +130,26 @@ export function VaultAccountForm({
           <Label htmlFor="vault-auth-kind">
             {t('connectors.vault.authKindLabel')}
           </Label>
-          <select
+          <AstryxSelect
             id="vault-auth-kind"
-            className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
+            ariaLabel={t('connectors.vault.authKindLabel')}
             value={authKind}
-            onChange={(e) =>
-              onAuthKindChange(e.target.value as ConnectorAuthKind)
-            }
-          >
-            {AUTH_KIND_VALUES.map((value) => (
-              <option key={value} value={value}>
-                {translateAuthKind(t, value)}
-              </option>
-            ))}
-          </select>
+            options={authKindOptions}
+            onChange={(next) => onAuthKindChange(next as ConnectorAuthKind)}
+          />
         </div>
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="vault-status">
             {t('connectors.vault.statusLabel')}
           </Label>
-          <select
+          <AstryxSelect
             id="vault-status"
-            className="raised-control h-8 w-full rounded-md px-2.5 text-sm text-foreground"
+            ariaLabel={t('connectors.vault.statusLabel')}
             value={status}
-            onChange={(e) =>
-              onStatusChange(e.target.value as ConnectorAccountStatus)
-            }
-          >
-            {STATUS_VALUES.map((value) => (
-              <option key={value} value={value}>
-                {translateAccountStatus(t, value)}
-              </option>
-            ))}
-          </select>
+            options={statusOptions}
+            onChange={(next) => onStatusChange(next as ConnectorAccountStatus)}
+          />
         </div>
       </div>
 

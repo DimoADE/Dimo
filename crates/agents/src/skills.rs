@@ -3562,27 +3562,19 @@ mod tests {
                 !body.contains("我已经查看了项目的完整架构"),
                 "progress examples must stay out of skill text"
             );
-            assert!(body.contains("GroupSpace"), "missing GroupSpace term");
-        }
-        for body in [playbook, memory] {
-            assert!(body.contains("Person"), "missing Person term");
-            assert!(body.contains("BotSpace"), "missing BotSpace term");
+            assert!(body.contains("Bot Home"), "missing Bot Home term");
         }
         for body in [skill, playbook] {
+            assert!(body.contains("GroupSpace"), "missing GroupSpace term");
             assert!(body.contains("[PASS]"), "missing silent-pass token");
             assert!(body.contains("@BotName"), "missing GroupSpace @ addressing");
         }
+        // Bot Coordinator invariants in SKILL.md
         assert!(
-            playbook.contains("post_space_message"),
-            "missing cross-space post tool in playbook"
-        );
-        // Bot v2 Coordinator invariants in SKILL.md
-        assert!(
-            skill.contains("Bot Home")
-                && skill.contains("<dimo_bot_v2_preamble>")
+            skill.contains("<dimo_bot_v2_preamble>")
                 && skill.contains("<bot_context_delta>")
                 && skill.contains("<untrusted_memory_data>"),
-            "SKILL.md must document Bot Home, preamble/delta injection, and untrusted memory fencing"
+            "SKILL.md must document preamble/delta injection and untrusted memory fencing"
         );
         assert!(
             skill.contains("SOUL.md")
@@ -3592,8 +3584,11 @@ mod tests {
             "SKILL.md must document the 4-tier Bot Home memory hierarchy"
         );
         assert!(
-            skill.contains("new_worktree") && skill.contains("inheritable_by_workers"),
-            "SKILL.md must document worktree isolation and inheritable connector grants"
+            skill.contains("new_worktree")
+                && skill.contains("existing_worktree")
+                && skill.contains("inheritable_by_workers")
+                && skill.contains("dismissed"),
+            "SKILL.md must document worktree strategies, inheritable connector grants, and dismissed status"
         );
         for tool in [
             "bot_item_create",
@@ -3611,89 +3606,63 @@ mod tests {
             "memory_write",
             "memory_search",
         ] {
-            assert!(skill.contains(tool), "missing Bot v2 tool {tool}");
+            assert!(skill.contains(tool), "missing Bot MCP tool {tool}");
         }
-        // GroupSpace playbook & MEMORY.md invariants
+        // GroupSpace playbook invariants
+        assert!(
+            playbook.contains("~/.dimo/groups/<slug>/")
+                && playbook.contains("GROUP.md")
+                && playbook.contains("supervisor_led")
+                && playbook.contains("lead_coordinated")
+                && playbook.contains("peer_round_robin"),
+            "SPACE-RULES.md must document global GroupSpace home, GROUP.md, and all 3 governance modes"
+        );
+        assert!(
+            playbook.contains("collection/")
+                && playbook.contains("group_id")
+                && playbook.contains("Workspace Hand-over")
+                && playbook.contains("WhoCanAsk"),
+            "SPACE-RULES.md must document collection handoffs, shared BotItems, Hand-over, and IM WhoCanAsk"
+        );
         assert!(
             playbook.contains("【已完成】")
                 && playbook.contains("【上下文与约束】")
-                && playbook.contains("【待办与闭环要求】"),
-            "missing three-part handoff structure"
+                && playbook.contains("【待办与闭环】"),
+            "SPACE-RULES.md must retain concise incremental handoff sections"
+        );
+        // Guarded 4-tier MEMORY.md invariants
+        assert!(
+            memory.contains("~/.dimo/bots/<slug>/")
+                && memory.contains("memory/topics/<slug>.md")
+                && memory.contains("memory/journal/YYYY-MM.md")
+                && memory.contains("memory/archive.md")
+                && memory.contains("<untrusted_memory_data>"),
+            "MEMORY.md must document all 4 Bot Home memory tiers and prompt-injection fence"
         );
         assert!(
-            playbook.contains("三节都空则输出 `[PASS]`"),
-            "empty handoff must fail closed"
+            memory.contains("memory_read")
+                && memory.contains("memory_write")
+                && memory.contains("memory_search")
+                && memory.contains("match_text")
+                && memory.contains("SecretScanner")
+                && memory.contains("Re-add Guard")
+                && memory.contains("builtin:memory-tidy-up"),
+            "MEMORY.md must document real memory tool schemas, SecretScanner, Re-add Guard, and memory-tidy-up"
         );
-        assert!(
-            playbook.contains("日志回执") && playbook.contains("叫醒回读"),
-            "cross-space posts must distinguish log receipt from wake"
-        );
-        assert!(playbook.contains("~/.dimo/spaces/<space_id>/collection/"));
-        assert!(
-            playbook.contains("DIMO_TEAM_SPACES_ROOT"),
-            "collection root override must be named"
-        );
-        assert!(playbook.contains("space_id") && playbook.contains("session_id"));
-        assert!(playbook.contains("负责人"), "missing group lead role");
-        assert!(playbook.contains("叫你的人"), "missing asker-replies rule");
-        assert!(
-            playbook.contains("activity") && playbook.contains("waiting_for_bot"),
-            "list_spaces roster must expose live activity"
-        );
-        assert!(
-            playbook.contains("没有 `@` 则只进群日志"),
-            "cross-space group posts must wake from body @"
-        );
-        assert!(
-            playbook.contains("像同事发消息"),
-            "missing everyday speech register"
-        );
-        assert!(
-            playbook.contains("三种回合"),
-            "playbook must distinguish Person / peer / group turns"
-        );
-        assert!(
-            playbook.contains("[Message from …]") && playbook.contains("[Group chat …]"),
-            "playbook must key off delivery headers"
-        );
-        assert!(
-            playbook.contains("[上次发言后的群内新消息]")
-                && (playbook.contains("严禁播报查看群消息")
-                    || playbook.contains("严禁琐碎单步流水账")),
-            "playbook must document envelope incremental context and forbid group-message peek / trivial step-by-step announcements"
-        );
-        assert!(
-            playbook.contains("绝口不提协作规则")
-                && playbook.contains("严禁复述已有结论")
-                && playbook.contains("初步结论与长内容一律走「群收藏」")
-                && playbook.contains("按受众定制内容")
-                && playbook.contains("收到消息立即回应")
-                && playbook.contains("冲突"),
-            "playbook must enforce 3-stage rhythm, forbid rule meta-talk and repeating peer conclusions, require collection for long/preliminary outputs, and tailor content to audience"
-        );
-        assert!(
-            playbook.contains("interrupt")
-                && playbook.contains("list_agents")
-                && playbook.contains("thinking_level"),
-            "playbook must document manage_bot interrupt, list_agents, and thinking_level"
-        );
-        assert!(memory.contains("private"));
-        assert!(
-            memory.contains("`memory_write` 返回成功才算已记住"),
-            "memory writes need a completion check"
-        );
-        assert!(
-            memory.contains("[[topic:<slug>]]") && memory.contains("[[collection:<file>]]"),
-            "memory skill must document topic and collection index pointers"
-        );
-        assert!(
-            memory.contains("replace") && memory.contains("remove") && memory.contains("fact_id"),
-            "memory skill must document in-place fact update and removal"
-        );
-        assert!(
-            memory.contains("严禁写入密钥与凭证"),
-            "memory skill must state the credential guard rule"
-        );
+        // Ensure zero V1 tool/path drift remains in dimo-bot skill docs
+        for body in [skill, playbook, memory] {
+            for obsolete in [
+                "post_space_message",
+                "read_space_messages",
+                "~/.dimo/spaces/<space_id>",
+                "fact_id",
+            ] {
+                assert!(
+                    !body.contains(obsolete),
+                    "obsolete token `{obsolete}` must not appear in dimo-bot skill docs"
+                );
+            }
+        }
     }
 
     #[test]

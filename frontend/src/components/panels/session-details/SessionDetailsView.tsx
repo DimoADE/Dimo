@@ -456,49 +456,11 @@ export function SessionDetailsView({
             ) : null
           }
         >
-          {reportedUsage ? (
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              {model.usage.totalTokens != null ? (
-                <div className="min-w-0" data-testid="session-total-tokens">
-                  <strong
-                    className="kanban-usage-stat__value block truncate font-semibold tabular-nums text-foreground"
-                    title={formatTokens(model.usage.totalTokens)}
-                  >
-                    {formatTokens(model.usage.totalTokens)}
-                  </strong>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    {t('sessionDetails.totalTokens')}
-                  </div>
-                </div>
-              ) : (
-                <span />
-              )}
-              {model.usage.cacheRate != null ? (
-                <div
-                  className="flex shrink-0 flex-col items-center gap-1"
-                  data-testid="session-cache-rate"
-                >
-                  <div className="kanban-usage-summary__cache">
-                    <CacheRateRing
-                      rate={model.usage.cacheRate}
-                      label={t('sessionDetails.cacheRate')}
-                    />
-                  </div>
-                  <span className="text-xs text-muted-foreground">
-                    {t('sessionDetails.cacheRate')}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {model.usage.truncated && model.usage.itemized ? (
-            <p className="text-xs text-muted-foreground">
-              {t('sessionDetails.loadedOnly')}
-            </p>
-          ) : null}
-          {hasDistribution ? (
-            <UsageList mode={usageMode} model={model} missing={missing} />
-          ) : null}
+          <SessionUsageBody
+            model={model}
+            usageMode={usageMode}
+            missing={missing}
+          />
         </DetailCard>
       ) : null}
 
@@ -517,13 +479,75 @@ export function SessionDetailsView({
   );
 }
 
-function hasReportedUsage(
+export function SessionUsageBody({
+  model,
+  usageMode,
+  missing,
+}: {
+  model: Extract<SessionDetailsModel, { kind: 'ready' }>;
+  usageMode: 'model' | 'message';
+  missing: string;
+}) {
+  const { t } = useTranslation('panels');
+  const reportedUsage = hasReportedUsage(model.usage);
+  const hasDistribution = hasUsageDistribution(model.usage);
+
+  return (
+    <>
+      {reportedUsage ? (
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          {model.usage.totalTokens != null ? (
+            <div className="min-w-0" data-testid="session-total-tokens">
+              <strong
+                className="kanban-usage-stat__value block truncate font-semibold tabular-nums text-foreground"
+                title={formatTokens(model.usage.totalTokens)}
+              >
+                {formatTokens(model.usage.totalTokens)}
+              </strong>
+              <div className="mt-1 text-xs text-muted-foreground">
+                {t('sessionDetails.totalTokens')}
+              </div>
+            </div>
+          ) : (
+            <span />
+          )}
+          {model.usage.cacheRate != null ? (
+            <div
+              className="flex shrink-0 flex-col items-center gap-1"
+              data-testid="session-cache-rate"
+            >
+              <div className="kanban-usage-summary__cache">
+                <CacheRateRing
+                  rate={model.usage.cacheRate}
+                  label={t('sessionDetails.cacheRate')}
+                />
+              </div>
+              <span className="text-xs text-muted-foreground">
+                {t('sessionDetails.cacheRate')}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {model.usage.truncated && model.usage.itemized ? (
+        <p className="text-xs text-muted-foreground">
+          {t('sessionDetails.loadedOnly')}
+        </p>
+      ) : null}
+      {hasDistribution ? (
+        <UsageList mode={usageMode} model={model} missing={missing} />
+      ) : null}
+    </>
+  );
+}
+
+export function hasReportedUsage(
   usage: Extract<SessionDetailsModel, { kind: 'ready' }>['usage']
 ): boolean {
   return usage.totalTokens != null || usage.cacheRate != null;
 }
 
-function hasUsageDistribution(
+export function hasUsageDistribution(
   usage: Extract<SessionDetailsModel, { kind: 'ready' }>['usage']
 ): boolean {
   return (

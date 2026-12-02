@@ -24,7 +24,6 @@ import { BotAutomationsTab } from '../automations';
 import { BotChatTab, type BotChatMessage } from '../chat';
 import { BotHomeFilesTab } from '../home-files';
 import { BotItemsWorkersTab } from '../items-workers';
-import { BotMemoryTab } from '../memory';
 import { BotCustomizePanel } from './BotCustomizePanel';
 import { BotDetailsPanel } from './BotDetailsPanel';
 import { DeleteBotDialog } from './BotLifecycleDialogs';
@@ -38,12 +37,15 @@ export interface BotWorkbenchShellProps {
   activeTab?: BotWorkbenchTabId;
   defaultTab?: BotWorkbenchTabId;
   initialSection?: GlassCapsuleSectionId | null;
+  initialSelectedItemId?: string | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
   sectionNonce?: number;
   onTabChange?: (tab: BotWorkbenchTabId) => void;
   chatMessages?: BotChatMessage[];
   pendingOffers?: BotConnectorOffer[];
+  onOfferDismissed?: (offerId: string) => void;
+  onOfferAccepted?: (offer: BotConnectorOffer) => void;
   /** Set false when a parent workbench already subscribes to bot-v2-host-event. */
   subscribeHostEvents?: boolean;
   /** Removes outer rounded card border when embedded directly in a dockview tab. */
@@ -51,7 +53,8 @@ export interface BotWorkbenchShellProps {
   onSendChatMessage?: (content: string) => void | Promise<void>;
   onOpenWorkerTimeline?: (
     conversationId: string,
-    targetEnvironmentId: string | null
+    targetEnvironmentId: string | null,
+    targetProjectId?: string | null
   ) => void;
   onWorkerHandedOver?: (result: WorkerHandOverResult) => void;
   onBotDeleted?: (botId: string) => void;
@@ -59,7 +62,6 @@ export interface BotWorkbenchShellProps {
   renderChatTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
   renderItemsTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
   renderFilesTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
-  renderMemoryTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
   renderConnectorsTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
   renderAutomationsTab?: (ctx: { bot: BotRecord }) => React.ReactNode;
   renderCoordinatorTimeline?: (bot: BotRecord) => React.ReactNode;
@@ -71,7 +73,6 @@ export interface BotWorkbenchShellProps {
 }
 
 type TasksSubTab = 'automations' | 'items';
-type FilesSubTab = 'workspace' | 'memory';
 
 function tabToCapsuleSection(
   tab: BotWorkbenchTabId
@@ -99,12 +100,15 @@ export function BotWorkbenchShell({
   activeTab,
   defaultTab = 'chat',
   initialSection = null,
+  initialSelectedItemId = null,
   initialTaskCreateKind = null,
   createTaskNonce,
   sectionNonce,
   onTabChange,
   chatMessages,
   pendingOffers = [],
+  onOfferDismissed,
+  onOfferAccepted,
   subscribeHostEvents = true,
   frameless = true,
   onSendChatMessage,
@@ -115,7 +119,6 @@ export function BotWorkbenchShell({
   renderChatTab,
   renderItemsTab,
   renderFilesTab,
-  renderMemoryTab,
   renderConnectorsTab,
   renderAutomationsTab,
   renderCoordinatorTimeline,
@@ -129,14 +132,17 @@ export function BotWorkbenchShell({
       () => initialSection ?? tabToCapsuleSection(defaultTab)
     );
   const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>(
-    defaultTab === 'items' && !initialTaskCreateKind ? 'items' : 'automations'
-  );
-  const [filesSubTab, setFilesSubTab] = useState<FilesSubTab>(
-    defaultTab === 'memory' ? 'memory' : 'workspace'
+    (defaultTab === 'items' || Boolean(initialSelectedItemId)) &&
+      !initialTaskCreateKind
+      ? 'items'
+      : 'automations'
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveOffers, setLiveOffers] = useState<BotConnectorOffer[]>([]);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(
+    initialSelectedItemId
+  );
   const [selectedHomeFilePath, setSelectedHomeFilePath] = useState<
     string | null
   >(null);
@@ -152,6 +158,24 @@ export function BotWorkbenchShell({
     );
   }, []);
 
+  const handleOfferDismissed = useCallback(
+    (offerId: string) => {
+      setLiveOffers((prev) => prev.filter((item) => item.offerId !== offerId));
+      onOfferDismissed?.(offerId);
+    },
+    [onOfferDismissed]
+  );
+
+  const handleOfferAccepted = useCallback(
+    (offer: BotConnectorOffer) => {
+      setLiveOffers((prev) =>
+        prev.filter((item) => item.offerId !== offer.offerId)
+      );
+      onOfferAccepted?.(offer);
+    },
+    [onOfferAccepted]
+  );
+
   useBotHostEvents({
     botId: bot.id,
     enabled: subscribeHostEvents,
@@ -160,15 +184,40 @@ export function BotWorkbenchShell({
 
   useEffect(() => {
     setSelectedHomeFilePath(null);
+    setSelectedItemId(initialSelectedItemId ?? null);
     setActionError(null);
-  }, [bot.id]);
+  }, [bot.id, initialSelectedItemId]);
+
+  const badgeCounts = useMemo(
+    () => computeBotBadgeCounts(itemsQuery.data ?? []),
+    [itemsQuery.data]
+  );
+
+  const hasAttentionOrWorkingItems = useMemo(
+    () =>
+      (itemsQuery.data ?? []).some(
+        ({ item }) => item.status === 'needs_you' || item.status === 'working'
+      ),
+    [itemsQuery.data]
+  );
 
   useEffect(() => {
     if (activeTab !== undefined) return;
     if (initialSection) {
       setInternalSection(initialSection);
-      if (initialSection === 'tasks' && initialTaskCreateKind) {
-        setTasksSubTab('automations');
+      if (initialSection === 'tasks') {
+        if (initialTaskCreateKind) {
+          setTasksSubTab('automations');
+        } else if (
+          initialSelectedItemId ||
+          defaultTab === 'items' ||
+          (defaultTab !== 'automations' && hasAttentionOrWorkingItems)
+        ) {
+          setTasksSubTab('items');
+          if (initialSelectedItemId) {
+            setSelectedItemId(initialSelectedItemId);
+          }
+        }
       }
     } else if (sectionNonce !== undefined) {
       setInternalSection(null);
@@ -176,7 +225,10 @@ export function BotWorkbenchShell({
   }, [
     activeTab,
     createTaskNonce,
+    defaultTab,
+    hasAttentionOrWorkingItems,
     initialSection,
+    initialSelectedItemId,
     initialTaskCreateKind,
     sectionNonce,
   ]);
@@ -187,14 +239,7 @@ export function BotWorkbenchShell({
   useEffect(() => {
     if (activeTab === 'items') setTasksSubTab('items');
     else if (activeTab === 'automations') setTasksSubTab('automations');
-    else if (activeTab === 'memory') setFilesSubTab('memory');
-    else if (activeTab === 'files') setFilesSubTab('workspace');
   }, [activeTab]);
-
-  const badgeCounts = useMemo(
-    () => computeBotBadgeCounts(itemsQuery.data ?? []),
-    [itemsQuery.data]
-  );
 
   const mergedOffers = useMemo(() => {
     const byId = new Map<string, BotConnectorOffer>();
@@ -208,34 +253,97 @@ export function BotWorkbenchShell({
 
   const selectSection = useCallback(
     (next: GlassCapsuleSectionId | null) => {
+      const openingTasks = next === 'tasks' && activeSection !== 'tasks';
+      const nextTasksTab: TasksSubTab = openingTasks
+        ? hasAttentionOrWorkingItems
+          ? 'items'
+          : 'automations'
+        : tasksSubTab;
+      if (openingTasks) {
+        setTasksSubTab(nextTasksTab);
+      }
       if (activeTab === undefined) {
         setInternalSection(next);
       }
       if (!onTabChange) return;
       if (next === null) onTabChange('chat');
       else if (next === 'tasks')
-        onTabChange(tasksSubTab === 'items' ? 'items' : 'automations');
-      else if (next === 'files')
-        onTabChange(filesSubTab === 'memory' ? 'memory' : 'files');
+        onTabChange(nextTasksTab === 'items' ? 'items' : 'automations');
+      else if (next === 'files') onTabChange('files');
       else if (next === 'details') onTabChange('details');
       else if (next === 'customize') onTabChange('connectors');
     },
-    [activeTab, filesSubTab, onTabChange, tasksSubTab]
+    [
+      activeSection,
+      activeTab,
+      hasAttentionOrWorkingItems,
+      onTabChange,
+      tasksSubTab,
+    ]
   );
 
-  const handleOpenHomeFile = useCallback(
-    (relativePath: string) => {
-      setSelectedHomeFilePath(relativePath);
-      setFilesSubTab('workspace');
-      selectSection('files');
+  const handleOpenItems = useCallback(
+    (itemId?: string) => {
+      setSelectedItemId(itemId ?? null);
+      setTasksSubTab('items');
+      if (activeTab === undefined) {
+        setInternalSection('tasks');
+      }
+      onTabChange?.('items');
     },
-    [selectSection]
+    [activeTab, onTabChange]
   );
 
-  const handleOpenItems = useCallback(() => {
-    setTasksSubTab('items');
-    selectSection('tasks');
+  const handleOpenAutomations = useCallback(() => {
+    setTasksSubTab('automations');
+    if (activeTab === undefined) {
+      setInternalSection('tasks');
+    }
+    onTabChange?.('automations');
+  }, [activeTab, onTabChange]);
+
+  const handleOpenFiles = useCallback(() => {
+    setSelectedHomeFilePath('SOUL.md');
+    selectSection('files');
   }, [selectSection]);
+
+  const handleOpenConnectors = useCallback(() => {
+    selectSection('customize');
+  }, [selectSection]);
+
+  const handleOpenWorkerTimeline = useCallback(
+    (
+      conversationId: string,
+      targetEnvironmentId: string | null,
+      targetProjectId?: string | null
+    ) => {
+      if (!onOpenWorkerTimeline) return;
+      if (targetProjectId !== undefined && targetProjectId !== null) {
+        onOpenWorkerTimeline(
+          conversationId,
+          targetEnvironmentId,
+          targetProjectId
+        );
+        return;
+      }
+      let resolvedProjectId: string | null = targetProjectId ?? null;
+      for (const entry of itemsQuery.data ?? []) {
+        const matched = entry.workers.find(
+          (worker) => worker.conversationId === conversationId
+        );
+        if (matched?.targetProjectId) {
+          resolvedProjectId = matched.targetProjectId;
+          break;
+        }
+      }
+      onOpenWorkerTimeline(
+        conversationId,
+        targetEnvironmentId,
+        resolvedProjectId
+      );
+    },
+    [itemsQuery.data, onOpenWorkerTimeline]
+  );
 
   const handleStatusChange = async (nextStatus: BotStatus) => {
     setActionError(null);
@@ -244,8 +352,6 @@ export function BotWorkbenchShell({
         botId: bot.id,
         request: {
           name: null,
-          defaultAgentId: null,
-          defaultModel: null,
           status: nextStatus,
         },
       });
@@ -271,7 +377,7 @@ export function BotWorkbenchShell({
       data-testid="bot-workbench-shell"
       aria-label={t('shell.workbenchAriaLabel', { name: bot.name })}
       className={cn(
-        'relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-content)]',
+        'relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-content)] [container-type:inline-size]',
         !frameless && 'rounded-lg border border-[var(--border-subtle)]',
         className
       )}
@@ -279,6 +385,7 @@ export function BotWorkbenchShell({
       <FloatingGlassCapsule
         title={bot.name}
         titleColor={titleColor}
+        status={bot.status}
         avatar={
           <MemberBotAvatar
             config={avatar}
@@ -312,10 +419,18 @@ export function BotWorkbenchShell({
           ) : (
             <BotChatTab
               bot={bot}
+              isVisible={activeSection === null}
               messages={chatMessages}
               pendingOffers={mergedOffers}
-              onOpenWorkerTimeline={onOpenWorkerTimeline}
+              onOfferDismissed={handleOfferDismissed}
+              onOfferAccepted={(offer) => handleOfferAccepted(offer)}
+              onOpenWorkerTimeline={
+                onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
+              }
               onSelectItem={handleOpenItems}
+              onOpenFiles={handleOpenFiles}
+              onOpenConnectors={handleOpenConnectors}
+              onOpenAutomations={handleOpenAutomations}
               onSendMessage={onSendChatMessage}
               renderCoordinatorTimeline={renderCoordinatorTimeline}
             />
@@ -323,8 +438,8 @@ export function BotWorkbenchShell({
         </div>
 
         {activeSection === 'tasks' && (
-          <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
-            <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
+          <div className="relative h-full overflow-y-auto px-4 pb-8 pt-16">
+            <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-3">
               <div
                 data-testid="bot-tasks-header"
                 className="flex shrink-0 items-center justify-between gap-3"
@@ -375,7 +490,10 @@ export function BotWorkbenchShell({
                 <BotItemsWorkersTab
                   botId={bot.id}
                   botName={bot.name}
-                  onOpenConversation={onOpenWorkerTimeline}
+                  selectedItemId={selectedItemId}
+                  onOpenConversation={
+                    onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
+                  }
                   renderConversationTimeline={renderConversationTimeline}
                   onWorkerHandedOver={onWorkerHandedOver}
                 />
@@ -385,56 +503,35 @@ export function BotWorkbenchShell({
         )}
 
         {activeSection === 'files' && (
-          <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-              <div
-                data-testid="bot-files-header"
-                className="flex shrink-0 items-center justify-between gap-3"
-              >
-                <h2 className="text-base font-semibold text-foreground">
-                  {t('capsule.files')}
-                </h2>
-                <SegmentedControl
-                  value={filesSubTab}
-                  label={t('capsule.files')}
-                  size="sm"
-                  layout="hug"
-                  onChange={(value: string) => {
-                    const next = value === 'memory' ? 'memory' : 'workspace';
-                    setFilesSubTab(next);
-                    onTabChange?.(next === 'memory' ? 'memory' : 'files');
-                  }}
-                >
-                  <SegmentedControlItem
-                    value="workspace"
-                    label={t('capsule.filesWorkspace')}
-                  />
-                  <SegmentedControlItem
-                    value="memory"
-                    label={t('capsule.filesMemory')}
-                  />
-                </SegmentedControl>
-              </div>
-
-              {filesSubTab === 'workspace' ? (
-                renderFilesTab ? (
-                  renderFilesTab({ bot })
-                ) : (
-                  <BotHomeFilesTab
-                    botId={bot.id}
-                    botSlug={bot.slug}
-                    homePath={bot.homePath}
-                    selectedPath={selectedHomeFilePath ?? undefined}
-                    onSelectPath={setSelectedHomeFilePath}
-                    onImportedBot={onImportedBot}
-                  />
-                )
-              ) : renderMemoryTab ? (
-                renderMemoryTab({ bot })
+          <div className="flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4 pt-16">
+            <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col gap-3">
+              {renderFilesTab ? (
+                <>
+                  <div
+                    data-testid="bot-files-header"
+                    className="flex shrink-0 items-center justify-between gap-3"
+                  >
+                    <h2 className="text-base font-semibold text-foreground">
+                      {t('capsule.files')}
+                    </h2>
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    {renderFilesTab({ bot })}
+                  </div>
+                </>
               ) : (
-                <BotMemoryTab
+                <BotHomeFilesTab
                   botId={bot.id}
-                  onOpenHomeFile={handleOpenHomeFile}
+                  botSlug={bot.slug}
+                  homePath={bot.homePath}
+                  headerTitle={
+                    <h2 className="text-base font-semibold text-foreground">
+                      {t('capsule.files')}
+                    </h2>
+                  }
+                  selectedPath={selectedHomeFilePath ?? undefined}
+                  onSelectPath={setSelectedHomeFilePath}
+                  onImportedBot={onImportedBot}
                 />
               )}
             </div>
@@ -444,7 +541,9 @@ export function BotWorkbenchShell({
         {activeSection === 'details' && (
           <BotDetailsPanel
             bot={bot}
-            onOpenWorkerTimeline={onOpenWorkerTimeline}
+            onOpenWorkerTimeline={
+              onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
+            }
             onJumpToChat={() => selectSection(null)}
           />
         )}

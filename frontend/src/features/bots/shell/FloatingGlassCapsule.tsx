@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import {
   ListChecks,
   SlidersHorizontal,
 } from 'lucide-react';
+import type { BotStatus } from 'shared/types';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 
@@ -26,6 +28,8 @@ export interface FloatingGlassCapsuleProps {
   title: string;
   /** Optional CSS color matching the Bot or Group avatar for the capsule title text. */
   titleColor?: string;
+  /** Optional lifecycle status of the Bot or Group; shows a subtle pill when paused or archived. */
+  status?: BotStatus;
   /** Bot or Group avatar rendered inside the capsule trigger. */
   avatar: ReactNode;
   /** Currently active overlay/view section, or null when viewing the conversation. */
@@ -48,9 +52,10 @@ const CAPSULE_ITEMS: ReadonlyArray<{
   { id: 'customize', labelKey: 'capsule.customize', icon: SlidersHorizontal },
 ];
 
-export function FloatingGlassCapsule({
+export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
   title,
   titleColor,
+  status,
   avatar,
   activeSection,
   tasksBadgeCount = 0,
@@ -168,6 +173,21 @@ export function FloatingGlassCapsule({
           >
             {title}
           </span>
+          {status === 'paused' || status === 'archived' ? (
+            <span
+              data-testid={`${testId}-status-pill`}
+              className={cn(
+                'bot-glass-capsule-status-pill inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                status === 'paused'
+                  ? 'bg-[hsl(var(--warning)/0.16)] text-[var(--status-warning-text)]'
+                  : 'border border-[var(--border-subtle)] bg-[var(--surface-control)] text-muted-foreground'
+              )}
+            >
+              {status === 'paused'
+                ? t('botStatus.paused')
+                : t('botStatus.archived')}
+            </span>
+          ) : null}
         </button>
 
         {isExpanded ? (
@@ -182,12 +202,15 @@ export function FloatingGlassCapsule({
                 const Icon = item.icon;
                 const selected = activeSection === item.id;
                 const badge = item.id === 'tasks' ? tasksBadgeCount : 0;
+                const label = t(item.labelKey as never);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-label={label}
+                    title={label}
                     data-testid={`${testId}-tab-${item.id}`}
                     className={cn(
                       'bot-glass-capsule-tab',
@@ -196,7 +219,7 @@ export function FloatingGlassCapsule({
                     onClick={() => handleTabClick(item.id)}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{t(item.labelKey as never)}</span>
+                    <span className="bot-glass-capsule-tab-label">{label}</span>
                     {badge > 0 ? (
                       <span className="bot-glass-capsule-badge">{badge}</span>
                     ) : null}
@@ -209,4 +232,4 @@ export function FloatingGlassCapsule({
       </div>
     </div>
   );
-}
+});

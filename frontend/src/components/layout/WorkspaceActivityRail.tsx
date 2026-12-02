@@ -30,6 +30,8 @@ import {
   GitBranch,
   LayoutGrid,
   MessagesSquare,
+  PanelLeft,
+  PanelRight,
   Puzzle,
   Search,
   type LucideIcon,
@@ -102,8 +104,38 @@ export function WorkspaceActivityRail({
   );
 }
 
+function SidebarSideToggleButton({
+  side,
+  onToggle,
+}: {
+  side: 'left' | 'right';
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation('panels');
+  const SideIcon = side === 'left' ? PanelRight : PanelLeft;
+  const label =
+    side === 'left'
+      ? t('ideLayout.moveSidebarRight')
+      : t('ideLayout.moveSidebarLeft');
+
+  return (
+    <button
+      type="button"
+      data-testid="workspace-sidebar-side-toggle"
+      aria-label={label}
+      title={label}
+      onClick={onToggle}
+      className="workspace-side-rail-button mt-auto flex h-7 w-7 !cursor-pointer items-center justify-center"
+    >
+      <SideIcon className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
 function KanbanActivityRail() {
   const { t } = useTranslation('panels');
+  const { getWorkspaceSidebarSide, toggleWorkspaceSidebarSide } =
+    usePanelActionsContext();
   const kanbanContext = useOptionalKanbanSessionContext();
   const activeViewId = kanbanContext?.activeViewId ?? 'builtin:usage';
   const setActiveViewId = kanbanContext?.setActiveViewId;
@@ -116,7 +148,7 @@ function KanbanActivityRail() {
     <nav
       aria-label={t('ideLayout.activityRailAria')}
       data-rail-mode="kanban"
-      className="workspace-activity-rail workspace-chrome relative flex w-9 shrink-0 flex-col items-center gap-0.5 pt-2"
+      className="workspace-activity-rail workspace-chrome relative flex w-9 shrink-0 flex-col items-center gap-0.5 pt-2 pb-2"
     >
       {views.map((view) => {
         const label = t(view.titleKey, {
@@ -147,6 +179,10 @@ function KanbanActivityRail() {
           </button>
         );
       })}
+      <SidebarSideToggleButton
+        side={getWorkspaceSidebarSide()}
+        onToggle={toggleWorkspaceSidebarSide}
+      />
     </nav>
   );
 }
@@ -171,6 +207,8 @@ function WorkspacePanelActivityRail({
     measureLeftDock,
     isLeftDockSplit,
     unsplitLeftDock,
+    getWorkspaceSidebarSide,
+    toggleWorkspaceSidebarSide,
   } = usePanelActionsContext();
   const persistedOrder = useActivityRailOrder();
   const sensors = useSensors(
@@ -318,14 +356,14 @@ function WorkspacePanelActivityRail({
         dockBoxRef.current = fallbackBox;
         setDockBox(fallbackBox);
       }
-      dropSideRef.current = 'left';
+      dropSideRef.current = getWorkspaceSidebarSide();
       dropTargetPanelRef.current = undefined;
       if (next !== dropZoneRef.current) {
         dropZoneRef.current = next;
         setDropZone(next);
       }
     },
-    [measureLeftDock, resolveShellNavDropTarget]
+    [getWorkspaceSidebarSide, measureLeftDock, resolveShellNavDropTarget]
   );
 
   const handleDragEnd = useCallback(
@@ -337,7 +375,7 @@ function WorkspacePanelActivityRail({
       const panelId = String(active.id) as ActivityRailItemId;
       if (zone) {
         finishDrag(origin);
-        if (side === 'right' || targetPanelId) {
+        if (side !== getWorkspaceSidebarSide() || targetPanelId) {
           placeLeftDockPanel(panelId, zone, { side, targetPanelId });
         } else {
           placeLeftDockPanel(panelId, zone);
@@ -352,7 +390,7 @@ function WorkspacePanelActivityRail({
         moveActivityRailItem(origin, panelId, String(over.id)) ?? origin
       );
     },
-    [finishDrag, placeLeftDockPanel]
+    [finishDrag, getWorkspaceSidebarSide, placeLeftDockPanel]
   );
 
   const handleDragCancel = useCallback(() => {
@@ -375,7 +413,7 @@ function WorkspacePanelActivityRail({
     <nav
       ref={railRef}
       aria-label={t('ideLayout.activityRailAria')}
-      className="workspace-activity-rail workspace-chrome relative flex w-9 shrink-0 flex-col items-center gap-0.5 pt-2"
+      className="workspace-activity-rail workspace-chrome relative flex w-9 shrink-0 flex-col items-center gap-0.5 pt-2 pb-2"
     >
       <DndContext
         sensors={sensors}
@@ -458,6 +496,10 @@ function WorkspacePanelActivityRail({
       >
         <Code2 className="h-3.5 w-3.5" />
       </button>
+      <SidebarSideToggleButton
+        side={getWorkspaceSidebarSide()}
+        onToggle={toggleWorkspaceSidebarSide}
+      />
     </nav>
   );
 }

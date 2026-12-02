@@ -49,6 +49,12 @@ export function formatTime12Hour(hour: number, minute: number): string {
   return `${hour12}:${minPadded} ${suffix}`;
 }
 
+export function formatTime24Hour(hour: number, minute: number): string {
+  const safeHour = ((hour % 24) + 24) % 24;
+  const safeMin = Math.max(0, Math.min(59, minute));
+  return `${String(safeHour).padStart(2, '0')}:${String(safeMin).padStart(2, '0')}`;
+}
+
 function parseIntStrict(token: string): number | null {
   if (!/^\d+$/.test(token)) return null;
   const parsed = Number.parseInt(token, 10);
@@ -63,7 +69,7 @@ function formatDayOfWeek(dow: number, zh: boolean): string {
 
 /**
  * Converts a standard 5-field cron expression into concise, low-cognitive-load
- * human-readable text (e.g., `0 9 * * *` -> `每天 9:00 AM` / `Daily 9:00 AM`).
+ * human-readable text (e.g., `0 9 * * *` -> `每天 09:00` / `Daily 9:00 AM`).
  */
 export function formatHumanSchedule(
   cron: string | null | undefined,
@@ -146,7 +152,9 @@ export function formatHumanSchedule(
     return trimmed;
   }
 
-  const timeLabel = formatTime12Hour(hour, minute);
+  const timeLabel = zh
+    ? formatTime24Hour(hour, minute)
+    : formatTime12Hour(hour, minute);
 
   // Daily: M H * * *
   if (domPart === '*' && monthPart === '*' && dowPart === '*') {
@@ -311,5 +319,59 @@ export function buildCronFromEditableSchedule(spec: EditableSchedule): string {
     case 'daily':
     default:
       return `${minute} ${hour} * * *`;
+  }
+}
+
+export function parseEditableScheduleFromInterval(
+  everySeconds: number
+): EditableSchedule {
+  const fallback: EditableSchedule = {
+    kind: 'every_minutes',
+    time: '09:00',
+    weekday: 1,
+    intervalHours: 6,
+    intervalMinutes: 30,
+  };
+  if (!Number.isFinite(everySeconds) || everySeconds <= 0) {
+    return fallback;
+  }
+  if (everySeconds >= 3600 && everySeconds % 3600 === 0) {
+    const hours = Math.max(1, Math.min(23, Math.round(everySeconds / 3600)));
+    return {
+      ...fallback,
+      kind: 'every_hours',
+      intervalHours: hours,
+    };
+  }
+  const minutes = Math.round(everySeconds / 60);
+  if (minutes >= 1 && minutes <= 59) {
+    return {
+      ...fallback,
+      kind: 'every_minutes',
+      intervalMinutes: minutes,
+    };
+  }
+  const hours = Math.max(1, Math.min(23, Math.round(everySeconds / 3600)));
+  return {
+    ...fallback,
+    kind: 'every_hours',
+    intervalHours: hours,
+  };
+}
+
+export function buildIntervalSecondsFromEditableSchedule(
+  spec: EditableSchedule
+): number | null {
+  switch (spec.kind) {
+    case 'every_minutes': {
+      const mins = Math.max(1, Math.min(59, Math.round(spec.intervalMinutes)));
+      return mins * 60;
+    }
+    case 'every_hours': {
+      const hours = Math.max(1, Math.min(23, Math.round(spec.intervalHours)));
+      return hours * 3600;
+    }
+    default:
+      return null;
   }
 }

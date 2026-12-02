@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -795,29 +796,62 @@ function CollapsibleSpaceBubbleContent({
     [measureText]
   );
 
+  const measureTextRef = useRef(measureText);
+  measureTextRef.current = measureText;
+  const measureRafRef = useRef<number | null>(null);
+
+  const measureOverflow = useCallback(() => {
+    const element = contentRef.current;
+    if (!element) return;
+    if (element.scrollHeight > 0 || element.clientHeight > 0) {
+      setNeedsCollapse(element.scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX);
+    } else {
+      setNeedsCollapse(estimateSpaceMessageOverflows(measureTextRef.current));
+    }
+  }, []);
+
+  const scheduleMeasureOverflow = useCallback(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      measureOverflow();
+      return;
+    }
+    if (measureRafRef.current !== null) return;
+    measureRafRef.current = window.requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      measureOverflow();
+    });
+  }, [measureOverflow]);
+
   useLayoutEffect(() => {
     if (wasStreamingRef.current && !streaming) {
       setIsExpanded(false);
+      measureOverflow();
     }
     wasStreamingRef.current = Boolean(streaming);
-  }, [streaming]);
+  }, [measureOverflow, streaming]);
 
   useLayoutEffect(() => {
     const element = contentRef.current;
     if (!element) return;
 
-    const check = () => {
-      if (element.scrollHeight > 0 || element.clientHeight > 0) {
-        setNeedsCollapse(element.scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX);
-      } else {
-        setNeedsCollapse(estimateSpaceMessageOverflows(measureText));
+    measureOverflow();
+    const stopObserving = observeBubbleResize(element, scheduleMeasureOverflow);
+
+    return () => {
+      stopObserving?.();
+      if (measureRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = null;
       }
     };
+  }, [measureOverflow, scheduleMeasureOverflow]);
 
-    check();
-
-    return observeBubbleResize(element, check);
-  }, [measureText]);
+  useLayoutEffect(() => {
+    scheduleMeasureOverflow();
+  }, [measureText, scheduleMeasureOverflow]);
 
   const isCollapsed = !streaming && needsCollapse && !isExpanded;
   const expandLabel = i18n.t('panels:ui.spaceMessage.expandAll', '展开全部');

@@ -2602,7 +2602,7 @@ export type BotRecord = { id: string, slug: string, name: string, homePath: stri
 
 export type BotStatus = "active" | "paused" | "archived";
 
-export type BotWorkerCompletionWake = "always" | "settled_only";
+export type BotWorkerCompletionWake = "always" | "settled_only" | "silent";
 
 export type BotWorkerRunRecord = { id: string, itemId: string, botId: string, delegationRunId: string | null, conversationId: string | null, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string, modelId: string | null, status: BotWorkerStatus, progressPhase: string | null, resultSummary: string | null, errorMessage: string | null, handedOverAt: string | null, createdAt: string, updatedAt: string, finishedAt: string | null, };
 
@@ -2622,7 +2622,7 @@ export type ConnectorOwnerKind = "bot" | "group";
 
 export type CreateBotItemRequest = { botId: string, groupId: string | null, parentItemId: string | null, title: string, summary: string, status: BotItemStatus, priority: BotItemPriority, sourceKind: BotItemSourceKind, sourceRef: string | null, needsYouReason: string | null, needsYouPayload: JsonValue | null, waitingUntil: string | null, waitingEventTopic: string | null, };
 
-export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, soulMarkdown: string | null, memoryMarkdown: string | null, };
+export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, soulMarkdown: string | null, memoryMarkdown: string | null, skipBootstrapGreeting?: boolean, };
 
 export type DispatchWorkerRequest = { botId: string, itemId: string, prompt: string, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string | null, modelId: string | null, completionWake: BotWorkerCompletionWake, connectorGrants: Array<string>, };
 
@@ -2646,7 +2646,7 @@ export type ResolveNeedsYouRequest = { itemId: string, expectedVersion: number, 
 
 export type UpdateBotItemRequest = { itemId: string, expectedVersion: number, title: string | null, summary: string | null, status: BotItemStatus | null, priority: BotItemPriority | null, needsYouReason: string | null | null, needsYouPayload: JsonValue | null | null, waitingUntil: string | null | null, waitingEventTopic: string | null | null, };
 
-export type UpdateBotRequest = { name: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null | null, isSupervisor?: boolean, status: BotStatus | null, };
+export type UpdateBotRequest = { name: string | null, defaultAgentId?: string | null | null, defaultModel?: string | null | null, avatarJson?: string | null | null, isSupervisor?: boolean, status: BotStatus | null, };
 
 export type WhoCanAskConfig = { policy: WhoCanAskPolicy, allowlist: Array<string>, };
 
@@ -2677,3 +2677,11 @@ export type BotChatSessionSummary = { conversationId: string, name: string | nul
 export type GroupChatMessageRecord = { id: string, groupId: string, senderName: string | null, content: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, createdAt: string, };
 
 export type ContextUsageCategory = { name: string, tokens: bigint, deferred?: boolean, };
+
+export type BotConnectorOfferDecisionResult = { offerId: string, botId: string, decision: string, binding: BotConnectorBindingRecord | null, needsConfiguration: boolean, };
+
+export type BotConnectorOfferRecord = { offerId: string, botId: string, connectorKind: ConnectorBindingKind, name: string, summary: string, suggestedConfig: Record<string, unknown> | null, createdAt: string, provider: string | null, suggestedBindingId: string | null, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, };
+
+export type GroupMemberUsageSummary = { botId: string, botName: string, conversationId: string | null, inputTokens: number, outputTokens: number, totalTokens: number, cacheReadTokens: number, cacheWriteTokens: number, turnCount: number, };
+
+export type GroupUsageSummary = { groupId: string, totalInputTokens: number, totalOutputTokens: number, totalTokens: number, members: Array<GroupMemberUsageSummary>, };

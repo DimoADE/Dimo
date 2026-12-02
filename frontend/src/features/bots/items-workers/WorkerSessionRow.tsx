@@ -182,14 +182,22 @@ export function WorkerSessionRow({
               role="img"
               aria-label={statusLabel}
               title={statusLabel}
-              className={`workspace-session-card-status workspace-session-status workspace-session-status--${tone}`}
+              data-testid={`worker-status-dot-${worker.id}`}
+              className={cn(
+                'workspace-session-card-status workspace-session-status',
+                worker.status === 'failed'
+                  ? 'bg-destructive'
+                  : `workspace-session-status--${tone}`
+              )}
             />
 
             <span className="workspace-session-card-workspace">
               <span
                 className={cn(
                   'workspace-session-row-marker',
-                  statusMeta.dotClass
+                  worker.status === 'failed'
+                    ? 'bg-destructive'
+                    : statusMeta.dotClass
                 )}
                 aria-hidden="true"
               />

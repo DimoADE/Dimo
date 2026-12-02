@@ -1,10 +1,19 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import type {
   BotItemRecord,
   BotRecord,
+  BotStatus,
   GroupGovernanceMode,
   GroupMembershipV2Record,
   GroupSpaceV2Record,
@@ -12,16 +21,23 @@ import type {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
+import { imagesApi } from '@/lib/api';
 import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
 
+import { CreateGroupDialog } from './CreateGroupDialog';
 import {
   GlobalGroupWorkbench,
   type GlobalGroupWorkbenchProps,
 } from './GlobalGroupWorkbench';
-import type { GroupMemberAssignment, GroupSpaceV2Detail } from './useGlobalGroups';
+import { GroupChatPanel } from './GroupChatPanel';
+import {
+  useSendGroupChat,
+  type GroupMemberAssignment,
+  type GroupSpaceV2Detail,
+} from './useGlobalGroups';
 
 const MOCK_BOTS: BotRecord[] = [
   {
@@ -142,6 +158,7 @@ function createGroupsTransport(
           const updatedGroup: GroupSpaceV2Record = {
             ...current.group,
             name: (args.name as string | undefined) ?? current.group.name,
+            status: (args.status as BotStatus | undefined) ?? current.group.status,
             governanceMode:
               (args.governanceMode as GroupGovernanceMode | undefined) ??
               current.group.governanceMode,
@@ -423,9 +440,13 @@ describe('GlobalGroupWorkbench', () => {
     const sharedPanel = screen.getByRole('region', {
       name: 'Shared group items',
     });
-    await user.selectOptions(
-      within(sharedPanel).getByLabelText('Filter items by member bot'),
-      'bot-beta'
+    await user.click(
+      within(sharedPanel).getByRole('combobox', {
+        name: 'Filter items by member bot',
+      })
+    );
+    await user.click(
+      await screen.findByRole('option', { name: 'Beta Reviewer' })
     );
 
     expect(
@@ -444,7 +465,7 @@ describe('GlobalGroupWorkbench', () => {
     // Update governance mode from lead_coordinated to peer_round_robin via BotOptionSelect
     await user.click(screen.getByRole('combobox', { name: 'Governance mode' }));
     await user.click(
-      await screen.findByRole('menuitem', {
+      await screen.findByRole('option', {
         name: /Direct Mention \(Peer Round-Robin\)/i,
       })
     );
@@ -461,7 +482,7 @@ describe('GlobalGroupWorkbench', () => {
       screen.getByRole('combobox', { name: 'Role for Beta Reviewer' })
     );
     await user.click(
-      await screen.findByRole('menuitem', { name: /^Lead$/i })
+      await screen.findByRole('option', { name: /^Lead$/i })
     );
 
     await waitFor(() => {
@@ -526,9 +547,12 @@ describe('GlobalGroupWorkbench', () => {
 
     renderWorkbench(transport, { onNavigateToBot });
 
-    // 1. Group Chat is active by default — send message via @mention chip
+    // 1. Group Chat is active by default — send message via readable @name mention chip
+    expect(
+      screen.queryByRole('button', { name: 'beta-reviewer' })
+    ).toBeNull();
     await user.click(
-      await screen.findByRole('button', { name: 'beta-reviewer' })
+      await screen.findByRole('button', { name: 'Beta Reviewer' })
     );
     const surface = screen.getByTestId('session-composer-editor');
     const editor = surface.querySelector(
@@ -541,7 +565,7 @@ describe('GlobalGroupWorkbench', () => {
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
         groupId: 'grp-release',
-        content: '@beta-reviewer please check signing hashes',
+        content: '@Beta Reviewer please check signing hashes',
         senderName: null,
       });
     });
@@ -597,7 +621,7 @@ describe('GlobalGroupWorkbench', () => {
       screen.getByRole('tab', { name: /^Tasks/i })
     ).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Files' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Details' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Stats' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Customize' })).toBeInTheDocument();
 
     await act(async () => {
@@ -608,7 +632,7 @@ describe('GlobalGroupWorkbench', () => {
       await screen.findByRole('tab', { name: /^任务/ })
     ).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '文件' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '详情' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '统计' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '自定义' })).toBeInTheDocument();
   });
 
@@ -680,5 +704,1419 @@ describe('GlobalGroupWorkbench', () => {
       groupId: 'grp-release',
       limit: 100,
     });
+  });
+
+  it('forwards shared item selection and stops thinking on group turn_error', async () => {
+    const user = userEvent.setup();
+    const onSelectItem = vi.fn();
+    const { transport } = createGroupsTransport(seedDetails, seedItems, {
+      'grp-release': [
+        {
+          id: 'gmsg-err-1',
+          groupId: 'grp-release',
+          senderName: null,
+          content: '@alpha-lead run check',
+          routedBotIds: ['bot-alpha'],
+          dispatchedTurns: [
+            {
+              botId: 'bot-alpha',
+              conversationId: 'conv-alpha-err',
+              turnId: 'turn-err-1',
+            },
+          ],
+          createdAt: '2026-12-01T00:06:00Z',
+        },
+      ],
+    });
+    const wrappedTransport: BackendTransport = {
+      ...transport,
+      call: (async (command: string, args: Record<string, unknown> = {}) => {
+        if (
+          command === 'conversation_detail' &&
+          args.conversationId === 'conv-alpha-err'
+        ) {
+          return {
+            summary: { id: 'conv-alpha-err', runtime_status: 'idle' },
+            timeline: {
+              rows: [
+                {
+                  row: {
+                    kind: 'turn_error',
+                    error: {
+                      turn_id: 'turn-err-1',
+                      message: 'Upstream rate limit',
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return transport.call(command as never, args as never);
+      }) as BackendTransport['call'],
+    };
+
+    renderWorkbench(wrappedTransport, { onSelectItem });
+
+    expect(await screen.findByText(/run check/i)).toBeInTheDocument();
+    // turn_error settles the member reply instead of leaving "Thinking..." stuck
+    await waitFor(() => {
+      expect(screen.queryByText(/Thinking/i)).not.toBeInTheDocument();
+    });
+
+    await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
+    await user.click(screen.getByTestId('group-glass-capsule-tab-tasks'));
+    const itemBtn = await screen.findByRole('button', {
+      name: /Cut v2\.4 release candidate/i,
+    });
+    await user.click(itemBtn);
+    expect(onSelectItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'item-1',
+        botId: 'bot-alpha',
+      })
+    );
+  });
+
+  it('disables group creation with 0 members, shows governance description, and lets user choose Lead/Supervisor badge', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            <CreateGroupDialog
+              open
+              onOpenChange={vi.fn()}
+              availableBots={MOCK_BOTS}
+            />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const submitBtn = within(dialog).getByRole('button', {
+      name: 'Create group',
+    });
+
+    // Even after typing a name, submit stays disabled until >=1 member bot is selected
+    await user.type(within(dialog).getByLabelText('Group name'), 'Ops Team');
+    expect(submitBtn).toBeDisabled();
+    expect(
+      within(dialog).getByTestId('create-group-members-hint')
+    ).toHaveTextContent(/at least one member bot/i);
+
+    // Governance description renders directly beneath the selector and updates on change
+    const governanceDesc = within(dialog).getByTestId(
+      'create-group-governance-description'
+    );
+    expect(governanceDesc).toHaveTextContent(/Lead bot triages/i);
+
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Governance mode' })
+    );
+    await user.click(
+      await screen.findByRole('option', { name: /Supervisor Led/i })
+    );
+    expect(governanceDesc).toHaveTextContent(/Supervisor bot reviews plans/i);
+
+    // Select both bots -> first selected gets Supervisor badge, clicking second promotes it
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Alpha Coordinator' })
+    );
+    expect(submitBtn).toBeEnabled();
+    expect(
+      within(dialog).getByTestId('create-group-lead-badge-bot-alpha')
+    ).toHaveTextContent('Supervisor');
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Beta Reviewer' })
+    );
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: /Set Beta Reviewer as Supervisor/i,
+      })
+    );
+    expect(
+      within(dialog).getByTestId('create-group-lead-badge-bot-beta')
+    ).toHaveTextContent('Supervisor');
+    expect(
+      within(dialog).queryByTestId('create-group-lead-badge-bot-alpha')
+    ).toBeNull();
+
+    await user.click(submitBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        'group_v2.create',
+        expect.objectContaining({
+          name: 'Ops Team',
+          governanceMode: 'supervisor_led',
+          members: [
+            { botId: 'bot-alpha', role: 'member' },
+            { botId: 'bot-beta', role: 'supervisor' },
+          ],
+        })
+      );
+    });
+  });
+
+  it('shows empty-bots helper hint in CreateGroupDialog when no active bots exist', async () => {
+    const { transport } = createGroupsTransport(seedDetails, seedItems);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            <CreateGroupDialog open onOpenChange={vi.fn()} availableBots={[]} />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByTestId('create-group-members-hint')
+    ).toHaveTextContent(/Create a bot first/i);
+    expect(
+      within(dialog).getByRole('button', { name: 'Create group' })
+    ).toBeDisabled();
+  });
+
+  it('replaces composer with actionable empty state when group has 0 members and shows welcome card with starter prompts when members exist', async () => {
+    const user = userEvent.setup();
+    const onOpenMembers = vi.fn();
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    const { rerender } = render(
+      <HotkeysProvider initiallyActiveScopes={['dialog']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            <GroupChatPanel
+              groupId="grp-empty"
+              groupName="Empty Squad"
+              memberships={[]}
+              availableBots={MOCK_BOTS}
+              governanceMode="lead_coordinated"
+              onOpenMembers={onOpenMembers}
+            />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    expect(
+      await screen.findByTestId('group-chat-no-members-empty')
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('group-chat-composer')).toBeNull();
+
+    await user.click(screen.getByTestId('group-chat-add-members-cta'));
+    expect(onOpenMembers).toHaveBeenCalledTimes(1);
+
+    // Rerender with members and no messages -> welcome onboarding card with member strip, Lead badge, governance explanation & clickable starter chips
+    rerender(
+      <HotkeysProvider initiallyActiveScopes={['dialog']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            <GroupChatPanel
+              groupId="grp-release"
+              groupName="Release Squad"
+              memberships={seedDetails[0].memberships}
+              availableBots={MOCK_BOTS}
+              governanceMode="lead_coordinated"
+            />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const welcomeCard = await screen.findByTestId('group-chat-welcome-card');
+    expect(
+      within(welcomeCard).getByTestId('group-welcome-governance')
+    ).toHaveTextContent(/Lead bot triages/i);
+    expect(
+      within(welcomeCard).getByTestId('group-welcome-role-badge-bot-alpha')
+    ).toHaveTextContent('Lead');
+    expect(screen.getByTestId('group-chat-composer')).toBeInTheDocument();
+
+    const firstStarter = within(welcomeCard).getByTestId(
+      'group-welcome-starter-0'
+    );
+    const starterText = firstStarter.textContent ?? '';
+    await user.click(firstStarter);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+        groupId: 'grp-release',
+        content: starterText,
+        senderName: null,
+      });
+    });
+  });
+
+  it('renders inline turn_error with Retry button and interactive PermissionRequestStack & AgentQuestionCard in GroupMemberTurnReply', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems, {
+      'grp-release': [
+        {
+          id: 'gmsg-interact-1',
+          groupId: 'grp-release',
+          senderName: null,
+          content: '@alpha-lead deploy release candidate',
+          routedBotIds: ['bot-alpha', 'bot-beta'],
+          dispatchedTurns: [
+            {
+              botId: 'bot-alpha',
+              conversationId: 'conv-alpha-err',
+              turnId: 'turn-err-1',
+            },
+            {
+              botId: 'bot-beta',
+              conversationId: 'conv-beta-interact',
+              turnId: 'turn-interact-1',
+            },
+          ],
+          createdAt: '2026-12-01T00:08:00Z',
+        },
+      ],
+    });
+
+    const wrappedCall = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (
+          command === 'conversation_detail' &&
+          args.conversationId === 'conv-alpha-err'
+        ) {
+          return {
+            summary: { id: 'conv-alpha-err', runtime_status: 'idle' },
+            timeline: {
+              rows: [
+                {
+                  row: {
+                    kind: 'turn_error',
+                    error: {
+                      turn_id: 'turn-err-1',
+                      error: {
+                        message: 'Upstream rate limit exceeded',
+                        kind: 'rate_limit',
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (
+          command === 'conversation_detail' &&
+          args.conversationId === 'conv-beta-interact'
+        ) {
+          return {
+            summary: { id: 'conv-beta-interact', runtime_status: 'running' },
+            timeline: {
+              rows: [
+                {
+                  row: {
+                    kind: 'permission_request',
+                    request: {
+                      permission_id: 'perm-grp-1',
+                      title: 'Run release verification script',
+                      status: 'pending',
+                      options: [
+                        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+                        { id: 'deny', label: 'Deny', kind: 'reject_once' },
+                      ],
+                    },
+                  },
+                },
+                {
+                  row: {
+                    kind: 'question_request',
+                    request: {
+                      question_id: 'q-grp-1',
+                      prompt: 'Select target release channel',
+                      options: ['canary', 'stable'],
+                      asked_at: '2026-12-01T00:08:02Z',
+                    },
+                    response: null,
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (
+          command === 'conversation_respond_permission' ||
+          command === 'conversation_respond_question'
+        ) {
+          return undefined;
+        }
+        return call(command, args);
+      }
+    );
+
+    const wrappedTransport: BackendTransport = {
+      ...transport,
+      call: wrappedCall as BackendTransport['call'],
+    };
+
+    renderWorkbench(wrappedTransport);
+
+    // 1. Verify inline turn_error alert displays actual error message + Retry button
+    const errAlert = await screen.findByTestId(
+      'group-member-turn-error-bot-alpha-turn-err-1'
+    );
+    expect(errAlert).toHaveAttribute('role', 'alert');
+    expect(errAlert).toHaveTextContent('Upstream rate limit exceeded');
+
+    await user.click(
+      screen.getByTestId('group-member-retry-bot-alpha-turn-err-1')
+    );
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+        groupId: 'grp-release',
+        content: '@alpha-lead deploy release candidate',
+        senderName: null,
+      });
+    });
+
+    // 2. Verify PermissionRequestStack & AgentQuestionCard mount inside the member reply card
+    const interactions = await screen.findByTestId(
+      'group-member-interactions-bot-beta-turn-interact-1'
+    );
+    expect(
+      within(interactions).getByRole('heading', {
+        name: 'Run release verification script',
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(interactions).getByText('Select target release channel')
+    ).toBeInTheDocument();
+
+    // Approve permission request -> calls conversation_respond_permission
+    await user.click(
+      within(interactions).getByRole('button', { name: /Allow/i })
+    );
+    await waitFor(() => {
+      expect(wrappedCall).toHaveBeenCalledWith(
+        'conversation_respond_permission',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            conversationId: 'conv-beta-interact',
+            permissionId: 'perm-grp-1',
+          }),
+        })
+      );
+    });
+
+    // Answer agent question -> calls conversation_respond_question
+    await user.click(
+      within(interactions).getByRole('radio', { name: /canary/i })
+    );
+    const submitQuestionBtn = within(interactions)
+      .getAllByRole('button')
+      .find((btn) =>
+        /submit|continue|send|confirm|确认|继续|提交/i.test(
+          btn.textContent ?? ''
+        )
+      );
+    expect(submitQuestionBtn).toBeDefined();
+    if (submitQuestionBtn) {
+      await user.click(submitQuestionBtn);
+    }
+    await waitFor(() => {
+      expect(wrappedCall).toHaveBeenCalledWith(
+        'conversation_respond_question',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            conversationId: 'conv-beta-interact',
+            questionId: 'q-grp-1',
+          }),
+        })
+      );
+    });
+  });
+
+  it('forwards images and fileRefs in useSendGroupChat to group_v2.chat_send', async () => {
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    const { result } = renderHook(() => useSendGroupChat(), {
+      wrapper: ({ children }) => (
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      ),
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        groupId: 'grp-release',
+        content: 'Inspect screenshot and diff',
+        images: ['img-upload-1'],
+        fileRefs: [{ path: 'src/app.ts', startLine: 10, endLine: 25 }],
+      });
+    });
+
+    expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+      groupId: 'grp-release',
+      content: 'Inspect screenshot and diff',
+      senderName: null,
+      images: ['img-upload-1'],
+      fileRefs: [{ path: 'src/app.ts', startLine: 10, endLine: 25 }],
+    });
+  });
+
+  it('browses and edits multiple Group Home files (GROUP.md and MEMORY.md) via group_v2.home_*', async () => {
+    const user = userEvent.setup();
+    const { transport: baseTransport, call: baseCall } = createGroupsTransport(
+      seedDetails,
+      seedItems
+    );
+    const homeFiles: Record<string, { content: string; sha256: string }> = {
+      'GROUP.md': {
+        content: '# Release Squad Charter\n\nVerify builds.',
+        sha256: 'sha-group-1',
+      },
+      'MEMORY.md': {
+        content: '# Shared Group Memory\n\n- Cut releases on Tuesdays.',
+        sha256: 'sha-memory-1',
+      },
+    };
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'group_v2.home_list') {
+          return [
+            {
+              relativePath: 'GROUP.md',
+              isDir: false,
+              sizeBytes: homeFiles['GROUP.md'].content.length,
+              modifiedAt: '2026-12-01T00:00:00Z',
+              sha256: homeFiles['GROUP.md'].sha256,
+            },
+            {
+              relativePath: 'MEMORY.md',
+              isDir: false,
+              sizeBytes: homeFiles['MEMORY.md'].content.length,
+              modifiedAt: '2026-12-01T00:00:00Z',
+              sha256: homeFiles['MEMORY.md'].sha256,
+            },
+          ];
+        }
+        if (command === 'group_v2.home_read') {
+          const path = String(args.path ?? '');
+          const file = homeFiles[path];
+          if (!file) throw new Error(`Missing file ${path}`);
+          return {
+            relativePath: path,
+            content: file.content,
+            sha256: file.sha256,
+            sizeBytes: file.content.length,
+          };
+        }
+        if (command === 'group_v2.home_write') {
+          const path = String(args.path ?? '');
+          const content = String(args.content ?? '');
+          const nextSha = `sha-${path}-updated`;
+          homeFiles[path] = { content, sha256: nextSha };
+          return {
+            relativePath: path,
+            content,
+            sha256: nextSha,
+            sizeBytes: content.length,
+          };
+        }
+        return baseCall(command, args);
+      }
+    );
+
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call,
+    };
+
+    renderWorkbench(transport);
+
+    await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
+    await user.click(screen.getByTestId('group-glass-capsule-tab-files'));
+
+    // GROUP.md is selected by default
+    expect(
+      await screen.findByDisplayValue(/# Release Squad Charter/)
+    ).toBeInTheDocument();
+
+    // Switch to MEMORY.md in the Group Home file tree
+    const tree = screen.getByTestId('group-home-file-tree');
+    await user.click(within(tree).getByText('MEMORY.md'));
+
+    const memoryEditor = await screen.findByDisplayValue(
+      /# Shared Group Memory/
+    );
+    await user.type(memoryEditor, '\n- Tag signed artifacts.');
+    await user.click(screen.getByTestId('group-home-save-btn'));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.home_write', {
+        groupId: 'grp-release',
+        path: 'MEMORY.md',
+        content:
+          '# Shared Group Memory\n\n- Cut releases on Tuesdays.\n- Tag signed artifacts.',
+        expectedSha256: 'sha-memory-1',
+      });
+    });
+  });
+
+  it('displays accurate group-isolated token statistics from group_v2.usage_summary in GroupDetailsPanel', async () => {
+    const user = userEvent.setup();
+    const { transport: baseTransport, call: baseCall } = createGroupsTransport(
+      seedDetails,
+      seedItems
+    );
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'group_v2.usage_summary') {
+          return {
+            groupId: 'grp-release',
+            totalInputTokens: 9000,
+            totalOutputTokens: 3500,
+            totalTokens: 12500,
+            members: [
+              {
+                botId: 'bot-alpha',
+                conversationId: 'conv-grp-alpha',
+                inputTokens: 6000,
+                outputTokens: 2000,
+                totalTokens: 8000,
+                turnCount: 4,
+              },
+              {
+                botId: 'bot-beta',
+                conversationId: 'conv-grp-beta',
+                inputTokens: 3000,
+                outputTokens: 1500,
+                totalTokens: 4500,
+                turnCount: 2,
+              },
+            ],
+          };
+        }
+        return baseCall(command, args);
+      }
+    );
+
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call,
+    };
+
+    renderWorkbench(transport);
+
+    await user.click(await screen.findByTestId('group-glass-capsule-trigger'));
+    await user.click(screen.getByTestId('group-glass-capsule-tab-details'));
+
+    const overview = await screen.findByTestId('group-details-token-overview');
+    await waitFor(() => {
+      expect(
+        within(overview).getByTestId('group-details-total-tokens')
+      ).toHaveTextContent('12,500');
+    });
+    expect(
+      within(overview).getByTestId('group-details-token-scope')
+    ).toHaveTextContent(/group conversations only/i);
+
+    const alphaCard = screen.getByTestId('group-details-member-bot-alpha');
+    expect(alphaCard).toHaveTextContent('8,000 tokens');
+    expect(alphaCard).toHaveTextContent('6,000');
+    expect(alphaCard).toHaveTextContent('2,000');
+
+    const betaCard = screen.getByTestId('group-details-member-bot-beta');
+    expect(betaCard).toHaveTextContent('4,500 tokens');
+
+    // Never queries 1-on-1 bot DMs for group token statistics
+    expect(call).not.toHaveBeenCalledWith(
+      'bot_v2.chat_list_sessions',
+      expect.anything()
+    );
+  });
+
+  it('jumps from 0-member empty state Add member bots CTA straight to Customize', async () => {
+    const user = userEvent.setup();
+    const emptyMemberDetails: GroupSpaceV2Detail[] = [
+      {
+        group: {
+          ...seedDetails[0].group,
+          id: 'grp-empty-members',
+          name: 'Fresh Squad',
+          slug: 'fresh-squad',
+        },
+        memberships: [],
+      },
+    ];
+    const { transport } = createGroupsTransport(emptyMemberDetails, []);
+
+    renderWorkbench(transport);
+
+    const addMembersBtn = await screen.findByTestId(
+      'group-chat-add-members-cta'
+    );
+    await user.click(addMembersBtn);
+
+    expect(
+      await screen.findByTestId('group-customize-panel')
+    ).toBeInTheDocument();
+  });
+
+  it('keeps live updates active on message #1 when 3 concurrent group messages are sent and promotes hydrated running turns', async () => {
+    const user = userEvent.setup();
+    const chatHistory: Array<{
+      id: string;
+      groupId: string;
+      senderName: string | null;
+      content: string;
+      routedBotIds: string[];
+      dispatchedTurns: Array<{
+        botId: string;
+        conversationId: string;
+        turnId: string;
+      }>;
+      createdAt: string;
+    }> = [];
+    let sendSeq = 0;
+    let alphaCompleted = false;
+
+    const { transport: baseTransport, call: baseCall } = createGroupsTransport(
+      seedDetails,
+      seedItems
+    );
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'group_v2.chat_list') {
+          return [...chatHistory];
+        }
+        if (command === 'group_v2.chat_send') {
+          sendSeq += 1;
+          const isFirst = sendSeq === 1;
+          const turn = isFirst
+            ? {
+                botId: 'bot-alpha',
+                conversationId: 'conv-alpha-concurrent-1',
+                turnId: 'turn-concurrent-1',
+              }
+            : {
+                botId: 'bot-beta',
+                conversationId: `conv-beta-concurrent-${sendSeq}`,
+                turnId: `turn-concurrent-${sendSeq}`,
+              };
+          const record = {
+            id: `gmsg-concurrent-${sendSeq}`,
+            groupId: String(args.groupId ?? 'grp-release'),
+            senderName: null,
+            content: String(args.content ?? ''),
+            routedBotIds: [turn.botId],
+            dispatchedTurns: [turn],
+            createdAt: `2026-12-01T00:10:0${sendSeq}Z`,
+          };
+          chatHistory.push(record);
+          return {
+            groupId: record.groupId,
+            messageId: record.id,
+            createdAt: record.createdAt,
+            routedBotIds: record.routedBotIds,
+            dispatchedTurns: record.dispatchedTurns,
+          };
+        }
+        if (command === 'conversation_detail') {
+          const cid = String(args.conversationId ?? '');
+          if (cid === 'conv-alpha-concurrent-1') {
+            if (!alphaCompleted) {
+              return {
+                summary: { id: cid, runtime_status: 'running' },
+                timeline: {
+                  rows: [
+                    {
+                      row: {
+                        kind: 'message_turn',
+                        phase: 'streaming',
+                        turn: {
+                          id: 'turn-concurrent-1:assistant',
+                          role: 'assistant',
+                          timestamp: '2026-12-01T00:10:01Z',
+                          blocks: [
+                            { type: 'text', text: 'Scanning artifacts...' },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+              };
+            }
+            return {
+              summary: { id: cid, runtime_status: 'idle' },
+              timeline: {
+                rows: [
+                  {
+                    row: {
+                      kind: 'message_turn',
+                      phase: 'completed',
+                      turn: {
+                        id: 'turn-concurrent-1:assistant',
+                        role: 'assistant',
+                        timestamp: '2026-12-01T00:10:09Z',
+                        blocks: [
+                          {
+                            type: 'text',
+                            text: 'Alpha completed deep audit.',
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          if (cid === 'conv-beta-concurrent-2' || cid === 'conv-beta-concurrent-3') {
+            const num = cid.endsWith('-2') ? '2' : '3';
+            return {
+              summary: { id: cid, runtime_status: 'idle' },
+              timeline: {
+                rows: [
+                  {
+                    row: {
+                      kind: 'message_turn',
+                      phase: 'completed',
+                      turn: {
+                        id: `turn-concurrent-${num}:assistant`,
+                        role: 'assistant',
+                        timestamp: `2026-12-01T00:10:0${num}Z`,
+                        blocks: [{ type: 'text', text: `Beta quick ack #${num}` }],
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          }
+        }
+        return baseCall(command, args);
+      }
+    );
+
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call,
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    const { unmount } = render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>
+            <GlobalGroupWorkbench />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const sendGroupMessage = async (text: string) => {
+      const surface = await screen.findByTestId('session-composer-editor');
+      const editor = surface.querySelector(
+        '[contenteditable="true"]'
+      ) as HTMLDivElement;
+      await user.click(editor);
+      await user.type(editor, text);
+      await user.click(screen.getByRole('button', { name: 'Send' }));
+    };
+
+    // Send 3 messages rapidly while message #1 stays streaming/in-flight
+    await sendGroupMessage('First deep audit task');
+    const firstReply = await screen.findByTestId(
+      'group-member-reply-bot-alpha-turn-concurrent-1'
+    );
+    await waitFor(() => {
+      expect(firstReply).toHaveAttribute('data-live-active', 'true');
+      expect(firstReply).toHaveAttribute('data-reply-phase', 'replying');
+    });
+
+    await sendGroupMessage('Second quick ping');
+    expect(
+      await screen.findByTestId('group-member-reply-bot-beta-turn-concurrent-2')
+    ).toBeInTheDocument();
+
+    await sendGroupMessage('Third quick ping');
+    expect(
+      await screen.findByTestId('group-member-reply-bot-beta-turn-concurrent-3')
+    ).toBeInTheDocument();
+
+    // Even though message #1 is now index 0 of 3 (outside the last-2 isRecent window),
+    // its live stream MUST remain active so it never freezes.
+    expect(firstReply).toHaveAttribute('data-live-active', 'true');
+    expect(firstReply).toHaveAttribute('data-reply-phase', 'replying');
+
+    // Once message #1 completes and refreshes, it renders the final reply and releases live stream
+    alphaCompleted = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'member_turn_detail', 'conv-alpha-concurrent-1'],
+      });
+    });
+
+    await waitFor(() => {
+      expect(firstReply).toHaveTextContent('Alpha completed deep audit.');
+      expect(firstReply).toHaveAttribute('data-reply-phase', 'completed');
+      expect(firstReply).toHaveAttribute('data-live-active', 'false');
+    });
+
+    unmount();
+
+    // Hydrating 3 persisted messages where message #1 is still running must promote it to live
+    alphaCompleted = false;
+    const freshClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={freshClient}>
+            <GlobalGroupWorkbench />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const hydratedFirst = await screen.findByTestId(
+      'group-member-reply-bot-alpha-turn-concurrent-1'
+    );
+    await waitFor(() => {
+      expect(hydratedFirst).toHaveAttribute('data-live-active', 'true');
+    });
+  });
+
+  it('displays readable @name in mention chips and @ suggestions, falling back to @slug on duplicate names', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createGroupsTransport(seedDetails, seedItems);
+
+    const { unmount } = renderWorkbench(transport);
+
+    const alphaChip = await screen.findByTestId(
+      'group-mention-chip-bot-alpha'
+    );
+    const betaChip = await screen.findByTestId('group-mention-chip-bot-beta');
+    expect(alphaChip).toHaveTextContent('Alpha Coordinator');
+    expect(betaChip).toHaveTextContent('Beta Reviewer');
+    expect(alphaChip).toHaveAttribute('aria-label', 'Alpha Coordinator');
+    expect(betaChip).toHaveAttribute('aria-label', 'Beta Reviewer');
+    expect(screen.queryByRole('button', { name: 'alpha-lead' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'beta-reviewer' })).toBeNull();
+
+    // Typing @ opens readable name suggestions
+    const surface = screen.getByTestId('session-composer-editor');
+    const editor = surface.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+    await user.click(editor);
+    await user.type(editor, '@Beta');
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Beta Reviewer').length).toBeGreaterThanOrEqual(
+        2
+      );
+    });
+
+    unmount();
+
+    // Duplicate member display names fall back to unique @slug tokens for unambiguous routing
+    const duplicateBots: BotRecord[] = [
+      {
+        ...MOCK_BOTS[0],
+        id: 'bot-qa-1',
+        slug: 'qa-east',
+        name: 'QA Bot',
+      },
+      {
+        ...MOCK_BOTS[1],
+        id: 'bot-qa-2',
+        slug: 'qa-west',
+        name: 'QA Bot',
+      },
+    ];
+    const duplicateMemberships: GroupMembershipV2Record[] = [
+      {
+        id: 'mem-qa-1',
+        groupId: 'grp-release',
+        botId: 'bot-qa-1',
+        role: 'lead',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+      {
+        id: 'mem-qa-2',
+        groupId: 'grp-release',
+        botId: 'bot-qa-2',
+        role: 'member',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+    ];
+    const dupQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BackendTransportProvider transport={transport}>
+          <QueryClientProvider client={dupQueryClient}>
+            <GroupChatPanel
+              groupId="grp-release"
+              groupName="Release Squad"
+              memberships={duplicateMemberships}
+              availableBots={duplicateBots}
+            />
+          </QueryClientProvider>
+        </BackendTransportProvider>
+      </HotkeysProvider>
+    );
+
+    const qaEastChip = await screen.findByTestId('group-mention-chip-bot-qa-1');
+    expect(qaEastChip).toHaveTextContent('QA Bot');
+    expect(qaEastChip).toHaveAttribute('title', '@qa-east');
+    await user.click(qaEastChip);
+
+    const dupSurface = screen.getByTestId('session-composer-editor');
+    const dupEditor = dupSurface.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+    await user.click(dupEditor);
+    await user.type(dupEditor, 'verify build');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+        groupId: 'grp-release',
+        content: '@qa-east verify build',
+        senderName: null,
+      });
+    });
+  });
+
+  it('displays image previews for image-only sends, retries with preserved images without unhandled rejections, and shows placeholder for persisted empty-text messages', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const uploadSpy = vi.spyOn(imagesApi, 'upload').mockResolvedValue({
+      id: 'img-grp-1',
+      file_path: 'diagram-1.png',
+      original_name: 'diagram.png',
+      mime_type: 'image/png',
+      size_bytes: 256n,
+      hash: 'hash-grp-1',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:group-diagram-preview');
+    URL.revokeObjectURL = vi.fn();
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      const chatHistory: Array<{
+        id: string;
+        groupId: string;
+        senderName: string | null;
+        content: string;
+        routedBotIds: string[];
+        dispatchedTurns: Array<{
+          botId: string;
+          conversationId: string;
+          turnId: string;
+        }>;
+        createdAt: string;
+      }> = [];
+      let sendCount = 0;
+      let rejectNextSend = false;
+
+      const { transport: baseTransport, call: baseCall } =
+        createGroupsTransport(seedDetails, seedItems);
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'group_v2.chat_list') {
+            return [...chatHistory];
+          }
+          if (command === 'group_v2.chat_send') {
+            if (rejectNextSend) {
+              throw new Error('Group gateway unavailable');
+            }
+            sendCount += 1;
+            const record = {
+              id: `gmsg-img-${sendCount}`,
+              groupId: String(args.groupId ?? 'grp-release'),
+              senderName: null,
+              content: String(args.content ?? ''),
+              routedBotIds: ['bot-beta'],
+              dispatchedTurns: [
+                {
+                  botId: 'bot-beta',
+                  conversationId: `conv-beta-img-${sendCount}`,
+                  turnId: `turn-img-${sendCount}`,
+                },
+              ],
+              createdAt: `2026-12-01T00:20:0${sendCount}Z`,
+            };
+            chatHistory.push(record);
+            return {
+              groupId: record.groupId,
+              messageId: record.id,
+              createdAt: record.createdAt,
+              routedBotIds: record.routedBotIds,
+              dispatchedTurns: record.dispatchedTurns,
+            };
+          }
+          if (command === 'conversation_detail') {
+            const cid = String(args.conversationId ?? '');
+            if (cid === 'conv-beta-img-1' || cid === 'conv-beta-persisted') {
+              const turnId =
+                cid === 'conv-beta-img-1' ? 'turn-img-1' : 'turn-persisted-1';
+              return {
+                summary: { id: cid, runtime_status: 'failed' },
+                timeline: {
+                  rows: [
+                    {
+                      row: {
+                        kind: 'turn_error',
+                        error: {
+                          turn_id: turnId,
+                          error: {
+                            message: 'Model rate limited',
+                            kind: 'provider',
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              };
+            }
+            if (cid === 'conv-beta-img-2') {
+              return {
+                summary: { id: cid, runtime_status: 'idle' },
+                timeline: {
+                  rows: [
+                    {
+                      row: {
+                        kind: 'message_turn',
+                        phase: 'completed',
+                        turn: {
+                          id: 'turn-img-2:assistant',
+                          role: 'assistant',
+                          timestamp: '2026-12-01T00:20:05Z',
+                          blocks: [{ type: 'text', text: 'Diagram reviewed.' }],
+                        },
+                      },
+                    },
+                  ],
+                },
+              };
+            }
+          }
+          return baseCall(command, args);
+        }
+      );
+
+      const transport: BackendTransport = {
+        ...baseTransport,
+        call,
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+
+      const { container, unmount } = render(
+        <HotkeysProvider
+          initiallyActiveScopes={['dialog', 'kanban', 'projects']}
+        >
+          <BackendTransportProvider transport={transport}>
+            <QueryClientProvider client={queryClient}>
+              <GlobalGroupWorkbench />
+            </QueryClientProvider>
+          </BackendTransportProvider>
+        </HotkeysProvider>
+      );
+
+      await screen.findByTestId('group-chat-composer');
+      const fileInput = container.querySelector(
+        'input[type="file"]'
+      ) as HTMLInputElement;
+      expect(fileInput).toBeTruthy();
+
+      const imageFile = new File(['png-bytes'], 'diagram.png', {
+        type: 'image/png',
+      });
+      fireEvent.change(fileInput, { target: { files: [imageFile] } });
+
+      await waitFor(() => {
+        expect(uploadSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await user.click(screen.getByRole('button', { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith('group_v2.chat_send', {
+          groupId: 'grp-release',
+          content: '',
+          images: ['.vibe-images/diagram-1.png'],
+          senderName: null,
+        });
+      });
+
+      // Image-only message displays attachment preview chip instead of blank bubble
+      const attachmentsEl = await screen.findByTestId(
+        'group-chat-msg-attachments-gmsg-img-1'
+      );
+      expect(attachmentsEl).toHaveTextContent('diagram-1.png');
+
+      // Member turn error renders Retry button, which re-sends preserved image payload
+      const retryBtn = await screen.findByTestId(
+        'group-member-retry-bot-beta-turn-img-1'
+      );
+      expect(retryBtn).toBeEnabled();
+      await user.click(retryBtn);
+
+      await waitFor(() => {
+        const sendCalls = call.mock.calls.filter(
+          ([cmd]) => cmd === 'group_v2.chat_send'
+        );
+        expect(sendCalls).toHaveLength(2);
+        expect(sendCalls[1]?.[1]).toEqual({
+          groupId: 'grp-release',
+          content: '',
+          images: ['.vibe-images/diagram-1.png'],
+          senderName: null,
+        });
+      });
+
+      // Rejected retry surfaces inline error and never leaks an unhandled rejection
+      rejectNextSend = true;
+      await user.click(retryBtn);
+
+      await waitFor(() => {
+        expect(
+          screen.getByText('Group gateway unavailable')
+        ).toBeInTheDocument();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(unhandledRejections).toHaveLength(0);
+
+      unmount();
+
+      // Persisted empty-text message after reload renders subtle placeholder and disables retry
+      chatHistory.length = 0;
+      chatHistory.push({
+        id: 'gmsg-persisted-empty',
+        groupId: 'grp-release',
+        senderName: null,
+        content: '',
+        routedBotIds: ['bot-beta'],
+        dispatchedTurns: [
+          {
+            botId: 'bot-beta',
+            conversationId: 'conv-beta-persisted',
+            turnId: 'turn-persisted-1',
+          },
+        ],
+        createdAt: '2026-12-01T00:30:00Z',
+      });
+      rejectNextSend = false;
+
+      const freshClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      render(
+        <HotkeysProvider
+          initiallyActiveScopes={['dialog', 'kanban', 'projects']}
+        >
+          <BackendTransportProvider transport={transport}>
+            <QueryClientProvider client={freshClient}>
+              <GlobalGroupWorkbench />
+            </QueryClientProvider>
+          </BackendTransportProvider>
+        </HotkeysProvider>
+      );
+
+      const placeholder = await screen.findByTestId(
+        'group-chat-msg-placeholder-gmsg-persisted-empty'
+      );
+      expect(placeholder).toHaveTextContent('Image attachment');
+
+      const disabledRetry = await screen.findByTestId(
+        'group-member-retry-bot-beta-turn-persisted-1'
+      );
+      expect(disabledRetry).toBeDisabled();
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      uploadSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('shows status banner and disables sending and retrying when group is archived or paused', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+
+    const makeStatusTransport = (status: BotStatus) => {
+      const detailsWithStatus: GroupSpaceV2Detail[] = [
+        {
+          ...seedDetails[0],
+          group: {
+            ...seedDetails[0].group,
+            status,
+          },
+        },
+      ];
+      const { transport: baseTransport, call: baseCall } =
+        createGroupsTransport(detailsWithStatus, seedItems);
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'group_v2.chat_list') {
+            return [
+              {
+                id: 'gmsg-status-1',
+                groupId: 'grp-release',
+                senderName: null,
+                content: 'Check deployment readiness',
+                routedBotIds: ['bot-beta'],
+                dispatchedTurns: [
+                  {
+                    botId: 'bot-beta',
+                    conversationId: 'conv-beta-status-1',
+                    turnId: 'turn-status-1',
+                  },
+                ],
+                createdAt: '2026-12-01T00:05:00Z',
+              },
+            ];
+          }
+          if (command === 'conversation_detail') {
+            return {
+              summary: { id: 'conv-beta-status-1', runtime_status: 'failed' },
+              timeline: {
+                rows: [
+                  {
+                    row: {
+                      kind: 'turn_error',
+                      error: {
+                        turn_id: 'turn-status-1',
+                        error: {
+                          message: 'Upstream timeout',
+                          kind: 'provider',
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          return baseCall(command, args);
+        }
+      );
+      return {
+        transport: { ...baseTransport, call } as BackendTransport,
+        call,
+      };
+    };
+
+    // 1. Archived group: banner visible, send + mention chips + member retry disabled, Resume reactivates
+    const archived = makeStatusTransport('archived');
+    const { unmount } = renderWorkbench(archived.transport);
+
+    const archivedBanner = await screen.findByTestId('group-chat-status-banner');
+    expect(archivedBanner).toHaveTextContent('This group is archived');
+    expect(screen.getByTestId('group-mention-chip-bot-alpha')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^send$/i })).toBeDisabled();
+
+    const archivedRetry = await screen.findByTestId(
+      'group-member-retry-bot-beta-turn-status-1'
+    );
+    expect(archivedRetry).toBeDisabled();
+
+    await user.click(screen.getByTestId('group-chat-resume-btn'));
+    await waitFor(() => {
+      expect(archived.call).toHaveBeenCalledWith('group_v2.update', {
+        groupId: 'grp-release',
+        status: 'active',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('group-chat-status-banner')).toBeNull();
+    });
+    expect(screen.getByTestId('group-mention-chip-bot-alpha')).toBeEnabled();
+    expect(
+      screen.getByTestId('group-member-retry-bot-beta-turn-status-1')
+    ).toBeEnabled();
+
+    unmount();
+
+    // 2. Paused group: paused banner visible, send + member retry disabled
+    const paused = makeStatusTransport('paused');
+    renderWorkbench(paused.transport);
+
+    const pausedBanner = await screen.findByTestId('group-chat-status-banner');
+    expect(pausedBanner).toHaveTextContent('This group is paused');
+    expect(screen.getByRole('button', { name: /^send$/i })).toBeDisabled();
+    expect(
+      await screen.findByTestId('group-member-retry-bot-beta-turn-status-1')
+    ).toBeDisabled();
   });
 });

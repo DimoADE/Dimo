@@ -27,8 +27,9 @@
   --dv-paneview-active-outline-color: hsl(var(--primary) / 0.62);
   --dv-tabs-and-actions-container-font-size: 12px;
   --dv-tabs-and-actions-container-height: 36px;
-  --dv-drag-over-background-color: var(--dv-theme-active);
-  --dv-drag-over-border-color: hsl(var(--primary) / 0.64);
+  --dv-drag-over-background-color: hsl(var(--primary) / 0.08);
+  --dv-drag-over-border: 1.5px dashed hsl(var(--primary) / 0.42);
+  --dv-drag-over-border-color: hsl(var(--primary) / 0.42);
   --dv-tabs-container-scrollbar-color: color-mix(
     in srgb,
     var(--text-subtle) 42%,
@@ -86,6 +87,11 @@
   background: var(--surface-topbar) !important;
 }
 
+.workspace-sidebar-dockview,
+.workspace-stage-host {
+  --workspace-divider-color: hsl(var(--border) / 0.85);
+}
+
 .workspace-layout-row {
   min-width: 0;
   overflow: hidden;
@@ -100,10 +106,6 @@
   background: var(--surface-topbar);
 }
 
-.workspace-sidebar.is-hidden {
-  pointer-events: none;
-}
-
 .workspace-sidebar-body {
   display: flex;
   min-height: 0;
@@ -113,6 +115,12 @@
 .workspace-sidebar-dockview {
   min-width: 0;
   overflow: hidden;
+}
+
+.workspace-sidebar-dockview.is-hidden {
+  flex: 0 0 0;
+  width: 0;
+  pointer-events: none;
 }
 
 .workspace-sidebar-sash {
@@ -183,7 +191,13 @@
 .workspace-sidebar-sash[data-workspace-sidebar-visible='false'] {
   width: 0;
   flex-basis: 0;
+  overflow: hidden;
   pointer-events: none;
+}
+
+.workspace-sidebar-sash[data-workspace-sidebar-visible='false']::before,
+.workspace-sidebar-sash[data-workspace-sidebar-visible='false']::after {
+  opacity: 0;
 }
 
 .workspace-stage-host-sidebar-left {
@@ -780,8 +794,9 @@
   );
   --dv-group-view-background-color: var(--dv-theme-bg);
   --dv-separator-border: transparent;
-  --dv-drag-over-background-color: var(--surface-active);
-  --dv-drag-over-border-color: hsl(var(--primary) / 0.72);
+  --dv-drag-over-background-color: hsl(var(--primary) / 0.12);
+  --dv-drag-over-border: 1.5px dashed hsl(var(--primary) / 0.48);
+  --dv-drag-over-border-color: hsl(var(--primary) / 0.48);
   --dv-sash-color: var(--workspace-divider-color);
   --dv-active-sash-color: var(--workspace-divider-hover);
 }
@@ -808,6 +823,11 @@
 
 .dark .workspace-stage-host {
   background: var(--surface-topbar) !important;
+}
+
+.dark .workspace-sidebar-dockview,
+.dark .workspace-stage-host {
+  --workspace-divider-color: hsl(var(--border) / 0.88);
 }
 
 .dark [class*='dockview-theme-ayu'] .dv-tabs-and-actions-container {
@@ -947,7 +967,7 @@
   gap: 0;
   overflow: hidden;
   --dv-tab-scroll-slack: 0px;
-  padding: 0;
+  padding: 4px 0 0;
 }
 
 [class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab {
@@ -1127,7 +1147,7 @@
   .dv-tabs-container:not(.dv-vertical)
   > .dv-tab.dv-inactive-tab:hover
   .workspace-tab-surface {
-  background-color: var(--surface-control-hover);
+  background-color: transparent;
 }
 
 [class*='dockview-theme-ayu']
@@ -1207,42 +1227,113 @@
   font-weight: inherit;
 }
 
+.workspace-tab-drag-ghost,
 .workspace-session-tab-ghost {
   position: fixed;
   z-index: 100000;
   display: flex;
+  align-items: stretch;
   box-sizing: border-box;
-  width: var(--dv-tab-default-width, 168px);
-  height: 36px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   pointer-events: none;
-  opacity: 0.92;
-  border: 2px dashed hsl(var(--primary) / 0.72);
+  opacity: 0.96;
+  border: 1px solid var(--border-strong, hsl(var(--border)));
   border-radius: var(--radius);
-  background: var(--dv-connected-chrome);
-  box-shadow: 0 4px 16px hsl(var(--shadow-ink) / 0.18);
+  background-color: var(--surface-popover, var(--surface-dialog));
+  color: var(--text-strong);
+  box-shadow: var(--shadow-popover, 0 8px 24px hsl(var(--shadow-ink) / 0.16));
+  font-size: 12px;
+  font-weight: 600;
 }
 
+.workspace-session-tab-ghost {
+  width: var(--dv-tab-default-width, 168px);
+}
+
+.workspace-tab-drag-ghost .workspace-tab-surface,
 .workspace-session-tab-ghost .workspace-tab-surface {
   display: flex;
   align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
   width: 100%;
+  height: 100%;
+  min-width: 0;
+  margin: 0;
   padding: 0 12px;
   overflow: hidden;
-  color: var(--dv-theme-text);
+  border-radius: 0;
+  background-color: transparent !important;
+  color: inherit;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+.workspace-tab-drag-ghost .workspace-tab-surface::before,
+.workspace-tab-drag-ghost .workspace-tab-surface::after {
+  display: none !important;
+}
+
+.workspace-tab-drag-ghost .workspace-tab-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--text-muted);
+  stroke-width: 1.75;
+}
+
+.workspace-tab-drag-ghost .workspace-tab-icon > img,
+.workspace-tab-drag-ghost .workspace-tab-icon > .file-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.workspace-tab-drag-ghost .workspace-session-tab-marker {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 999px;
+}
+
+.workspace-tab-drag-ghost .dv-default-tab-content {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+
+.workspace-tab-drag-ghost .dv-default-tab-action {
+  display: none;
+}
+
 .workspace-tab-drop-gap {
   flex: 0 0 auto;
   align-self: stretch;
-  height: 100%;
-  border-radius: var(--radius) var(--radius) 0 0;
-  background: hsl(var(--primary) / 0.12);
-  outline: 1px dashed hsl(var(--primary) / 0.64);
+  box-sizing: border-box;
+  height: auto;
+  margin: 2px 3px 4px;
+  border: 1.5px dashed hsl(var(--primary) / 0.34);
+  border-radius: var(--radius-inner);
+  background: color-mix(in srgb, var(--dv-connected-chrome) 68%, transparent);
   pointer-events: none;
+}
+
+.dark .workspace-tab-drop-gap {
+  border-color: hsl(var(--primary) / 0.42);
+  background: color-mix(in srgb, var(--dv-connected-chrome) 54%, transparent);
 }
 
 [class*='dockview-theme-ayu'] .dv-tab.workspace-tab-drag-source {
@@ -1616,22 +1707,64 @@
 }
 
 /*
- * Tab drag drop-target overlay: the tab is always treated as a single unit —
- * no quadrant splits. Show a full dashed outline around the entire tab with
- * a subtle tinted fill. Override Dockview's per-edge rules which hide three
- * of the four borders.
+ * Keep Dockview's root edge dropzone below the workspace tab strip so dragging
+ * a tab to the far-left or far-right edge never overlays the tab bar.
  */
+.workspace-stage-host
+  [class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone {
+  top: var(--dv-tabs-and-actions-container-height, 36px);
+  height: calc(100% - var(--dv-tabs-and-actions-container-height, 36px));
+}
+
+/*
+ * Page-block & tab drop-target overlay: Dockview 5 renders its overlay via
+ * .dv-drop-target-container > .dv-drop-target-anchor (or .dv-drop-target >
+ * .dv-drop-target-dropzone > .dv-drop-target-selection on both group content
+ * containers and the root dockview element itself). Keep all variants aligned
+ * on a translucent tinted surface with a crisp dashed frame and rounded
+ * container corners instead of a solid grey slab.
+ */
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor,
 [class*='dockview-theme-ayu']
   .dv-drop-target
   > .dv-drop-target-dropzone
+  > .dv-drop-target-selection,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
   > .dv-drop-target-selection {
-  background-color: hsl(var(--primary) / 0.08) !important;
-  border: 2px dashed hsl(var(--primary) / 0.64) !important;
-  border-radius: var(--radius);
+  box-sizing: border-box;
+  background-color: var(
+    --dv-drag-over-background-color,
+    hsl(var(--primary) / 0.08)
+  ) !important;
+  border: var(
+    --dv-drag-over-border,
+    1.5px dashed hsl(var(--primary) / 0.42)
+  ) !important;
+  border-radius: var(--radius-container);
+  box-shadow: inset 0 0 0 1px hsl(var(--background) / 0.35);
 }
 
 /* Reset Dockview's per-edge overrides that hide three sides of the border.
    Keep the full dashed outline regardless of quadrant. */
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor.dv-drop-target-top,
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor.dv-drop-target-bottom,
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor.dv-drop-target-left,
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor.dv-drop-target-right,
+[class*='dockview-theme-ayu']
+  .dv-drop-target-container
+  > .dv-drop-target-anchor.dv-drop-target-center,
 [class*='dockview-theme-ayu']
   .dv-drop-target
   > .dv-drop-target-dropzone
@@ -1647,20 +1780,35 @@
 [class*='dockview-theme-ayu']
   .dv-drop-target
   > .dv-drop-target-dropzone
-  > .dv-drop-target-selection.dv-drop-target-right {
-  border: 2px dashed hsl(var(--primary) / 0.64) !important;
-  border-radius: var(--radius);
-  background-color: hsl(var(--primary) / 0.08) !important;
-}
-
-/* Center quadrant is the default — same full dashed outline. */
+  > .dv-drop-target-selection.dv-drop-target-right,
 [class*='dockview-theme-ayu']
   .dv-drop-target
   > .dv-drop-target-dropzone
+  > .dv-drop-target-selection.dv-drop-target-center,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
+  > .dv-drop-target-selection.dv-drop-target-top,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
+  > .dv-drop-target-selection.dv-drop-target-bottom,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
+  > .dv-drop-target-selection.dv-drop-target-left,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
+  > .dv-drop-target-selection.dv-drop-target-right,
+[class*='dockview-theme-ayu'].dv-drop-target
+  > .dv-drop-target-dropzone
   > .dv-drop-target-selection.dv-drop-target-center {
-  border: 2px dashed hsl(var(--primary) / 0.64) !important;
-  border-radius: var(--radius);
-  background-color: hsl(var(--primary) / 0.08) !important;
+  border: var(
+    --dv-drag-over-border,
+    1.5px dashed hsl(var(--primary) / 0.42)
+  ) !important;
+  border-radius: var(--radius-container);
+  background-color: var(
+    --dv-drag-over-background-color,
+    hsl(var(--primary) / 0.08)
+  ) !important;
 }
 
 /* During active Dockview sash drags, suspend expensive compositor blur

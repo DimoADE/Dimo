@@ -101,6 +101,9 @@ pub struct CreateBotRequest {
     pub soul_markdown: Option<String>,
     #[serde(default)]
     pub memory_markdown: Option<String>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub skip_bootstrap_greeting: bool,
 }
 
 /// Request to update mutable Bot metadata.
@@ -110,10 +113,12 @@ pub struct CreateBotRequest {
 pub struct UpdateBotRequest {
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
-    pub default_agent_id: Option<String>,
-    #[serde(default)]
-    pub default_model: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub default_agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[ts(optional = nullable)]
+    pub default_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[ts(optional = nullable)]
     pub avatar_json: Option<Option<String>>,
@@ -478,7 +483,32 @@ impl FromStr for BotWorktreeStrategy {
 pub enum BotWorkerCompletionWake {
     #[default]
     Always,
+    #[serde(alias = "batch_only")]
     SettledOnly,
+    Silent,
+}
+
+impl BotWorkerCompletionWake {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::SettledOnly => "settled_only",
+            Self::Silent => "silent",
+        }
+    }
+}
+
+impl FromStr for BotWorkerCompletionWake {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "always" => Ok(Self::Always),
+            "settled_only" | "batch_only" => Ok(Self::SettledOnly),
+            "silent" => Ok(Self::Silent),
+            other => Err(format!("invalid bot worker completion_wake: {other}")),
+        }
+    }
 }
 
 /// Observable 1:N worker execution record for a `BotItem`.
@@ -1209,6 +1239,89 @@ pub struct GroupCharterContent {
     pub path: String,
 }
 
+/// Persisted inline connector offer surfaced by a Bot's `connector_offer` tool (`bot_v2.connector_offers_list`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotConnectorOfferRecord {
+    pub offer_id: String,
+    pub bot_id: String,
+    pub connector_kind: ConnectorBindingKind,
+    pub name: String,
+    pub summary: String,
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub suggested_config: Option<serde_json::Value>,
+    pub created_at: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub suggested_binding_id: Option<String>,
+    #[serde(default)]
+    pub suggested_account_id: Option<String>,
+    #[serde(default)]
+    pub suggested_allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub inheritable_by_workers: bool,
+}
+
+/// Result returned by `bot_v2.connector_offer_decide`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotConnectorOfferDecisionResult {
+    pub offer_id: String,
+    pub bot_id: String,
+    pub decision: String,
+    #[serde(default)]
+    pub binding: Option<BotConnectorBindingRecord>,
+    #[serde(default)]
+    pub needs_configuration: bool,
+}
+
+/// Per-member token usage summary strictly scoped to that member's isolated Group chat conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupMemberUsageSummary {
+    pub bot_id: String,
+    pub bot_name: String,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[ts(type = "number")]
+    pub input_tokens: u64,
+    #[ts(type = "number")]
+    pub output_tokens: u64,
+    #[ts(type = "number")]
+    pub total_tokens: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub turn_count: u64,
+}
+
+/// Aggregated token usage summary for a `GroupSpace` (`group_v2.usage_summary`), strictly isolated
+/// from each member Bot's 1-on-1 DM Coordinator conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupUsageSummary {
+    pub group_id: String,
+    #[ts(type = "number")]
+    pub total_input_tokens: u64,
+    #[ts(type = "number")]
+    pub total_output_tokens: u64,
+    #[ts(type = "number")]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub members: Vec<GroupMemberUsageSummary>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1232,5 +1345,43 @@ mod tests {
             Some(Some("2026-12-01T00:00:00Z".to_string()))
         );
         assert_eq!(req.waiting_event_topic, None);
+    }
+
+    #[test]
+    fn create_bot_request_defaults_skip_bootstrap_greeting_and_supports_opt_out() {
+        let default_req: CreateBotRequest =
+            serde_json::from_str(r#"{"name": "Greeting Bot"}"#).expect("deserialize default");
+        assert!(!default_req.skip_bootstrap_greeting);
+
+        let opt_out: CreateBotRequest = serde_json::from_str(
+            r#"{"name": "Quiet Bot", "skipBootstrapGreeting": true}"#,
+        )
+        .expect("deserialize opt-out");
+        assert!(opt_out.skip_bootstrap_greeting);
+    }
+
+    #[test]
+    fn bot_worker_completion_wake_roundtrips_all_variants_and_aliases() {
+        assert_eq!(
+            serde_json::from_str::<BotWorkerCompletionWake>(r#""always""#).unwrap(),
+            BotWorkerCompletionWake::Always
+        );
+        assert_eq!(
+            serde_json::from_str::<BotWorkerCompletionWake>(r#""settled_only""#).unwrap(),
+            BotWorkerCompletionWake::SettledOnly
+        );
+        assert_eq!(
+            serde_json::from_str::<BotWorkerCompletionWake>(r#""batch_only""#).unwrap(),
+            BotWorkerCompletionWake::SettledOnly
+        );
+        assert_eq!(
+            serde_json::from_str::<BotWorkerCompletionWake>(r#""silent""#).unwrap(),
+            BotWorkerCompletionWake::Silent
+        );
+        assert_eq!(
+            BotWorkerCompletionWake::from_str("batch_only").unwrap(),
+            BotWorkerCompletionWake::SettledOnly
+        );
+        assert_eq!(BotWorkerCompletionWake::Silent.as_str(), "silent");
     }
 }

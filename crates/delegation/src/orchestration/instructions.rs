@@ -49,7 +49,11 @@ pub async fn build_orchestration_before_turn_blocks(
         return Vec::new();
     }
 
-    if ctx.origin.eq_ignore_ascii_case("collaboration") {
+    if ctx.origin.eq_ignore_ascii_case("collaboration")
+        || ctx.origin.starts_with("bot_v2")
+        || ctx.origin.starts_with("group_v2")
+        || ctx.origin.eq_ignore_ascii_case("pulse_bot_mailbox")
+    {
         return Vec::new();
     }
 
@@ -57,6 +61,33 @@ pub async fn build_orchestration_before_turn_blocks(
         .await
         .unwrap_or(false)
     {
+        return Vec::new();
+    }
+
+    let conv_id_str = ctx.conversation_id.to_string();
+    let is_bot_v2_session = sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM bot_worker_runs WHERE conversation_id = ? LIMIT 1",
+    )
+    .bind(&conv_id_str)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+        || sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM bot_v2_migration_state
+             WHERE ((entity_kind = 'run' AND legacy_id LIKE 'coordinator_chat:%')
+                    OR entity_kind = 'bot')
+               AND primary_conversation_id = ?
+             LIMIT 1",
+        )
+        .bind(&conv_id_str)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    if is_bot_v2_session {
         return Vec::new();
     }
 

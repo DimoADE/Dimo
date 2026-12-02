@@ -932,7 +932,9 @@ export function MemberBotAvatar({
     const seed = hashSeed(`${config.color}:${config.shape}`);
     const nonce = Number(animationNonce) || 0;
     let step = (seed + nonce) % SESSION_EMOTE_SEQUENCE.length;
+    let timer: number | null = null;
     let clearTimer: number | null = null;
+    const intervalMs = 2600 + ((seed + nonce * 97) % 900);
 
     const triggerNextEmote = () => {
       const next = SESSION_EMOTE_SEQUENCE[step % SESSION_EMOTE_SEQUENCE.length];
@@ -940,17 +942,52 @@ export function MemberBotAvatar({
       setSessionEmote(next.emote);
       if (clearTimer !== null) window.clearTimeout(clearTimer);
       clearTimer = window.setTimeout(() => {
+        clearTimer = null;
         setSessionEmote('idle');
       }, 1250);
     };
 
-    triggerNextEmote();
-    const intervalMs = 2600 + ((seed + nonce * 97) % 900);
-    const timer = window.setInterval(triggerNextEmote, intervalMs);
+    const stopTimers = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      if (clearTimer !== null) {
+        window.clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+    };
+
+    const startTimers = () => {
+      if (timer !== null) return;
+      triggerNextEmote();
+      timer = window.setInterval(triggerNextEmote, intervalMs);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimers();
+        setSessionEmote('idle');
+      } else {
+        startTimers();
+      }
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      startTimers();
+    } else {
+      setSessionEmote('idle');
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
-      window.clearInterval(timer);
-      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      stopTimers();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [animated, sessionActive, animationNonce, config.color, config.shape]);
 

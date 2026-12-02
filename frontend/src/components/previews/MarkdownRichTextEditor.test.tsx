@@ -95,6 +95,8 @@ vi.mock('@astryxdesign/richtext', () => ({
     label,
     defaultValue,
     onChange,
+    toolbar,
+    isReadOnly,
     plugins,
     ref,
   }: {
@@ -104,6 +106,8 @@ vi.mock('@astryxdesign/richtext', () => ({
       state: unknown,
       editor: { getEditorState: () => unknown }
     ) => void;
+    toolbar?: ReactNode;
+    isReadOnly?: boolean;
     plugins?: ReactNode;
     ref?: Ref<{ getMarkdown: () => string }>;
   }) => {
@@ -118,8 +122,10 @@ vi.mock('@astryxdesign/richtext', () => ({
     }
     return (
       <div>
+        {toolbar}
         <textarea
           aria-label={label}
+          readOnly={isReadOnly}
           defaultValue={markdown}
           onChange={(event) => {
             const next = event.target.value;
@@ -302,5 +308,37 @@ describe('MarkdownRichTextEditor', () => {
     expect(onMarkdownChange).toHaveBeenLastCalledWith(
       '# Title\r\n\r\nParagraph'
     );
+  });
+
+  it('omits the toolbar and ignores edits and Ctrl+S when isReadOnly is true', () => {
+    const onMarkdownChange = vi.fn();
+    const onSave = vi.fn();
+    render(
+      <MarkdownRichTextEditor
+        markdown="# Managed"
+        label="AGENTS.md"
+        workspacePath="/workspace"
+        isReadOnly
+        onMarkdownChange={onMarkdownChange}
+        onSave={onSave}
+      />
+    );
+
+    expect(
+      screen.queryByTestId('astryx-rich-text-toolbar')
+    ).not.toBeInTheDocument();
+    const textbox = screen.getByRole('textbox', { name: 'AGENTS.md' });
+    expect(textbox).toHaveAttribute('readonly');
+
+    fireEvent.change(textbox, {
+      target: { value: '# Attempted edit' },
+    });
+    expect(onMarkdownChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByTestId('astryx-rich-text-editor'), {
+      key: 's',
+      ctrlKey: true,
+    });
+    expect(onSave).not.toHaveBeenCalled();
   });
 });

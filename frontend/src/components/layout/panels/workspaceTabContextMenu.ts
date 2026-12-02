@@ -11,7 +11,6 @@ import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { agentManagementApi } from '@/features/agent-management';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
-import { useOptionalCollaborationSpaceStore } from '@/features/collaboration/space/SpaceStoreContext';
 import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import {
   contributionMetadata,
@@ -545,7 +544,6 @@ export function useWorkspaceEditorTabMenu(
   const system = useOptionalUserSystem();
   const worktree = useOptionalWorktree();
   const activeWorktreeId = worktree?.activeWorktreeId ?? null;
-  const collabStore = useOptionalCollaborationSpaceStore();
 
   const group = api.group;
   const isSupportedGroup = Boolean(
@@ -685,28 +683,6 @@ export function useWorkspaceEditorTabMenu(
         });
       };
 
-      const openSpaceDetails = () => {
-        const runtime = collabStore?.getSnapshot();
-        if (!runtime) return;
-        runInEditorGroup(current.id, () => {
-          (runtime.openActiveSpaceDetails ?? runtime.openAssistantDetailsTab)();
-        });
-      };
-
-      const openNewAssistant = () => {
-        const runtime = collabStore?.getSnapshot();
-        if (!runtime) return;
-        api.setActive?.();
-        runtime.openCreateMemberDialog();
-      };
-
-      const openNewGroupChat = () => {
-        const runtime = collabStore?.getSnapshot();
-        if (!runtime) return;
-        api.setActive?.();
-        runtime.openCreateSpaceDialog();
-      };
-
       const openSession = (agentId?: string) => {
         const chosenAgentId = agentId || enabledAgents[0]?.id;
         if (!chosenAgentId) return;
@@ -732,9 +708,6 @@ export function useWorkspaceEditorTabMenu(
                 queryClient,
               })),
           duplicateTerminal,
-          openSpaceDetails,
-          openNewAssistant,
-          openNewGroupChat,
           openSession,
           agents: enabledAgents,
           isSessionTab: Boolean(sessionContext?.isSessionTab),

@@ -326,7 +326,7 @@ describe('collaboration assistant list and message cluster chrome', () => {
     expect(card.left?.value).toBe('auto');
     expect(card.right?.value).toBe('auto');
     expect(card.transform?.value).toBe('none');
-    expect(card.width?.value).toBe('min(26rem, calc(100vw - 7rem))');
+    expect(card.width?.value).toBe('min(26rem, 100%)');
 
     const container = declarationsFor(
       '.collaboration-message .collaboration-question-card-msg'

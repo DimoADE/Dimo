@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import type { BotRecord } from 'shared/types';
+import type { BotRecord, GroupGovernanceMode } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -22,8 +22,10 @@ import {
   useBotAvatarVersion,
   useSupervisorBotId,
 } from '@/features/bots/api/botAvatarStore';
+import { BotOptionSelect } from '@/features/bots/shell/BotOptionSelect';
 import { cn } from '@/lib/utils';
 import {
+  GOVERNANCE_MODE_OPTIONS,
   useCreateGlobalGroup,
   type GroupMemberAssignment,
   type GroupSpaceV2Detail,
@@ -48,21 +50,51 @@ export function CreateGroupDialog({
   const supervisorBotId = useSupervisorBotId();
 
   const [name, setName] = useState('');
+  const [governanceMode, setGovernanceMode] =
+    useState<GroupGovernanceMode>('lead_coordinated');
+  const [charterMarkdown, setCharterMarkdown] = useState('');
   const [tagColorId, setTagColorId] = useState('');
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
+  const [designatedLeadBotId, setDesignatedLeadBotId] = useState<string | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setName('');
+    setGovernanceMode('lead_coordinated');
+    setCharterMarkdown('');
     setTagColorId('');
     setSelectedBotIds([]);
+    setDesignatedLeadBotId(null);
     setError(null);
   }, [open]);
 
-  const unassignedBots = availableBots.filter(
+  const activeAvailableBots = availableBots.filter(
+    (bot) => bot.status !== 'archived'
+  );
+  const unassignedBots = activeAvailableBots.filter(
     (bot) => !selectedBotIds.includes(bot.id)
   );
+
+  const selectedGovernanceOption =
+    GOVERNANCE_MODE_OPTIONS.find((opt) => opt.value === governanceMode) ??
+    GOVERNANCE_MODE_OPTIONS[0];
+
+  const primaryRole =
+    governanceMode === 'supervisor_led' ? 'supervisor' : 'lead';
+  const primaryRoleLabel =
+    governanceMode === 'supervisor_led'
+      ? t('groups.members.role.supervisor')
+      : t('groups.members.role.lead');
+
+  const effectiveLeadBotId =
+    designatedLeadBotId && selectedBotIds.includes(designatedLeadBotId)
+      ? designatedLeadBotId
+      : supervisorBotId && selectedBotIds.includes(supervisorBotId)
+        ? supervisorBotId
+        : (selectedBotIds[0] ?? null);
 
   const handleAddBot = (botId: string) => {
     if (selectedBotIds.includes(botId)) return;
@@ -71,6 +103,7 @@ export function CreateGroupDialog({
 
   const handleRemoveMember = (botId: string) => {
     setSelectedBotIds((prev) => prev.filter((id) => id !== botId));
+    setDesignatedLeadBotId((prev) => (prev === botId ? null : prev));
   };
 
   const handleSubmit = async (event?: FormEvent) => {
@@ -80,24 +113,28 @@ export function CreateGroupDialog({
       setError(t('groups.createDialog.errorRequired'));
       return;
     }
+    if (selectedBotIds.length === 0) {
+      setError(
+        t('groups.createDialog.errorMembersRequired', {
+          defaultValue: 'Select at least one member bot to create a group.',
+        })
+      );
+      return;
+    }
     setError(null);
 
-    // Match V1 behavior: if Supervisor Bot is in the group, it leads; otherwise the first selected member leads.
-    const leadBotId =
-      supervisorBotId && selectedBotIds.includes(supervisorBotId)
-        ? supervisorBotId
-        : (selectedBotIds[0] ?? null);
     const members: GroupMemberAssignment[] = selectedBotIds.map((botId) => ({
       botId,
-      role: botId === leadBotId ? 'lead' : 'member',
+      role: botId === effectiveLeadBotId ? primaryRole : 'member',
     }));
 
     try {
+      const trimmedCharter = charterMarkdown.trim();
       const detail = await createGroup.mutateAsync({
         name: trimmedName,
         slug: null,
-        governanceMode: 'lead_coordinated',
-        charterMarkdown: null,
+        governanceMode,
+        charterMarkdown: trimmedCharter || null,
         tagHue: tagColorId || null,
         members,
       });
@@ -142,6 +179,44 @@ export function CreateGroupDialog({
               placeholder={t('groups.createDialog.namePlaceholder')}
               className="h-8 px-2.5 text-[13px]"
               autoFocus
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="create-group-governance">
+              {t('groups.governance.modeLabel')}
+            </Label>
+            <BotOptionSelect<GroupGovernanceMode>
+              id="create-group-governance"
+              ariaLabel={t('groups.governance.modeLabel')}
+              value={governanceMode}
+              options={GOVERNANCE_MODE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: t(opt.labelKey as never),
+              }))}
+              onChange={setGovernanceMode}
+            />
+            <p
+              className="text-[11px] leading-snug text-muted-foreground"
+              data-testid="create-group-governance-description"
+            >
+              {t(selectedGovernanceOption.descriptionKey as never)}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="create-group-charter">
+              {t('groups.charter.title', { defaultValue: 'GROUP.md Charter' })}
+            </Label>
+            <textarea
+              id="create-group-charter"
+              rows={2}
+              value={charterMarkdown}
+              onChange={(e) => setCharterMarkdown(e.target.value)}
+              placeholder={t('groups.charter.placeholder', {
+                defaultValue: 'Optional shared goal and operating rules...',
+              })}
+              className="raised-control w-full resize-y rounded-md border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
             />
           </div>
 
@@ -193,40 +268,108 @@ export function CreateGroupDialog({
             </Label>
 
             {selectedBotIds.length > 0 ? (
-              <div
-                className="collaboration-member-chips"
-                data-testid="collaboration-space-members-list"
-              >
-                {selectedBotIds.map((botId) => {
-                  const bot = availableBots.find((b) => b.id === botId);
-                  const displayName = bot?.name ?? botId;
-                  return (
-                    <span
-                      key={botId}
-                      className="collaboration-member-chip"
-                      data-testid={`create-group-member-chip-${botId}`}
-                    >
-                      <MemberBotAvatar
-                        config={getBotAvatar(botId, displayName)}
-                        animated={false}
-                        className="h-3.5 w-3.5 shrink-0"
-                      />
-                      <span>{displayName}</span>
-                      <button
-                        type="button"
-                        className="collaboration-member-chip-remove"
-                        aria-label={t('groups.createDialog.removeAria', {
-                          name: displayName,
-                        })}
-                        onClick={() => handleRemoveMember(botId)}
+              <div className="space-y-1">
+                <div
+                  className="collaboration-member-chips"
+                  data-testid="collaboration-space-members-list"
+                >
+                  {selectedBotIds.map((botId) => {
+                    const bot = activeAvailableBots.find((b) => b.id === botId);
+                    const displayName = bot?.name ?? botId;
+                    const isLead = botId === effectiveLeadBotId;
+                    const canPromote = selectedBotIds.length > 1 && !isLead;
+
+                    return (
+                      <span
+                        key={botId}
+                        className="collaboration-member-chip"
+                        data-testid={`create-group-member-chip-${botId}`}
+                        data-is-lead={isLead ? 'true' : 'false'}
                       >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    </span>
-                  );
-                })}
+                        {canPromote ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1.5 rounded-sm bg-transparent p-0 text-inherit hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
+                            aria-label={t('groups.createDialog.setAsLeadAria', {
+                              name: displayName,
+                              role: primaryRoleLabel,
+                              defaultValue: 'Set {{name}} as {{role}}',
+                            })}
+                            title={t('groups.createDialog.setAsLeadAria', {
+                              name: displayName,
+                              role: primaryRoleLabel,
+                              defaultValue: 'Set {{name}} as {{role}}',
+                            })}
+                            onClick={() => setDesignatedLeadBotId(botId)}
+                          >
+                            <MemberBotAvatar
+                              config={getBotAvatar(botId, displayName)}
+                              animated={false}
+                              className="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span>{displayName}</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5">
+                            <MemberBotAvatar
+                              config={getBotAvatar(botId, displayName)}
+                              animated={false}
+                              className="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span>{displayName}</span>
+                          </span>
+                        )}
+                        {isLead ? (
+                          <span
+                            className="inline-flex items-center rounded-full bg-[hsl(var(--primary))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[hsl(var(--primary-foreground))]"
+                            data-testid={`create-group-lead-badge-${botId}`}
+                          >
+                            {primaryRoleLabel}
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="collaboration-member-chip-remove"
+                          aria-label={t('groups.createDialog.removeAria', {
+                            name: displayName,
+                          })}
+                          onClick={() => handleRemoveMember(botId)}
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                {selectedBotIds.length > 1 ? (
+                  <p
+                    className="text-[11px] leading-snug text-muted-foreground"
+                    data-testid="create-group-lead-hint"
+                  >
+                    {t('groups.createDialog.leadHint', {
+                      role: primaryRoleLabel,
+                      defaultValue:
+                        'Click another member chip to assign as {{role}}.',
+                    })}
+                  </p>
+                ) : null}
               </div>
-            ) : null}
+            ) : (
+              <p
+                className="text-[11px] leading-snug text-muted-foreground"
+                data-testid="create-group-members-hint"
+              >
+                {activeAvailableBots.length === 0
+                  ? t('groups.createDialog.noBotsHelper', {
+                      defaultValue:
+                        'A group requires at least one active member bot. Create a bot first to enable group creation.',
+                    })
+                  : t('groups.createDialog.membersRequiredHint', {
+                      defaultValue:
+                        'Select at least one member bot below to create this group.',
+                    })}
+              </p>
+            )}
 
             <div
               className="collaboration-create-member-list"
@@ -234,7 +377,7 @@ export function CreateGroupDialog({
             >
               {unassignedBots.length === 0 ? (
                 <p className="collaboration-picker-empty">
-                  {availableBots.length === 0
+                  {activeAvailableBots.length === 0
                     ? t('groups.createDialog.noAvailableBots')
                     : t('groups.members.noAvailableBots')}
                 </p>
@@ -281,7 +424,11 @@ export function CreateGroupDialog({
               variant="primary"
               size="sm"
               data-dialog-primary="true"
-              disabled={!name.trim() || createGroup.isPending}
+              disabled={
+                !name.trim() ||
+                selectedBotIds.length === 0 ||
+                createGroup.isPending
+              }
             >
               {createGroup.isPending
                 ? t('groups.createDialog.submitting')

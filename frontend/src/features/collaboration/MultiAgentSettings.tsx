@@ -1,6 +1,4 @@
 import {
-  Check,
-  ChevronDown,
   Pencil,
   Plus,
   RefreshCw,
@@ -22,13 +20,11 @@ import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { SessionControlsFields } from '@/components/sessions/SessionControlsFields';
 import { AgentSessionControlsErrorCard } from '@/components/sessions/SessionCreationStatusCard';
 import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
-import { Button } from '@/components/ui/button';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -560,10 +556,31 @@ export function MultiAgentSettings({
     }
   };
 
-  const selectedRoleAgentLabel =
-    availableAgents.find((item) => item.value === roleAgentId)?.label ||
-    getAgentName(roleAgentId) ||
-    roleAgentId;
+  const roleAgentOptions = useMemo<AstryxSelectOption[]>(() => {
+    const list: AstryxSelectOption[] = availableAgents.map((agent) => ({
+      value: agent.value,
+      label: agent.label,
+      icon: (
+        <AgentIcon
+          agent={agent.value as ExecutorProfileId['executor']}
+          className="h-3.5 w-3.5 shrink-0"
+        />
+      ),
+    }));
+    if (roleAgentId && !list.some((item) => item.value === roleAgentId)) {
+      list.unshift({
+        value: roleAgentId,
+        label: getAgentName(roleAgentId) || roleAgentId,
+        icon: (
+          <AgentIcon
+            agent={roleAgentId as ExecutorProfileId['executor']}
+            className="h-3.5 w-3.5 shrink-0"
+          />
+        ),
+      });
+    }
+    return list;
+  }, [availableAgents, roleAgentId]);
 
   return (
     <div className="min-w-0 space-y-4">
@@ -757,79 +774,21 @@ export function MultiAgentSettings({
 
                   <div className="space-y-1.5">
                     <Label>Agent</Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          role="combobox"
-                          disabled={isEditingDefaultRole}
-                          aria-label={i18n.t(
-                            'panels:ui.multiAgent.chooseRoleAgent'
-                          )}
-                          data-value={roleAgentId}
-                          className="custom-role-agent-trigger raised-control h-8 w-full justify-between px-2.5 text-[13px] font-normal"
-                        >
-                          <span className="flex min-w-0 items-center gap-2 truncate">
-                            {roleAgentId ? (
-                              <AgentIcon
-                                agent={
-                                  roleAgentId as ExecutorProfileId['executor']
-                                }
-                                className="h-3.5 w-3.5 shrink-0"
-                              />
-                            ) : null}
-                            <span className="truncate">
-                              {selectedRoleAgentLabel ||
-                                i18n.t('panels:ui.multiAgent.chooseAgent')}
-                            </span>
-                          </span>
-                          <ChevronDown
-                            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      {!isEditingDefaultRole ? (
-                        <DropdownMenuContent
-                          align="start"
-                          className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[180px]"
-                        >
-                          {availableAgents.map((agent) => {
-                            const isSelected = roleAgentId === agent.value;
-                            return (
-                              <DropdownMenuItem
-                                key={agent.value}
-                                data-state={isSelected ? 'checked' : undefined}
-                                onSelect={() => {
-                                  setRoleAgentId(agent.value);
-                                  setRoleModeId('');
-                                  setRoleConfigValues({});
-                                }}
-                              >
-                                <span className="flex min-w-0 flex-1 items-center gap-2 truncate">
-                                  <AgentIcon
-                                    agent={
-                                      agent.value as ExecutorProfileId['executor']
-                                    }
-                                    className="h-3.5 w-3.5 shrink-0"
-                                  />
-                                  <span className="truncate">
-                                    {agent.label}
-                                  </span>
-                                </span>
-                                {isSelected ? (
-                                  <Check
-                                    className="h-3.5 w-3.5 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                ) : null}
-                              </DropdownMenuItem>
-                            );
-                          })}
-                        </DropdownMenuContent>
-                      ) : null}
-                    </DropdownMenu>
+                    <AstryxSelect
+                      ariaLabel={i18n.t(
+                        'panels:ui.multiAgent.chooseRoleAgent'
+                      )}
+                      value={roleAgentId}
+                      options={roleAgentOptions}
+                      placeholder={i18n.t('panels:ui.multiAgent.chooseAgent')}
+                      disabled={isEditingDefaultRole}
+                      showSelectedIcon
+                      onChange={(nextAgentId) => {
+                        setRoleAgentId(nextAgentId);
+                        setRoleModeId('');
+                        setRoleConfigValues({});
+                      }}
+                    />
                   </div>
 
                   <div

@@ -88,14 +88,35 @@ export function dispatchOpenConnectorMarketplace(
   );
 }
 
+export interface ConnectorMarketplaceCustomAdapter {
+  /** Hide AgentTargetSelector because installs target a scoped owner (e.g. a single Bot). */
+  hideAgentTargetSelector?: boolean;
+  /** Optional caption shown in connect/custom dialogs describing the scoped target. */
+  scopeNotice?: string;
+  installServer: (request: {
+    entry: ConnectorCatalogEntry;
+    detail: McpMarketplaceServerDetail | null;
+    option: McpMarketplaceInstallOption | null;
+    parameterValues: Record<string, JsonValue>;
+    resolvedSpec: Record<string, JsonValue>;
+  }) => Promise<LocalMcpServer[]>;
+  upsertCustomServer: (request: {
+    serverId: string;
+    spec: Record<string, JsonValue>;
+  }) => Promise<LocalMcpServer[]>;
+  uninstallServer: (serverId: string) => Promise<LocalMcpServer[]>;
+}
+
 export interface ConnectorMarketplaceProps {
   mode?: 'dialog' | 'page';
+  embedded?: boolean;
   onClose?: () => void;
   installedServers?: LocalMcpServer[];
   onInstalledServersChange?: (servers: LocalMcpServer[]) => void;
   onSelectLocalServer?: (serverId: string) => void;
   initialSearchQuery?: string;
   initialCategory?: ConnectorCategoryId | 'all';
+  customAdapter?: ConnectorMarketplaceCustomAdapter;
 }
 
 function sanitizeInferredServerId(raw: string): string {
@@ -700,12 +721,14 @@ function AgentTargetSelector({
 
 export function ConnectorMarketplace({
   mode = 'page',
+  embedded = false,
   onClose,
   installedServers: externalServers,
   onInstalledServersChange,
   onSelectLocalServer,
   initialSearchQuery = '',
   initialCategory = 'all',
+  customAdapter,
 }: ConnectorMarketplaceProps) {
   const { t } = useTranslation('settings');
   const agentOptions = useManagedAgentOptions('native_mcp');
@@ -721,9 +744,11 @@ export function ConnectorMarketplace({
     (next: LocalMcpServer[]) => {
       setInternalServers(next);
       onInstalledServersChange?.(next);
-      notifyLocalMcpServersChanged();
+      if (!customAdapter) {
+        notifyLocalMcpServersChanged();
+      }
     },
-    [onInstalledServersChange]
+    [customAdapter, onInstalledServersChange]
   );
 
   const [onlineItems, setOnlineItems] = useState<McpMarketplaceItem[]>([]);
@@ -1052,7 +1077,11 @@ export function ConnectorMarketplace({
 
   const handleConfirmConnect = useCallback(async () => {
     if (!connectingEntry) return;
-    if (!connectGlobal && connectApps.length === 0) {
+    if (
+      !customAdapter?.hideAgentTargetSelector &&
+      !connectGlobal &&
+      connectApps.length === 0
+    ) {
       setConnectError(t('mcp.validation.selectAgent'));
       return;
     }
@@ -1073,11 +1102,47 @@ export function ConnectorMarketplace({
       }
     }
 
+    const buildBaseSpec = (): Record<string, JsonValue> => {
+      const baseSpec: Record<string, JsonValue> = {
+        ...((connectingEntry.defaultSpec as Record<string, JsonValue>) ?? {
+          type: 'stdio',
+          command: 'npx',
+          args: ['-y', connectingEntry.serverId],
+        }),
+      };
+      if (connectingEntry.requiresApiKey) {
+        const rawKey = String(
+          parameterValues[connectingEntry.requiresApiKey.key] ?? ''
+        ).trim();
+        if (rawKey && connectingEntry.requiresApiKey.envKey) {
+          const existingEnv =
+            typeof baseSpec.env === 'object' &&
+            baseSpec.env !== null &&
+            !Array.isArray(baseSpec.env)
+              ? (baseSpec.env as Record<string, JsonValue>)
+              : {};
+          baseSpec.env = {
+            ...existingEnv,
+            [connectingEntry.requiresApiKey.envKey]: rawKey,
+          };
+        }
+      }
+      return baseSpec;
+    };
+
     setConnectBusy(true);
     setConnectError(null);
     try {
       let nextServers: LocalMcpServer[];
-      if (connectDetail) {
+      if (customAdapter) {
+        nextServers = await customAdapter.installServer({
+          entry: connectingEntry,
+          detail: connectDetail,
+          option: selectedInstallOption,
+          parameterValues,
+          resolvedSpec: buildBaseSpec(),
+        });
+      } else if (connectDetail) {
         nextServers = await mcpMarketApi.install({
           providerId: connectDetail.provider_id,
           serverId: connectDetail.server_id,
@@ -1087,33 +1152,9 @@ export function ConnectorMarketplace({
           parameterValues,
         });
       } else {
-        const baseSpec: Record<string, JsonValue> = {
-          ...((connectingEntry.defaultSpec as Record<string, JsonValue>) ?? {
-            type: 'stdio',
-            command: 'npx',
-            args: ['-y', connectingEntry.serverId],
-          }),
-        };
-        if (connectingEntry.requiresApiKey) {
-          const rawKey = String(
-            parameterValues[connectingEntry.requiresApiKey.key] ?? ''
-          ).trim();
-          if (rawKey && connectingEntry.requiresApiKey.envKey) {
-            const existingEnv =
-              typeof baseSpec.env === 'object' &&
-              baseSpec.env !== null &&
-              !Array.isArray(baseSpec.env)
-                ? (baseSpec.env as Record<string, JsonValue>)
-                : {};
-            baseSpec.env = {
-              ...existingEnv,
-              [connectingEntry.requiresApiKey.envKey]: rawKey,
-            };
-          }
-        }
         nextServers = await mcpMarketApi.upsertLocal({
           serverId: connectingEntry.serverId,
-          spec: baseSpec,
+          spec: buildBaseSpec(),
           global: connectGlobal,
           apps: connectGlobal ? [] : connectApps,
         });
@@ -1132,6 +1173,7 @@ export function ConnectorMarketplace({
     selectedInstallOption,
     parameterValues,
     connectDetail,
+    customAdapter,
     updateInstalledServers,
     t,
   ]);
@@ -1141,7 +1183,9 @@ export function ConnectorMarketplace({
       setConnectBusy(true);
       setConnectError(null);
       try {
-        const nextServers = await mcpMarketApi.uninstall(serverId);
+        const nextServers = customAdapter
+          ? await customAdapter.uninstallServer(serverId)
+          : await mcpMarketApi.uninstall(serverId);
         updateInstalledServers(nextServers);
         setConnectingEntry(null);
       } catch (err) {
@@ -1150,7 +1194,7 @@ export function ConnectorMarketplace({
         setConnectBusy(false);
       }
     },
-    [updateInstalledServers]
+    [customAdapter, updateInstalledServers]
   );
 
   const handleCustomSpecPaste = useCallback(
@@ -1187,7 +1231,11 @@ export function ConnectorMarketplace({
       setCustomError(t('mcp.validation.enterServerId'));
       return;
     }
-    if (!customGlobal && customApps.length === 0) {
+    if (
+      !customAdapter?.hideAgentTargetSelector &&
+      !customGlobal &&
+      customApps.length === 0
+    ) {
       setCustomError(t('mcp.validation.selectAgent'));
       return;
     }
@@ -1219,12 +1267,17 @@ export function ConnectorMarketplace({
     setCustomBusy(true);
     setCustomError(null);
     try {
-      const nextServers = await mcpMarketApi.upsertLocal({
-        serverId: trimmedId,
-        spec: parsedSpec,
-        global: customGlobal,
-        apps: customGlobal ? [] : customApps,
-      });
+      const nextServers = customAdapter
+        ? await customAdapter.upsertCustomServer({
+            serverId: trimmedId,
+            spec: parsedSpec,
+          })
+        : await mcpMarketApi.upsertLocal({
+            serverId: trimmedId,
+            spec: parsedSpec,
+            global: customGlobal,
+            apps: customGlobal ? [] : customApps,
+          });
       updateInstalledServers(nextServers);
       setCustomModalOpen(false);
       setCustomServerId('');
@@ -1240,6 +1293,7 @@ export function ConnectorMarketplace({
     customGlobal,
     customApps,
     customSpecText,
+    customAdapter,
     updateInstalledServers,
     onSelectLocalServer,
     t,
@@ -1317,8 +1371,11 @@ export function ConnectorMarketplace({
   return (
     <div
       className={cn(
-        'dsh-connector-marketplace flex min-h-0 flex-1 flex-col overflow-hidden w-full text-foreground',
-        mode === 'page' && 'h-full'
+        'dsh-connector-marketplace flex w-full flex-col text-foreground',
+        embedded
+          ? 'min-h-0'
+          : 'min-h-0 flex-1 overflow-hidden',
+        mode === 'page' && !embedded && 'h-full'
       )}
     >
       {/* Dialog Header (matches reference screenshot 1:1) */}
@@ -1582,7 +1639,7 @@ export function ConnectorMarketplace({
       <div
         onScroll={handleStreamScroll}
         className={cn(
-          'min-h-0 flex-1 overflow-y-auto pb-6',
+          embedded ? 'pb-2' : 'min-h-0 flex-1 overflow-y-auto pb-6',
           mode === 'dialog' ? 'px-6' : 'px-0'
         )}
       >
@@ -1805,26 +1862,34 @@ export function ConnectorMarketplace({
                   )
                 )}
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs">{t('mcp.installTo')}</Label>
-                  <AgentTargetSelector
-                    options={agentOptions}
-                    global={connectGlobal}
-                    apps={connectApps}
-                    disabled={connectBusy}
-                    onToggleGlobal={(next) => {
-                      setConnectGlobal(next);
-                      if (next) setConnectApps([...allAppIds]);
-                    }}
-                    onToggleApp={(app, next) => {
-                      setConnectApps((prev) =>
-                        next
-                          ? Array.from(new Set([...prev, app]))
-                          : prev.filter((a) => a !== app)
-                      );
-                    }}
-                  />
-                </div>
+                {customAdapter?.hideAgentTargetSelector ? (
+                  customAdapter.scopeNotice ? (
+                    <p className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                      {customAdapter.scopeNotice}
+                    </p>
+                  ) : null
+                ) : (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t('mcp.installTo')}</Label>
+                    <AgentTargetSelector
+                      options={agentOptions}
+                      global={connectGlobal}
+                      apps={connectApps}
+                      disabled={connectBusy}
+                      onToggleGlobal={(next) => {
+                        setConnectGlobal(next);
+                        if (next) setConnectApps([...allAppIds]);
+                      }}
+                      onToggleApp={(app, next) => {
+                        setConnectApps((prev) =>
+                          next
+                            ? Array.from(new Set([...prev, app]))
+                            : prev.filter((a) => a !== app)
+                        );
+                      }}
+                    />
+                  </div>
+                )}
 
                 {connectError && (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -1901,26 +1966,34 @@ export function ConnectorMarketplace({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs">{t('mcp.targetAgents')}</Label>
-              <AgentTargetSelector
-                options={agentOptions}
-                global={customGlobal}
-                apps={customApps}
-                disabled={customBusy}
-                onToggleGlobal={(next) => {
-                  setCustomGlobal(next);
-                  if (next) setCustomApps([...allAppIds]);
-                }}
-                onToggleApp={(app, next) => {
-                  setCustomApps((prev) =>
-                    next
-                      ? Array.from(new Set([...prev, app]))
-                      : prev.filter((a) => a !== app)
-                  );
-                }}
-              />
-            </div>
+            {customAdapter?.hideAgentTargetSelector ? (
+              customAdapter.scopeNotice ? (
+                <p className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                  {customAdapter.scopeNotice}
+                </p>
+              ) : null
+            ) : (
+              <div className="space-y-1.5">
+                <Label className="text-xs">{t('mcp.targetAgents')}</Label>
+                <AgentTargetSelector
+                  options={agentOptions}
+                  global={customGlobal}
+                  apps={customApps}
+                  disabled={customBusy}
+                  onToggleGlobal={(next) => {
+                    setCustomGlobal(next);
+                    if (next) setCustomApps([...allAppIds]);
+                  }}
+                  onToggleApp={(app, next) => {
+                    setCustomApps((prev) =>
+                      next
+                        ? Array.from(new Set([...prev, app]))
+                        : prev.filter((a) => a !== app)
+                    );
+                  }}
+                />
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label className="text-xs">{t('mcp.jsonConfig')}</Label>

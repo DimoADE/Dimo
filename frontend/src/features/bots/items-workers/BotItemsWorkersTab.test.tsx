@@ -306,7 +306,11 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
     fireEvent.click(
       within(runningRow).getByRole('button', { name: /Build Bot v2 items UI/i })
     );
-    expect(onOpenConversation).toHaveBeenCalledWith('conv-run-1', 'env-gpu');
+    expect(onOpenConversation).toHaveBeenCalledWith(
+      'conv-run-1',
+      'env-gpu',
+      'proj-dimo'
+    );
 
     // 2. Inspect action opens WorkerInspectorDrawer with embedded timeline, steer & hand over
     fireEvent.click(

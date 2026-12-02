@@ -7,6 +7,10 @@ import {
 } from '@astryxdesign/core/SegmentedControl';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useBotHostEvents } from '@/features/bots/api';
@@ -136,8 +140,17 @@ export function GlobalGroupWorkbench({
 
   const leadBotId = useMemo(() => {
     if (!groupDetail) return null;
+    if (groupDetail.group.governanceMode === 'supervisor_led') {
+      return (
+        groupDetail.memberships.find((m) => m.role === 'supervisor')?.botId ??
+        groupDetail.memberships.find((m) => m.role === 'lead')?.botId ??
+        groupDetail.memberships[0]?.botId ??
+        null
+      );
+    }
     return (
       groupDetail.memberships.find((m) => m.role === 'lead')?.botId ??
+      groupDetail.memberships.find((m) => m.role === 'supervisor')?.botId ??
       groupDetail.memberships[0]?.botId ??
       null
     );
@@ -168,6 +181,15 @@ export function GlobalGroupWorkbench({
     [sharedItems]
   );
 
+  const compactGroupOptions = useMemo<AstryxSelectOption[]>(
+    () =>
+      groups.map((group) => ({
+        value: group.id,
+        label: group.name,
+      })),
+    [groups]
+  );
+
   const handleCreated = (detail: GroupSpaceV2Detail) => {
     setSelectedGroupId(detail.group.id);
     setActiveSection(null);
@@ -181,9 +203,7 @@ export function GlobalGroupWorkbench({
     setSelectedGroupId(nextId);
     setActiveSection(null);
     setTasksSubTab('items');
-    if (nextId) {
-      onSelectGroupId?.(nextId);
-    }
+    onSelectGroupId?.(nextId ?? '');
   };
 
   return (
@@ -201,25 +221,18 @@ export function GlobalGroupWorkbench({
       {!hideSidebar &&
         (compact ? (
           <div className="flex items-center gap-2">
-            <select
-              aria-label={t('groups.compactSwitcherLabel')}
-              className="raised-control flex h-8 min-w-0 flex-1 rounded-[var(--_field-radius,var(--radius-element,var(--radius)))] border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 text-sm text-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
+            <AstryxSelect
+              size="compact"
+              ariaLabel={t('groups.compactSwitcherLabel')}
+              className="min-w-0 flex-1"
               value={selectedGroupId ?? ''}
-              onChange={(e) => {
-                if (e.target.value) handleSelectGroup(e.target.value);
-              }}
+              placeholder={t('groups.noGroups')}
               disabled={groups.length === 0}
-            >
-              {groups.length === 0 ? (
-                <option value="">{t('groups.noGroups')}</option>
-              ) : (
-                groups.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))
-              )}
-            </select>
+              options={compactGroupOptions}
+              onChange={(nextId) => {
+                if (nextId) handleSelectGroup(nextId);
+              }}
+            />
             <Button
               variant="secondary"
               size="xs"
@@ -241,7 +254,7 @@ export function GlobalGroupWorkbench({
           />
         ))}
 
-      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-content)]">
+      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-content)] [container-type:inline-size]">
         {!selectedGroupId ? (
           <div className="flex flex-1 items-center justify-center p-4">
             <EmptyState
@@ -293,9 +306,13 @@ export function GlobalGroupWorkbench({
               <GroupChatPanel
                 groupId={groupDetail.group.id}
                 groupName={groupDetail.group.name}
+                groupStatus={groupDetail.group.status}
+                governanceMode={groupDetail.group.governanceMode}
                 memberships={groupDetail.memberships}
                 availableBots={availableBots}
                 onNavigateToBot={onNavigateToBot}
+                onOpenMembers={() => setActiveSection('customize')}
+                onOpenCustomize={() => setActiveSection('customize')}
               />
             </div>
 
@@ -354,7 +371,7 @@ export function GlobalGroupWorkbench({
 
             {activeSection === 'files' && (
               <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
-                <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+                <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
                   <h2 className="text-base font-semibold text-foreground">
                     {t('capsule.files')}
                   </h2>

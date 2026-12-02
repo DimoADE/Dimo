@@ -78,7 +78,6 @@ import {
   type SessionCreationMode,
 } from '@/components/sessions/SessionCreationForm';
 import type { SessionCanvasApi } from './canvas/SessionCanvasView';
-import { useOptionalCollaborationSpaceStore } from '@/features/collaboration/space/SpaceStoreContext';
 import { consumeCanvasParentNodeId } from './canvas/canvasWorkspaceBridge';
 import { SessionHubMonitor } from './session-hub/SessionHubMonitor';
 import { SessionHubSidebar } from './session-hub/SessionHubSidebar';
@@ -145,7 +144,6 @@ export function KanbanSessionHub({
 }: KanbanSessionHubProps) {
   const { t } = useTranslation(['tasks', 'common', 'panels']);
   const queryClient = useQueryClient();
-  const collaboration = useOptionalCollaborationSpaceStore();
   const storedBoardStyle = useKanbanBoardStyle();
   const boardStyle = presentation ?? storedBoardStyle;
   const canvasListVisible = useKanbanCanvasListVisible();
@@ -739,7 +737,6 @@ export function KanbanSessionHub({
     setCreatePopoverProjectId(open ? (projectId ?? null) : null);
 
     if (open) {
-      collaboration?.getSnapshot().closeAllOverlays();
       dismissCollaborationCreateOverlays();
       updateCreateWorkspaceValue(defaultWorkspaceValue);
       updateSelectedExecutorProfile(null);

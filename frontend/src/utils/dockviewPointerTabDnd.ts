@@ -15,6 +15,9 @@ interface PendingTabPointer {
   tabElement: HTMLElement;
   startX: number;
   startY: number;
+  lastX: number;
+  lastY: number;
+  holdTimer: number | null;
 }
 
 interface ResolvedDropTarget {
@@ -24,6 +27,8 @@ interface ResolvedDropTarget {
 }
 
 const DRAG_START_DISTANCE_PX = 4;
+const DRAG_LONG_PRESS_MS = 220;
+const CLICK_SUPPRESSION_MS = 250;
 
 function isInteractiveTabControl(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -66,53 +71,14 @@ function createSyntheticDragEvent(
   return event;
 }
 
-function createTabDragGhost(
-  tabElement: HTMLElement,
-  clientX: number,
-  clientY: number
-): HTMLElement {
-  const ghost = tabElement.cloneNode(true) as HTMLElement;
-  const rect = tabElement.getBoundingClientRect();
-  const computed = window.getComputedStyle(tabElement);
+const GHOST_CURSOR_OFFSET_PX = 10;
+const GHOST_VIEWPORT_MARGIN_PX = 8;
+const DEFAULT_GHOST_WIDTH_PX = 168;
+const DEFAULT_GHOST_HEIGHT_PX = 32;
 
-  ghost.setAttribute('data-dockview-tab-drag-ghost', 'true');
-  ghost.style.position = 'fixed';
-  ghost.style.left = `${Math.round(clientX + 8)}px`;
-  ghost.style.top = `${Math.round(clientY + 8)}px`;
-
-  // Match the original tab's exact dimensions, including the border we add.
-  if (rect.width > 0) {
-    ghost.style.width = `${Math.round(rect.width)}px`;
-  }
-  if (rect.height > 0) {
-    ghost.style.height = `${Math.round(rect.height)}px`;
-  }
-
-  ghost.style.boxSizing = 'border-box';
-  ghost.style.margin = '0';
-  ghost.style.padding = computed.padding;
-  ghost.style.display = computed.display;
-  ghost.style.alignItems = computed.alignItems;
-  ghost.style.justifyContent = computed.justifyContent;
-  ghost.style.gap = computed.gap;
-  ghost.style.pointerEvents = 'none';
-  ghost.style.zIndex = '100000';
-  ghost.style.opacity = '0.9';
-
-  // Preserve the original border-radius so the ghost matches the tab shape
-  // (the border shorthand below would otherwise reset it).
-  ghost.style.borderRadius = computed.borderRadius;
-  ghost.style.border = '2px dashed hsl(var(--primary) / 0.72)';
-  ghost.style.boxShadow = '0 4px 16px hsl(var(--shadow-ink) / 0.18)';
-
-  // Preserve typography so the cloned label renders identically.
-  ghost.style.fontFamily = computed.fontFamily;
-  ghost.style.fontSize = computed.fontSize;
-  ghost.style.lineHeight = computed.lineHeight;
-  ghost.style.color = computed.color;
-
-  (tabElement.closest('.legacy-design') ?? document.body).appendChild(ghost);
-  return ghost;
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.min(Math.max(value, min), max);
 }
 
 function updateTabDragGhostPosition(
@@ -121,13 +87,75 @@ function updateTabDragGhostPosition(
   clientY: number
 ): void {
   if (!ghost) return;
-  ghost.style.left = `${Math.round(clientX + 8)}px`;
-  ghost.style.top = `${Math.round(clientY + 8)}px`;
+  const width =
+    Number.parseFloat(ghost.style.width) ||
+    ghost.offsetWidth ||
+    DEFAULT_GHOST_WIDTH_PX;
+  const height =
+    Number.parseFloat(ghost.style.height) ||
+    ghost.offsetHeight ||
+    DEFAULT_GHOST_HEIGHT_PX;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const rawLeft = Math.round(clientX + GHOST_CURSOR_OFFSET_PX);
+  const rawTop = Math.round(clientY + GHOST_CURSOR_OFFSET_PX);
+  const left =
+    viewportWidth > width + GHOST_VIEWPORT_MARGIN_PX * 2
+      ? clamp(
+          rawLeft,
+          GHOST_VIEWPORT_MARGIN_PX,
+          viewportWidth - width - GHOST_VIEWPORT_MARGIN_PX
+        )
+      : rawLeft;
+  const top =
+    viewportHeight > height + GHOST_VIEWPORT_MARGIN_PX * 2
+      ? clamp(
+          rawTop,
+          GHOST_VIEWPORT_MARGIN_PX,
+          viewportHeight - height - GHOST_VIEWPORT_MARGIN_PX
+        )
+      : rawTop;
+  ghost.style.left = `${Math.round(left)}px`;
+  ghost.style.top = `${Math.round(top)}px`;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  if (max < min) return min;
-  return Math.min(Math.max(value, min), max);
+function createTabDragGhost(
+  tabElement: HTMLElement,
+  clientX: number,
+  clientY: number
+): HTMLElement {
+  const rect = tabElement.getBoundingClientRect();
+  const inlineWidth = Number.parseFloat(tabElement.style.width);
+  const ghostWidth = Math.round(
+    rect.width > 0
+      ? rect.width
+      : Number.isFinite(inlineWidth) && inlineWidth > 0
+        ? inlineWidth
+        : DEFAULT_GHOST_WIDTH_PX
+  );
+  const ghostHeight = Math.round(
+    rect.height > 0 ? rect.height : DEFAULT_GHOST_HEIGHT_PX
+  );
+
+  const ghost = tabElement.cloneNode(true) as HTMLElement;
+  ghost.removeAttribute('style');
+  ghost.removeAttribute('draggable');
+  ghost.classList.remove(
+    'workspace-tab-drag-source',
+    'dv-active-tab',
+    'dv-inactive-tab'
+  );
+  ghost.classList.add('workspace-tab-drag-ghost');
+  ghost.setAttribute('data-dockview-tab-drag-ghost', 'true');
+  ghost.style.position = 'fixed';
+  ghost.style.width = `${ghostWidth}px`;
+  ghost.style.height = `${ghostHeight}px`;
+  ghost.style.pointerEvents = 'none';
+  ghost.style.zIndex = '100000';
+
+  (tabElement.closest('.legacy-design') ?? document.body).appendChild(ghost);
+  updateTabDragGhostPosition(ghost, clientX, clientY);
+  return ghost;
 }
 
 function eventBubbles(dropzone: HTMLElement): boolean {
@@ -279,6 +307,47 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
   let ghostElement: HTMLElement | null = null;
   let previousBodyCursor = '';
   let isDispatchingSyntheticDragStart = false;
+  let isReplayingTabActivation = false;
+  let suppressClickUntil = 0;
+
+  const clearPending = () => {
+    if (pending?.holdTimer !== null && pending?.holdTimer !== undefined) {
+      window.clearTimeout(pending.holdTimer);
+    }
+    pending = null;
+  };
+
+  const replayTabActivation = (
+    tabElement: HTMLElement,
+    clientX: number,
+    clientY: number
+  ) => {
+    if (!tabElement.isConnected) return;
+    isReplayingTabActivation = true;
+    try {
+      const activationEvent =
+        typeof PointerEvent === 'function'
+          ? new PointerEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              button: 0,
+              buttons: 1,
+              clientX,
+              clientY,
+            })
+          : new MouseEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              button: 0,
+              buttons: 1,
+              clientX,
+              clientY,
+            });
+      tabElement.dispatchEvent(activationEvent);
+    } finally {
+      isReplayingTabActivation = false;
+    }
+  };
 
   const clearCurrentDropzone = (clientX: number, clientY: number) => {
     if (currentDropzone) {
@@ -359,7 +428,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
         : null;
     if (sourceTab) endTabStripDrag(sourceTab);
     activeSourceTab = null;
-    pending = null;
+    clearPending();
 
     window.removeEventListener('pointermove', handleWindowPointerMove, true);
     window.removeEventListener('pointerup', handleWindowPointerUp, true);
@@ -434,6 +503,10 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     clientY: number
   ) => {
     if (activeSourceTab) return;
+    if (pending?.holdTimer !== null && pending?.holdTimer !== undefined) {
+      window.clearTimeout(pending.holdTimer);
+      pending.holdTimer = null;
+    }
     activeSourceTab = tabElement;
     previousBodyCursor = document.body.style.cursor;
     document.body.style.cursor = 'grabbing';
@@ -445,8 +518,10 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       tabElement.setAttribute('draggable', 'false');
     }
 
-    beginTabStripDrag(tabElement);
+    // Snapshot the floating ghost before beginTabStripDrag collapses the
+    // source tab to zero width via .workspace-tab-drag-source.
     ghostElement = createTabDragGhost(tabElement, clientX, clientY);
+    beginTabStripDrag(tabElement);
 
     window.addEventListener('pointermove', handleWindowPointerMove, true);
     window.addEventListener('pointerup', handleWindowPointerUp, true);
@@ -455,6 +530,28 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     window.addEventListener('blur', handleWindowBlur);
 
     updateHoveredDropTarget(clientX, clientY, tabElement);
+  };
+
+  const startDragFromPending = (clientX: number, clientY: number) => {
+    const current = pending;
+    if (!current || activeSourceTab) return;
+    if (current.holdTimer !== null) {
+      window.clearTimeout(current.holdTimer);
+      current.holdTimer = null;
+    }
+    const tabElement = current.tabElement;
+    if (!tabElement.isConnected) {
+      clearPending();
+      return;
+    }
+    isDispatchingSyntheticDragStart = true;
+    try {
+      tabElement.dispatchEvent(
+        createSyntheticDragEvent('dragstart', clientX, clientY)
+      );
+    } finally {
+      isDispatchingSyntheticDragStart = false;
+    }
   };
 
   const handleWindowPointerMove = (event: PointerEvent) => {
@@ -467,7 +564,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
 
     if (!pending || event.pointerId !== pending.pointerId) return;
     if ((event.buttons & 1) === 0) {
-      pending = null;
+      clearPending();
       window.removeEventListener('pointermove', handleWindowPointerMove, true);
       window.removeEventListener('pointerup', handleWindowPointerUp, true);
       window.removeEventListener(
@@ -475,33 +572,30 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
         handleWindowPointerCancel,
         true
       );
+      window.removeEventListener('blur', handleWindowBlur);
       return;
     }
 
+    pending.lastX = event.clientX;
+    pending.lastY = event.clientY;
     const dx = event.clientX - pending.startX;
     const dy = event.clientY - pending.startY;
     if (Math.hypot(dx, dy) < DRAG_START_DISTANCE_PX) {
       return;
     }
 
-    const tabElement = pending.tabElement;
-    isDispatchingSyntheticDragStart = true;
-    try {
-      tabElement.dispatchEvent(
-        createSyntheticDragEvent('dragstart', event.clientX, event.clientY)
-      );
-    } finally {
-      isDispatchingSyntheticDragStart = false;
-    }
+    startDragFromPending(event.clientX, event.clientY);
   };
 
   const handleWindowPointerUp = (event: PointerEvent) => {
     if (activeSourceTab) {
       event.preventDefault();
+      suppressClickUntil = Date.now() + CLICK_SUPPRESSION_MS;
       endActiveDragSession(event.clientX, event.clientY, true, event.target);
       return;
     }
-    pending = null;
+    const clicked = pending;
+    clearPending();
     window.removeEventListener('pointermove', handleWindowPointerMove, true);
     window.removeEventListener('pointerup', handleWindowPointerUp, true);
     window.removeEventListener(
@@ -509,6 +603,15 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       handleWindowPointerCancel,
       true
     );
+    window.removeEventListener('blur', handleWindowBlur);
+
+    if (
+      clicked &&
+      event.pointerId === clicked.pointerId &&
+      event.button === 0
+    ) {
+      replayTabActivation(clicked.tabElement, event.clientX, event.clientY);
+    }
   };
 
   const handleWindowPointerCancel = (event: PointerEvent) => {
@@ -516,7 +619,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       endActiveDragSession(event.clientX, event.clientY, false, event.target);
       return;
     }
-    pending = null;
+    clearPending();
     window.removeEventListener('pointermove', handleWindowPointerMove, true);
     window.removeEventListener('pointerup', handleWindowPointerUp, true);
     window.removeEventListener(
@@ -524,6 +627,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       handleWindowPointerCancel,
       true
     );
+    window.removeEventListener('blur', handleWindowBlur);
   };
 
   const handleWindowKeyDown = (event: KeyboardEvent) => {
@@ -536,10 +640,23 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
   const handleWindowBlur = () => {
     if (activeSourceTab) {
       endActiveDragSession(0, 0, false);
+      return;
     }
+    clearPending();
+    window.removeEventListener('pointermove', handleWindowPointerMove, true);
+    window.removeEventListener('pointerup', handleWindowPointerUp, true);
+    window.removeEventListener(
+      'pointercancel',
+      handleWindowPointerCancel,
+      true
+    );
+    window.removeEventListener('blur', handleWindowBlur);
   };
 
   const handleRootPointerDown = (event: PointerEvent) => {
+    if (isReplayingTabActivation) {
+      return;
+    }
     if (event.button !== 0 || event.shiftKey || event.defaultPrevented) {
       return;
     }
@@ -560,16 +677,41 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       endActiveDragSession(event.clientX, event.clientY, false);
     }
 
+    // Prevent Dockview from immediately activating/opening the tab on
+    // pointerdown. A quick release activates the tab; holding or dragging
+    // initiates drag-and-drop without switching away from the active tab.
+    event.preventDefault();
+
+    clearPending();
     pending = {
       pointerId: event.pointerId,
       tabElement,
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      holdTimer: window.setTimeout(() => {
+        if (!pending || pending.tabElement !== tabElement) return;
+        startDragFromPending(pending.lastX, pending.lastY);
+      }, DRAG_LONG_PRESS_MS),
     };
 
     window.addEventListener('pointermove', handleWindowPointerMove, true);
     window.addEventListener('pointerup', handleWindowPointerUp, true);
     window.addEventListener('pointercancel', handleWindowPointerCancel, true);
+    window.addEventListener('blur', handleWindowBlur);
+  };
+
+  const handleRootClickCapture = (event: MouseEvent) => {
+    if (Date.now() >= suppressClickUntil) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target?.closest('.dv-tab')) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
   };
 
   // Chromium records the draggable candidate on mousedown, so even after our
@@ -600,16 +742,17 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       return;
     }
 
-    // Synthetic dragstart dispatched by our own pointer-move handler: always
-    // cancel the native drag and bridge to our ghost-based system. The native
-    // WebView2 OLE DoDragDrop would otherwise set a no-drop cursor on Windows.
+    // Synthetic dragstart dispatched by our own pointer-move / long-press
+    // handler: always cancel the native drag and bridge to our ghost-based
+    // system. The native WebView2 OLE DoDragDrop would otherwise set a no-drop
+    // cursor on Windows.
     if (isDispatchingSyntheticDragStart) {
       if (!getPanelData()) {
         return;
       }
       event.preventDefault();
-      const startX = event.clientX || pending?.startX || 0;
-      const startY = event.clientY || pending?.startY || 0;
+      const startX = event.clientX || pending?.lastX || pending?.startX || 0;
+      const startY = event.clientY || pending?.lastY || pending?.startY || 0;
       beginActiveDragSession(tabElement, startX, startY);
       return;
     }
@@ -633,12 +776,13 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
     // has already populated LocalSelectionTransfer.
     event.preventDefault();
 
-    const startX = event.clientX || pending?.startX || 0;
-    const startY = event.clientY || pending?.startY || 0;
+    const startX = event.clientX || pending?.lastX || pending?.startX || 0;
+    const startY = event.clientY || pending?.lastY || pending?.startY || 0;
     beginActiveDragSession(tabElement, startX, startY);
   };
 
   rootElement.addEventListener('pointerdown', handleRootPointerDown, true);
+  rootElement.addEventListener('click', handleRootClickCapture, true);
   rootElement.addEventListener('dragstart', handleRootDragStartCapture, true);
   rootElement.addEventListener('dragstart', handleRootDragStart, false);
   const tabStripLayout = installTabStripLayout(rootElement);
@@ -649,7 +793,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
       if (activeSourceTab) {
         endActiveDragSession(0, 0, false);
       }
-      pending = null;
+      clearPending();
       window.removeEventListener('pointermove', handleWindowPointerMove, true);
       window.removeEventListener('pointerup', handleWindowPointerUp, true);
       window.removeEventListener(
@@ -664,6 +808,7 @@ export function installDockviewPointerTabDnd(rootElement: HTMLElement): {
         handleRootPointerDown,
         true
       );
+      rootElement.removeEventListener('click', handleRootClickCapture, true);
       rootElement.removeEventListener(
         'dragstart',
         handleRootDragStartCapture,

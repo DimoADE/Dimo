@@ -151,8 +151,8 @@ export function zoneOrderMatchesArrangement(
   const leftGroups = listLeftDockGroups(api.groups);
   const skipDockCheck =
     leftGroups.length > 1 ||
-    leftGroups.some(
-      (group) => group.element?.getAttribute('data-shell-nav-side') === 'right'
+    leftGroups.some((group) =>
+      group.element?.hasAttribute('data-shell-nav-side')
     );
 
   let previousLeft = Number.NEGATIVE_INFINITY;

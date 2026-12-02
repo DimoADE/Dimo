@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { memo, useCallback, useMemo, type MouseEvent } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import {
@@ -25,6 +25,10 @@ export interface ParsedMessageSegment {
   conversationId?: string;
   targetEnvironmentId?: string | null;
 }
+
+const EMPTY_WORKER_URI_SEGMENTS: ReadonlyArray<
+  ParsedMessageSegment & { conversationId: string }
+> = [];
 
 export function parseDimoConversationLinks(
   text: string
@@ -60,16 +64,24 @@ export interface BotChatMessageRowProps {
   agentId?: string | null;
   modelLabel?: string | null;
   streaming?: boolean;
+  /** Override avatar animation (defaults to `streaming`, keeping historical rows static). */
+  avatarAnimated?: boolean;
   deliveryStatus?: MessageDeliveryTickStatus;
   reactions?: readonly SpaceReaction[] | null;
-  onBubbleContextMenu?: (event: MouseEvent<HTMLElement>) => void;
+  avatarAriaLabel?: string;
+  onAvatarClick?: () => void;
+  onBubbleContextMenu?: (
+    event: MouseEvent<HTMLElement>,
+    messageId: string,
+    content: string
+  ) => void;
   onOpenWorkerTimeline?: (
     conversationId: string,
     targetEnvironmentId: string | null
   ) => void;
 }
 
-export function BotChatMessageRow({
+export const BotChatMessageRow = memo(function BotChatMessageRow({
   id,
   fromYou,
   content,
@@ -79,18 +91,37 @@ export function BotChatMessageRow({
   agentId,
   modelLabel,
   streaming = false,
+  avatarAnimated,
   deliveryStatus = null,
   reactions = null,
+  avatarAriaLabel,
+  onAvatarClick,
   onBubbleContextMenu,
   onOpenWorkerTimeline,
 }: BotChatMessageRowProps) {
+  const workerUriSegments = useMemo(() => {
+    if (fromYou) return EMPTY_WORKER_URI_SEGMENTS;
+    const filtered = parseDimoConversationLinks(content).filter(
+      (seg): seg is ParsedMessageSegment & { conversationId: string } =>
+        seg.type === 'worker_uri' && Boolean(seg.conversationId)
+    );
+    return filtered.length > 0 ? filtered : EMPTY_WORKER_URI_SEGMENTS;
+  }, [content, fromYou]);
+
+  const handleContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      onBubbleContextMenu?.(event, id, content);
+    },
+    [content, id, onBubbleContextMenu]
+  );
+
   if (fromYou) {
     return (
       <article
         className="collaboration-message"
         data-testid={`bot-chat-msg-${id}`}
         data-message-id={id}
-        onContextMenu={onBubbleContextMenu}
+        onContextMenu={onBubbleContextMenu ? handleContextMenu : undefined}
       >
         <SpaceMessageBody
           fromYou
@@ -106,11 +137,7 @@ export function BotChatMessageRow({
 
   const showName = showsClusterName(cluster);
   const showAvatar = showsClusterAvatar(cluster);
-  const segments = parseDimoConversationLinks(content);
-  const workerUriSegments = segments.filter(
-    (seg): seg is ParsedMessageSegment & { conversationId: string } =>
-      seg.type === 'worker_uri' && Boolean(seg.conversationId)
-  );
+  const shouldAnimateAvatar = avatarAnimated ?? streaming;
   const resolvedModelText =
     modelLabel || (agentId ? getAgentName(agentId) : '');
 
@@ -124,21 +151,40 @@ export function BotChatMessageRow({
       <div className="collaboration-message-row">
         <div className="collaboration-message-avatar-slot">
           {showAvatar ? (
-            <span className="collaboration-message-avatar">
-              <MemberBotAvatar
-                config={avatar}
-                animated={streaming}
-                sessionActive={streaming}
-                className="h-10 w-10"
-                data-testid={`bot-chat-avatar-${id}`}
-              />
-            </span>
+            onAvatarClick ? (
+              <button
+                type="button"
+                className="collaboration-message-avatar"
+                aria-label={avatarAriaLabel ?? authorName}
+                title={avatarAriaLabel ?? authorName}
+                data-testid={`bot-chat-avatar-btn-${id}`}
+                onClick={onAvatarClick}
+              >
+                <MemberBotAvatar
+                  config={avatar}
+                  animated={shouldAnimateAvatar}
+                  sessionActive={shouldAnimateAvatar && streaming}
+                  className="h-10 w-10"
+                  data-testid={`bot-chat-avatar-${id}`}
+                />
+              </button>
+            ) : (
+              <span className="collaboration-message-avatar">
+                <MemberBotAvatar
+                  config={avatar}
+                  animated={shouldAnimateAvatar}
+                  sessionActive={shouldAnimateAvatar && streaming}
+                  className="h-10 w-10"
+                  data-testid={`bot-chat-avatar-${id}`}
+                />
+              </span>
+            )
           ) : null}
         </div>
 
         <div
           className="collaboration-message-main"
-          onContextMenu={onBubbleContextMenu}
+          onContextMenu={onBubbleContextMenu ? handleContextMenu : undefined}
         >
           {showName ? (
             <div className="collaboration-message-header">
@@ -200,4 +246,4 @@ export function BotChatMessageRow({
       </div>
     </article>
   );
-}
+});

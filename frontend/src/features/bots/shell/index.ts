@@ -8,9 +8,7 @@ export {
 } from './BotDetailsPanel';
 export {
   DeleteBotDialog,
-  EditBotDialog,
   type DeleteBotDialogProps,
-  type EditBotDialogProps,
 } from './BotLifecycleDialogs';
 export {
   BotSidebarList,

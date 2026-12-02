@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   Clock,
   Layers,
   Loader2,
+  Plus,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -16,15 +18,23 @@ import type {
   GroupMembershipV2Record,
 } from 'shared/types';
 
+import {
+  AstryxSelect,
+  type AstryxSelectOption,
+} from '@/components/ui/astryx-select';
+import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
 import {
   formatLocaleDateTime,
   translateItemPriority,
   translateItemSourceKind,
   translateItemStatus,
 } from '@/features/bots/api/botFormatters';
+import { useCreateBotItemMutation } from '@/features/bots/api';
+import { NeedsYouResolutionCard } from '@/features/bots/items-workers/NeedsYouResolutionCard';
 
-import { useGroupSharedItems } from './useGlobalGroups';
+import { globalGroupsQueryKeys, useGroupSharedItems } from './useGlobalGroups';
 
 const STATUS_FILTERS: Array<{
   value: BotItemStatus | 'all';
@@ -87,14 +97,26 @@ export function GroupSharedItemsPanel({
   onSelectItem,
 }: GroupSharedItemsPanelProps) {
   const { t, i18n } = useTranslation('bots');
+  const queryClient = useQueryClient();
+  const createItemMutation = useCreateBotItemMutation();
   const [statusFilter, setStatusFilter] = useState<BotItemStatus | 'all'>(
     'all'
   );
   const [botFilter, setBotFilter] = useState<string>('all');
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newSummary, setNewSummary] = useState('');
+  const [newBotId, setNewBotId] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
 
   useEffect(() => {
     setBotFilter('all');
-  }, [groupId]);
+    setShowCreateForm(false);
+    setNewTitle('');
+    setNewSummary('');
+    setNewBotId(memberships[0]?.botId ?? '');
+    setCreateError(null);
+  }, [groupId, memberships]);
 
   const { data: items = [], isLoading } = useGroupSharedItems(
     groupId,
@@ -109,10 +131,67 @@ export function GroupSharedItemsPanel({
     return map;
   }, [availableBots]);
 
+  const memberBotOptions = useMemo<AstryxSelectOption[]>(
+    () =>
+      memberships.map((m) => ({
+        value: m.botId,
+        label: botsById.get(m.botId)?.name ?? m.botId,
+      })),
+    [botsById, memberships]
+  );
+
+  const botFilterOptions = useMemo<AstryxSelectOption[]>(
+    () => [
+      { value: 'all', label: t('groups.items.allMemberBots') },
+      ...memberBotOptions,
+    ],
+    [memberBotOptions, t]
+  );
+
+  const groupItemsQueryPrefix = useMemo(
+    () => globalGroupsQueryKeys.items(groupId).slice(0, 3),
+    [groupId]
+  );
+
   const visibleItems = useMemo(() => {
     if (botFilter === 'all') return items;
     return items.filter((item) => item.botId === botFilter);
   }, [items, botFilter]);
+
+  const handleCreateItem = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmedTitle = newTitle.trim();
+    const targetBotId = newBotId || memberships[0]?.botId || '';
+    if (!trimmedTitle || !targetBotId) return;
+    setCreateError(null);
+    try {
+      await createItemMutation.mutateAsync({
+        botId: targetBotId,
+        groupId,
+        parentItemId: null,
+        title: trimmedTitle,
+        summary: newSummary.trim(),
+        status: 'open',
+        priority: 'normal',
+        sourceKind: 'user',
+        sourceRef: null,
+        needsYouReason: null,
+        needsYouPayload: null,
+        waitingUntil: null,
+        waitingEventTopic: null,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: groupItemsQueryPrefix,
+      });
+      setNewTitle('');
+      setNewSummary('');
+      setShowCreateForm(false);
+    } catch (err) {
+      setCreateError(
+        err instanceof Error ? err.message : t('items.createError', { defaultValue: 'Failed to create item.' })
+      );
+    }
+  };
 
   return (
     <section
@@ -130,20 +209,90 @@ export function GroupSharedItemsPanel({
           </span>
         </div>
 
-        <select
-          aria-label={t('groups.items.filterByBotAria')}
-          className="raised-control h-7 rounded-md px-2 text-xs text-foreground"
-          value={botFilter}
-          onChange={(e) => setBotFilter(e.target.value)}
-        >
-          <option value="all">{t('groups.items.allMemberBots')}</option>
-          {memberships.map((m) => (
-            <option key={m.botId} value={m.botId}>
-              {botsById.get(m.botId)?.name ?? m.botId}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-2">
+          <AstryxSelect
+            size="compact"
+            ariaLabel={t('groups.items.filterByBotAria')}
+            className="w-auto min-w-[140px]"
+            value={botFilter}
+            options={botFilterOptions}
+            onChange={setBotFilter}
+          />
+          {memberships.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              data-testid="group-shared-item-new-btn"
+              onClick={() => setShowCreateForm((open) => !open)}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('groups.items.newItem', { defaultValue: 'New Item' })}
+            </Button>
+          )}
+        </div>
       </div>
+
+      {showCreateForm && memberships.length > 0 && (
+        <form
+          onSubmit={(e) => void handleCreateItem(e)}
+          className="flex flex-col gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control)] p-3"
+          data-testid="group-shared-item-create-form"
+        >
+          <div className="flex flex-wrap gap-2">
+            <Input
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder={t('groups.items.newTitlePlaceholder', {
+                defaultValue: 'Item title...',
+              })}
+              className="h-7 min-w-[180px] flex-1 px-2 text-xs"
+              autoFocus
+            />
+            <AstryxSelect
+              size="compact"
+              ariaLabel={t('groups.items.assigneeBotAria', {
+                defaultValue: 'Owner Bot',
+              })}
+              className="w-auto min-w-[140px]"
+              value={newBotId || memberships[0]?.botId || ''}
+              options={memberBotOptions}
+              onChange={setNewBotId}
+            />
+          </div>
+          <Input
+            value={newSummary}
+            onChange={(e) => setNewSummary(e.target.value)}
+            placeholder={t('groups.items.newSummaryPlaceholder', {
+              defaultValue: 'Optional summary or acceptance criteria...',
+            })}
+            className="h-7 px-2 text-xs"
+          />
+          {createError && (
+            <p role="alert" className="text-xs text-[var(--status-danger-text)]">
+              {createError}
+            </p>
+          )}
+          <div className="flex justify-end gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setShowCreateForm(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="xs"
+              disabled={!newTitle.trim() || createItemMutation.isPending}
+            >
+              {t('common.create', { defaultValue: 'Create' })}
+            </Button>
+          </div>
+        </form>
+      )}
 
       <div className="flex flex-wrap items-center gap-1">
         {STATUS_FILTERS.map((filter) => {
@@ -226,12 +375,21 @@ export function GroupSharedItemsPanel({
                   </p>
                 )}
 
-                {item.status === 'needs_you' && item.needsYouReason && (
-                  <p className="text-xs font-medium text-[var(--status-warning-text)]">
-                    {t('groups.items.needsYouPrefix', {
-                      reason: item.needsYouReason,
-                    })}
-                  </p>
+                {item.status === 'needs_you' && (
+                  <div
+                    className="mt-1"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <NeedsYouResolutionCard
+                      item={item}
+                      onResolved={() => {
+                        void queryClient.invalidateQueries({
+                          queryKey: groupItemsQueryPrefix,
+                        });
+                      }}
+                    />
+                  </div>
                 )}
 
                 <div className="flex flex-wrap items-center gap-3 text-2xs tabular-nums text-muted-foreground">

@@ -136,6 +136,13 @@ pub trait BotConnectorService: Send + Sync {
         &self,
         check: AuthorizedToolCallCheck,
     ) -> BotResult<BotConnectorBindingRecord>;
+
+    async fn list_authorized_mcp_bindings(
+        &self,
+        bot_id: &str,
+        is_worker: bool,
+        worker_connector_grants: &[String],
+    ) -> BotResult<Vec<BotConnectorBindingRecord>>;
 }
 
 #[cfg(test)]

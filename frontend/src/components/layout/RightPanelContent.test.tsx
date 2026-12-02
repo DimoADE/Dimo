@@ -197,10 +197,6 @@ vi.mock('@/contexts/WorkspaceOverlayContext', () => ({
   NativeSurfaceOcclusionHold: () => null,
 }));
 
-vi.mock('@/features/collaboration/space/SpaceStoreContext', () => ({
-  useOptionalCollaborationSpaceStore: () => null,
-}));
-
 vi.mock('@/hooks', () => ({
   useProjectRepos: () => ({ data: [], isPending: false }),
   useProjectWorktrees: () => projectWorktreesState,

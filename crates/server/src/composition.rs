@@ -146,6 +146,8 @@ pub struct HeadlessServer {
     web_service_autostart_task: Option<JoinHandle<()>>,
     settings_watcher: Option<crate::desktop::settings_watcher::SettingsWatcherHandle>,
     plugin_dev_server: Option<crate::desktop::plugin_dev_server::PluginDevServerHandle>,
+    #[cfg(test)]
+    domains: Arc<crate::ServerApplicationDomains>,
     desktop_mode: bool,
     shutdown_notify: Arc<Notify>,
 }
@@ -534,23 +536,6 @@ impl HeadlessServer {
         if !config.desktop_mode {
             initialize_plugins_and_runtime(&plugin_startup_ctx).await?;
         }
-        {
-            let plane = plugin_control_plane.clone();
-            let broker = delegation_broker.clone();
-            let deployment = deployment.clone();
-            capability_broker.set_settings_saved_hook(move || {
-                let plane = plane.clone();
-                let broker = broker.clone();
-                let deployment = deployment.clone();
-                tokio::spawn(async move {
-                    let config = deployment.config().read().await.clone();
-                    let _ = crate::host::plugin_projections::refresh_official_product_runtime_with(
-                        &plane, &broker, &config,
-                    )
-                    .await;
-                });
-            });
-        }
         let bots = if let Some(adapter) = config.bot_worker_adapter_override.take() {
             let _ = db::models::bot_v2::ensure_bot_v2_schema(&pool).await;
             crate::bot_runtime::BotRuntime::from_parts(
@@ -575,6 +560,36 @@ impl HeadlessServer {
             .await
             .map_err(|error| ServerBootstrapError::Conversation(error.to_string()))?
         };
+        {
+            let global_default_agent = deployment
+                .config()
+                .read()
+                .await
+                .executor_profile
+                .executor
+                .clone();
+            bots.set_global_default_agent(Some(global_default_agent));
+        }
+        {
+            let plane = plugin_control_plane.clone();
+            let broker = delegation_broker.clone();
+            let deployment = deployment.clone();
+            let bots = bots.clone();
+            capability_broker.set_settings_saved_hook(move || {
+                let plane = plane.clone();
+                let broker = broker.clone();
+                let deployment = deployment.clone();
+                let bots = bots.clone();
+                tokio::spawn(async move {
+                    let config = deployment.config().read().await.clone();
+                    bots.set_global_default_agent(Some(config.executor_profile.executor.clone()));
+                    let _ = crate::host::plugin_projections::refresh_official_product_runtime_with(
+                        &plane, &broker, &config,
+                    )
+                    .await;
+                });
+            });
+        }
 
         let host = crate::HostRuntime::build_with_outbox_policy(
             crate::HostRuntimeParts {
@@ -809,6 +824,8 @@ impl HeadlessServer {
             None
         };
         let pty = deployment.pty().clone();
+        #[cfg(test)]
+        let domains = host.domains.clone();
         let mut runtime = ServerRuntime::from_host(
             config.server,
             Arc::new(
@@ -851,6 +868,8 @@ impl HeadlessServer {
             web_service_autostart_task,
             settings_watcher,
             plugin_dev_server,
+            #[cfg(test)]
+            domains,
             desktop_mode: config.desktop_mode,
             shutdown_notify,
         })
@@ -858,6 +877,11 @@ impl HeadlessServer {
 
     pub const fn runtime(&self) -> &ServerRuntime<SqliteConversationRepository> {
         &self.runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn domains(&self) -> &Arc<crate::ServerApplicationDomains> {
+        &self.domains
     }
 
     pub const fn bots(&self) -> &crate::bot_runtime::BotRuntime {

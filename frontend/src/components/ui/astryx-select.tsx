@@ -276,6 +276,7 @@ export function AstryxSelect({
         ref={triggerRef}
         id={id}
         data-testid={dataTestId}
+        data-value={value}
         role="combobox"
         tabIndex={disabled ? -1 : 0}
         aria-label={ariaLabel}

@@ -35,7 +35,8 @@ use delegation_proto::{
     BrokerAskRequest, BrokerCancelRequest, BrokerCancelTaskRequest, BrokerCollaborateRequest,
     BrokerCommitFeedbackRequest, BrokerFeedbackRequest, BrokerMessage, BrokerRequest,
     BrokerSessionCancelRequest, BrokerSessionRequest, BrokerSessionSendRequest,
-    BrokerSessionWaitRequest, BrokerStatusRequest,
+    BrokerSessionWaitRequest, BrokerStatusRequest, bot_v2_tool_schemas, is_bot_v2_tool,
+    is_bot_v2_worker_tool,
 };
 pub(crate) use render::render_result;
 use serde_json::{Value, json};
@@ -98,33 +99,6 @@ fn is_orchestration_tool(name: &str) -> bool {
             | "project_create"
             | "project_clone"
             | "pending_request"
-    )
-}
-
-fn is_bot_v2_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "bot_item_create"
-            | "bot_item_update"
-            | "bot_item_list"
-            | "worker_dispatch"
-            | "worker_batch_dispatch"
-            | "worker_inspect"
-            | "worker_steer"
-            | "worker_cancel"
-            | "worker_respond"
-            | "workspace_topology"
-            | "connector_offer"
-            | "memory_read"
-            | "memory_write"
-            | "memory_search"
-    )
-}
-
-fn is_bot_v2_worker_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "worker_inspect" | "workspace_topology" | "memory_read" | "memory_search"
     )
 }
 
@@ -248,46 +222,28 @@ fn request_id_seed(request_id: Option<&Value>) -> String {
 }
 
 fn collaboration_needs_operation_id(name: &str, arguments: &Value) -> bool {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim);
     if name == "manage_bot"
         && matches!(
-            arguments
-                .get("action")
-                .and_then(Value::as_str)
-                .map(str::trim),
-            Some("list_agents" | "list_options")
+            action,
+            Some("list" | "get" | "list_agents" | "list_options")
         )
     {
+        return false;
+    }
+    if name == "manage_group" && matches!(action, Some("list" | "get")) {
         return false;
     }
     matches!(
         name,
         "create_conversation"
             | "post_space_message"
-            | "post_to_space"
             | "manage_bot"
             | "manage_group"
             | "request_approval"
-            | "create_role"
-            | "update_role"
-            | "delete_role"
-            | "create_team"
-            | "update_team"
-            | "delete_team"
-            | "create_collaboration_space"
-            | "add_space_member"
-            | "create_space_member"
-            | "set_space_identity"
-            | "set_space_lead"
-            | "leave_space"
-            | "remove_space_member"
-            | "delete_space_member"
-            | "delete_collaboration_space"
-            | "interrupt_space_turn"
-            | "handoff"
-            | "ask_person"
-            | "resolve_card"
-            | "add_to_space_collection"
-            | "remove_space_collection_item"
             | "memory_write"
     )
 }
@@ -415,223 +371,6 @@ const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "workspace_topology",
     "memory_read",
 ];
-
-fn bot_v2_tool_schemas() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "bot_item_create",
-            "description": "Create an observable BotItem tracked by this Bot Coordinator.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "group_id": { "type": "string" },
-                    "title": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
-                    "source_conversation_id": { "type": "string" },
-                    "source_message_id": { "type": "string" }
-                },
-                "required": ["title"]
-            }
-        }),
-        json!({
-            "name": "bot_item_update",
-            "description": "Update an existing BotItem using optimistic locking (expected_version).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "item_id": { "type": "string" },
-                    "expected_version": { "type": "integer", "minimum": 1 },
-                    "title": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "status": { "type": "string", "enum": ["open", "working", "waiting", "needs_you", "done", "cancelled"] },
-                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
-                    "waiting_until": { "type": ["string", "null"] }
-                },
-                "required": ["item_id", "expected_version"]
-            }
-        }),
-        json!({
-            "name": "bot_item_list",
-            "description": "List BotItems owned by this Bot Coordinator.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "status": { "type": "string", "enum": ["open", "working", "waiting", "needs_you", "done", "cancelled"] },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
-                }
-            }
-        }),
-        json!({
-            "name": "worker_dispatch",
-            "description": "Dispatch an observable Worker session on a target host/project with Git worktree isolation and least-privilege connector grants.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "item_id": { "type": "string" },
-                    "prompt": { "type": "string" },
-                    "role_label": { "type": "string" },
-                    "host": { "type": "string" },
-                    "project": { "type": "string" },
-                    "worktree": { "type": "string", "enum": ["new_worktree", "existing", "none"] },
-                    "agent_id": { "type": "string" },
-                    "model": { "type": "string" },
-                    "connector_grants": { "type": "array", "items": { "type": "string" } },
-                    "completion_wake": { "type": "string", "enum": ["always", "settled_only"] }
-                },
-                "required": ["item_id", "prompt"]
-            }
-        }),
-        json!({
-            "name": "worker_batch_dispatch",
-            "description": "Fan out multiple observable Workers in one batch.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workers": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "item_id": { "type": "string" },
-                                "prompt": { "type": "string" },
-                                "role_label": { "type": "string" },
-                                "host": { "type": "string" },
-                                "project": { "type": "string" },
-                                "worktree": { "type": "string", "enum": ["new_worktree", "existing", "none"] },
-                                "agent_id": { "type": "string" },
-                                "model": { "type": "string" },
-                                "connector_grants": { "type": "array", "items": { "type": "string" } },
-                                "completion_wake": { "type": "string", "enum": ["always", "settled_only"] }
-                            },
-                            "required": ["item_id", "prompt"]
-                        }
-                    }
-                },
-                "required": ["workers"]
-            }
-        }),
-        json!({
-            "name": "worker_inspect",
-            "description": "Inspect an observable Worker run's status, worktree, and latest progress.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "worker_run_id": { "type": "string" }
-                },
-                "required": ["worker_run_id"]
-            }
-        }),
-        json!({
-            "name": "worker_steer",
-            "description": "Send a mid-flight steering instruction to an active Worker.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "worker_run_id": { "type": "string" },
-                    "instruction": { "type": "string" }
-                },
-                "required": ["worker_run_id", "instruction"]
-            }
-        }),
-        json!({
-            "name": "worker_cancel",
-            "description": "Cancel an active Worker run.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "worker_run_id": { "type": "string" },
-                    "reason": { "type": "string" }
-                },
-                "required": ["worker_run_id"]
-            }
-        }),
-        json!({
-            "name": "worker_respond",
-            "description": "Respond to a Worker's pending approval or needs_you question (subject to OrchestrationModeLimit).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "worker_run_id": { "type": "string" },
-                    "response": { "type": "string" }
-                },
-                "required": ["worker_run_id", "response"]
-            }
-        }),
-        json!({
-            "name": "workspace_topology",
-            "description": "Inspect available local/remote hosts, projects, and coding agents before dispatching Workers.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "online_only": { "type": "boolean" },
-                    "available_agents_only": { "type": "boolean" }
-                }
-            }
-        }),
-        json!({
-            "name": "connector_offer",
-            "description": "Propose a missing connector integration to the user via Host UI without collecting raw secrets.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "provider": { "type": "string" },
-                    "connector_kind": { "type": "string", "enum": ["mcp_server", "cli_wrapper", "im_channel", "webhook"] },
-                    "reason": { "type": "string" },
-                    "suggested_tools": { "type": "array", "items": { "type": "string" } },
-                    "suggested_inheritable": { "type": "boolean" }
-                },
-                "required": ["provider", "connector_kind", "reason"]
-            }
-        }),
-        json!({
-            "name": "memory_read",
-            "description": "Read SOUL.md, fenced MEMORY.md, or a Bot Home memory topic.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "target": { "type": "string", "enum": ["soul", "memory", "topic"] },
-                    "topic": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "memory_write",
-            "description": "Guarded write to MEMORY.md or memory/topics/<slug>.md (secret-scanned, 14-day Re-add Guard, 80/120 line cap).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "target": { "type": "string", "enum": ["memory", "topic"] },
-                    "op": { "type": "string", "enum": ["add", "replace", "remove"] },
-                    "content": { "type": "string" },
-                    "match_text": { "type": "string" },
-                    "topic": { "type": "string" },
-                    "reason": { "type": "string" }
-                },
-                "required": ["target"]
-            }
-        }),
-        json!({
-            "name": "memory_search",
-            "description": "Search fenced Bot Home MEMORY.md and memory/topics/*.md.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
-                },
-                "required": ["query"]
-            }
-        }),
-    ]
-}
 
 fn annotate_read_only_tool(mut tool: Value) -> Value {
     let read_only = tool
@@ -1024,6 +763,12 @@ impl Companion {
         if collaboration_needs_operation_id(&name, &arguments) {
             self.ensure_call_operation_id(&name, &mut arguments, meta.as_ref(), id.as_ref());
         }
+        if self
+            .try_run_manage_v2_call(&id, &name, &arguments, meta.as_ref(), &stdout)
+            .await
+        {
+            return;
+        }
         let message = match self.build_message(&name, &arguments, meta.as_ref()) {
             Ok(message) => message,
             Err(err) => {
@@ -1277,42 +1022,11 @@ impl Companion {
             | "manage_group"
             | "request_approval"
             | "memory_search"
-            | "memory_write"
-            | "list_roles"
-            | "create_role"
-            | "update_role"
-            | "delete_role"
-            | "list_teams"
-            | "create_team"
-            | "update_team"
-            | "delete_team"
-            | "list_collaboration_spaces"
-            | "list_space_members"
-            | "create_collaboration_space"
-            | "add_space_member"
-            | "create_space_member"
-            | "set_space_identity"
-            | "set_space_lead"
-            | "leave_space"
-            | "remove_space_member"
-            | "delete_space_member"
-            | "delete_collaboration_space"
-            | "interrupt_space_turn"
-            | "post_to_space"
-            | "handoff"
-            | "ask_person"
-            | "resolve_card"
-            | "list_space_messages"
-            | "list_space_collection"
-            | "add_to_space_collection"
-            | "read_space_collection_item"
-            | "remove_space_collection_item" => {
-                Ok(BrokerMessage::Collaborate(BrokerCollaborateRequest {
-                    token,
-                    name: name.to_string(),
-                    arguments: arguments.clone(),
-                }))
-            }
+            | "memory_write" => Ok(BrokerMessage::Collaborate(BrokerCollaborateRequest {
+                token,
+                name: name.to_string(),
+                arguments: arguments.clone(),
+            })),
             "cancel_session_turn" => {
                 let conversation_id = required_string(arguments, "conversation_id")?;
                 let reason = arguments
@@ -1410,6 +1124,233 @@ impl Companion {
         }
     }
 
+    /// Routes `manage_bot` and `manage_group` directly to `bot_v2.*` / `group_v2.*`
+    /// Host commands when HTTP transport is configured, so objects created or
+    /// updated via MCP are immediately persisted and broadcast in Bot V2 / Group V2.
+    /// Returns `true` if handled (response written), `false` to fall through to
+    /// the collaboration broker (socket-only mode, unmounted v1 route, or broker-only actions).
+    async fn try_run_manage_v2_call(
+        &self,
+        id: &Option<Value>,
+        name: &str,
+        arguments: &Value,
+        meta: Option<&Value>,
+        stdout: &Arc<Mutex<tokio::io::Stdout>>,
+    ) -> bool {
+        if !self.uses_http() {
+            return false;
+        }
+        let Some(server_url) = self.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+            return false;
+        };
+        let bearer = self.effective_bearer_token();
+        let operation_id = arguments
+            .get("operation_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        match name {
+            "manage_bot" => {
+                let Some(mapped) = map_manage_bot_to_v2(arguments) else {
+                    return false;
+                };
+                let plan = match mapped {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        write_opt(stdout, respond_error(id.clone(), -32602, &err)).await;
+                        return true;
+                    }
+                };
+                let mut result = match client::call_host_v1_command(
+                    server_url,
+                    bearer,
+                    self.conversation_id.as_deref(),
+                    plan.command,
+                    operation_id,
+                    &plan.args,
+                )
+                .await
+                {
+                    Ok(data) => data,
+                    Err(err) if err.unmounted_v1_route => return false,
+                    Err(err) => {
+                        let outcome = err.into_mcp_error_outcome();
+                        write_opt(
+                            stdout,
+                            respond(
+                                id.clone(),
+                                modernize_result(meta, render_result(&outcome), &self.product),
+                            ),
+                        )
+                        .await;
+                        return true;
+                    }
+                };
+
+                if let (Some(bot_id), Some(soul)) = (
+                    plan.follow_up_soul_bot_id.as_deref(),
+                    plan.follow_up_soul.as_deref(),
+                ) {
+                    let _ = client::call_host_v1_command(
+                        server_url,
+                        bearer,
+                        self.conversation_id.as_deref(),
+                        "bot_v2.home_write_file",
+                        &format!("{operation_id}:soul"),
+                        &json!({
+                            "botId": bot_id,
+                            "relativePath": "SOUL.md",
+                            "content": soul,
+                        }),
+                    )
+                    .await;
+                }
+
+                if let (Some(group_id), Some(created_bot_id)) = (
+                    plan.attach_group_id.as_deref(),
+                    result.get("id").and_then(Value::as_str),
+                ) {
+                    let _ = self
+                        .mutate_group_v2_membership(
+                            server_url,
+                            bearer,
+                            &format!("{operation_id}:attach"),
+                            group_id,
+                            &GroupV2MemberOp::Add {
+                                bot_id: created_bot_id.to_string(),
+                                role: plan.attach_role.clone(),
+                            },
+                        )
+                        .await;
+                }
+
+                if plan.command == "bot_v2.list" && result.is_array() {
+                    result = json!({ "version": "v2", "bots": result });
+                } else if plan.command == "bot_v2.delete" && result.is_boolean() {
+                    result = json!({
+                        "version": "v2",
+                        "deleted": result,
+                        "bot_id": plan.args.get("botId").cloned().unwrap_or(Value::Null),
+                    });
+                }
+
+                write_opt(
+                    stdout,
+                    respond(
+                        id.clone(),
+                        modernize_result(meta, render_result(&result), &self.product),
+                    ),
+                )
+                .await;
+                true
+            }
+            "manage_group" => {
+                let Some(mapped) = map_manage_group_to_v2(arguments) else {
+                    return false;
+                };
+                let plan = match mapped {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        write_opt(stdout, respond_error(id.clone(), -32602, &err)).await;
+                        return true;
+                    }
+                };
+                let outcome = match plan {
+                    GroupV2CommandPlan::Direct { command, args } => {
+                        match client::call_host_v1_command(
+                            server_url,
+                            bearer,
+                            self.conversation_id.as_deref(),
+                            command,
+                            operation_id,
+                            &args,
+                        )
+                        .await
+                        {
+                            Ok(mut data) => {
+                                if command == "group_v2.list" && data.is_array() {
+                                    data = json!({ "version": "v2", "groups": data });
+                                } else if command == "group_v2.delete" && data.is_boolean() {
+                                    data = json!({
+                                        "version": "v2",
+                                        "deleted": data,
+                                        "group_id": args.get("groupId").cloned().unwrap_or(Value::Null),
+                                    });
+                                }
+                                Ok(data)
+                            }
+                            Err(err) if err.unmounted_v1_route => return false,
+                            Err(err) => Err(err),
+                        }
+                    }
+                    GroupV2CommandPlan::MutateMembership { group_id, op } => {
+                        match self
+                            .mutate_group_v2_membership(
+                                server_url,
+                                bearer,
+                                operation_id,
+                                &group_id,
+                                &op,
+                            )
+                            .await
+                        {
+                            Ok(data) => Ok(data),
+                            Err(err) if err.unmounted_v1_route => return false,
+                            Err(err) => Err(err),
+                        }
+                    }
+                };
+
+                let rendered = match outcome {
+                    Ok(data) => data,
+                    Err(err) => err.into_mcp_error_outcome(),
+                };
+                write_opt(
+                    stdout,
+                    respond(
+                        id.clone(),
+                        modernize_result(meta, render_result(&rendered), &self.product),
+                    ),
+                )
+                .await;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    async fn mutate_group_v2_membership(
+        &self,
+        server_url: &str,
+        bearer: Option<&str>,
+        operation_id: &str,
+        group_id: &str,
+        op: &GroupV2MemberOp,
+    ) -> Result<Value, client::HostCallError> {
+        let detail = client::call_host_v1_command(
+            server_url,
+            bearer,
+            self.conversation_id.as_deref(),
+            "group_v2.get",
+            &format!("{operation_id}:get"),
+            &json!({ "groupId": group_id }),
+        )
+        .await?;
+        let members = apply_group_v2_member_mutation(&detail, op);
+        client::call_host_v1_command(
+            server_url,
+            bearer,
+            self.conversation_id.as_deref(),
+            "group_v2.update",
+            operation_id,
+            &json!({
+                "groupId": group_id,
+                "input": { "members": members },
+            }),
+        )
+        .await
+    }
+
     /// Best-effort: tell the broker to cancel the delegation behind `handle`.
     async fn send_broker_cancel(&self, handle: String) {
         let message = BrokerMessage::Cancel(BrokerCancelRequest {
@@ -1420,6 +1361,492 @@ impl Companion {
         let _ =
             tokio::time::timeout(std::time::Duration::from_millis(500), self.send(&message)).await;
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct BotV2CommandPlan {
+    command: &'static str,
+    args: Value,
+    follow_up_soul_bot_id: Option<String>,
+    follow_up_soul: Option<String>,
+    attach_group_id: Option<String>,
+    attach_role: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum GroupV2MemberOp {
+    Add { bot_id: String, role: String },
+    Remove { bot_id: String },
+    SetLead { bot_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum GroupV2CommandPlan {
+    Direct { command: &'static str, args: Value },
+    MutateMembership { group_id: String, op: GroupV2MemberOp },
+}
+
+fn first_non_empty_str<'a>(arguments: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(val) = arguments
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn normalize_group_v2_governance_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "supervisor_led" | "supervisorled" | "supervisor" => "supervisor_led",
+        "peer_round_robin" | "peerroundrobin" | "round_robin" => "peer_round_robin",
+        _ => "lead_coordinated",
+    }
+}
+
+fn normalize_group_v2_member_role(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "supervisor" => "supervisor",
+        "lead" => "lead",
+        _ => "member",
+    }
+}
+
+fn map_manage_bot_to_v2(arguments: &Value) -> Option<Result<BotV2CommandPlan, String>> {
+    let action = first_non_empty_str(arguments, &["action"])?;
+    match action {
+        "list" => {
+            let mut args = serde_json::Map::new();
+            if let Some(status) = first_non_empty_str(arguments, &["status"]) {
+                args.insert("status".into(), json!(status));
+            }
+            Some(Ok(BotV2CommandPlan {
+                command: "bot_v2.list",
+                args: Value::Object(args),
+                follow_up_soul_bot_id: None,
+                follow_up_soul: None,
+                attach_group_id: None,
+                attach_role: "member".to_string(),
+            }))
+        }
+        "get" => {
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_bot(get) requires bot_id".to_string()));
+            };
+            Some(Ok(BotV2CommandPlan {
+                command: "bot_v2.get",
+                args: json!({ "botId": bot_id }),
+                follow_up_soul_bot_id: None,
+                follow_up_soul: None,
+                attach_group_id: None,
+                attach_role: "member".to_string(),
+            }))
+        }
+        "create" => {
+            let Some(name) = first_non_empty_str(arguments, &["name", "nickname"]) else {
+                return Some(Err(
+                    "manage_bot(create) requires name or nickname".to_string()
+                ));
+            };
+            let mut req = serde_json::Map::new();
+            req.insert("name".into(), json!(name));
+            if let Some(slug) = first_non_empty_str(arguments, &["slug"]) {
+                req.insert("slug".into(), json!(slug));
+            }
+            if let Some(agent_id) = first_non_empty_str(
+                arguments,
+                &["defaultAgentId", "default_agent_id", "agent_id", "agentId"],
+            ) {
+                req.insert("defaultAgentId".into(), json!(agent_id));
+            }
+            if let Some(model) = first_non_empty_str(
+                arguments,
+                &["defaultModel", "default_model", "model"],
+            ) {
+                req.insert("defaultModel".into(), json!(model));
+            }
+            if let Some(avatar) = first_non_empty_str(arguments, &["avatarJson", "avatar_json"]) {
+                req.insert("avatarJson".into(), json!(avatar));
+            }
+            if let Some(is_sup) = arguments
+                .get("isSupervisor")
+                .or_else(|| arguments.get("is_supervisor"))
+                .and_then(Value::as_bool)
+            {
+                req.insert("isSupervisor".into(), json!(is_sup));
+            }
+            if let Some(soul) = first_non_empty_str(
+                arguments,
+                &["soulMarkdown", "soul_markdown", "persona_prompt"],
+            ) {
+                req.insert("soulMarkdown".into(), json!(soul));
+            }
+            if let Some(memory) =
+                first_non_empty_str(arguments, &["memoryMarkdown", "memory_markdown"])
+            {
+                req.insert("memoryMarkdown".into(), json!(memory));
+            }
+            if let Some(skip) = arguments
+                .get("skipBootstrapGreeting")
+                .or_else(|| arguments.get("skip_bootstrap_greeting"))
+                .and_then(Value::as_bool)
+            {
+                req.insert("skipBootstrapGreeting".into(), json!(skip));
+            }
+            let attach_group_id =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id"])
+                    .map(str::to_string);
+            let attach_role = first_non_empty_str(arguments, &["role"])
+                .map(normalize_group_v2_member_role)
+                .unwrap_or("member")
+                .to_string();
+            Some(Ok(BotV2CommandPlan {
+                command: "bot_v2.create",
+                args: json!({ "request": Value::Object(req) }),
+                follow_up_soul_bot_id: None,
+                follow_up_soul: None,
+                attach_group_id,
+                attach_role,
+            }))
+        }
+        "update" => {
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_bot(update) requires bot_id".to_string()));
+            };
+            let mut req = serde_json::Map::new();
+            if let Some(name) = first_non_empty_str(arguments, &["name", "nickname"]) {
+                req.insert("name".into(), json!(name));
+            }
+            if let Some(agent_id) = first_non_empty_str(
+                arguments,
+                &["defaultAgentId", "default_agent_id", "agent_id", "agentId"],
+            ) {
+                req.insert("defaultAgentId".into(), json!(agent_id));
+            }
+            if let Some(model) = first_non_empty_str(
+                arguments,
+                &["defaultModel", "default_model", "model"],
+            ) {
+                req.insert("defaultModel".into(), json!(model));
+            }
+            if let Some(avatar) = first_non_empty_str(arguments, &["avatarJson", "avatar_json"]) {
+                req.insert("avatarJson".into(), json!(avatar));
+            }
+            if let Some(is_sup) = arguments
+                .get("isSupervisor")
+                .or_else(|| arguments.get("is_supervisor"))
+                .and_then(Value::as_bool)
+            {
+                req.insert("isSupervisor".into(), json!(is_sup));
+            }
+            if let Some(status) = first_non_empty_str(arguments, &["status"]) {
+                req.insert("status".into(), json!(status));
+            }
+            let follow_up_soul = first_non_empty_str(
+                arguments,
+                &["soulMarkdown", "soul_markdown", "persona_prompt"],
+            )
+            .map(str::to_string);
+            Some(Ok(BotV2CommandPlan {
+                command: "bot_v2.update",
+                args: json!({
+                    "botId": bot_id,
+                    "request": Value::Object(req),
+                }),
+                follow_up_soul_bot_id: follow_up_soul.as_ref().map(|_| bot_id.to_string()),
+                follow_up_soul,
+                attach_group_id: None,
+                attach_role: "member".to_string(),
+            }))
+        }
+        "delete" => {
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_bot(delete) requires bot_id".to_string()));
+            };
+            let delete_home_dir = arguments
+                .get("deleteHomeDir")
+                .or_else(|| arguments.get("delete_home_dir"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(Ok(BotV2CommandPlan {
+                command: "bot_v2.delete",
+                args: json!({
+                    "botId": bot_id,
+                    "deleteHomeDir": delete_home_dir,
+                }),
+                follow_up_soul_bot_id: None,
+                follow_up_soul: None,
+                attach_group_id: None,
+                attach_role: "member".to_string(),
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn map_manage_group_to_v2(arguments: &Value) -> Option<Result<GroupV2CommandPlan, String>> {
+    let action = first_non_empty_str(arguments, &["action"])?;
+    match action {
+        "list" => {
+            let mut args = serde_json::Map::new();
+            if let Some(status) = first_non_empty_str(arguments, &["status"]) {
+                args.insert("status".into(), json!(status));
+            }
+            Some(Ok(GroupV2CommandPlan::Direct {
+                command: "group_v2.list",
+                args: Value::Object(args),
+            }))
+        }
+        "get" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id", "id"])
+            else {
+                return Some(Err("manage_group(get) requires group_id".to_string()));
+            };
+            Some(Ok(GroupV2CommandPlan::Direct {
+                command: "group_v2.get",
+                args: json!({ "groupId": group_id }),
+            }))
+        }
+        "create" => {
+            let Some(name) = first_non_empty_str(arguments, &["name"]) else {
+                return Some(Err("manage_group(create) requires name".to_string()));
+            };
+            let mut input = serde_json::Map::new();
+            input.insert("name".into(), json!(name));
+            if let Some(slug) = first_non_empty_str(arguments, &["slug"]) {
+                input.insert("slug".into(), json!(slug));
+            }
+            if let Some(mode) = first_non_empty_str(
+                arguments,
+                &["governanceMode", "governance_mode"],
+            ) {
+                input.insert(
+                    "governanceMode".into(),
+                    json!(normalize_group_v2_governance_mode(mode)),
+                );
+            }
+            if let Some(tag_hue) = first_non_empty_str(arguments, &["tagHue", "tag_hue"]) {
+                input.insert("tagHue".into(), json!(tag_hue));
+            }
+            if let Some(charter) = first_non_empty_str(
+                arguments,
+                &["charterMarkdown", "charter_markdown"],
+            ) {
+                input.insert("charterMarkdown".into(), json!(charter));
+            }
+            if let Some(members) = arguments.get("members").and_then(Value::as_array) {
+                let normalized: Vec<Value> = members
+                    .iter()
+                    .filter_map(|entry| {
+                        let bot_id = first_non_empty_str(entry, &["botId", "bot_id", "id"])?;
+                        let role = first_non_empty_str(entry, &["role"])
+                            .map(normalize_group_v2_member_role)
+                            .unwrap_or("member");
+                        Some(json!({ "botId": bot_id, "role": role }))
+                    })
+                    .collect();
+                if !normalized.is_empty() {
+                    input.insert("members".into(), Value::Array(normalized));
+                }
+            }
+            Some(Ok(GroupV2CommandPlan::Direct {
+                command: "group_v2.create",
+                args: json!({ "input": Value::Object(input) }),
+            }))
+        }
+        "rename" | "update" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id", "id"])
+            else {
+                return Some(Err(format!(
+                    "manage_group({action}) requires group_id or space_id"
+                )));
+            };
+            let mut input = serde_json::Map::new();
+            if let Some(name) = first_non_empty_str(arguments, &["name"]) {
+                input.insert("name".into(), json!(name));
+            } else if action == "rename" {
+                return Some(Err("manage_group(rename) requires name".to_string()));
+            }
+            if let Some(mode) = first_non_empty_str(
+                arguments,
+                &["governanceMode", "governance_mode"],
+            ) {
+                input.insert(
+                    "governanceMode".into(),
+                    json!(normalize_group_v2_governance_mode(mode)),
+                );
+            }
+            if let Some(tag_hue) = first_non_empty_str(arguments, &["tagHue", "tag_hue"]) {
+                input.insert("tagHue".into(), json!(tag_hue));
+            }
+            if let Some(status) = first_non_empty_str(arguments, &["status"]) {
+                input.insert("status".into(), json!(status));
+            }
+            Some(Ok(GroupV2CommandPlan::Direct {
+                command: "group_v2.update",
+                args: json!({
+                    "groupId": group_id,
+                    "input": Value::Object(input),
+                }),
+            }))
+        }
+        "delete" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id", "id"])
+            else {
+                return Some(Err(
+                    "manage_group(delete) requires group_id or space_id".to_string()
+                ));
+            };
+            let delete_home_dir = arguments
+                .get("deleteHomeDir")
+                .or_else(|| arguments.get("delete_home_dir"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(Ok(GroupV2CommandPlan::Direct {
+                command: "group_v2.delete",
+                args: json!({
+                    "groupId": group_id,
+                    "deleteHomeDir": delete_home_dir,
+                }),
+            }))
+        }
+        "add_bot" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id"])
+            else {
+                return Some(Err(
+                    "manage_group(add_bot) requires group_id or space_id".to_string()
+                ));
+            };
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_group(add_bot) requires bot_id".to_string()));
+            };
+            let role = first_non_empty_str(arguments, &["role"])
+                .map(normalize_group_v2_member_role)
+                .unwrap_or("member")
+                .to_string();
+            Some(Ok(GroupV2CommandPlan::MutateMembership {
+                group_id: group_id.to_string(),
+                op: GroupV2MemberOp::Add {
+                    bot_id: bot_id.to_string(),
+                    role,
+                },
+            }))
+        }
+        "remove_bot" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id"])
+            else {
+                return Some(Err(
+                    "manage_group(remove_bot) requires group_id or space_id".to_string()
+                ));
+            };
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_group(remove_bot) requires bot_id".to_string()));
+            };
+            Some(Ok(GroupV2CommandPlan::MutateMembership {
+                group_id: group_id.to_string(),
+                op: GroupV2MemberOp::Remove {
+                    bot_id: bot_id.to_string(),
+                },
+            }))
+        }
+        "set_lead" => {
+            let Some(group_id) =
+                first_non_empty_str(arguments, &["groupId", "group_id", "spaceId", "space_id"])
+            else {
+                return Some(Err(
+                    "manage_group(set_lead) requires group_id or space_id".to_string()
+                ));
+            };
+            let Some(bot_id) = first_non_empty_str(
+                arguments,
+                &["botId", "bot_id", "identity_member_id", "member_id"],
+            ) else {
+                return Some(Err("manage_group(set_lead) requires bot_id".to_string()));
+            };
+            Some(Ok(GroupV2CommandPlan::MutateMembership {
+                group_id: group_id.to_string(),
+                op: GroupV2MemberOp::SetLead {
+                    bot_id: bot_id.to_string(),
+                },
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn apply_group_v2_member_mutation(detail: &Value, op: &GroupV2MemberOp) -> Vec<Value> {
+    let mut members: Vec<(String, String)> = detail
+        .get("memberships")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let bot_id = first_non_empty_str(m, &["botId", "bot_id"])?.to_string();
+                    let role = first_non_empty_str(m, &["role"])
+                        .map(normalize_group_v2_member_role)
+                        .unwrap_or("member")
+                        .to_string();
+                    Some((bot_id, role))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    match op {
+        GroupV2MemberOp::Add { bot_id, role } => {
+            if let Some((_, existing_role)) = members.iter_mut().find(|(id, _)| id == bot_id) {
+                *existing_role = role.clone();
+            } else {
+                members.push((bot_id.clone(), role.clone()));
+            }
+        }
+        GroupV2MemberOp::Remove { bot_id } => {
+            members.retain(|(id, _)| id != bot_id);
+        }
+        GroupV2MemberOp::SetLead { bot_id } => {
+            let mut found = false;
+            for (id, role) in &mut members {
+                if id == bot_id {
+                    *role = "lead".to_string();
+                    found = true;
+                } else if role == "lead" {
+                    *role = "member".to_string();
+                }
+            }
+            if !found {
+                members.push((bot_id.clone(), "lead".to_string()));
+            }
+        }
+    }
+
+    members
+        .into_iter()
+        .map(|(bot_id, role)| json!({ "botId": bot_id, "role": role }))
+        .collect()
 }
 
 impl pulse_bridge::HostCommandCaller for Companion {
@@ -1735,6 +2162,18 @@ mod bot_v2_proxy_tests {
             let tool = tools.iter().find(|t| t["name"] == ro).expect("ro tool");
             assert_eq!(tool["annotations"]["readOnlyHint"], true, "{ro}");
         }
+        assert_eq!(tools, delegation_proto::bot_v2_tool_schemas());
+        let connector_offer = tools
+            .iter()
+            .find(|t| t["name"] == "connector_offer")
+            .expect("connector_offer tool");
+        assert_eq!(
+            connector_offer["inputSchema"]["properties"]["connector_kind"]["enum"],
+            json!(["mcp_server", "im_channel", "pulse_source"])
+        );
+        for tool in &tools {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
     }
 
     #[test]
@@ -1804,5 +2243,201 @@ mod bot_v2_proxy_tests {
         });
         assert!(!legacy_space_companion.should_proxy_to_mcp_http("memory_search"));
         assert!(!legacy_space_companion.should_proxy_to_mcp_http("memory_write"));
+    }
+
+    #[test]
+    fn manage_bot_maps_crud_actions_to_bot_v2_commands_with_compat_aliases() {
+        let list_plan = map_manage_bot_to_v2(&json!({ "action": "list", "status": "active" }))
+            .expect("list handled")
+            .expect("valid list");
+        assert_eq!(list_plan.command, "bot_v2.list");
+        assert_eq!(list_plan.args, json!({ "status": "active" }));
+
+        let get_plan = map_manage_bot_to_v2(&json!({ "action": "get", "bot_id": "bot-1" }))
+            .expect("get handled")
+            .expect("valid get");
+        assert_eq!(get_plan.command, "bot_v2.get");
+        assert_eq!(get_plan.args, json!({ "botId": "bot-1" }));
+
+        let create_plan = map_manage_bot_to_v2(&json!({
+            "action": "create",
+            "nickname": "Atlas",
+            "agent_id": "codex",
+            "model": "gpt-5.4",
+            "persona_prompt": "You are Atlas.",
+            "space_id": "grp-ops"
+        }))
+        .expect("create handled")
+        .expect("valid create");
+        assert_eq!(create_plan.command, "bot_v2.create");
+        assert_eq!(create_plan.args["request"]["name"], "Atlas");
+        assert_eq!(create_plan.args["request"]["defaultAgentId"], "codex");
+        assert_eq!(create_plan.args["request"]["defaultModel"], "gpt-5.4");
+        assert_eq!(
+            create_plan.args["request"]["soulMarkdown"],
+            "You are Atlas."
+        );
+        assert_eq!(create_plan.attach_group_id.as_deref(), Some("grp-ops"));
+
+        let update_plan = map_manage_bot_to_v2(&json!({
+            "action": "update",
+            "bot_id": "bot-1",
+            "nickname": "Atlas V2",
+            "model": "claude-opus-4-6",
+            "persona_prompt": "Updated persona"
+        }))
+        .expect("update handled")
+        .expect("valid update");
+        assert_eq!(update_plan.command, "bot_v2.update");
+        assert_eq!(update_plan.args["botId"], "bot-1");
+        assert_eq!(update_plan.args["request"]["name"], "Atlas V2");
+        assert_eq!(
+            update_plan.args["request"]["defaultModel"],
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            update_plan.follow_up_soul.as_deref(),
+            Some("Updated persona")
+        );
+
+        let delete_plan = map_manage_bot_to_v2(&json!({
+            "action": "delete",
+            "bot_id": "bot-1",
+            "delete_home_dir": true
+        }))
+        .expect("delete handled")
+        .expect("valid delete");
+        assert_eq!(delete_plan.command, "bot_v2.delete");
+        assert_eq!(
+            delete_plan.args,
+            json!({ "botId": "bot-1", "deleteHomeDir": true })
+        );
+
+        // Broker-only actions must fall through (None)
+        assert!(map_manage_bot_to_v2(&json!({ "action": "list_agents" })).is_none());
+        assert!(map_manage_bot_to_v2(&json!({ "action": "interrupt" })).is_none());
+    }
+
+    #[test]
+    fn manage_group_maps_crud_and_membership_actions_to_group_v2_commands() {
+        let create_plan = map_manage_group_to_v2(&json!({
+            "action": "create",
+            "name": "Ops Squad",
+            "governance_mode": "lead_coordinated",
+            "members": [{ "bot_id": "bot-a", "role": "lead" }]
+        }))
+        .expect("create handled")
+        .expect("valid create");
+        assert_eq!(
+            create_plan,
+            GroupV2CommandPlan::Direct {
+                command: "group_v2.create",
+                args: json!({
+                    "input": {
+                        "name": "Ops Squad",
+                        "governanceMode": "lead_coordinated",
+                        "members": [{ "botId": "bot-a", "role": "lead" }]
+                    }
+                }),
+            }
+        );
+
+        let rename_plan = map_manage_group_to_v2(&json!({
+            "action": "rename",
+            "space_id": "grp-1",
+            "name": "Core Ops"
+        }))
+        .expect("rename handled")
+        .expect("valid rename");
+        assert_eq!(
+            rename_plan,
+            GroupV2CommandPlan::Direct {
+                command: "group_v2.update",
+                args: json!({
+                    "groupId": "grp-1",
+                    "input": { "name": "Core Ops" }
+                }),
+            }
+        );
+
+        let detail = json!({
+            "memberships": [
+                { "botId": "bot-a", "role": "lead" },
+                { "botId": "bot-b", "role": "member" }
+            ]
+        });
+        let added = apply_group_v2_member_mutation(
+            &detail,
+            &GroupV2MemberOp::Add {
+                bot_id: "bot-c".into(),
+                role: "member".into(),
+            },
+        );
+        assert_eq!(added.len(), 3);
+        let promoted = apply_group_v2_member_mutation(
+            &detail,
+            &GroupV2MemberOp::SetLead {
+                bot_id: "bot-b".into(),
+            },
+        );
+        assert_eq!(
+            promoted,
+            vec![
+                json!({ "botId": "bot-a", "role": "member" }),
+                json!({ "botId": "bot-b", "role": "lead" }),
+            ]
+        );
+        let removed = apply_group_v2_member_mutation(
+            &detail,
+            &GroupV2MemberOp::Remove {
+                bot_id: "bot-a".into(),
+            },
+        );
+        assert_eq!(removed, vec![json!({ "botId": "bot-b", "role": "member" })]);
+    }
+
+    #[test]
+    fn removed_legacy_v1_collaboration_arms_are_rejected_as_unknown() {
+        let companion = Companion::new(Args {
+            parent_connection_id: "conn-1".into(),
+            socket_path: String::new(),
+            token: "tok".into(),
+            features: CompanionFeatures::parse(Some("collaboration,space")),
+            server_url: None,
+            server_token: None,
+            conversation_id: None,
+            workspace_root: None,
+            product: "delegation".into(),
+        });
+        for dead_tool in [
+            "list_roles",
+            "create_role",
+            "create_team",
+            "create_collaboration_space",
+            "post_to_space",
+            "handoff",
+            "ask_person",
+            "resolve_card",
+            "list_space_collection",
+        ] {
+            let err = companion
+                .build_message(dead_tool, &json!({}), None)
+                .expect_err("dead legacy V1 tool must not match");
+            assert!(
+                err.contains("unknown tool"),
+                "expected unknown tool error for {dead_tool}, got: {err}"
+            );
+        }
+        // Active manage_bot / manage_group remain valid on broker fallback
+        assert!(
+            companion
+                .build_message("manage_bot", &json!({ "action": "list" }), None)
+                .is_ok()
+        );
+        assert!(
+            companion
+                .build_message("manage_group", &json!({ "action": "list" }), None)
+                .is_ok()
+        );
     }
 }

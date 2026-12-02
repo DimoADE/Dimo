@@ -22,6 +22,7 @@ import type {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GlobalGroupWorkbench } from '@/features/groups';
+import * as conversationTimelineHook from '@/features/conversation/useConversationTimeline';
 import i18n from '@/i18n';
 import {
   BackendTransportProvider,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/transport';
 
 import { BOT_V2_HOST_EVENT_CHANNEL } from '../api';
+import { WorkerSessionRow, WorkerTimelineDrawer } from '../items-workers';
 import { GlobalBotsWorkbench } from '../shell';
 
 const BOT_ALPHA: BotRecord = {
@@ -610,16 +612,10 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     await user.click(within(shell).getByTestId('bot-glass-capsule-trigger'));
     expect(capsule).toHaveAttribute('data-expanded', 'true');
 
-    // 2. Tasks -> Automations (default) + Worker (right-aligned header switcher)
+    // 2. Tasks -> smart-defaults to Worker when working/needs_you items exist, plus Automations switcher
     await user.click(within(shell).getByTestId('bot-glass-capsule-tab-tasks'));
     const tasksHeader = await within(shell).findByTestId('bot-tasks-header');
     expect(tasksHeader).toHaveClass('justify-between');
-    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
-    expect(screen.getByText('Look Around')).toBeInTheDocument();
-
-    await user.click(
-      within(tasksHeader).getByRole('radio', { name: /^Worker/ })
-    );
     const workerRow = await screen.findByTestId(
       `worker-session-row-${INITIAL_WORKER.id}`
     );
@@ -628,18 +624,22 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       within(workerRow).getByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
 
-    // 3. Files -> File Space (default) + Memory (right-aligned header switcher)
+    await user.click(
+      within(tasksHeader).getByRole('radio', { name: 'Automations' })
+    );
+    expect(await screen.findByText('Memory Tidy')).toBeInTheDocument();
+    expect(screen.getByText('Look Around')).toBeInTheDocument();
+
+    // 3. Files -> Bot Home files directly (no File Space / Memory switcher)
     await user.click(within(shell).getByTestId('bot-glass-capsule-tab-files'));
     const filesHeader = await within(shell).findByTestId('bot-files-header');
     expect(filesHeader).toHaveClass('justify-between');
+    expect(
+      within(filesHeader).queryByRole('radio', { name: 'Memory' })
+    ).not.toBeInTheDocument();
     expect((await screen.findAllByText('SOUL.md')).length).toBeGreaterThan(0);
     expect(screen.getByText('MEMORY.md')).toBeInTheDocument();
     expect(screen.getByText('AGENTS.md')).toBeInTheDocument();
-
-    await user.click(
-      within(filesHeader).getByRole('radio', { name: 'Memory' })
-    );
-    expect(await screen.findByText('Core Memory')).toBeInTheDocument();
 
     // 4. Details -> Session & Token Usage
     await user.click(
@@ -647,9 +647,15 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     );
     expect(await screen.findByTestId('bot-details-panel')).toBeInTheDocument();
 
-    // 5. Customize -> Profile + Connectors
+    // 5. Customize -> Basic Info (default) + Connectors
     await user.click(
       within(shell).getByTestId('bot-glass-capsule-tab-customize')
+    );
+    expect(
+      await screen.findByTestId('bot-customize-profile-form')
+    ).toBeInTheDocument();
+    await user.click(
+      within(shell).getByRole('radio', { name: 'Connectors' })
     );
     expect(await screen.findByText('MCP Tools')).toBeInTheDocument();
     expect(screen.getByText('Messaging Channels')).toBeInTheDocument();
@@ -678,7 +684,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       within(shell).getByRole('tab', { name: 'Files' })
     ).toBeInTheDocument();
     expect(
-      within(shell).getByRole('tab', { name: 'Details' })
+      within(shell).getByRole('tab', { name: 'Stats' })
     ).toBeInTheDocument();
     expect(
       within(shell).getByRole('tab', { name: 'Customize' })
@@ -695,7 +701,7 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       within(shell).getByRole('tab', { name: '文件' })
     ).toBeInTheDocument();
     expect(
-      within(shell).getByRole('tab', { name: '详情' })
+      within(shell).getByRole('tab', { name: '统计' })
     ).toBeInTheDocument();
     expect(
       within(shell).getByRole('tab', { name: '自定义' })
@@ -740,12 +746,17 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       ).toBeInTheDocument();
 
       // Verify zero application data-polling intervals (ignoring Testing Library's
-      // waitFor timer and MemberBotAvatar's visual emote animation timer)
+      // waitFor timer, MemberBotAvatar's visual emote animation timer, and jsdom's
+      // internal requestAnimationFrame polyfill)
       const appIntervals = setIntervalSpy.mock.calls.filter(([fn]) => {
-        const fnName = typeof fn === 'function' ? fn.name : '';
-        return (
-          fnName !== 'checkRealTimersCallback' && fnName !== 'triggerNextEmote'
-        );
+        if (typeof fn !== 'function') return true;
+        if (
+          fn.name === 'checkRealTimersCallback' ||
+          fn.name === 'triggerNextEmote'
+        ) {
+          return false;
+        }
+        return !fn.toString().includes('runAnimationFrameCallbacks');
       });
       expect(appIntervals).toHaveLength(0);
     } finally {
@@ -930,5 +941,115 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     );
 
     expect(await screen.findByTestId('bot-chat-composer')).toBeInTheDocument();
+  });
+
+  it('shows Open in workspace with targetProjectId in WorkerTimelineDrawer even during active live stream', async () => {
+    const user = userEvent.setup();
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [
+          {
+            turn: {
+              id: 'turn-live-1',
+              role: 'assistant',
+              timestamp: '2026-12-01T00:00:00Z',
+              model: 'claude-sonnet-4-5',
+              blocks: [
+                {
+                  type: 'text',
+                  text: 'Live worker output streaming...',
+                },
+              ],
+            },
+            phase: 'streaming',
+          },
+        ],
+        sideRows: [],
+        sessionConfigOptions: [],
+        currentTurnId: 'turn-live-1',
+        loading: false,
+        error: null,
+        connected: true,
+        isStreaming: true,
+      } as unknown as ReturnType<
+        typeof conversationTimelineHook.useConversationTimeline
+      >);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'conversation_detail') {
+          return {
+            summary: {
+              id: 'conv-worker-live',
+              workspace_id: 'ws-alpha-42',
+              title: 'Live Worker Session',
+            },
+            timeline: { rows: [] },
+          };
+        }
+        return [];
+      });
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const onOpenInWorkspace = vi.fn();
+
+      renderWithProviders(
+        <WorkerTimelineDrawer
+          conversationId="conv-worker-live"
+          targetEnvironmentId="env-local"
+          targetProjectId="proj-dimo"
+          onClose={vi.fn()}
+          onOpenInWorkspace={onOpenInWorkspace}
+        />,
+        transport
+      );
+
+      expect(
+        await screen.findByText('Live worker output streaming...')
+      ).toBeInTheDocument();
+
+      const openWorkspaceBtn = await screen.findByTestId(
+        'worker-timeline-open-workspace'
+      );
+      await user.click(openWorkspaceBtn);
+
+      expect(onOpenInWorkspace).toHaveBeenCalledWith(
+        'ws-alpha-42',
+        'conv-worker-live',
+        'proj-dimo'
+      );
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('uses destructive red status dot for failed workers in WorkerSessionRow', () => {
+    const failedWorker: BotWorkerRunRecord = {
+      ...INITIAL_WORKER,
+      id: 'worker-failed-1',
+      status: 'failed',
+      errorMessage: 'Tests failed',
+    };
+    const { transport } = createWorkbenchTransport();
+
+    renderWithProviders(
+      <WorkerSessionRow
+        worker={failedWorker}
+        item={INITIAL_ITEM}
+        onOpen={vi.fn()}
+        onInspect={vi.fn()}
+        onCancel={vi.fn()}
+        onHandOver={vi.fn()}
+      />,
+      transport
+    );
+
+    expect(
+      screen.getByTestId('worker-status-dot-worker-failed-1')
+    ).toHaveClass('bg-destructive');
   });
 });

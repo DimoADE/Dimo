@@ -6,7 +6,7 @@ Normative technical specification for Dimo's multi-agent orchestration, `&Agent`
 
 1. **SQLite Single-Authority State ([ADR-0091](../adr/0091-sqlite-single-authority-conversation-projection.md))**: Every delegation run, workspace preparation phase, idempotency receipt, quota count, and wakeup delivery cursor lives in SQLite (`conversation_delegations`, `mcp_idempotency_receipts`, `conversation_relations`). No volatile in-memory state holds authority.
 2. **Single-Seam Host Control ([ADR-0078](../adr/0078-host-command-registry-single-seam.md))**: All conversation creation, turn submission, steering, cancellation, and permission resolution flow through `conversations` (`ConversationSessionService` / `ScopedConversationControl`) and `HostEventBus`.
-3. **Zero Regression on Collaboration Space**: Collaboration Space (`BotSpace`, `GroupSpace`, hidden seats, `list_spaces`, `read_space_messages`, `post_space_message`, `manage_bot`, `manage_group`, `request_approval`, `memory_search`, `memory_write`, `send_session_input` with `member_id` + `thread_id`) stays strictly isolated behind `TokenFeature::Collaboration` / `TokenFeature::SpaceSession` and `HostCompanionFeatures`.
+3. **Bot Coordinator & Worker Isolation**: Bot Coordinator sessions (`bot-coordinator`), Bot Worker sessions (`bot-worker`), and GroupSpace turns stay strictly isolated behind dedicated Bot MCP tokens and scopes (`bot_item_*`, `worker_*`, `workspace_topology`, `connector_offer`, `memory_*`), independent of ordinary workspace delegation sessions.
 4. **Monotonic Mode Ceiling**: A child delegation or launched thread can never exceed the caller's `OrchestrationModeLimit` (`runtime_mode` and `interaction_mode`). Mode limits propagate across child tokens and remote Host headers (`X-Dimo-Mode-Limit`).
 5. **No Silent Serialization**: Directory-wide write mutexes (`WriteSerialized`) are forbidden. Shared-directory work runs concurrently by contract; write isolation uses real Git worktrees (`isolation: "worktree"`).
 
@@ -14,7 +14,7 @@ Normative technical specification for Dimo's multi-agent orchestration, `&Agent`
 
 - `dimo-server` exposes a loopback Streamable HTTP JSON-RPC 2.0 endpoint at `POST /mcp` on the existing loopback product gateway (`127.0.0.1:0`).
 - Authentication uses per-session `Authorization: Bearer <token>` resolved to `McpInvocationContext` (caller conversation ID, connection ID, workspace ID, project ID, delegation depth, `OrchestrationModeLimit`, and `TokenPermissions`). Model-supplied caller identity fields are never trusted.
-- Native HTTP MCP engines connect directly to `/mcp`; stdio-only ACP engines connect through `dimo-mcp`, which proxies orchestration tool calls to `/mcp` while preserving `pulse`, `workflow`, `collaboration`, `space`, `feedback`, and `ask` tool groups.
+- Native HTTP MCP engines connect directly to `/mcp`; stdio-only ACP engines connect through `dimo-mcp`, which proxies orchestration tool calls to `/mcp` while preserving `bot-coordinator`, `bot-worker`, `pulse`, `workflow`, `feedback`, and `ask` tool groups.
 
 ## 3. Orchestration Tool Contract (18 Tools)
 
@@ -79,7 +79,7 @@ Normative technical specification for Dimo's multi-agent orchestration, `&Agent`
 - An async `before_turn` hook (`install_orchestration_before_turn_hook`) injects concise orchestration guidance only when delegation MCP is enabled for the session:
   - **Ordinary session (Turn #1 only)**: `<dimo_orchestration_instructions>` covering discovery (`orchestrator_capabilities` / `environment_links`), local vs. cross-Host delegation, `worktree` isolation, `pending_request`, and `thread_launch` / `create_threads`.
   - **Delegated child session (Turn #1 only)**: `<dimo_delegated_child_instructions>` instructing concise final handoff and avoiding unsolicited recursive delegation.
-- Strictly skipped on turn #2+, on `origin == "collaboration"`, and on Collaboration Space (`BotSpace` / `GroupSpace`) sessions.
+- Strictly skipped on turn #2+, on Bot Coordinator / Bot Worker / GroupSpace sessions (which receive `<dimo_bot_v2_preamble>` and `<bot_context_delta>`), and on `origin == "collaboration"`.
 
 ## 5. Persistence Schema
 

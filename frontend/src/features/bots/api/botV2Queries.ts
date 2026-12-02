@@ -93,7 +93,10 @@ export function patchWorkerInBotCaches(
   );
 }
 
-export function useBotsQuery(status?: BotStatus | null) {
+export function useBotsQuery(
+  status?: BotStatus | null,
+  options?: { enabled?: boolean }
+) {
   const api = useBotV2Api();
   return useQuery({
     queryKey: botV2Keys.bots(status),
@@ -102,6 +105,7 @@ export function useBotsQuery(status?: BotStatus | null) {
       hydrateBotMetaFromBackend(list);
       return list;
     },
+    enabled: options?.enabled ?? true,
     staleTime: 30_000,
   });
 }
@@ -231,8 +235,16 @@ export function useResolveNeedsYouMutation(botId: string) {
       const previous = queryClient.getQueriesData<BotItemWithWorkers[]>({
         queryKey: botV2Keys.itemsRoot(botId),
       });
+      const normalizedDecision = request.decision.trim().toLowerCase();
       const optimisticStatus: BotItemStatus =
-        request.decision === 'dismiss' ? 'dismissed' : 'working';
+        normalizedDecision === 'dismiss' ||
+        normalizedDecision === 'dismissed' ||
+        normalizedDecision === 'reject' ||
+        normalizedDecision === 'rejected' ||
+        normalizedDecision === 'cancel' ||
+        normalizedDecision === 'cancelled'
+          ? 'dismissed'
+          : 'working';
 
       queryClient.setQueriesData<BotItemWithWorkers[]>(
         { queryKey: botV2Keys.itemsRoot(botId) },
@@ -482,18 +494,23 @@ export function useSendBotChatMutation() {
 }
 
 export function useBotsBadgeCounts(
-  botIds: readonly string[]
+  botIds: readonly string[],
+  options?: { enabled?: boolean }
 ): Record<string, BotBadgeCounts> {
   const api = useBotV2Api();
+  const enabled = options?.enabled ?? true;
   return useQueries({
-    queries: botIds.map((botId) => ({
-      queryKey: botV2Keys.items(botId, null),
-      queryFn: () => api.listBotItems({ botId, status: null }),
-      staleTime: 30_000,
-      enabled: Boolean(botId),
-    })),
+    queries: enabled
+      ? botIds.map((botId) => ({
+          queryKey: botV2Keys.items(botId, null),
+          queryFn: () => api.listBotItems({ botId, status: null }),
+          staleTime: 30_000,
+          enabled: Boolean(botId),
+        }))
+      : [],
     combine: (results) => {
       const counts: Record<string, BotBadgeCounts> = {};
+      if (!enabled) return counts;
       botIds.forEach((botId, index) => {
         const entries = results[index]?.data;
         if (entries && entries.length > 0) {

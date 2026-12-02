@@ -1,35 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { SessionQuota } from '@/components/panels/session-details/SessionQuota';
-import { buildSessionDetails } from '@/components/panels/session-details/sessionDetailsModel';
-import {
-  useConversationSessionFacts,
-  useConversationTimeline,
-} from '@/features/conversation/useConversationTimeline';
-import {
-  aggregateTokenOverview,
-  uniqueAgentIds,
-  type MemberUsageSnapshot,
-} from '@/features/collaboration/groupDetailsUsage';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import {
   translateGroupGovernanceShort,
   translateGroupMemberRole,
-  useBotChatEnsureQuery,
 } from '@/features/bots/api';
 import {
   getBotAvatar,
   useBotAvatarVersion,
 } from '@/features/bots/api/botAvatarStore';
-import {
-  SESSION_AGENT_SWITCHED_EVENT,
-  type SessionAgentSwitchedDetail,
-} from '@/lib/sessionQueryCache';
 import { cn } from '@/lib/utils';
-import type { GroupSpaceV2Detail } from './useGlobalGroups';
+import {
+  useGroupUsageSummary,
+  type GroupMemberUsageSummary,
+  type GroupSpaceV2Detail,
+} from './useGlobalGroups';
 
 export interface GroupDetailsPanelProps {
   detail: GroupSpaceV2Detail;
@@ -42,99 +31,30 @@ function formatTokens(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
 
-function formatCacheRate(rate: number): string {
-  return `${Math.round(rate * 100)}%`;
-}
-
-function MemberSessionSummaryRow({
+function MemberUsageRow({
   botId,
   bot,
   roleLabel,
+  memberUsage,
   onNavigateToBot,
-  onSnapshot,
 }: {
   botId: string;
   bot?: BotRecord;
   roleLabel: string;
+  memberUsage: GroupMemberUsageSummary | null;
   onNavigateToBot?: (botId: string) => void;
-  onSnapshot: (snapshot: MemberUsageSnapshot) => void;
 }) {
   const { t } = useTranslation('bots');
   const displayName = bot?.name ?? botId;
   const avatar = getBotAvatar(botId, displayName);
-  const chatEnsure = useBotChatEnsureQuery(botId);
-  const sessionId =
-    chatEnsure.data?.sessionId ?? chatEnsure.data?.conversationId ?? null;
-  const conversation = useConversationTimeline(sessionId);
-  const rawFacts = useConversationSessionFacts(sessionId);
-  const [liveAgentId, setLiveAgentId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(true);
 
-  useEffect(() => {
-    setLiveAgentId(null);
-  }, [botId, sessionId]);
-
-  useEffect(() => {
-    if (!sessionId || typeof window === 'undefined') return;
-    const onSwitched = (event: Event) => {
-      const detail = (event as CustomEvent<SessionAgentSwitchedDetail>).detail;
-      if (detail?.sessionId === sessionId && detail.agentId) {
-        setLiveAgentId(detail.agentId);
-      }
-    };
-    window.addEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
-    return () => {
-      window.removeEventListener(SESSION_AGENT_SWITCHED_EVENT, onSwitched);
-    };
-  }, [sessionId]);
-
-  const effectiveAgentId =
-    liveAgentId ?? rawFacts.agentId ?? bot?.defaultAgentId ?? null;
-
-  const facts = useMemo(
-    () =>
-      effectiveAgentId ? { ...rawFacts, agentId: effectiveAgentId } : rawFacts,
-    [effectiveAgentId, rawFacts]
-  );
-
-  const details = useMemo(
-    () =>
-      buildSessionDetails({
-        facts,
-        turns: conversation.timeline,
-        sideRows: conversation.sideRows,
-        branch: null,
-        configOptions: conversation.sessionConfigOptions,
-        currentTurnId: conversation.currentTurnId,
-      }),
-    [
-      conversation.currentTurnId,
-      conversation.sessionConfigOptions,
-      conversation.sideRows,
-      conversation.timeline,
-      facts,
-    ]
-  );
-
-  const usage = details.kind === 'ready' ? details.usage : null;
-  const totalTokens = usage?.totalTokens ?? null;
-  const turnCount = details.kind === 'ready' ? details.messages.length : 0;
-
-  useEffect(() => {
-    onSnapshot({
-      memberKey: botId,
-      agentId: effectiveAgentId,
-      totalTokens,
-      byModel:
-        usage?.byModel.map((group) => ({
-          key: group.key,
-          label: group.label,
-          tokens: group.tokens,
-        })) ?? [],
-    });
-  }, [botId, effectiveAgentId, onSnapshot, totalTokens, usage]);
-
-  const hasModelBreakdown = Boolean(usage && usage.byModel.length > 0);
+  const effectiveAgentId = bot?.defaultAgentId ?? null;
+  const turnCount = memberUsage?.turnCount ?? 0;
+  const totalTokens = memberUsage?.totalTokens ?? 0;
+  const inputTokens = memberUsage?.inputTokens ?? 0;
+  const outputTokens = memberUsage?.outputTokens ?? 0;
+  const hasBreakdown = totalTokens > 0;
 
   return (
     <div
@@ -184,7 +104,7 @@ function MemberSessionSummaryRow({
               <span>
                 {t('capsule.detailsMessageCount', { count: turnCount })}
               </span>
-              {totalTokens && totalTokens > 0 ? (
+              {totalTokens > 0 ? (
                 <span>· {formatTokens(totalTokens)} tokens</span>
               ) : null}
             </div>
@@ -203,30 +123,26 @@ function MemberSessionSummaryRow({
         ) : null}
       </div>
 
-      {expanded && hasModelBreakdown && usage ? (
+      {expanded && hasBreakdown ? (
         <ul className="ml-6 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
-          {usage.byModel.map((group) => (
-            <li
-              key={group.key || 'unlabeled'}
-              className="flex items-center justify-between gap-3"
-            >
-              <span className="min-w-0 truncate text-muted-foreground">
-                {group.label ?? t('capsule.detailsUnlabeledModel')}
-              </span>
-              <span className="flex shrink-0 items-center gap-2 tabular-nums">
-                <span className="font-medium text-foreground">
-                  {formatTokens(group.tokens)}
-                </span>
-                {group.cacheRate != null ? (
-                  <span className="text-2xs text-muted-foreground">
-                    {t('capsule.detailsCacheRate', {
-                      rate: formatCacheRate(group.cacheRate),
-                    })}
-                  </span>
-                ) : null}
-              </span>
-            </li>
-          ))}
+          <li className="flex items-center justify-between gap-3">
+            <span className="text-muted-foreground">
+              {t('groups.details.inputTokens', { defaultValue: 'Input tokens' })}
+            </span>
+            <span className="font-medium tabular-nums text-foreground">
+              {formatTokens(inputTokens)}
+            </span>
+          </li>
+          <li className="flex items-center justify-between gap-3">
+            <span className="text-muted-foreground">
+              {t('groups.details.outputTokens', {
+                defaultValue: 'Output tokens',
+              })}
+            </span>
+            <span className="font-medium tabular-nums text-foreground">
+              {formatTokens(outputTokens)}
+            </span>
+          </li>
         </ul>
       ) : null}
     </div>
@@ -256,55 +172,30 @@ export function GroupDetailsPanel({
 }: GroupDetailsPanelProps) {
   const { t } = useTranslation('bots');
   useBotAvatarVersion();
-  const [snapshots, setSnapshots] = useState<
-    Record<string, MemberUsageSnapshot>
-  >({});
+  const usageSummaryQuery = useGroupUsageSummary(detail.group.id);
+  const usageSummary = usageSummaryQuery.data ?? null;
 
   const botsById = useMemo(
     () => new Map(availableBots.map((bot) => [bot.id, bot])),
     [availableBots]
   );
 
-  const handleSnapshot = useCallback((snapshot: MemberUsageSnapshot) => {
-    setSnapshots((prev) => {
-      const current = prev[snapshot.memberKey];
-      if (
-        current &&
-        current.agentId === snapshot.agentId &&
-        current.totalTokens === snapshot.totalTokens &&
-        current.byModel.length === snapshot.byModel.length &&
-        current.byModel.every(
-          (group, index) =>
-            group.key === snapshot.byModel[index]?.key &&
-            group.tokens === snapshot.byModel[index]?.tokens
-        )
-      ) {
-        return prev;
-      }
-      return { ...prev, [snapshot.memberKey]: snapshot };
-    });
-  }, []);
-
-  const liveSnapshots = useMemo(() => {
-    const memberIds = new Set(detail.memberships.map((m) => m.botId));
-    return Object.values(snapshots).filter((snapshot) =>
-      memberIds.has(snapshot.memberKey)
-    );
-  }, [detail.memberships, snapshots]);
-
-  const tokenOverview = useMemo(
-    () => aggregateTokenOverview(liveSnapshots),
-    [liveSnapshots]
-  );
+  const memberUsageByBotId = useMemo(() => {
+    const map = new Map<string, GroupMemberUsageSummary>();
+    for (const member of usageSummary?.members ?? []) {
+      map.set(member.botId, member);
+    }
+    return map;
+  }, [usageSummary]);
 
   const uniqueAgents = useMemo(() => {
-    const ids = new Set<string>(uniqueAgentIds(liveSnapshots));
+    const ids = new Set<string>();
     for (const m of detail.memberships) {
       const agentId = botsById.get(m.botId)?.defaultAgentId?.trim();
       if (agentId) ids.add(agentId);
     }
     return Array.from(ids);
-  }, [botsById, detail.memberships, liveSnapshots]);
+  }, [botsById, detail.memberships]);
 
   return (
     <div
@@ -342,35 +233,53 @@ export function GroupDetailsPanel({
             className="settings-surface flex flex-col gap-2.5 rounded-lg p-4"
             data-testid="group-details-token-overview"
           >
-            <h3 className="text-xs font-semibold text-foreground">
-              {t('capsule.detailsTokenOverview')}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-foreground">
+                {t('capsule.detailsTokenOverview')}
+              </h3>
+              <span
+                data-testid="group-details-token-scope"
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel-subtle)] px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+              >
+                {t('groups.details.usageScope', {
+                  defaultValue: 'Group conversations only',
+                })}
+              </span>
+            </div>
             <div>
-              <strong className="block text-xl font-semibold tabular-nums text-foreground">
-                {tokenOverview.totalTokens != null
-                  ? formatTokens(tokenOverview.totalTokens)
+              <strong
+                data-testid="group-details-total-tokens"
+                className="block text-xl font-semibold tabular-nums text-foreground"
+              >
+                {usageSummary != null
+                  ? formatTokens(usageSummary.totalTokens)
                   : '\u2014'}
               </strong>
               <div className="mt-0.5 text-2xs text-muted-foreground">
                 {t('capsule.detailsTotalTokens')}
               </div>
             </div>
-            {tokenOverview.byModel.length > 0 ? (
-              <ul className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
-                {tokenOverview.byModel.map((group) => (
-                  <li
-                    key={group.key || 'unlabeled'}
-                    className="flex items-center justify-between gap-3"
-                  >
-                    <span className="min-w-0 truncate text-muted-foreground">
-                      {group.label ?? t('capsule.detailsUnlabeledModel')}
-                    </span>
-                    <span className="shrink-0 font-medium tabular-nums text-foreground">
-                      {formatTokens(group.tokens)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+            {usageSummary && usageSummary.totalTokens > 0 ? (
+              <div className="flex flex-wrap items-center gap-4 border-t border-[var(--border-subtle)] pt-2 text-xs tabular-nums text-muted-foreground">
+                <span>
+                  {t('groups.details.inputTokens', {
+                    defaultValue: 'Input tokens',
+                  })}
+                  :{' '}
+                  <strong className="font-medium text-foreground">
+                    {formatTokens(usageSummary.totalInputTokens)}
+                  </strong>
+                </span>
+                <span>
+                  {t('groups.details.outputTokens', {
+                    defaultValue: 'Output tokens',
+                  })}
+                  :{' '}
+                  <strong className="font-medium text-foreground">
+                    {formatTokens(usageSummary.totalOutputTokens)}
+                  </strong>
+                </span>
+              </div>
             ) : null}
           </section>
         ) : null}
@@ -395,13 +304,13 @@ export function GroupDetailsPanel({
 
           <div className="divide-y divide-[var(--border-subtle)]">
             {detail.memberships.map((member) => (
-              <MemberSessionSummaryRow
+              <MemberUsageRow
                 key={member.botId}
                 botId={member.botId}
                 bot={botsById.get(member.botId)}
                 roleLabel={translateGroupMemberRole(t, member.role)}
+                memberUsage={memberUsageByBotId.get(member.botId) ?? null}
                 onNavigateToBot={onNavigateToBot}
-                onSnapshot={handleSnapshot}
               />
             ))}
           </div>

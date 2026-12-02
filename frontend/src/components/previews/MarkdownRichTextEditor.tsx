@@ -33,6 +33,7 @@ export type MarkdownRichTextEditorProps = {
   onMarkdownChange: (markdown: string) => void;
   onSave: () => void;
   pasteImages?: (files: File[]) => Promise<string[]>;
+  isReadOnly?: boolean;
 };
 
 function toEditorState(markdown: string): string {
@@ -269,6 +270,7 @@ export function MarkdownRichTextEditor({
   onMarkdownChange,
   onSave,
   pasteImages,
+  isReadOnly = false,
 }: MarkdownRichTextEditorProps) {
   const lastMarkdownRef = useRef(markdown);
   const externalBaselineRef = useRef(markdown);
@@ -278,6 +280,9 @@ export function MarkdownRichTextEditor({
 
   const handleChange = useCallback(
     (_state: unknown, editor: LexicalEditor) => {
+      if (isReadOnly) {
+        return;
+      }
       const next = markdownFromEditor(editor);
       if (next === canonicalBaselineRef.current) {
         if (!hasEmittedUserEditRef.current) {
@@ -295,18 +300,21 @@ export function MarkdownRichTextEditor({
       lastMarkdownRef.current = next;
       onMarkdownChange(next);
     },
-    [onMarkdownChange]
+    [isReadOnly, onMarkdownChange]
   );
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      if (isReadOnly) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         event.stopPropagation();
         onSave();
       }
     },
-    [onSave]
+    [isReadOnly, onSave]
   );
 
   return (
@@ -319,14 +327,17 @@ export function MarkdownRichTextEditor({
       <RichTextEditor
         label={label}
         isLabelHidden
+        isReadOnly={isReadOnly}
         defaultValue={defaultValue}
         width="100%"
         size="md"
         tabEscapeHint=""
-        toolbar={<RichTextEditorToolbar />}
+        toolbar={isReadOnly ? undefined : <RichTextEditorToolbar />}
         plugins={
           <>
-            <MarkdownImagePastePlugin pasteImages={pasteImages} />
+            {!isReadOnly ? (
+              <MarkdownImagePastePlugin pasteImages={pasteImages} />
+            ) : null}
             <MarkdownExternalSyncPlugin
               markdown={markdown}
               lastMarkdownRef={lastMarkdownRef}

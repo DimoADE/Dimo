@@ -118,4 +118,24 @@ describe('workspace dockview sash', () => {
       'var(--workspace-divider-hover)'
     );
   });
+
+  it('gives split panels inside sidebar and stage hosts a visible resting divider color in light and dark modes', () => {
+    const lightHosts = rules().find(
+      (rule) =>
+        selector(rule) === '.workspace-sidebar-dockview, .workspace-stage-host'
+    );
+    const darkHosts = rules().find(
+      (rule) =>
+        selector(rule) ===
+        '.dark .workspace-sidebar-dockview, .dark .workspace-stage-host'
+    );
+
+    const lightColor = declaration(lightHosts!, '--workspace-divider-color');
+    const darkColor = declaration(darkHosts!, '--workspace-divider-color');
+
+    expect(lightColor).toBeTruthy();
+    expect(lightColor).not.toBe('transparent');
+    expect(darkColor).toBeTruthy();
+    expect(darkColor).not.toBe('transparent');
+  });
 });

@@ -1157,3 +1157,46 @@ async fn dispatch_persists_worker_connector_grants_and_cancels_zombie_on_running
         Some("failed to persist worker running status")
     );
 }
+
+#[tokio::test]
+async fn resolve_needs_you_reject_transitions_item_to_dismissed() {
+    let h = build_harness().await;
+    let item = h
+        .item_service
+        .create_item(sample_create_item("bot-1", "Approval gate"))
+        .await
+        .expect("create item");
+
+    let needs_you = h
+        .item_service
+        .update_item(UpdateBotItemRequest {
+            item_id: item.id.clone(),
+            expected_version: item.version,
+            title: None,
+            summary: None,
+            status: Some(BotItemStatus::NeedsYou),
+            priority: None,
+            needs_you_reason: Some(Some("Confirm destructive action".into())),
+            needs_you_payload: None,
+            waiting_until: None,
+            waiting_event_topic: None,
+        })
+        .await
+        .expect("move to needs_you");
+
+    let resolved = h
+        .item_service
+        .resolve_needs_you(ResolveNeedsYouRequest {
+            item_id: needs_you.id.clone(),
+            expected_version: needs_you.version,
+            decision: "reject".into(),
+            note: Some("Too risky for this release".into()),
+            response_payload: None,
+        })
+        .await
+        .expect("resolve_needs_you with reject");
+
+    assert_eq!(resolved.status, BotItemStatus::Dismissed);
+    assert_eq!(resolved.needs_you_reason, None);
+}
+

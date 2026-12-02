@@ -1,11 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
   BotConnectorOffer,
   BotHostEvent,
   BotRecord,
 } from 'shared/types';
-import { useBackendTransport } from '@/lib/transport';
+import { useBackendTransport, type BackendTransport } from '@/lib/transport';
 
 import { botV2Keys } from './botV2Queries';
 import {
@@ -25,6 +25,46 @@ export interface UseBotHostEventsOptions {
   onConnectorOffer?: (offer: BotConnectorOffer) => void;
   /** Invoked for every received `BotHostEvent` after cache patching. */
   onEvent?: (event: BotHostEvent) => void;
+}
+
+const IMMEDIATE_WORKER_INSPECT_STATUSES = new Set<string>([
+  'completed',
+  'failed',
+  'cancelled',
+  'handed_over',
+  'waiting_for_input',
+]);
+const WORKER_INSPECT_INVALIDATE_THROTTLE_MS = 1_000;
+const workerInspectInvalidateTimestamps = new WeakMap<
+  QueryClient,
+  Map<string, number>
+>();
+
+function shouldInvalidateWorkerInspect(
+  queryClient: QueryClient,
+  workerRunId: string,
+  status: string,
+  inspectCachePatched: boolean
+): boolean {
+  let timestamps = workerInspectInvalidateTimestamps.get(queryClient);
+  if (IMMEDIATE_WORKER_INSPECT_STATUSES.has(status) || !inspectCachePatched) {
+    timestamps?.delete(workerRunId);
+    return true;
+  }
+  const now = Date.now();
+  if (!timestamps) {
+    timestamps = new Map<string, number>();
+    workerInspectInvalidateTimestamps.set(queryClient, timestamps);
+  }
+  const lastInvalidatedAt = timestamps.get(workerRunId);
+  if (
+    lastInvalidatedAt !== undefined &&
+    now - lastInvalidatedAt < WORKER_INSPECT_INVALIDATE_THROTTLE_MS
+  ) {
+    return false;
+  }
+  timestamps.set(workerRunId, now);
+  return true;
 }
 
 /**
@@ -63,6 +103,9 @@ export function applyBotHostEventToCache(
       queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(event.botId) });
       void queryClient.invalidateQueries({
         queryKey: ['bot_v2', 'list', 'for-groups'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2'],
       });
       return;
     }
@@ -128,24 +171,38 @@ export function applyBotHostEventToCache(
         }
       );
 
+      let inspectCachePatched = false;
       queryClient.setQueryData<WorkerInspectionSnapshot>(
         botV2Keys.workerInspect(event.workerRunId),
-        (existing) =>
-          existing
-            ? {
-                ...existing,
-                worker: {
-                  ...existing.worker,
-                  status: event.status,
-                  progressPhase: event.progressPhase,
-                },
-              }
-            : existing
+        (existing) => {
+          if (!existing) return existing;
+          inspectCachePatched = true;
+          return {
+            ...existing,
+            worker: {
+              ...existing.worker,
+              status: event.status,
+              progressPhase: event.progressPhase,
+            },
+          };
+        }
       );
 
       if (!matched) {
         void queryClient.invalidateQueries({
           queryKey: botV2Keys.itemsRoot(event.botId),
+        });
+      }
+      if (
+        shouldInvalidateWorkerInspect(
+          queryClient,
+          event.workerRunId,
+          event.status,
+          inspectCachePatched
+        )
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: botV2Keys.workerInspect(event.workerRunId),
         });
       }
       return;
@@ -173,13 +230,126 @@ export function applyBotHostEventToCache(
     }
 
     case 'group_space_changed': {
-      void queryClient.invalidateQueries({ queryKey: ['group_v2'] });
+      void queryClient.invalidateQueries({ queryKey: ['group_v2', 'list'] });
+      if (event.groupId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'detail', event.groupId],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'chat', event.groupId],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'items', event.groupId],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'usage_summary', event.groupId],
+        });
+      }
       return;
     }
 
     case 'bot_connector_offer_emitted':
       return;
   }
+}
+
+interface HostEventSubscriberCallbacks {
+  botId: string | null;
+  onConnectorOffer?: (offer: BotConnectorOffer) => void;
+  onEvent?: (event: BotHostEvent) => void;
+}
+
+type SubscriberCallbacksRef = MutableRefObject<HostEventSubscriberCallbacks>;
+
+interface SharedHostEventSubscription {
+  subscribers: Set<SubscriberCallbacksRef>;
+  disposed: boolean;
+  unlisten?: () => void;
+}
+
+const sharedSubscriptions = new WeakMap<
+  BackendTransport,
+  WeakMap<QueryClient, Map<string, SharedHostEventSubscription>>
+>();
+
+function acquireSharedHostEventSubscription(
+  transport: BackendTransport,
+  queryClient: QueryClient,
+  channel: string,
+  subscriberRef: SubscriberCallbacksRef
+): () => void {
+  if (!transport.listen) {
+    return () => undefined;
+  }
+
+  let byQueryClient = sharedSubscriptions.get(transport);
+  if (!byQueryClient) {
+    byQueryClient = new WeakMap();
+    sharedSubscriptions.set(transport, byQueryClient);
+  }
+  let byChannel = byQueryClient.get(queryClient);
+  if (!byChannel) {
+    byChannel = new Map();
+    byQueryClient.set(queryClient, byChannel);
+  }
+
+  let entry = byChannel.get(channel);
+  if (!entry) {
+    const nextEntry: SharedHostEventSubscription = {
+      subscribers: new Set([subscriberRef]),
+      disposed: false,
+    };
+    byChannel.set(channel, nextEntry);
+    entry = nextEntry;
+
+    void transport
+      .listen<BotHostEvent>(channel, (payload) => {
+        if (nextEntry.disposed || !payload || typeof payload !== 'object') {
+          return;
+        }
+        applyBotHostEventToCache(queryClient, payload);
+
+        for (const subRef of Array.from(nextEntry.subscribers)) {
+          const {
+            botId: activeBotId,
+            onConnectorOffer: handleOffer,
+            onEvent: handleEvent,
+          } = subRef.current;
+
+          if (
+            payload.kind === 'bot_connector_offer_emitted' &&
+            (!activeBotId || payload.offer.botId === activeBotId)
+          ) {
+            handleOffer?.(payload.offer);
+          }
+
+          handleEvent?.(payload);
+        }
+      })
+      .then((stop) => {
+        if (nextEntry.disposed) {
+          stop();
+        } else {
+          nextEntry.unlisten = stop;
+        }
+      });
+  } else {
+    entry.subscribers.add(subscriberRef);
+  }
+
+  const capturedEntry = entry;
+  const capturedByChannel = byChannel;
+
+  return () => {
+    capturedEntry.subscribers.delete(subscriberRef);
+    if (capturedEntry.subscribers.size === 0) {
+      capturedEntry.disposed = true;
+      if (capturedByChannel.get(channel) === capturedEntry) {
+        capturedByChannel.delete(channel);
+      }
+      capturedEntry.unlisten?.();
+    }
+  };
 }
 
 export function useBotHostEvents(options: UseBotHostEventsOptions = {}): void {
@@ -193,7 +363,11 @@ export function useBotHostEvents(options: UseBotHostEventsOptions = {}): void {
 
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
-  const callbacksRef = useRef({ onConnectorOffer, onEvent, botId });
+  const callbacksRef = useRef<HostEventSubscriberCallbacks>({
+    onConnectorOffer,
+    onEvent,
+    botId,
+  });
   callbacksRef.current = { onConnectorOffer, onEvent, botId };
 
   useEffect(() => {
@@ -201,42 +375,11 @@ export function useBotHostEvents(options: UseBotHostEventsOptions = {}): void {
       return;
     }
 
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-
-    void transport
-      .listen<BotHostEvent>(channel, (payload) => {
-        if (disposed || !payload || typeof payload !== 'object') {
-          return;
-        }
-        applyBotHostEventToCache(queryClient, payload);
-
-        const {
-          botId: activeBotId,
-          onConnectorOffer: handleOffer,
-          onEvent: handleEvent,
-        } = callbacksRef.current;
-
-        if (
-          payload.kind === 'bot_connector_offer_emitted' &&
-          (!activeBotId || payload.offer.botId === activeBotId)
-        ) {
-          handleOffer?.(payload.offer);
-        }
-
-        handleEvent?.(payload);
-      })
-      .then((stop) => {
-        if (disposed) {
-          stop();
-        } else {
-          unlisten = stop;
-        }
-      });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    return acquireSharedHostEventSubscription(
+      transport,
+      queryClient,
+      channel,
+      callbacksRef
+    );
   }, [channel, enabled, queryClient, transport]);
 }

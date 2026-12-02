@@ -3,7 +3,6 @@ import {
   deriveMemberBotAvatar,
   randomMemberBotAvatar,
   readMemberBotAvatars,
-  resolveMemberBotAvatar,
   writeMemberBotAvatars,
   type MemberBotAvatarConfig,
 } from '@/features/collaboration/MemberBotAvatar';
@@ -21,25 +20,307 @@ import {
 
 type Listener = () => void;
 
-const listeners = new Set<Listener>();
-let storeVersion = 0;
+const MEMBER_BOT_AVATARS_STORAGE_KEY = 'dimo-collaboration-member-avatars';
+const SPACE_TAGS_STORAGE_KEY = 'dimo-collaboration-space-tags';
+const SUPERVISOR_BOT_STORAGE_KEY = 'dimo.botV2.supervisorBotId';
+const MASTER_BOOTSTRAPPED_STORAGE_KEY = 'dimo.botV2.masterBootstrapped';
+const UNREAD_COUNTS_STORAGE_KEY = 'dimo.botV2.unreadCounts';
+const MESSAGE_REACTIONS_STORAGE_KEY = 'dimo.botV2.messageReactions';
 
-function emitChange() {
-  storeVersion += 1;
-  for (const listener of listeners) {
+type ReactionStoreMap = Record<string, Record<string, SpaceReaction[]>>;
+
+const EMPTY_AVATARS: Record<string, MemberBotAvatarConfig> = {};
+const EMPTY_SPACE_TAGS: Record<string, SpaceTagConfig> = {};
+const EMPTY_UNREAD_MAP: Record<string, number> = {};
+const EMPTY_REACTION_STORE: ReactionStoreMap = {};
+const EMPTY_SCOPE_REACTIONS: Record<string, SpaceReaction[]> = {};
+
+interface StorageSlice<T> {
+  key: string;
+  listeners: Set<Listener>;
+  version: number;
+  initialized: boolean;
+  cachedRaw: string | null;
+  cachedValue: T;
+  parse: (raw: string | null, prev: T) => T;
+}
+
+function readRawStorage(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function readSlice<T>(slice: StorageSlice<T>): T {
+  const raw = readRawStorage(slice.key);
+  if (slice.initialized && raw === slice.cachedRaw) {
+    return slice.cachedValue;
+  }
+  const next = slice.parse(raw, slice.cachedValue);
+  slice.initialized = true;
+  slice.cachedRaw = raw;
+  slice.cachedValue = next;
+  return next;
+}
+
+function emitSliceChange<T>(slice: StorageSlice<T>): void {
+  slice.version += 1;
+  for (const listener of slice.listeners) {
     listener();
   }
 }
 
-function subscribe(listener: Listener): () => void {
-  listeners.add(listener);
+function commitSlice<T>(slice: StorageSlice<T>, nextValue: T): void {
+  slice.initialized = true;
+  slice.cachedValue = nextValue;
+  slice.cachedRaw = readRawStorage(slice.key);
+  emitSliceChange(slice);
+}
+
+function invalidateSlice<T>(slice: StorageSlice<T>): void {
+  slice.initialized = false;
+  slice.cachedRaw = null;
+  emitSliceChange(slice);
+}
+
+function parseAvatarsSlice(
+  raw: string | null,
+  prev: Record<string, MemberBotAvatarConfig>
+): Record<string, MemberBotAvatarConfig> {
+  if (!raw) return EMPTY_AVATARS;
+  const parsed = readMemberBotAvatars();
+  const keys = Object.keys(parsed);
+  if (keys.length === 0) return EMPTY_AVATARS;
+  // Preserve object references for unchanged entries so useBotAvatar(otherBotId) stays stable.
+  const next: Record<string, MemberBotAvatarConfig> = {};
+  for (const key of keys) {
+    const incoming = parsed[key];
+    const existing = prev[key];
+    if (
+      existing &&
+      existing.color === incoming.color &&
+      existing.shape === incoming.shape &&
+      existing.expression === incoming.expression
+    ) {
+      next[key] = existing;
+    } else {
+      next[key] = incoming;
+    }
+  }
+  return next;
+}
+
+function parseGroupTagsSlice(
+  raw: string | null,
+  prev: Record<string, SpaceTagConfig>
+): Record<string, SpaceTagConfig> {
+  if (!raw) return EMPTY_SPACE_TAGS;
+  const parsed = readSpaceTags();
+  const keys = Object.keys(parsed);
+  if (keys.length === 0) return EMPTY_SPACE_TAGS;
+  const next: Record<string, SpaceTagConfig> = {};
+  for (const key of keys) {
+    const incoming = parsed[key];
+    const existing = prev[key];
+    if (existing && existing.colorId === incoming.colorId) {
+      next[key] = existing;
+    } else {
+      next[key] = incoming;
+    }
+  }
+  return next;
+}
+
+function parseSupervisorSlice(raw: string | null): string | null {
+  const trimmed = raw?.trim() ?? '';
+  return trimmed || null;
+}
+
+function parseUnreadSlice(raw: string | null): Record<string, number> {
+  if (!raw) return EMPTY_UNREAD_MAP;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return EMPTY_UNREAD_MAP;
+    }
+    const next: Record<string, number> = {};
+    let hasEntries = false;
+    for (const [key, value] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        next[key] = Math.floor(value);
+        hasEntries = true;
+      }
+    }
+    return hasEntries ? next : EMPTY_UNREAD_MAP;
+  } catch {
+    return EMPTY_UNREAD_MAP;
+  }
+}
+
+function parseReactionsSlice(raw: string | null): ReactionStoreMap {
+  if (!raw) return EMPTY_REACTION_STORE;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return EMPTY_REACTION_STORE;
+    }
+    const result: ReactionStoreMap = {};
+    let hasScopes = false;
+    for (const [scopeKey, rawScope] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (
+        !rawScope ||
+        typeof rawScope !== 'object' ||
+        Array.isArray(rawScope)
+      ) {
+        continue;
+      }
+      const scopeMap: Record<string, SpaceReaction[]> = {};
+      let hasMsgs = false;
+      for (const [msgId, rawList] of Object.entries(
+        rawScope as Record<string, unknown>
+      )) {
+        const cleaned = reactionsFromUnknown(rawList);
+        if (cleaned.length > 0) {
+          scopeMap[msgId] = cleaned;
+          hasMsgs = true;
+        }
+      }
+      if (hasMsgs) {
+        result[scopeKey] = scopeMap;
+        hasScopes = true;
+      }
+    }
+    return hasScopes ? result : EMPTY_REACTION_STORE;
+  } catch {
+    return EMPTY_REACTION_STORE;
+  }
+}
+
+const avatarsSlice: StorageSlice<Record<string, MemberBotAvatarConfig>> = {
+  key: MEMBER_BOT_AVATARS_STORAGE_KEY,
+  listeners: new Set<Listener>(),
+  version: 0,
+  initialized: false,
+  cachedRaw: null,
+  cachedValue: EMPTY_AVATARS,
+  parse: parseAvatarsSlice,
+};
+
+const groupTagsSlice: StorageSlice<Record<string, SpaceTagConfig>> = {
+  key: SPACE_TAGS_STORAGE_KEY,
+  listeners: new Set<Listener>(),
+  version: 0,
+  initialized: false,
+  cachedRaw: null,
+  cachedValue: EMPTY_SPACE_TAGS,
+  parse: parseGroupTagsSlice,
+};
+
+const supervisorSlice: StorageSlice<string | null> = {
+  key: SUPERVISOR_BOT_STORAGE_KEY,
+  listeners: new Set<Listener>(),
+  version: 0,
+  initialized: false,
+  cachedRaw: null,
+  cachedValue: null,
+  parse: parseSupervisorSlice,
+};
+
+const unreadSlice: StorageSlice<Record<string, number>> = {
+  key: UNREAD_COUNTS_STORAGE_KEY,
+  listeners: new Set<Listener>(),
+  version: 0,
+  initialized: false,
+  cachedRaw: null,
+  cachedValue: EMPTY_UNREAD_MAP,
+  parse: parseUnreadSlice,
+};
+
+const reactionsSlice: StorageSlice<ReactionStoreMap> = {
+  key: MESSAGE_REACTIONS_STORAGE_KEY,
+  listeners: new Set<Listener>(),
+  version: 0,
+  initialized: false,
+  cachedRaw: null,
+  cachedValue: EMPTY_REACTION_STORE,
+  parse: parseReactionsSlice,
+};
+
+const ALL_SLICES: ReadonlyArray<StorageSlice<unknown>> = [
+  avatarsSlice as StorageSlice<unknown>,
+  groupTagsSlice as StorageSlice<unknown>,
+  supervisorSlice as StorageSlice<unknown>,
+  unreadSlice as StorageSlice<unknown>,
+  reactionsSlice as StorageSlice<unknown>,
+];
+
+let storageListenerInstalled = false;
+
+function ensureStorageListener(): void {
+  if (storageListenerInstalled || typeof window === 'undefined') return;
+  storageListenerInstalled = true;
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === null) {
+      for (const slice of ALL_SLICES) {
+        invalidateSlice(slice);
+      }
+      return;
+    }
+    for (const slice of ALL_SLICES) {
+      if (slice.key === event.key) {
+        invalidateSlice(slice);
+        break;
+      }
+    }
+  });
+}
+
+function subscribeSlice<T>(slice: StorageSlice<T>, listener: Listener): () => void {
+  ensureStorageListener();
+  slice.listeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    slice.listeners.delete(listener);
   };
 }
 
-function getVersion(): number {
-  return storeVersion;
+const subscribeAvatars = (listener: Listener) =>
+  subscribeSlice(avatarsSlice, listener);
+const getAvatarsVersion = () => avatarsSlice.version;
+
+const subscribeGroupTags = (listener: Listener) =>
+  subscribeSlice(groupTagsSlice, listener);
+
+const subscribeSupervisor = (listener: Listener) =>
+  subscribeSlice(supervisorSlice, listener);
+
+const subscribeUnread = (listener: Listener) =>
+  subscribeSlice(unreadSlice, listener);
+
+const subscribeReactions = (listener: Listener) =>
+  subscribeSlice(reactionsSlice, listener);
+
+const derivedAvatarCache = new Map<string, MemberBotAvatarConfig>();
+const MAX_DERIVED_AVATAR_CACHE = 512;
+
+function getDerivedAvatarCached(seed: string): MemberBotAvatarConfig {
+  const cached = derivedAvatarCache.get(seed);
+  if (cached) return cached;
+  const derived = deriveMemberBotAvatar(seed);
+  if (derivedAvatarCache.size >= MAX_DERIVED_AVATAR_CACHE) {
+    const oldestKey = derivedAvatarCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      derivedAvatarCache.delete(oldestKey);
+    }
+  }
+  derivedAvatarCache.set(seed, derived);
+  return derived;
 }
 
 /** Resolve a Bot v2 avatar from V1's shared localStorage map with deterministic fallback. */
@@ -48,25 +329,41 @@ export function getBotAvatar(
   botName?: string | null,
   _version?: number
 ): MemberBotAvatarConfig {
-  return resolveMemberBotAvatar({
-    identityMemberId: botId,
-    nickname: botName ?? undefined,
-  });
+  const stored = readSlice(avatarsSlice);
+  const identity = botId.trim();
+  const nick = botName?.trim() ?? '';
+  if (identity && stored[identity]) return stored[identity];
+  if (nick && stored[nick]) return stored[nick];
+  return getDerivedAvatarCached(nick || identity || 'bot');
 }
 
-/** Save a Bot v2 avatar into V1's shared avatar map and notify all subscribers. */
+/** Save a Bot v2 avatar into V1's shared avatar map and notify avatar subscribers. */
 export function saveBotAvatar(
   botId: string,
   config: MemberBotAvatarConfig
 ): void {
   const key = botId.trim();
   if (!key) return;
-  const current = readMemberBotAvatars();
-  writeMemberBotAvatars({
+  const current = readSlice(avatarsSlice);
+  const prev = current[key];
+  if (
+    prev &&
+    prev.color === config.color &&
+    prev.shape === config.shape &&
+    prev.expression === config.expression
+  ) {
+    return;
+  }
+  const next: Record<string, MemberBotAvatarConfig> = {
     ...current,
-    [key]: config,
-  });
-  emitChange();
+    [key]: {
+      color: config.color,
+      shape: config.shape,
+      expression: config.expression,
+    },
+  };
+  writeMemberBotAvatars(next);
+  commitSlice(avatarsSlice, next);
 }
 
 /** Reactive hook for a single Bot's V1 avatar config. */
@@ -74,18 +371,25 @@ export function useBotAvatar(
   botId: string,
   botName?: string | null
 ): MemberBotAvatarConfig {
-  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
-  return getBotAvatar(botId, botName, version);
+  return useSyncExternalStore(
+    subscribeAvatars,
+    () => getBotAvatar(botId, botName),
+    () => getBotAvatar(botId, botName)
+  );
 }
 
-/** Reactive hook returning the current V1 bot avatar map. */
+/** Reactive hook returning the current V1 bot avatar version counter. */
 export function useBotAvatarVersion(): number {
-  return useSyncExternalStore(subscribe, getVersion, getVersion);
+  return useSyncExternalStore(
+    subscribeAvatars,
+    getAvatarsVersion,
+    getAvatarsVersion
+  );
 }
 
-/** Look up a Group's V1 tag preset hue ("h s% l%") if configured. */
+/** Look up a Group's V1 tag preset config if configured. */
 export function getGroupTagConfig(groupId: string): SpaceTagConfig | undefined {
-  const tags = readSpaceTags();
+  const tags = readSlice(groupTagsSlice);
   return tags[groupId];
 }
 
@@ -102,64 +406,65 @@ export function getGroupTagHue(
 export function saveGroupTag(groupId: string, colorId: string | null): void {
   const key = groupId.trim();
   if (!key) return;
-  const current = readSpaceTags();
+  const current = readSlice(groupTagsSlice);
   if (!colorId) {
+    if (!(key in current)) return;
     const next = { ...current };
     delete next[key];
     writeSpaceTags(next);
+    commitSlice(
+      groupTagsSlice,
+      Object.keys(next).length > 0 ? next : EMPTY_SPACE_TAGS
+    );
   } else {
-    writeSpaceTags({
+    if (current[key]?.colorId === colorId) return;
+    const next = {
       ...current,
       [key]: { colorId },
-    });
+    };
+    writeSpaceTags(next);
+    commitSlice(groupTagsSlice, next);
   }
-  emitChange();
 }
 
 export function useGroupTagHue(groupId: string): string | undefined {
   return useSyncExternalStore(
-    subscribe,
+    subscribeGroupTags,
     () => getGroupTagHue(groupId),
     () => undefined
   );
 }
 
-const SUPERVISOR_BOT_STORAGE_KEY = 'dimo.botV2.supervisorBotId';
-
 /** Read the globally pinned Supervisor Bot ID from localStorage. */
 export function getSupervisorBotId(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(SUPERVISOR_BOT_STORAGE_KEY);
-    const trimmed = raw?.trim() ?? '';
-    return trimmed || null;
-  } catch {
-    return null;
-  }
+  return readSlice(supervisorSlice);
 }
 
-/** Persist or clear the Supervisor Bot ID and notify subscribers. */
+/** Persist or clear the Supervisor Bot ID and notify supervisor subscribers. */
 export function setSupervisorBotId(botId: string | null): void {
   if (typeof window === 'undefined') return;
+  const trimmed = botId?.trim() ?? '';
+  const next = trimmed || null;
   try {
-    const trimmed = botId?.trim() ?? '';
-    if (!trimmed) {
+    if (!next) {
       window.localStorage.removeItem(SUPERVISOR_BOT_STORAGE_KEY);
     } else {
-      window.localStorage.setItem(SUPERVISOR_BOT_STORAGE_KEY, trimmed);
+      window.localStorage.setItem(SUPERVISOR_BOT_STORAGE_KEY, next);
     }
   } catch {
     // Ignore storage quota errors
   }
-  emitChange();
+  commitSlice(supervisorSlice, next);
 }
 
 /** Reactive hook returning the currently assigned Supervisor Bot ID, if any. */
 export function useSupervisorBotId(): string | null {
-  return useSyncExternalStore(subscribe, getSupervisorBotId, () => null);
+  return useSyncExternalStore(
+    subscribeSupervisor,
+    getSupervisorBotId,
+    () => null
+  );
 }
-
-const MASTER_BOOTSTRAPPED_STORAGE_KEY = 'dimo.botV2.masterBootstrapped';
 
 /** Whether the default Master Supervisor Bot has already been seeded once. */
 export function isDefaultMasterBootstrapped(): boolean {
@@ -181,31 +486,6 @@ export function markDefaultMasterBootstrapped(): void {
   }
 }
 
-const UNREAD_COUNTS_STORAGE_KEY = 'dimo.botV2.unreadCounts';
-
-function readUnreadMap(): Record<string, number> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(UNREAD_COUNTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const next: Record<string, number> = {};
-    for (const [key, value] of Object.entries(
-      parsed as Record<string, unknown>
-    )) {
-      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-        next[key] = Math.floor(value);
-      }
-    }
-    return next;
-  } catch {
-    return {};
-  }
-}
-
 function writeUnreadMap(next: Record<string, number>): void {
   if (typeof window === 'undefined') return;
   try {
@@ -221,74 +501,43 @@ function writeUnreadMap(next: Record<string, number>): void {
 export function getUnreadCount(threadKey: string, _version?: number): number {
   const key = threadKey.trim();
   if (!key) return 0;
-  return readUnreadMap()[key] ?? 0;
+  return readSlice(unreadSlice)[key] ?? 0;
 }
 
 export function markThreadUnread(threadKey: string, count = 1): void {
   const key = threadKey.trim();
   if (!key) return;
-  const current = readUnreadMap();
-  current[key] = Math.max(1, Math.floor(count));
-  writeUnreadMap(current);
-  emitChange();
+  const current = readSlice(unreadSlice);
+  const nextCount = Math.max(1, Math.floor(count));
+  if (current[key] === nextCount) return;
+  const next: Record<string, number> = {
+    ...current,
+    [key]: nextCount,
+  };
+  writeUnreadMap(next);
+  commitSlice(unreadSlice, next);
 }
 
 export function markThreadRead(threadKey: string): void {
   const key = threadKey.trim();
   if (!key) return;
-  const current = readUnreadMap();
+  const current = readSlice(unreadSlice);
   if (!(key in current)) return;
-  delete current[key];
-  writeUnreadMap(current);
-  emitChange();
+  const next = { ...current };
+  delete next[key];
+  writeUnreadMap(next);
+  commitSlice(
+    unreadSlice,
+    Object.keys(next).length > 0 ? next : EMPTY_UNREAD_MAP
+  );
 }
 
 export function useUnreadCount(threadKey: string): number {
-  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
-  return getUnreadCount(threadKey, version);
-}
-
-const MESSAGE_REACTIONS_STORAGE_KEY = 'dimo.botV2.messageReactions';
-
-type ReactionStoreMap = Record<string, Record<string, SpaceReaction[]>>;
-
-function readReactionStore(): ReactionStoreMap {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(MESSAGE_REACTIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const result: ReactionStoreMap = {};
-    for (const [scopeKey, rawScope] of Object.entries(
-      parsed as Record<string, unknown>
-    )) {
-      if (
-        !rawScope ||
-        typeof rawScope !== 'object' ||
-        Array.isArray(rawScope)
-      ) {
-        continue;
-      }
-      const scopeMap: Record<string, SpaceReaction[]> = {};
-      for (const [msgId, rawList] of Object.entries(
-        rawScope as Record<string, unknown>
-      )) {
-        const cleaned = reactionsFromUnknown(rawList);
-        if (cleaned.length > 0) {
-          scopeMap[msgId] = cleaned;
-        }
-      }
-      if (Object.keys(scopeMap).length > 0) {
-        result[scopeKey] = scopeMap;
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
+  return useSyncExternalStore(
+    subscribeUnread,
+    () => getUnreadCount(threadKey),
+    () => 0
+  );
 }
 
 function writeReactionStore(store: ReactionStoreMap): void {
@@ -308,8 +557,8 @@ export function getScopeMessageReactions(
   _version?: number
 ): Record<string, SpaceReaction[]> {
   const key = scopeKey.trim();
-  if (!key) return {};
-  return readReactionStore()[key] ?? {};
+  if (!key) return EMPTY_SCOPE_REACTIONS;
+  return readSlice(reactionsSlice)[key] ?? EMPTY_SCOPE_REACTIONS;
 }
 
 export function toggleBotMessageReaction(
@@ -320,8 +569,11 @@ export function toggleBotMessageReaction(
   const sKey = scopeKey.trim();
   const mKey = messageId.trim();
   if (!sKey || !mKey) return;
-  const store = readReactionStore();
-  const scopeMap = { ...(store[sKey] ?? {}) };
+  const prevStore = readSlice(reactionsSlice);
+  const nextStore: ReactionStoreMap = { ...prevStore };
+  const scopeMap: Record<string, SpaceReaction[]> = {
+    ...(prevStore[sKey] ?? {}),
+  };
   const next = toggleSpaceReaction(scopeMap[mKey] ?? [], emoji);
   if (next.length === 0) {
     delete scopeMap[mKey];
@@ -329,19 +581,24 @@ export function toggleBotMessageReaction(
     scopeMap[mKey] = next;
   }
   if (Object.keys(scopeMap).length === 0) {
-    delete store[sKey];
+    delete nextStore[sKey];
   } else {
-    store[sKey] = scopeMap;
+    nextStore[sKey] = scopeMap;
   }
-  writeReactionStore(store);
-  emitChange();
+  const finalStore =
+    Object.keys(nextStore).length > 0 ? nextStore : EMPTY_REACTION_STORE;
+  writeReactionStore(finalStore);
+  commitSlice(reactionsSlice, finalStore);
 }
 
 export function useBotMessageReactions(
   scopeKey: string
 ): Record<string, SpaceReaction[]> {
-  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
-  return getScopeMessageReactions(scopeKey, version);
+  return useSyncExternalStore(
+    subscribeReactions,
+    () => getScopeMessageReactions(scopeKey),
+    () => EMPTY_SCOPE_REACTIONS
+  );
 }
 
 /** Derive fallback member avatars for a Group row when memberships are not yet loaded. */
@@ -350,8 +607,8 @@ export function deriveFallbackGroupAvatars(
   groupName: string
 ): MemberBotAvatarConfig[] {
   return [
-    deriveMemberBotAvatar(`${groupId}:${groupName}:a`),
-    deriveMemberBotAvatar(`${groupId}:${groupName}:b`),
+    getDerivedAvatarCached(`${groupId}:${groupName}:a`),
+    getDerivedAvatarCached(`${groupId}:${groupName}:b`),
   ];
 }
 
@@ -401,8 +658,8 @@ export function hydrateBotMetaFromBackend(
 ): void {
   if (bots.length === 0) return;
 
-  let changed = false;
-  const currentAvatars = readMemberBotAvatars();
+  let avatarsChanged = false;
+  const currentAvatars = readSlice(avatarsSlice);
   const nextAvatars = { ...currentAvatars };
   for (const bot of bots) {
     const parsed = parseBotAvatarJson(bot.avatarJson);
@@ -415,11 +672,12 @@ export function hydrateBotMetaFromBackend(
       prev.expression !== parsed.expression
     ) {
       nextAvatars[bot.id] = parsed;
-      changed = true;
+      avatarsChanged = true;
     }
   }
-  if (changed) {
+  if (avatarsChanged) {
     writeMemberBotAvatars(nextAvatars);
+    commitSlice(avatarsSlice, nextAvatars);
   }
 
   const backendSupervisor = bots.find((bot) => bot.isSupervisor === true);
@@ -436,12 +694,8 @@ export function hydrateBotMetaFromBackend(
           // Ignore storage quota errors
         }
       }
-      changed = true;
+      commitSlice(supervisorSlice, backendSupervisor.id);
     }
-  }
-
-  if (changed) {
-    emitChange();
   }
 }
 
@@ -453,13 +707,20 @@ export function hydrateGroupTagHuesFromBackend(
   groups: ReadonlyArray<{ id: string; tagHue?: string | null }>
 ): void {
   if (groups.length === 0) return;
-  const current = readSpaceTags();
+  const current = readSlice(groupTagsSlice);
   const next = { ...current };
   let changed = false;
 
   for (const group of groups) {
+    if (group.tagHue === undefined) continue;
     const raw = group.tagHue?.trim();
-    if (!raw) continue;
+    if (!raw) {
+      if (group.id in next) {
+        delete next[group.id];
+        changed = true;
+      }
+      continue;
+    }
     // Match either preset id (e.g. "indigo") or raw hue string
     const matchedPreset = SPACE_TAG_PRESETS.find(
       (preset) => preset.id === raw || preset.hue === raw
@@ -473,7 +734,10 @@ export function hydrateGroupTagHuesFromBackend(
 
   if (changed) {
     writeSpaceTags(next);
-    emitChange();
+    commitSlice(
+      groupTagsSlice,
+      Object.keys(next).length > 0 ? next : EMPTY_SPACE_TAGS
+    );
   }
 }
 

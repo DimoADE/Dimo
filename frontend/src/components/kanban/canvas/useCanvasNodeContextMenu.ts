@@ -24,7 +24,6 @@ import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
-import { useOptionalCollaborationSpaceStore } from '@/features/collaboration/space/SpaceContext';
 import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import { usePluginHostContributions } from '@/hooks/usePluginHostContributions';
 import { requestCreateAgentSessionInExecutionArea } from '@/lib/requestCreateSession';
@@ -95,7 +94,6 @@ export function useCanvasNodeContextMenu({
   const panelActions = useOptionalPanelActionsContext();
   const worktree = useOptionalWorktree();
   const activeWorktreeId = worktree?.activeWorktreeId ?? null;
-  const collabStore = useOptionalCollaborationSpaceStore();
   const system = useOptionalUserSystem();
   const pluginPanels = usePluginHostContributions('app_panel');
   const selectableAgents = useSelectableAgents();
@@ -256,7 +254,6 @@ export function useCanvasNodeContextMenu({
 
   const openSpaceDetails = useCallback(() => {
     runWithCanvasParentNode(instanceId, () => {
-      const runtime = collabStore?.getSnapshot();
       const paramSpaceId =
         typeof panelParams?.spaceId === 'string' &&
         panelParams.spaceId.length > 0
@@ -269,16 +266,11 @@ export function useCanvasNodeContextMenu({
           : null;
       const spaceId =
         paramSpaceId ||
-        runtime?.activeDirectThreadId ||
-        runtime?.selected?.space_id ||
         (paramConversationId ? `direct:${paramConversationId}` : null) ||
         'default-space';
-      const detailTitle =
-        runtime?.activeDirectThreadId || paramConversationId
-          ? '助手详情'
-          : runtime?.selected?.name
-            ? `${runtime.selected.name} · 群组详情`
-            : `${panelTitle || '协作空间'} · 详情信息`;
+      const detailTitle = paramConversationId
+        ? '助手详情'
+        : `${panelTitle || '协作空间'} · 详情信息`;
       openOrFocusPanelNode?.({
         id: `space-collection-${spaceId}`,
         component: 'space-collection',
@@ -294,27 +286,12 @@ export function useCanvasNodeContextMenu({
       });
     });
   }, [
-    collabStore,
     instanceId,
     openOrFocusPanelNode,
     panelParams?.conversationId,
     panelParams?.spaceId,
     panelTitle,
   ]);
-
-  const openNewAssistant = useCallback(() => {
-    runWithCanvasParentNode(instanceId, () => {
-      const runtime = collabStore?.getSnapshot();
-      runtime?.openCreateMemberDialog();
-    });
-  }, [collabStore, instanceId]);
-
-  const openNewGroupChat = useCallback(() => {
-    runWithCanvasParentNode(instanceId, () => {
-      const runtime = collabStore?.getSnapshot();
-      runtime?.openCreateSpaceDialog();
-    });
-  }, [collabStore, instanceId]);
 
   const openSession = useCallback(
     (agentId?: string) => {
@@ -355,8 +332,6 @@ export function useCanvasNodeContextMenu({
         }),
       duplicateTerminal,
       openSpaceDetails,
-      openNewAssistant,
-      openNewGroupChat,
       openSession,
       agents: enabledAgents,
       isSessionTab: tabKind === 'session',
@@ -473,8 +448,6 @@ export function useCanvasNodeContextMenu({
     enabledAgents,
     instanceId,
     labels,
-    openNewAssistant,
-    openNewGroupChat,
     openOrFocusPanelNode,
     openSession,
     openSpaceDetails,

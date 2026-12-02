@@ -105,7 +105,7 @@ dimo-plugin init <dir> --publisher <publisher> --template <template>
 
 **结构面**：`app.panel` / `app.tab` / `app.kanban.view` / `app.settings.page` 默认 Federation remote。`mount(root, environment)` 使用 `environment.invoke` 打到本插件 Worker。`panel` / `kanban-view` 模板已写出 Vite 工程。
 
-**托管 MCP**：资源 JSON 的 `managedRuntime.protocolRevision` 必须是 `2026-07-28`。两种入口：包内 `source` + `entrypoint`（CLI 会编译 source），或 `kind: "hostFamilyBinary"` 加 `binaryId`。默认绑定 `all-compatible-agents`。官方产品面只有 `session`、`delegation`、`workflow`。
+**托管 MCP**：资源 JSON 的 `managedRuntime.protocolRevision` 必须是 `2026-07-28`。两种入口：包内 `source` + `entrypoint`（CLI 会编译 source），或 `kind: "hostFamilyBinary"` 加 `binaryId`。默认绑定 `all-compatible-agents`。官方产品面包括 `session`、`delegation`、`pulse`、`workflow`、`bot-coordinator`、`bot-worker` 与 `superagent`。
 
 handler id 必须匹配 `^[a-z][A-Za-z0-9]*(?:[.-][a-z][A-Za-z0-9]*)*$`。合法：`hello`、`surface.createSession`、`office-preview`。非法：`Hello`、`save.XML`、`task.1`。
 

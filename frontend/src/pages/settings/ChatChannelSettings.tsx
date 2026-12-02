@@ -17,8 +17,6 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -32,16 +30,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
+import { ChatChannelFormDialog } from '@/components/channels/ChatChannelFormDialog';
 import {
-  chatChannelApi,
-  type ChatChannel,
-  type ChatChannelPayload,
-} from '@/lib/api';
+  channelSummary,
+  draftFromChannel,
+  emptyChannelDraft,
+  kindLabel,
+  payloadFromChannel,
+  payloadFromDraft,
+  type ChannelDraft,
+} from '@/components/channels/chatChannelModel';
+import { chatChannelApi, type ChatChannel } from '@/lib/api';
 import { SETTINGS_CHANGED_EVENT } from '@/lib/frontendPreferences';
 import type { ChatChannelMessageLog } from 'shared/types';
-
-type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 type ChatChannelTab = 'channels' | 'commands' | 'events';
 
@@ -55,14 +56,6 @@ const TABS: Array<{
   { value: 'channels', labelKey: 'chatChannels.tabChannels' },
   { value: 'commands', labelKey: 'chatChannels.tabCommands' },
   { value: 'events', labelKey: 'chatChannels.tabEvents' },
-];
-
-const CHANNEL_KINDS = [
-  { value: 'telegram' },
-  { value: 'feishu' },
-  { value: 'weixin' },
-  { value: 'qq' },
-  { value: 'webhook' },
 ];
 
 const EVENT_OPTIONS = [
@@ -177,251 +170,6 @@ const WEBHOOK_PAYLOAD_EXAMPLES = [
   },
 ] as const;
 
-interface SecretMeta {
-  label: string;
-  placeholder: string;
-  optional: boolean;
-}
-
-function secretMeta(
-  kind: string,
-  weixinMode: string,
-  t: Translate
-): SecretMeta {
-  switch (kind) {
-    case 'telegram':
-      return {
-        label: 'Bot Token',
-        placeholder: t('chatChannels.secret.telegramPlaceholder'),
-        optional: false,
-      };
-    case 'feishu':
-      return {
-        label: 'App Secret',
-        placeholder: t('chatChannels.secret.feishuPlaceholder'),
-        optional: false,
-      };
-    case 'weixin':
-      return weixinMode === 'ilink'
-        ? {
-            label: t('chatChannels.secret.weixinIlinkLabel'),
-            placeholder: t('chatChannels.secret.weixinIlinkPlaceholder'),
-            optional: true,
-          }
-        : {
-            label: 'Webhook Key',
-            placeholder: t('chatChannels.secret.weixinPlaceholder'),
-            optional: false,
-          };
-    case 'qq':
-      return {
-        label: 'Access Token',
-        placeholder: t('chatChannels.secret.qqPlaceholder'),
-        optional: true,
-      };
-    default:
-      return {
-        label: 'Bearer Token',
-        placeholder: t('chatChannels.secret.defaultPlaceholder'),
-        optional: true,
-      };
-  }
-}
-
-function kindLabel(kind: string, t: Translate): string {
-  switch (kind) {
-    case 'telegram':
-      return 'Telegram';
-    case 'feishu':
-      return t('chatChannels.kinds.feishu');
-    case 'weixin':
-      return t('chatChannels.kinds.weixin');
-    case 'qq':
-      return t('chatChannels.kinds.qq');
-    case 'webhook':
-      return t('chatChannels.kinds.webhook');
-    default:
-      return kind;
-  }
-}
-
-function cfgStr(
-  config: Record<string, unknown> | undefined,
-  key: string
-): string {
-  const value = config?.[key];
-  return typeof value === 'string' ? value : '';
-}
-
-/** Read an `authorized_senders` array back into a newline-joined edit string. */
-function cfgSendersText(config: Record<string, unknown> | undefined): string {
-  const value = config?.authorized_senders;
-  if (!Array.isArray(value)) return '';
-  return value
-    .map((item) =>
-      typeof item === 'number' ? String(item) : String(item ?? '')
-    )
-    .filter((item) => item.trim().length > 0)
-    .join('\n');
-}
-
-/** Parse the allowlist edit box (comma/whitespace/newline separated) into ids. */
-function parseSenders(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .split(/[\s,]+/)
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-    )
-  );
-}
-
-/** Channel kinds that accept inbound commands and therefore gate on an allowlist. */
-const INBOUND_KINDS = new Set(['telegram', 'feishu', 'qq', 'weixin']);
-
-function channelSummary(channel: ChatChannel, t: Translate): string {
-  const c = channel.config ?? {};
-  switch (channel.kind) {
-    case 'telegram':
-      return `chat ${cfgStr(c, 'chat_id') || t('chatChannels.summary.notSet')}`;
-    case 'feishu':
-      return cfgStr(c, 'app_id') || t('chatChannels.summary.noAppId');
-    case 'weixin':
-      return cfgStr(c, 'mode') === 'ilink'
-        ? t('chatChannels.summary.weixinIlink')
-        : t('chatChannels.summary.weixinGroupBot');
-    case 'qq':
-      return `${
-        cfgStr(c, 'message_type') === 'private'
-          ? t('chatChannels.summary.private')
-          : t('chatChannels.summary.group')
-      } ${cfgStr(c, 'target_id') || t('chatChannels.summary.notSet')}`;
-    default:
-      return cfgStr(c, 'webhook_url') || t('chatChannels.summary.noWebhook');
-  }
-}
-
-interface ChannelDraft {
-  name: string;
-  kind: string;
-  enabled: boolean;
-  token: string;
-  chat_id: string;
-  topic_mode: boolean;
-  daily_report_enabled: boolean;
-  daily_report_time: string;
-  app_id: string;
-  base_url: string;
-  ws_url: string;
-  message_type: string;
-  target_id: string;
-  webhook_url: string;
-  authorized_senders: string;
-  weixin_mode: string;
-}
-
-function emptyDraft(): ChannelDraft {
-  return {
-    name: '',
-    kind: 'telegram',
-    enabled: true,
-    token: '',
-    chat_id: '',
-    topic_mode: false,
-    daily_report_enabled: false,
-    daily_report_time: '18:00',
-    app_id: '',
-    base_url: 'http://127.0.0.1:3000',
-    ws_url: '',
-    message_type: 'group',
-    target_id: '',
-    webhook_url: '',
-    authorized_senders: '',
-    weixin_mode: 'wecom',
-  };
-}
-
-function draftFromChannel(channel: ChatChannel): ChannelDraft {
-  const c = channel.config ?? {};
-  return {
-    name: channel.name,
-    kind: channel.kind,
-    enabled: channel.enabled,
-    token: '',
-    chat_id: cfgStr(c, 'chat_id'),
-    topic_mode: c.topic_mode === true,
-    daily_report_enabled: c.daily_report_enabled === true,
-    daily_report_time: cfgStr(c, 'daily_report_time') || '18:00',
-    app_id: cfgStr(c, 'app_id'),
-    base_url: cfgStr(c, 'base_url') || 'http://127.0.0.1:3000',
-    ws_url: cfgStr(c, 'ws_url'),
-    message_type: cfgStr(c, 'message_type') || 'group',
-    target_id: cfgStr(c, 'target_id'),
-    webhook_url: cfgStr(c, 'webhook_url'),
-    authorized_senders: cfgSendersText(c),
-    weixin_mode: cfgStr(c, 'mode') === 'ilink' ? 'ilink' : 'wecom',
-  };
-}
-
-function buildConfig(draft: ChannelDraft): Record<string, unknown> {
-  const senders = parseSenders(draft.authorized_senders);
-  switch (draft.kind) {
-    case 'telegram':
-      return {
-        chat_id: draft.chat_id.trim(),
-        topic_mode: draft.topic_mode,
-        daily_report_enabled: draft.daily_report_enabled,
-        daily_report_time: draft.daily_report_time,
-        authorized_senders: senders,
-      };
-    case 'feishu':
-      return {
-        app_id: draft.app_id.trim(),
-        chat_id: draft.chat_id.trim(),
-        authorized_senders: senders,
-      };
-    case 'weixin':
-      return {
-        mode: draft.weixin_mode === 'ilink' ? 'ilink' : 'wecom',
-        authorized_senders: senders,
-      };
-    case 'qq':
-      return {
-        base_url: draft.base_url.trim(),
-        ws_url: draft.ws_url.trim(),
-        message_type: draft.message_type,
-        target_id: draft.target_id.trim(),
-        authorized_senders: senders,
-      };
-    default:
-      return { webhook_url: draft.webhook_url.trim() };
-  }
-}
-
-function payloadFromDraft(draft: ChannelDraft): ChatChannelPayload {
-  return {
-    name: draft.name,
-    kind: draft.kind,
-    enabled: draft.enabled,
-    config: buildConfig(draft),
-    token: draft.token.trim() ? draft.token.trim() : null,
-  };
-}
-
-function payloadFromChannel(
-  channel: ChatChannel,
-  enabled: boolean
-): ChatChannelPayload {
-  return {
-    name: channel.name,
-    kind: channel.kind,
-    enabled,
-    config: channel.config ?? {},
-    token: null,
-  };
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -439,7 +187,7 @@ export function ChatChannelSettings() {
   const [editingChannel, setEditingChannel] = useState<ChatChannel | null>(
     null
   );
-  const [draft, setDraft] = useState<ChannelDraft>(() => emptyDraft());
+  const [draft, setDraft] = useState<ChannelDraft>(() => emptyChannelDraft());
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [logChannelId, setLogChannelId] = useState<string | null>(null);
@@ -478,8 +226,6 @@ export function ChatChannelSettings() {
   const [weixinQrImage, setWeixinQrImage] = useState<string | null>(null);
   const [weixinQrId, setWeixinQrId] = useState<string | null>(null);
   const [weixinQrStatus, setWeixinQrStatus] = useState('idle');
-
-  const secret = secretMeta(draft.kind, draft.weixin_mode, t);
 
   const visibleChannels = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -591,7 +337,7 @@ export function ChatChannelSettings() {
 
   const openCreate = () => {
     setEditingChannel(null);
-    setDraft(emptyDraft());
+    setDraft(emptyChannelDraft());
     setDialogOpen(true);
   };
 
@@ -1305,419 +1051,45 @@ export function ChatChannelSettings() {
         </DialogContent>
       </Dialog>
 
-      <Dialog
+      <ChatChannelFormDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="chat-channel-dialog-title"
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle id="chat-channel-dialog-title">
-              {editingChannel
-                ? t('chatChannels.editChannel')
-                : t('chatChannels.newChannel')}
-            </DialogTitle>
-            <DialogDescription>
-              {t('chatChannels.dialogDescription')}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="grid grid-cols-[minmax(0,1fr)_180px] gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs">{t('chatChannels.nameLabel')}</Label>
-              <TextInput
-                label={t('chatChannels.nameLabel')}
-                isLabelHidden
-                value={draft.name}
-                onChange={(value) => updateDraft({ name: value })}
-                placeholder={t('chatChannels.namePlaceholder')}
-                width="100%"
-                className="[&_input]:text-sm"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">{t('chatChannels.typeLabel')}</Label>
-              <Select
-                value={draft.kind}
-                onValueChange={(value) => updateDraft({ kind: value })}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CHANNEL_KINDS.map((kind) => (
-                    <SelectItem key={kind.value} value={kind.value}>
-                      {kindLabel(kind.value, t)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {draft.kind === 'telegram' ? (
-            <div className="space-y-1.5">
-              <Label className="text-xs">Chat ID</Label>
-              <TextInput
-                label="Chat ID"
-                isLabelHidden
-                value={draft.chat_id}
-                onChange={(value) => updateDraft({ chat_id: value })}
-                placeholder={t('chatChannels.telegramChatPlaceholder')}
-                width="100%"
-                className="[&_input]:text-sm"
-              />
-              <div className="flex items-center justify-between pt-1">
-                <Label className="text-xs">
-                  {t('chatChannels.topicModeLabel')}
-                </Label>
-                <Switch
-                  className="settings-switch"
-                  checked={draft.topic_mode}
-                  onCheckedChange={(checked: boolean) =>
-                    updateDraft({ topic_mode: checked })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <Label className="text-xs">
-                  {t('chatChannels.dailyReportLabel')}
-                </Label>
-                <Switch
-                  className="settings-switch"
-                  checked={draft.daily_report_enabled}
-                  onCheckedChange={(checked: boolean) =>
-                    updateDraft({ daily_report_enabled: checked })
-                  }
-                />
-              </div>
-              {draft.daily_report_enabled ? (
-                <Input
-                  type="time"
-                  value={draft.daily_report_time}
-                  onChange={(event) =>
-                    updateDraft({ daily_report_time: event.target.value })
-                  }
-                />
-              ) : null}
-            </div>
-          ) : null}
-
-          {draft.kind === 'feishu' ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs">App ID</Label>
-                <TextInput
-                  label="App ID"
-                  isLabelHidden
-                  value={draft.app_id}
-                  onChange={(value) => updateDraft({ app_id: value })}
-                  placeholder="cli_xxxxxxxx"
-                  width="100%"
-                  className="[&_input]:text-sm"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs">
-                  {t('chatChannels.feishuChatLabel')}
-                </Label>
-                <TextInput
-                  label={t('chatChannels.feishuChatLabel')}
-                  isLabelHidden
-                  value={draft.chat_id}
-                  onChange={(value) => updateDraft({ chat_id: value })}
-                  placeholder="oc_xxxxxxxx"
-                  width="100%"
-                  className="[&_input]:text-sm"
-                />
-              </div>
-            </div>
-          ) : null}
-
-          {draft.kind === 'qq' ? (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs">
-                  {t('chatChannels.qqHttpLabel')}
-                </Label>
-                <TextInput
-                  label={t('chatChannels.qqHttpLabel')}
-                  isLabelHidden
-                  value={draft.base_url}
-                  onChange={(value) => updateDraft({ base_url: value })}
-                  placeholder="http://127.0.0.1:3000"
-                  width="100%"
-                  className="[&_input]:text-sm"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs">{t('chatChannels.qqWsLabel')}</Label>
-                <TextInput
-                  label={t('chatChannels.qqWsLabel')}
-                  isLabelHidden
-                  value={draft.ws_url}
-                  onChange={(value) => updateDraft({ ws_url: value })}
-                  placeholder={t('chatChannels.qqWsPlaceholder')}
-                  width="100%"
-                  className="[&_input]:text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-[160px_minmax(0,1fr)] gap-3">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">
-                    {t('chatChannels.messageTypeLabel')}
-                  </Label>
-                  <Select
-                    value={draft.message_type}
-                    onValueChange={(value) =>
-                      updateDraft({ message_type: value })
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="group">
-                        {t('chatChannels.messageTypeGroup')}
-                      </SelectItem>
-                      <SelectItem value="private">
-                        {t('chatChannels.messageTypePrivate')}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">
-                    {draft.message_type === 'private'
-                      ? t('chatChannels.qqTargetPrivate')
-                      : t('chatChannels.qqTargetGroup')}
-                  </Label>
-                  <TextInput
-                    label={
-                      draft.message_type === 'private'
-                        ? t('chatChannels.qqTargetPrivate')
-                        : t('chatChannels.qqTargetGroup')
-                    }
-                    isLabelHidden
-                    value={draft.target_id}
-                    onChange={(value) => updateDraft({ target_id: value })}
-                    placeholder={t('chatChannels.qqTargetPlaceholder')}
-                    width="100%"
-                    className="[&_input]:text-sm"
-                  />
-                </div>
-              </div>
-            </div>
-          ) : null}
-
-          {draft.kind === 'weixin' ? (
-            <div className="space-y-1.5">
-              <Label className="text-xs">
-                {t('chatChannels.weixinModeLabel')}
-              </Label>
-              <Select
-                value={draft.weixin_mode}
-                onValueChange={(value) => updateDraft({ weixin_mode: value })}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="wecom">
-                    {t('chatChannels.weixinModeWecom')}
-                  </SelectItem>
-                  <SelectItem value="ilink">
-                    {t('chatChannels.weixinModeIlink')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
-
-          {draft.kind === 'webhook' ? (
-            <div className="space-y-1.5">
-              <Label className="text-xs">Webhook URL</Label>
-              <TextInput
-                label="Webhook URL"
-                isLabelHidden
-                value={draft.webhook_url}
-                onChange={(value) => updateDraft({ webhook_url: value })}
-                placeholder="https://example.com/webhook"
-                width="100%"
-                className="[&_input]:text-sm"
-              />
-            </div>
-          ) : null}
-
-          {INBOUND_KINDS.has(draft.kind) &&
-          !(draft.kind === 'weixin' && draft.weixin_mode !== 'ilink') ? (
-            <div className="space-y-1.5">
-              <Label htmlFor="channel-allowlist" className="text-xs">
-                {t('chatChannels.allowlistLabel')}
-                <span className="ml-1 text-muted-foreground">
-                  {t('chatChannels.allowlistSafety')}
-                </span>
-              </Label>
-              <Textarea
-                id="channel-allowlist"
-                value={draft.authorized_senders}
-                onChange={(event) =>
-                  updateDraft({ authorized_senders: event.target.value })
-                }
-                placeholder={t('chatChannels.allowlistPlaceholder')}
-                rows={2}
-              />
-              <p className="text-xs text-muted-foreground">
-                {t('chatChannels.allowlistHint')}
-              </p>
-            </div>
-          ) : null}
-
-          <div className="space-y-1.5">
-            <Label htmlFor="channel-secret" className="text-xs">
-              {secret.label}
-              {secret.optional ? (
-                <span className="ml-1 text-muted-foreground">
-                  {t('chatChannels.optional')}
-                </span>
-              ) : null}
-            </Label>
-            <div className="flex gap-2">
-              <TextInput
-                label={secret.label}
-                isLabelHidden
-                type="password"
-                value={draft.token}
-                onChange={(value) => updateDraft({ token: value })}
-                placeholder={
-                  editingChannel?.has_token
-                    ? t('chatChannels.secretSavedPlaceholder')
-                    : secret.placeholder
-                }
-                width="100%"
-                className="[&_input]:text-sm"
-              />
-              {editingChannel?.has_token ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 shrink-0 text-xs"
-                  onClick={() => void removeToken()}
-                >
-                  {t('chatChannels.removeSecret')}
-                </Button>
-              ) : null}
-            </div>
-            {draft.kind === 'weixin' &&
-            draft.weixin_mode === 'ilink' &&
-            editingChannel ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => {
-                  setWeixinQrOpen(true);
-                  void (async () => {
-                    setWeixinQrStatus('loading');
-                    try {
-                      const qr = await chatChannelApi.weixinGetQrcode();
-                      setWeixinQrId(qr.qrcode_id);
-                      if (qr.qrcode_img_content.startsWith('data:')) {
-                        setWeixinQrImage(qr.qrcode_img_content);
-                      } else {
-                        const QRCode = (await import('qrcode')).default;
-                        setWeixinQrImage(
-                          await QRCode.toDataURL(
-                            qr.qrcode_url ||
-                              qr.qrcode_img_content ||
-                              qr.qrcode_id,
-                            { margin: 1, width: 220 }
-                          )
-                        );
-                      }
-                      setWeixinQrStatus('waiting');
-                    } catch {
-                      setWeixinQrStatus('error');
-                    }
-                  })();
-                }}
-              >
-                {t('chatChannels.weixinScan')}
-              </Button>
-            ) : null}
-            {draft.kind === 'weixin' ? (
-              <p className="text-xs text-muted-foreground">
-                {draft.weixin_mode === 'ilink'
-                  ? t('chatChannels.weixinIlinkHint')
-                  : t('chatChannels.weixinHint')}
-              </p>
-            ) : null}
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <Label htmlFor="channel-enabled" className="text-xs">
-                {t('chatChannels.enableLabel')}
-              </Label>
-              <p className="settings-row__description">
-                {t('chatChannels.enableDescription')}
-              </p>
-            </div>
-            <Switch
-              id="channel-enabled"
-              className="settings-switch"
-              checked={draft.enabled}
-              onCheckedChange={(checked: boolean) =>
-                updateDraft({ enabled: checked })
+        isEditing={Boolean(editingChannel)}
+        hasToken={Boolean(editingChannel?.has_token)}
+        draft={draft}
+        onChangeDraft={updateDraft}
+        onSubmit={saveChannel}
+        saving={saving}
+        includeWebhook
+        onRemoveToken={removeToken}
+        canTestChannel={Boolean(editingChannel?.enabled)}
+        testing={testing}
+        onTestChannel={testChannel}
+        onOpenWeixinQr={() => {
+          setWeixinQrOpen(true);
+          void (async () => {
+            setWeixinQrStatus('loading');
+            try {
+              const qr = await chatChannelApi.weixinGetQrcode();
+              setWeixinQrId(qr.qrcode_id);
+              if (qr.qrcode_img_content.startsWith('data:')) {
+                setWeixinQrImage(qr.qrcode_img_content);
+              } else {
+                const QRCode = (await import('qrcode')).default;
+                setWeixinQrImage(
+                  await QRCode.toDataURL(
+                    qr.qrcode_url || qr.qrcode_img_content || qr.qrcode_id,
+                    { margin: 1, width: 220 }
+                  )
+                );
               }
-            />
-          </div>
-
-          {editingChannel ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 w-full text-xs"
-              onClick={() => void testChannel()}
-              disabled={testing || !editingChannel.enabled}
-            >
-              {testing ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <SendHorizontal className="mr-1 h-3.5 w-3.5" />
-              )}
-              {t('chatChannels.testSend')}
-            </Button>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              onClick={() => setDialogOpen(false)}
-            >
-              {t('common:cancel')}
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              className="h-8 text-xs"
-              onClick={() => void saveChannel()}
-              disabled={saving}
-            >
-              {saving ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="mr-1 h-3.5 w-3.5" />
-              )}
-              {editingChannel ? t('common:save') : t('common:create')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              setWeixinQrStatus('waiting');
+            } catch {
+              setWeixinQrStatus('error');
+            }
+          })();
+        }}
+      />
     </div>
   );
 }

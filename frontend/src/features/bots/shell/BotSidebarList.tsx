@@ -9,6 +9,7 @@ import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 import { useBotsQuery, type BotBadgeCounts } from '../api';
 import { getBotAvatar, useBotAvatarVersion } from '../api/botAvatarStore';
+import { botStatusTone } from '../lib/botUiUtils';
 
 import { CreateBotDialog } from './CreateBotDialog';
 
@@ -24,15 +25,6 @@ export interface BotSidebarListProps {
   className?: string;
 }
 
-function botStatusTone(
-  status: BotRecord['status'],
-  runningWorkers: number
-): 'inprogress' | 'done' | 'todo' {
-  if (runningWorkers > 0) return 'inprogress';
-  if (status === 'active') return 'done';
-  return 'todo';
-}
-
 export function BotSidebarList({
   bots,
   selectedBotId,
@@ -45,7 +37,7 @@ export function BotSidebarList({
   const { t } = useTranslation('bots');
   useBotAvatarVersion();
   const [createOpen, setCreateOpen] = useState(false);
-  const botsQuery = useBotsQuery();
+  const botsQuery = useBotsQuery(undefined, { enabled: bots === undefined });
 
   const resolvedBots = bots ?? botsQuery.data ?? [];
 

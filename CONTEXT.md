@@ -47,30 +47,29 @@ Glossary of domain terms across Dimo. Entries stay implementation-free and expre
 
 ---
 
-## Collaboration Space Domain
+## Collaboration & Bot Domain
 
-协作空间是内置的宿主能力（`设置 → 通用 → 协作空间`，默认开启），权威定义见 [`docs/architecture.md#collaboration-member-identity`](docs/architecture.md#collaboration-member-identity)。
+Bot 与群组协作（`crates/bots`）是内置的宿主核心能力，权威架构见 [`docs/specs/dimo-bot-v2.md`](docs/specs/dimo-bot-v2.md) 与 [`docs/architecture.md#bot-home-and-groupspace`](docs/architecture.md#bot-home-and-groupspace)。
 
 | 代码标识 | 开发术语 | 界面文案（中文 / English） |
 | --- | --- | --- |
-| `member`（`member.*`、`member_id`、`collaboration_members`） | bot | 助手 / Bot |
-| `space` / group thread（`space.*`、`kind: group`） | 群组 | 群组 / Group |
-| direct thread（`direct:<member_id>` 或 `direct:<member_id>/<session_uuid>`、`kind: dm`） | 私聊 | 私聊 / DM |
-| group thread 内的消息 | 群聊 | 群聊 / Group Chat |
+| `bots_v2` / `BotRecord` (`bot_id`, `slug`) | Bot | 助手 / Bot |
+| `group_spaces_v2` / `GroupSpaceV2Record` (`group_id`, `slug`) | GroupSpace | 群组 / Group |
+| `bot_items` / `BotItemRecord` (`item_id`) | BotItem | 任务项 / Item |
+| `bot_worker_runs` / `BotWorkerRunRecord` (`worker_run_id`) | Worker | 执行器 / Worker |
 
 _Avoid_: MultiAgent协同, 多智能体协同插件
 
-- **Role（角色）** — 设置中可复用的会话模板（名称、可选团队、简介、人设、Agent 与默认配置），用于新建一等会话或种子化新建 bot。
-- **Team（团队）** — 角色在设置中的可选分组，区别于联系人列表的 Contact group。
-- **Bot（代码中为 member）** — 协作空间中的长期协作身份，名下拥有一族隐藏会话（一条主私聊 + 用户新建的额外私聊 + 每个群组各一条）；联系人列表在仅有主会话时只显示 Bot，额外会话嵌套在 Bot 下。
-- **Direct thread（私聊）** — 与 bot 一对一聊天的会话。主会话是 `direct:<member_id>`；用户新建的额外会话是 `direct:<member_id>/<session_uuid>`，与主会话同为独立 BotSpace。
-- **Group space（群组）** — 多 bot 与用户共处的协作房间，拥有共享房间日志 `space_messages`。用户可为同一群组新建额外 GroupSpace，子会话挂在主群的 `parent_thread_id` 下。
-- **Contact group（联系人分组）** — 联系人列表中私聊与群组的归档分组；无分组时平铺，「未分组」仅由前端生成。
-- **Conversation persona（会话人格投影）** — 创建会话时从角色或 bot 抄录的快照（名称、团队、简介、Agent），后续修改角色或 bot 配置不改写既有会话。
-- **Persona notice（人设说明）** — 创建会话时写入时间线的首条可见说明。
-- **Space member seat（空间座位）** — 群组中绑定的一个 bot 座位及其隐藏会话；用户座位对 Agent 不可见。
-- **Space message（空间消息）** — 群组房间日志里带单调序号的一条记录。
-- **Delivery receipt（投递回执）** — 一条空间消息向单个 bot 座位的提交状态：`queued → processing → {replied | passed | timed_out | cancelled}`，读取时派生 `failed` 与 `limit_reached`。
+- **Bot Home（助手主目录）** — 每个 Bot 位于 `~/.dimo/bots/<slug>/` 的文件优先主目录，包含 `bot.json`、`SOUL.md`、`MEMORY.md`、`connectors.json`、`AGENTS.md`/`CLAUDE.md`（Host 幂等生成）以及 `memory/`、`skills/`、`automations/`、`artifacts/`、`collection/`。
+- **Coordinator（协调器会话）** — 扎根于 Bot Home 的持久化主对话会话，负责即时回应用户、规划 `BotItem`、派发与监督 Worker 并维护受护记忆；与执行型 Worker 职责分离。
+- **BotItem（可追踪任务项）** — 挂在 Bot（可选关联 `group_id`）下的工作单，支持乐观锁版本控制与状态流转 `open → working → {waiting | needs_you} → {done | dismissed}`。
+- **BotWorkerRun（隔离执行器）** — 由 Coordinator 通过 `worker_dispatch` / `worker_batch_dispatch` 派发的 1:N 可观测后台会话，支持跨本机/远程 Host 与项目，默认采用 `new_worktree` Git 隔离，完成后主动唤醒 Coordinator。
+- **Workspace Hand-over（工作区接管）** — 将一个运行中的 Worker 会话一键交由用户在工作区接管；接管后该 Worker 归用户所有，Coordinator 不再覆盖或取消。
+- **NeedsYou（人工裁决门）** — 当任务遇到破坏性操作审批、阻塞提问或外部 IM 陌生人准入审批时挂起的交互卡片，用户消解后自动唤醒 Coordinator 继续推进。
+- **Guarded 4-Tier Memory（四层受护记忆）** — Bot Home 内的 `MEMORY.md`（L1 80/120 行上限）、`memory/topics/<slug>.md`（L2 专题）、`memory/journal/YYYY-MM.md`（L3 决策日志）与 `memory/archive.md`（L4 归档），受 `<untrusted_memory_data>` 防注入围栏、`SecretScanner`、14 天 Re-add Guard 与 `builtin:memory-tidy-up` 保护。
+- **Bot Loopback Connector Relay（连接器回环中继）** — `/mcp/bot/<bot_id>` 按 Bot 独立隔离连接器与凭据（明文密钥留存 Host Vault，不落盘 Bot Home，不继承全局用户 MCP）；支持通过 `connector_offer` 发起绑定提议与 `inheritable_by_workers` 最小授权。
+- **GroupSpace（全局群组空间）** — 位于 `~/.dimo/groups/<slug>/` 的多 Bot 协作空间（含 `GROUP.md`、`group.json`、`MEMORY.md`、`connectors.json`、`collection/`），支持 `supervisor_led`、`lead_coordinated`、`peer_round_robin` 三种治理模式、三级角色（`supervisor` / `lead` / `member`）、Markdown AST `@mention` 路由与 `[PASS]` 早停。
+- **Role（角色） / Team（团队）** — 设置中可复用的会话人设模板与分组，用于新建普通会话或作为 Bot 人设起点。
 
 ---
 

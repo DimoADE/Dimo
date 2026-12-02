@@ -2,6 +2,7 @@ export { BotHomeFilesTab, type BotHomeFilesTabProps } from './BotHomeFilesTab';
 export {
   BundleTransferBar,
   type BundleTransferBarProps,
+  type BundleTransferPanel,
 } from './BundleTransferBar';
 export { HomeFileEditor, type HomeFileEditorProps } from './HomeFileEditor';
 export { HomeFileTree, type HomeFileTreeProps } from './HomeFileTree';

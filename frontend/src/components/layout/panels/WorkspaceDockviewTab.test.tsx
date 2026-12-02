@@ -387,4 +387,42 @@ describe('WorkspaceDockviewTab', () => {
 
     expect(markViewedSpy).not.toHaveBeenCalled();
   });
+
+  it('renders Bot avatar on Bot tabs, Group avatar on Group tabs, and falls back to collaboration chat icon without spaceId', () => {
+    const botTab = buildTabProps({
+      component: PANEL_IDS.COLLABORATION_SPACE,
+      id: PANEL_IDS.COLLABORATION_SPACE,
+      params: { targetType: 'bot', botId: 'bot-mina', spaceId: null },
+      title: 'Mina',
+    });
+    const groupTab = buildTabProps({
+      component: PANEL_IDS.COLLABORATION_SPACE,
+      id: `${PANEL_IDS.COLLABORATION_SPACE}:group`,
+      params: { targetType: 'group', botId: null, spaceId: 'group-1' },
+      title: 'Release Group',
+    });
+    const emptyGroupTab = buildTabProps({
+      component: PANEL_IDS.COLLABORATION_SPACE,
+      id: `${PANEL_IDS.COLLABORATION_SPACE}:empty`,
+      params: { targetType: 'group', botId: null, spaceId: null },
+      title: 'Collaboration',
+    });
+
+    const { container } = render(
+      <>
+        <WorkspaceDockviewTab {...botTab.props} />
+        <WorkspaceDockviewTab {...groupTab.props} />
+        <WorkspaceDockviewTab {...emptyGroupTab.props} />
+      </>
+    );
+
+    const icons = container.querySelectorAll(
+      '[data-testid="workspace-tab-icon"]'
+    );
+    expect(icons).toHaveLength(3);
+    expect(icons[0]).toHaveAttribute('data-tab-icon', 'bot-avatar');
+    expect(icons[0]?.querySelector('svg')).toBeTruthy();
+    expect(icons[1]).toHaveAttribute('data-tab-icon', 'group-avatar');
+    expect(icons[2]).toHaveAttribute('data-tab-icon', 'collaboration-space');
+  });
 });

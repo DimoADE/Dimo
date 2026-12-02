@@ -30,10 +30,14 @@ import {
   syncDockviewGroupRegistry,
 } from '@/utils/dockviewGroupRole';
 import { settleDockviewGroupWidths } from '@/utils/dockviewStartupSizing';
-import { MIN_LEFT_PANEL_WIDTH } from '@/utils/dockviewWorkspaceConstraints';
+import {
+  MIN_LEFT_PANEL_HEIGHT,
+  MIN_LEFT_PANEL_WIDTH,
+} from '@/utils/dockviewWorkspaceConstraints';
 
-const MIN_PANE = 80;
-const MIN_DOCK_GROUP_WIDTH = 120;
+const MIN_PANE_HEIGHT = MIN_LEFT_PANEL_HEIGHT;
+const MIN_PANE_WIDTH = MIN_LEFT_PANEL_WIDTH;
+const MIN_DOCK_GROUP_WIDTH = MIN_LEFT_PANEL_WIDTH;
 const MAX_DOCK_WIDTH_RATIO = 0.34;
 const RIGHT_EDGE_DROP_WIDTH = 180;
 const LEFT_EDGE_DROP_WIDTH = 180;
@@ -77,7 +81,8 @@ export function measureLeftDockBox(api: DockviewApi): Box | null {
 }
 
 export function measureShellNavPanels(
-  api: DockviewApi
+  api: DockviewApi,
+  options?: { sideOverride?: 'left' | 'right' }
 ): ShellNavPanelMeasurement[] {
   const result: ShellNavPanelMeasurement[] = [];
   for (const group of listLeftDockGroups(api.groups)) {
@@ -102,7 +107,9 @@ export function measureShellNavPanels(
     if (!box) continue;
     result.push({
       panelId: rawPanelId as ActivityRailItemId,
-      side: isRightSideShellNavGroup(group) ? 'right' : 'left',
+      side:
+        options?.sideOverride ??
+        (isRightSideShellNavGroup(group) ? 'right' : 'left'),
       box,
     });
   }
@@ -249,21 +256,58 @@ export function swapLeftDockPanels(
 export function resolveShellNavDropTarget(
   api: DockviewApi,
   point: Point,
-  sourcePanelId?: ActivityRailItemId
+  sourcePanelId?: ActivityRailItemId,
+  options?: {
+    independentSidebarSide?: 'left' | 'right';
+    sidebarVisible?: boolean;
+    stageApi?: DockviewApi | null;
+  }
 ): ShellNavDropTarget | null {
-  const shellGroups = listLeftDockGroups(api.groups).filter(
-    (group) => group.api.isVisible
-  );
+  const independentSide = options?.independentSidebarSide;
+  const sidebarVisible = options?.sidebarVisible ?? true;
+  const stageApi = options?.stageApi;
 
-  for (const group of shellGroups) {
+  type CandidateGroup = {
+    group: DockviewApi['groups'][number];
+    side: 'left' | 'right';
+  };
+  const candidates: CandidateGroup[] = [];
+
+  if (independentSide) {
+    if (sidebarVisible) {
+      for (const group of listLeftDockGroups(api.groups)) {
+        if (group.api.isVisible && group.panels.length > 0) {
+          candidates.push({ group, side: independentSide });
+        }
+      }
+    }
+    if (stageApi && stageApi !== api) {
+      for (const group of listLeftDockGroups(stageApi.groups)) {
+        if (group.api.isVisible && group.panels.length > 0) {
+          candidates.push({
+            group,
+            side: isRightSideShellNavGroup(group) ? 'right' : 'left',
+          });
+        }
+      }
+    }
+  } else {
+    for (const group of listLeftDockGroups(api.groups)) {
+      if (group.api.isVisible && group.panels.length > 0) {
+        candidates.push({
+          group,
+          side: isRightSideShellNavGroup(group) ? 'right' : 'left',
+        });
+      }
+    }
+  }
+
+  for (const { group, side } of candidates) {
     const box = boxFromElement(group.element);
     if (!box || !boxContains(box, point)) continue;
     const zone = resolveLeftPanelDropZone(point, box);
     if (!zone) continue;
 
-    const side: 'left' | 'right' = isRightSideShellNavGroup(group)
-      ? 'right'
-      : 'left';
     const rawPanelId = group.activePanel?.id ?? group.panels[0]?.id;
     const targetPanelId = ACTIVITY_RAIL_ITEMS.includes(
       rawPanelId as ActivityRailItemId
@@ -271,10 +315,11 @@ export function resolveShellNavDropTarget(
       ? (rawPanelId as ActivityRailItemId)
       : undefined;
 
+    const sameSideCount = candidates.filter((item) => item.side === side).length;
     if (
       sourcePanelId &&
       targetPanelId === sourcePanelId &&
-      shellGroups.length === 1
+      sameSideCount === 1
     ) {
       return null;
     }
@@ -294,15 +339,18 @@ export function resolveShellNavDropTarget(
       : null;
   const stageBox = boxFromElement(stageEl);
   if (stageBox && boxContains(stageBox, point)) {
-    const hasVisibleRightGroup = shellGroups.some((group) =>
-      isRightSideShellNavGroup(group)
+    const hasVisibleRightGroup = candidates.some(
+      (item) => item.side === 'right'
     );
     const rightStripWidth = Math.min(RIGHT_EDGE_DROP_WIDTH, stageBox.width / 3);
     if (
       !hasVisibleRightGroup &&
       point.x >= stageBox.x + stageBox.width - rightStripWidth
     ) {
-      const ghostWidth = Math.min(240, Math.round(stageBox.width * 0.25));
+      const ghostWidth = Math.max(
+        MIN_LEFT_PANEL_WIDTH,
+        Math.min(240, Math.round(stageBox.width * 0.25))
+      );
       const ghostBox: Box = {
         x: stageBox.x + stageBox.width - ghostWidth,
         y: stageBox.y,
@@ -317,12 +365,13 @@ export function resolveShellNavDropTarget(
       };
     }
 
-    const hasVisibleLeftGroup = shellGroups.some(
-      (group) => !isRightSideShellNavGroup(group)
-    );
+    const hasVisibleLeftGroup = candidates.some((item) => item.side === 'left');
     const leftStripWidth = Math.min(LEFT_EDGE_DROP_WIDTH, stageBox.width / 3);
     if (!hasVisibleLeftGroup && point.x <= stageBox.x + leftStripWidth) {
-      const ghostWidth = Math.min(240, Math.round(stageBox.width * 0.25));
+      const ghostWidth = Math.max(
+        MIN_LEFT_PANEL_WIDTH,
+        Math.min(240, Math.round(stageBox.width * 0.25))
+      );
       const ghostBox: Box = {
         x: stageBox.x,
         y: stageBox.y,
@@ -375,12 +424,20 @@ export function applyLeftDockSplitSizes(
 
   const memory = readLeftPanelSplitMemory();
   if (split === 'stack') {
-    const { first } = sizesFromRatio(union.height, memory.stackRatio, MIN_PANE);
+    const { first } = sizesFromRatio(
+      union.height,
+      memory.stackRatio,
+      MIN_PANE_HEIGHT
+    );
     ordered[0].group.api.setSize({ height: first });
     return;
   }
 
-  const { first } = sizesFromRatio(union.width, memory.rowRatio, MIN_PANE);
+  const { first } = sizesFromRatio(
+    union.width,
+    memory.rowRatio,
+    MIN_PANE_WIDTH
+  );
   ordered[0].group.api.setSize({ width: first });
 }
 
@@ -406,8 +463,17 @@ export function rebalanceLeftDockWidth(api: DockviewApi): void {
 
   settleDockviewGroupWidths(
     widths.map(({ group, width }) => {
-      group.api.setConstraints({ minimumWidth: MIN_DOCK_GROUP_WIDTH });
-      return { group, width: (width / totalWidth) * widthBudget };
+      group.api.setConstraints({
+        minimumWidth: MIN_DOCK_GROUP_WIDTH,
+        minimumHeight: MIN_PANE_HEIGHT,
+      });
+      return {
+        group,
+        width: Math.max(
+          MIN_DOCK_GROUP_WIDTH,
+          (width / totalWidth) * widthBudget
+        ),
+      };
     })
   );
 }

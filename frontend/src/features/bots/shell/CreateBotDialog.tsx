@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BotRecord } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
+import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -27,6 +28,10 @@ import {
 } from '../api/botAvatarStore';
 import { BotOptionSelect, type BotSelectOption } from './BotOptionSelect';
 
+function normalizeAgentKey(value: string): string {
+  return value.trim().toLowerCase().replaceAll('_', '-');
+}
+
 export interface CreateBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -39,6 +44,7 @@ export function CreateBotDialog({
   onCreated,
 }: CreateBotDialogProps) {
   const { t } = useTranslation('bots');
+  const optionalUserSystem = useOptionalUserSystem();
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<MemberBotAvatarConfig>(() =>
     randomMemberBotAvatar()
@@ -55,9 +61,31 @@ export function CreateBotDialog({
     [topologyQuery.data?.agents]
   );
 
+  const resolvedGlobalDefaultAgentName = useMemo(() => {
+    const rawExecutor =
+      optionalUserSystem?.config?.executor_profile?.executor?.trim() ?? '';
+    if (!rawExecutor) return null;
+    const normalized = normalizeAgentKey(rawExecutor);
+    const matched = availableAgents.find(
+      (agent) =>
+        agent.agentId === rawExecutor ||
+        normalizeAgentKey(agent.agentId) === normalized
+    );
+    return matched?.displayName ?? rawExecutor;
+  }, [
+    availableAgents,
+    optionalUserSystem?.config?.executor_profile?.executor,
+  ]);
+
+  const hostDefaultLabel = resolvedGlobalDefaultAgentName
+    ? t('createDialog.hostDefaultWithAgent', {
+        agent: resolvedGlobalDefaultAgentName,
+      })
+    : t('createDialog.hostDefault');
+
   const agentSelectOptions = useMemo<BotSelectOption[]>(
     () => [
-      { value: '', label: t('createDialog.hostDefault') },
+      { value: '', label: hostDefaultLabel },
       ...availableAgents.map((agent) => ({
         value: agent.agentId,
         label: agent.displayName,
@@ -69,7 +97,7 @@ export function CreateBotDialog({
         ),
       })),
     ],
-    [availableAgents, t]
+    [availableAgents, hostDefaultLabel]
   );
 
   useEffect(() => {
@@ -151,7 +179,7 @@ export function CreateBotDialog({
                 id="bot-create-agent"
                 ariaLabel={t('createDialog.agentLabel')}
                 value={defaultAgentId}
-                placeholder={t('createDialog.hostDefault')}
+                placeholder={hostDefaultLabel}
                 options={agentSelectOptions}
                 onChange={setDefaultAgentId}
               />
@@ -164,6 +192,16 @@ export function CreateBotDialog({
                 className="h-8 px-2.5 text-[13px]"
               />
             )}
+            {!defaultAgentId.trim() && resolvedGlobalDefaultAgentName ? (
+              <p
+                className="text-[11px] leading-snug text-muted-foreground"
+                data-testid="create-bot-global-default-hint"
+              >
+                {t('createDialog.hostDefaultHint', {
+                  agent: resolvedGlobalDefaultAgentName,
+                })}
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

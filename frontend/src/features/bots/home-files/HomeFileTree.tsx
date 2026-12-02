@@ -1,6 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Folder, Search } from 'lucide-react';
+import {
+  TreeList,
+  type TreeListItemData,
+} from '@astryxdesign/core/TreeList';
+import {
+  Brain,
+  FileCode2,
+  FileJson,
+  FileText,
+  Folder,
+  FolderOpen,
+  Lock,
+  Plug,
+  Sparkles,
+} from 'lucide-react';
 import type { BotHomeFileEntry } from 'shared/types';
 
 import { EmptyState } from '@/components/ui/empty-state';
@@ -8,10 +22,11 @@ import { cn } from '@/lib/utils';
 
 import {
   buildFileTree,
+  getSpecialEntryMeta,
   type HomeFileTreeNode,
+  isHostManagedFile,
   normalizeRelativePath,
 } from './homeFileMeta';
-import { HomeFileTreeNodeRow } from './HomeFileTreeNodeRow';
 
 export interface HomeFileTreeProps {
   entries: BotHomeFileEntry[];
@@ -21,48 +36,100 @@ export interface HomeFileTreeProps {
   className?: string;
 }
 
-const DEFAULT_EXPANDED_DIRS = [
+const DEFAULT_EXPANDED_DIRS = new Set([
   'memory',
   'memory/topics',
   'skills',
   'automations',
   'artifacts',
   'collection',
-];
+]);
 
-function collectAncestorDirs(path: string | null): string[] {
-  if (!path) return [];
+function collectAncestorDirs(path: string | null): Set<string> {
+  const ancestors = new Set<string>();
+  if (!path) return ancestors;
   const normalized = normalizeRelativePath(path);
   const parts = normalized.split('/');
-  const ancestors: string[] = [];
   for (let i = 1; i < parts.length; i += 1) {
-    ancestors.push(parts.slice(0, i).join('/'));
+    ancestors.add(parts.slice(0, i).join('/'));
   }
   return ancestors;
 }
 
-function filterTree(
-  nodes: HomeFileTreeNode[],
-  query: string
-): HomeFileTreeNode[] {
-  const lowered = query.trim().toLowerCase();
-  if (!lowered) return nodes;
+function renderEntryIcon(
+  node: HomeFileTreeNode,
+  isSelected: boolean,
+  isEmptyDirOpen: boolean
+): ReactNode {
+  const isReadOnly = !node.isDir && isHostManagedFile(node.relativePath);
+  const iconClass = cn(
+    'size-3.5 shrink-0',
+    isReadOnly
+      ? 'text-[var(--status-warning-text)]'
+      : isSelected
+        ? 'text-foreground'
+        : 'text-muted-foreground'
+  );
 
-  const matched: HomeFileTreeNode[] = [];
-  for (const node of nodes) {
-    const filteredChildren = filterTree(node.children, lowered);
-    const selfMatches =
-      node.name.toLowerCase().includes(lowered) ||
-      node.relativePath.toLowerCase().includes(lowered);
-
-    if (selfMatches || filteredChildren.length > 0) {
-      matched.push({
-        ...node,
-        children: selfMatches ? node.children : filteredChildren,
-      });
+  if (node.isDir) {
+    if (node.children.length === 0) {
+      return (
+        <span
+          className="inline-flex shrink-0 items-center"
+          data-home-tree-dir-icon=""
+          data-empty-dir-open={isEmptyDirOpen ? 'true' : 'false'}
+        >
+          {isEmptyDirOpen ? (
+            <FolderOpen
+              className={cn(iconClass, 'home-tree-folder-open text-foreground')}
+              aria-hidden="true"
+            />
+          ) : (
+            <Folder
+              className={cn(iconClass, 'home-tree-folder-closed')}
+              aria-hidden="true"
+            />
+          )}
+        </span>
+      );
     }
+
+    return (
+      <span
+        className="inline-flex shrink-0 items-center"
+        data-home-tree-dir-icon=""
+      >
+        <Folder
+          className={cn(iconClass, 'home-tree-folder-closed')}
+          aria-hidden="true"
+        />
+        <FolderOpen
+          className={cn(iconClass, 'home-tree-folder-open hidden')}
+          aria-hidden="true"
+        />
+      </span>
+    );
   }
-  return matched;
+
+  if (isReadOnly) {
+    return <Lock className={iconClass} aria-hidden="true" />;
+  }
+  if (node.relativePath === 'SOUL.md') {
+    return <Sparkles className={iconClass} aria-hidden="true" />;
+  }
+  if (node.relativePath === 'MEMORY.md') {
+    return <Brain className={iconClass} aria-hidden="true" />;
+  }
+  if (node.relativePath === 'connectors.json') {
+    return <Plug className={iconClass} aria-hidden="true" />;
+  }
+  if (node.name.endsWith('.json')) {
+    return <FileJson className={iconClass} aria-hidden="true" />;
+  }
+  if (node.name.endsWith('.md')) {
+    return <FileText className={iconClass} aria-hidden="true" />;
+  }
+  return <FileCode2 className={iconClass} aria-hidden="true" />;
 }
 
 export function HomeFileTree({
@@ -73,104 +140,124 @@ export function HomeFileTree({
   className,
 }: HomeFileTreeProps) {
   const { t } = useTranslation('bots');
-  const [filterQuery, setFilterQuery] = useState('');
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(
-    () => new Set(DEFAULT_EXPANDED_DIRS)
+  const [openEmptyDirs, setOpenEmptyDirs] = useState<Set<string>>(
+    () => new Set()
   );
 
-  useEffect(() => {
-    const ancestors = collectAncestorDirs(selectedPath);
-    if (ancestors.length === 0) return;
-    setExpandedDirs((prev) => {
+  const toggleEmptyDir = useCallback((relativePath: string) => {
+    setOpenEmptyDirs((prev) => {
       const next = new Set(prev);
-      let changed = false;
-      for (const dir of ancestors) {
-        if (!next.has(dir)) {
-          next.add(dir);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [selectedPath]);
-
-  const tree = useMemo(() => buildFileTree(entries), [entries]);
-  const visibleTree = useMemo(
-    () => filterTree(tree, filterQuery),
-    [tree, filterQuery]
-  );
-
-  const handleToggleDir = (path: string) => {
-    setExpandedDirs((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
+      if (next.has(relativePath)) {
+        next.delete(relativePath);
       } else {
-        next.add(path);
+        next.add(relativePath);
       }
       return next;
     });
-  };
+  }, []);
+
+  const normalizedSelectedPath = selectedPath
+    ? normalizeRelativePath(selectedPath)
+    : null;
+  const selectedAncestors = useMemo(
+    () => collectAncestorDirs(normalizedSelectedPath),
+    [normalizedSelectedPath]
+  );
+
+  const tree = useMemo(() => buildFileTree(entries), [entries]);
+
+  const treeItems = useMemo<TreeListItemData[]>(() => {
+    const toTreeListItems = (nodes: HomeFileTreeNode[]): TreeListItemData[] =>
+      nodes.map((node) => {
+        const isSelected =
+          !node.isDir && normalizedSelectedPath === node.relativePath;
+        const isEmptyDir = node.isDir && node.children.length === 0;
+        const isEmptyDirOpen =
+          isEmptyDir && openEmptyDirs.has(node.relativePath);
+        const special = getSpecialEntryMeta(node.relativePath, node.isDir);
+        const tooltip = special
+          ? t(special.descriptionKey as never)
+          : node.relativePath;
+
+        return {
+          id: node.relativePath,
+          label: (
+            <span
+              className={cn(
+                'block truncate font-mono text-xs leading-5',
+                isSelected && 'font-medium'
+              )}
+              title={tooltip}
+            >
+              {node.name}
+            </span>
+          ),
+          startContent: renderEntryIcon(node, isSelected, isEmptyDirOpen),
+          isSelected,
+          isExpanded:
+            node.isDir &&
+            (DEFAULT_EXPANDED_DIRS.has(node.relativePath) ||
+              selectedAncestors.has(node.relativePath)),
+          children:
+            node.isDir && node.children.length > 0
+              ? toTreeListItems(node.children)
+              : undefined,
+          onClick: isEmptyDir
+            ? () => toggleEmptyDir(node.relativePath)
+            : node.isDir
+              ? undefined
+              : () => onSelectFile(node.relativePath),
+        };
+      });
+
+    return isLoading && entries.length === 0 ? [] : toTreeListItems(tree);
+  }, [
+    entries.length,
+    isLoading,
+    normalizedSelectedPath,
+    onSelectFile,
+    openEmptyDirs,
+    selectedAncestors,
+    t,
+    toggleEmptyDir,
+    tree,
+  ]);
+
+  const showLoadingSkeleton = isLoading && entries.length === 0;
+  const showEmptyState = !showLoadingSkeleton && tree.length === 0;
 
   return (
-    <div className={cn('flex h-full flex-col gap-2', className)}>
-      <div className="flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised-control)] px-2.5 focus-within:ring-2 focus-within:ring-[var(--focus-ring)]">
-        <Search
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden="true"
+    <div className={cn('flex h-full flex-col', className)}>
+      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+        <TreeList
+          items={treeItems}
+          density="compact"
+          variant="lineGuides"
+          header={
+            <span className="sr-only">{t('homeFiles.tree.ariaLabel')}</span>
+          }
+          className={cn(
+            '-ml-3 [&>div:first-child]:mb-0',
+            '[&_.astryx-tree-list-chevron.expanded+span_.home-tree-folder-closed]:hidden',
+            '[&_.astryx-tree-list-chevron.expanded+span_.home-tree-folder-open]:block'
+          )}
+          data-testid="home-file-tree-list"
         />
-        <input
-          type="search"
-          value={filterQuery}
-          onChange={(event) => setFilterQuery(event.target.value)}
-          placeholder={t('homeFiles.searchPlaceholder')}
-          aria-label={t('homeFiles.tree.filterAria')}
-          className="w-full border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-        />
-      </div>
 
-      <div
-        role="tree"
-        aria-label={t('homeFiles.tree.ariaLabel')}
-        className="min-h-0 flex-1 overflow-y-auto pr-1"
-      >
-        {isLoading && entries.length === 0 ? (
+        {showLoadingSkeleton ? (
           <div className="space-y-1.5 p-1">
             <div className="h-6 rounded-sm bg-[var(--surface-control)]" />
             <div className="h-6 rounded-sm bg-[var(--surface-control)]" />
             <div className="h-6 rounded-sm bg-[var(--surface-control)]" />
           </div>
-        ) : visibleTree.length === 0 ? (
+        ) : showEmptyState ? (
           <EmptyState
             size="compact"
             icon={<Folder />}
-            title={
-              filterQuery
-                ? t('homeFiles.noMatchingFiles')
-                : t('homeFiles.empty')
-            }
-            description={
-              filterQuery
-                ? t('homeFiles.tree.noMatchingHint')
-                : t('homeFiles.tree.emptyHint')
-            }
+            title={t('homeFiles.empty')}
+            description={t('homeFiles.tree.emptyHint')}
           />
-        ) : (
-          <div className="space-y-0.5">
-            {visibleTree.map((node) => (
-              <HomeFileTreeNodeRow
-                key={node.relativePath}
-                node={node}
-                depth={0}
-                selectedPath={selectedPath}
-                expandedDirs={expandedDirs}
-                forceExpand={filterQuery.trim().length > 0}
-                onToggleDir={handleToggleDir}
-                onSelectFile={onSelectFile}
-              />
-            ))}
-          </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

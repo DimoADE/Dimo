@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Bot, Plus } from 'lucide-react';
-import type { BotConnectorOffer, BotRecord } from 'shared/types';
+import type {
+  BotConnectorOffer,
+  BotRecord,
+  ConnectorAccountRecord,
+} from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
+import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import { useBotHostEvents, useBotMigrationStatusQuery, useBotsBadgeCounts, useBotsQuery, useResolveBotMigrationMutation, type BotWorkbenchTabId, type WorkerHandOverResult } from '../api';
-import { useConnectorAccounts } from '../connectors';
+import { botConnectorsQueryKeys } from '../connectors';
 import { WorkerTimelineDrawer } from '../items-workers';
 import { ConnectorMigrationModal } from '../migration';
 import { BotSidebarList } from './BotSidebarList';
@@ -20,6 +26,7 @@ export interface GlobalBotsWorkbenchProps {
   initialBotId?: string | null;
   initialTab?: BotWorkbenchTabId;
   initialSection?: GlassCapsuleSectionId | null;
+  initialSelectedItemId?: string | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
   sectionNonce?: number;
@@ -39,6 +46,7 @@ export function GlobalBotsWorkbench({
   initialBotId = null,
   initialTab = 'chat',
   initialSection = null,
+  initialSelectedItemId = null,
   initialTaskCreateKind = null,
   createTaskNonce,
   sectionNonce,
@@ -48,8 +56,8 @@ export function GlobalBotsWorkbench({
   hideSidebar = false,
 }: GlobalBotsWorkbenchProps) {
   const { t } = useTranslation('bots');
+  const transport = useBackendTransport();
   const { data: bots = [], isLoading, error: loadError } = useBotsQuery();
-  const { data: accounts = [] } = useConnectorAccounts();
   const migrationStatusQuery = useBotMigrationStatusQuery();
   const resolveMigrationMutation = useResolveBotMigrationMutation();
 
@@ -68,8 +76,27 @@ export function GlobalBotsWorkbench({
     targetProjectId?: string | null;
   } | null>(null);
 
+  const migrationStatus = migrationStatusQuery.data;
+  const showConnectorMigrationBanner =
+    !migrationDismissedLocally &&
+    Boolean(migrationStatus?.needsConnectorInheritanceSelection);
+
+  const { data: accounts = [] } = useQuery({
+    queryKey: botConnectorsQueryKeys.accounts(),
+    enabled: showConnectorMigrationBanner || migrationModalOpen,
+    queryFn: async () => {
+      const result = await transport.call(
+        'bot_v2.connector_accounts_list',
+        {}
+      );
+      return (result ?? []) as ConnectorAccountRecord[];
+    },
+  });
+
   const botIds = useMemo(() => bots.map((bot) => bot.id), [bots]);
-  const countsByBotId = useBotsBadgeCounts(botIds);
+  const countsByBotId = useBotsBadgeCounts(botIds, {
+    enabled: !hideSidebar && !compact,
+  });
 
   const handleConnectorOffer = useCallback((offer: BotConnectorOffer) => {
     setLiveOffers((prev) =>
@@ -77,6 +104,10 @@ export function GlobalBotsWorkbench({
         ? prev
         : [...prev, offer]
     );
+  }, []);
+
+  const handleOfferResolved = useCallback((offerId: string) => {
+    setLiveOffers((prev) => prev.filter((offer) => offer.offerId !== offerId));
   }, []);
 
   useBotHostEvents({
@@ -108,11 +139,6 @@ export function GlobalBotsWorkbench({
     [liveOffers, selectedBot]
   );
 
-  const migrationStatus = migrationStatusQuery.data;
-  const showConnectorMigrationBanner =
-    !migrationDismissedLocally &&
-    Boolean(migrationStatus?.needsConnectorInheritanceSelection);
-
   const handleSelectBot = useCallback(
     (bot: BotRecord) => {
       setSelectedBotId(bot.id);
@@ -126,9 +152,7 @@ export function GlobalBotsWorkbench({
       const remaining = bots.filter((bot) => bot.id !== deletedBotId);
       const nextId = remaining[0]?.id ?? null;
       setSelectedBotId(nextId);
-      if (nextId) {
-        onSelectBotId?.(nextId);
-      }
+      onSelectBotId?.(nextId ?? '');
     },
     [bots, onSelectBotId]
   );
@@ -149,8 +173,16 @@ export function GlobalBotsWorkbench({
   }, [resolveMigrationMutation, t]);
 
   const handleOpenWorkerTimeline = useCallback(
-    (conversationId: string, targetEnvironmentId: string | null) => {
-      setTimelineTarget({ conversationId, targetEnvironmentId });
+    (
+      conversationId: string,
+      targetEnvironmentId: string | null,
+      targetProjectId?: string | null
+    ) => {
+      setTimelineTarget({
+        conversationId,
+        targetEnvironmentId,
+        targetProjectId: targetProjectId ?? null,
+      });
     },
     []
   );
@@ -255,10 +287,13 @@ export function GlobalBotsWorkbench({
             bot={selectedBot}
             defaultTab={initialTab}
             initialSection={initialSection}
+            initialSelectedItemId={initialSelectedItemId}
             initialTaskCreateKind={initialTaskCreateKind}
             createTaskNonce={createTaskNonce}
             sectionNonce={sectionNonce}
             pendingOffers={selectedBotOffers}
+            onOfferDismissed={handleOfferResolved}
+            onOfferAccepted={(offer) => handleOfferResolved(offer.offerId)}
             subscribeHostEvents={false}
             frameless={hideSidebar}
             onImportedBot={handleSelectBot}
@@ -287,12 +322,14 @@ export function GlobalBotsWorkbench({
       <WorkerTimelineDrawer
         conversationId={timelineTarget?.conversationId ?? null}
         targetEnvironmentId={timelineTarget?.targetEnvironmentId ?? null}
+        targetProjectId={timelineTarget?.targetProjectId ?? null}
         onClose={() => setTimelineTarget(null)}
         onOpenInWorkspace={
-          onOpenWorkspaceConversation && timelineTarget?.targetProjectId
-            ? (workspaceId, conversationId) => {
+          onOpenWorkspaceConversation && timelineTarget?.conversationId
+            ? (workspaceId, conversationId, projectId) => {
+                if (!workspaceId || !conversationId) return;
                 onOpenWorkspaceConversation(
-                  timelineTarget.targetProjectId!,
+                  projectId ?? timelineTarget.targetProjectId ?? '',
                   workspaceId,
                   conversationId
                 );

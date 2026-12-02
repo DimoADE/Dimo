@@ -61,11 +61,13 @@ export function GroupMembersGovernancePanel({
   const [newBotId, setNewBotId] = useState('');
   const [newRole, setNewRole] = useState<GroupMemberRole>('member');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteHomeDir, setDeleteHomeDir] = useState(false);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setConfirmDelete(false);
+    setDeleteHomeDir(false);
     setNewBotId('');
     setNewRole('member');
     setActionError(null);
@@ -190,7 +192,7 @@ export function GroupMembersGovernancePanel({
     try {
       await deleteGroup.mutateAsync({
         groupId: detail.group.id,
-        deleteHomeDir: false,
+        deleteHomeDir,
       });
       setConfirmDelete(false);
       onDeleted?.(detail.group.id);
@@ -235,13 +237,28 @@ export function GroupMembersGovernancePanel({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {confirmDelete ? (
             <>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={deleteHomeDir}
+                  onChange={(e) => setDeleteHomeDir(e.target.checked)}
+                />
+                <span>
+                  {t('groups.members.deleteHomeDir', {
+                    defaultValue: 'Delete home folder',
+                  })}
+                </span>
+              </label>
               <Button
                 variant="secondary"
                 size="xs"
-                onClick={() => setConfirmDelete(false)}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  setDeleteHomeDir(false);
+                }}
               >
                 {t('common.cancel')}
               </Button>

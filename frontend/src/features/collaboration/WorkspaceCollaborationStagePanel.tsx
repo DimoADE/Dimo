@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
+import type { BotItemRecord } from 'shared/types';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
+import { useBotsQuery } from '@/features/bots/api';
 import { GlobalBotsWorkbench } from '@/features/bots/shell';
-import { GlobalGroupWorkbench } from '@/features/groups';
+import { GlobalGroupWorkbench, useGlobalGroups } from '@/features/groups';
 
 export interface WorkspaceCollaborationStageParams {
-  targetType?: 'bot' | 'direct' | 'group';
+  targetType?: 'bot' | 'group';
   botId?: string | null;
   spaceId?: string | null;
-  spaceName?: string;
-  threadId?: string;
-  conversationId?: string;
-  memberId?: string;
-  memberNickname?: string;
-  workspaceId?: string;
   initialSection?: 'tasks' | 'files' | 'details' | 'customize' | null;
+  initialSelectedItemId?: string | null;
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
   sectionNonce?: number;
@@ -26,6 +23,8 @@ export default function WorkspaceCollaborationStagePanel(
   const panelActions = useOptionalPanelActionsContext();
   const [panelParams, setPanelParams] =
     useState<WorkspaceCollaborationStageParams>(() => props?.params ?? {});
+  const { data: bots = [] } = useBotsQuery();
+  const { data: groups = [] } = useGlobalGroups();
 
   useEffect(() => {
     if (props?.params) {
@@ -59,6 +58,7 @@ export default function WorkspaceCollaborationStagePanel(
         botId,
         spaceId: null,
         initialSection: null,
+        initialSelectedItemId: null,
         initialTaskCreateKind: null,
         sectionNonce: Date.now(),
       };
@@ -66,6 +66,59 @@ export default function WorkspaceCollaborationStagePanel(
       props?.api?.updateParameters(nextParams);
     },
     [props?.api]
+  );
+
+  const handleSelectItem = useCallback(
+    (item: BotItemRecord) => {
+      const nextParams: WorkspaceCollaborationStageParams = {
+        targetType: 'bot',
+        botId: item.botId,
+        spaceId: null,
+        initialSection: 'tasks',
+        initialSelectedItemId: item.id,
+        initialTaskCreateKind: null,
+        sectionNonce: Date.now(),
+      };
+      setPanelParams(nextParams);
+      props?.api?.updateParameters(nextParams);
+    },
+    [props?.api]
+  );
+
+  const handleSelectBotId = useCallback(
+    (nextBotId: string) => {
+      if (!nextBotId) {
+        props?.api?.close();
+        return;
+      }
+      const nextParams: WorkspaceCollaborationStageParams = {
+        ...panelParams,
+        targetType: 'bot',
+        botId: nextBotId,
+        spaceId: null,
+      };
+      setPanelParams(nextParams);
+      props?.api?.updateParameters(nextParams);
+    },
+    [panelParams, props?.api]
+  );
+
+  const handleSelectGroupId = useCallback(
+    (nextGroupId: string) => {
+      if (!nextGroupId) {
+        props?.api?.close();
+        return;
+      }
+      const nextParams: WorkspaceCollaborationStageParams = {
+        ...panelParams,
+        targetType: 'group',
+        spaceId: nextGroupId,
+        botId: null,
+      };
+      setPanelParams(nextParams);
+      props?.api?.updateParameters(nextParams);
+    },
+    [panelParams, props?.api]
   );
 
   const botId =
@@ -81,6 +134,16 @@ export default function WorkspaceCollaborationStagePanel(
     panelParams.targetType === 'bot' ||
     (botId !== null && panelParams.targetType !== 'group');
 
+  const resolvedTitle = isBotMode
+    ? bots.find((b) => b.id === botId)?.name
+    : groups.find((g) => g.id === groupId)?.name;
+
+  useEffect(() => {
+    if (resolvedTitle && props?.api?.setTitle) {
+      props.api.setTitle(resolvedTitle);
+    }
+  }, [props?.api, resolvedTitle]);
+
   return (
     <div
       className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface-content)]"
@@ -91,10 +154,12 @@ export default function WorkspaceCollaborationStagePanel(
         <GlobalBotsWorkbench
           initialBotId={botId}
           initialSection={panelParams.initialSection ?? null}
+          initialSelectedItemId={panelParams.initialSelectedItemId ?? null}
           initialTaskCreateKind={panelParams.initialTaskCreateKind ?? null}
           createTaskNonce={panelParams.createTaskNonce}
           sectionNonce={panelParams.sectionNonce}
           hideSidebar
+          onSelectBotId={handleSelectBotId}
           onOpenWorkspaceConversation={
             panelActions ? handleOpenWorkspaceConversation : undefined
           }
@@ -103,6 +168,8 @@ export default function WorkspaceCollaborationStagePanel(
         <GlobalGroupWorkbench
           initialGroupId={groupId}
           hideSidebar
+          onSelectGroupId={handleSelectGroupId}
+          onSelectItem={handleSelectItem}
           onNavigateToBot={handleNavigateToBot}
         />
       )}

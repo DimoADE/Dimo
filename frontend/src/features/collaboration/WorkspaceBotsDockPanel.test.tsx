@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HotkeysProvider } from 'react-hotkeys-hook';
@@ -535,6 +536,192 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     ).toBeNull();
     expect(silentRow).not.toHaveTextContent('claude-sonnet-4-5');
     expect(silentRow).not.toHaveTextContent('Claude Code');
+  });
+
+  it('closes the collaboration stage dockview tab when deleting the last bot and skips redundant sidebar queries', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createTransport([MOCK_BOT], []);
+    const mockApi = {
+      onDidParametersChange: vi.fn(() => ({ dispose: vi.fn() })),
+      updateParameters: vi.fn(),
+      setTitle: vi.fn(),
+      close: vi.fn(),
+    };
+
+    renderWithProviders(
+      <WorkspaceCollaborationStagePanel
+        params={{
+          targetType: 'bot',
+          botId: MOCK_BOT.id,
+          spaceId: null,
+          initialSection: 'customize',
+        }}
+        api={mockApi as never}
+      />,
+      transport
+    );
+
+    const deleteTrigger = await screen.findByRole('button', {
+      name: /^delete bot$/i,
+    });
+
+    // When migration is not needed and sidebar is hidden, connector accounts list is not fetched eagerly
+    expect(call).not.toHaveBeenCalledWith(
+      'bot_v2.connector_accounts_list',
+      expect.anything()
+    );
+
+    await user.click(deleteTrigger);
+
+    const confirmButtons = await screen.findAllByRole('button', {
+      name: /^delete bot$/i,
+    });
+    await user.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: MOCK_BOT.id,
+        deleteHomeDir: false,
+      });
+      expect(mockApi.close).toHaveBeenCalledTimes(1);
+    });
+    expect(mockApi.updateParameters).not.toHaveBeenCalled();
+  });
+
+  it('enables Open in Workspace for worker timelines when targetProjectId is null and skips badge queries for non-active bots', async () => {
+    const user = userEvent.setup();
+    const otherBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-other',
+      slug: 'other-bot',
+      name: 'Other Bot',
+    };
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        switch (command) {
+          case 'bot_v2.list':
+            return [MOCK_BOT, otherBot];
+          case 'bot_v2.items_list':
+            if (args.botId === MOCK_BOT.id) {
+              return [
+                {
+                  id: 'item-no-proj',
+                  botId: MOCK_BOT.id,
+                  groupId: null,
+                  parentItemId: null,
+                  title: 'Ad-hoc workspace task',
+                  summary: null,
+                  status: 'working',
+                  priority: 'normal',
+                  sourceKind: 'user',
+                  sourceRef: null,
+                  needsYouReason: null,
+                  needsYouPayload: null,
+                  waitingUntil: null,
+                  waitingEventTopic: null,
+                  version: 1,
+                  createdAt: '2026-11-30T00:00:00Z',
+                  updatedAt: '2026-11-30T00:00:00Z',
+                  workers: [
+                    {
+                      id: 'worker-no-proj',
+                      itemId: 'item-no-proj',
+                      botId: MOCK_BOT.id,
+                      delegationRunId: 'del-1',
+                      conversationId: 'conv-worker-null-proj',
+                      roleLabel: 'Ad-hoc Worker',
+                      targetEnvironmentId: null,
+                      targetProjectId: null,
+                      worktreeStrategy: 'none',
+                      worktreePath: null,
+                      gitBranch: null,
+                      agentId: 'claude-code',
+                      modelId: null,
+                      status: 'running',
+                      progressPhase: 'Working',
+                      resultSummary: null,
+                      errorMessage: null,
+                      handedOverAt: null,
+                      createdAt: '2026-11-30T00:00:00Z',
+                      updatedAt: '2026-11-30T00:00:00Z',
+                      finishedAt: null,
+                    },
+                  ],
+                },
+              ];
+            }
+            return [];
+          case 'conversation_detail':
+            return {
+              summary: {
+                id: 'conv-worker-null-proj',
+                workspace_id: 'ws-null-proj',
+              },
+              timeline: { rows: [] },
+            };
+          case 'bot_v2.chat_ensure':
+            return {
+              botId: String(args.botId ?? MOCK_BOT.id),
+              conversationId: 'conv-bot-release',
+              sessionId: 'conv-bot-release',
+            };
+          case 'bot_v2.chat_list_sessions':
+          case 'bot_v2.automations_list':
+          case 'group_v2.list':
+            return [];
+          case 'bot_v2.migration_status':
+            return {
+              needsConnectorInheritanceSelection: false,
+              migratedBotCount: 0,
+              migratedAccountCount: 0,
+            };
+          default:
+            return null;
+        }
+      }
+    );
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: call as BackendTransport['call'],
+      listen: vi.fn(async () => () => {}),
+    };
+
+    renderWithProviders(
+      <WorkspaceCollaborationStagePanel
+        params={{
+          targetType: 'bot',
+          botId: MOCK_BOT.id,
+          spaceId: null,
+          initialSection: 'tasks',
+          initialSelectedItemId: 'item-no-proj',
+        }}
+      />,
+      transport
+    );
+
+    const workerRow = await screen.findByTestId(
+      'worker-session-row-worker-no-proj'
+    );
+    const openTimelineBtn = within(workerRow).getByRole('button', {
+      name: /ad-hoc workspace task/i,
+    });
+    // Badge queries for non-active bots must not run when sidebar is hidden
+    expect(call).not.toHaveBeenCalledWith(
+      'bot_v2.items_list',
+      expect.objectContaining({ botId: 'bot-other' })
+    );
+
+    await user.click(openTimelineBtn);
+
+    const openWorkspaceBtn = await screen.findByTestId(
+      'worker-timeline-open-workspace'
+    );
+    await user.click(openWorkspaceBtn);
+
+    expect(openSessionTabMock).toHaveBeenCalledWith({
+      sessionId: 'conv-worker-null-proj',
+      workspaceId: 'ws-null-proj',
+    });
   });
 });
 

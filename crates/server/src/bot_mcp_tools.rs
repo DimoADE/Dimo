@@ -9,9 +9,10 @@ use std::{
 };
 
 use api_types::bot_v2::{
-    BotConnectorOffer, BotHostEvent, BotItemPriority, BotItemSourceKind, BotItemStatus,
-    BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorAccountStatus, ConnectorBindingKind,
-    ConnectorOwnerKind, CreateBotItemRequest, DispatchWorkerRequest, UpdateBotItemRequest,
+    BotConnectorOffer, BotConnectorOfferRecord, BotHostEvent, BotItemPriority, BotItemSourceKind,
+    BotItemStatus, BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorAccountStatus,
+    ConnectorBindingKind, ConnectorOwnerKind, CreateBotItemRequest, DispatchWorkerRequest,
+    UpdateBotItemRequest,
 };
 use bots::{
     BotConnectorService, BotError, BotHomeService, BotItemService, BotMemoryService,
@@ -32,33 +33,11 @@ use uuid::Uuid;
 
 /// `HostEventBus` channel name for Bot v2 push events (`BotHostEvent`).
 pub use crate::host::events::BOT_V2_HOST_EVENT;
-
-/// Complete list of the 14 Bot v2 MCP tool names.
-pub const BOT_V2_TOOL_NAMES: &[&str] = &[
-    "bot_item_create",
-    "bot_item_update",
-    "bot_item_list",
-    "worker_dispatch",
-    "worker_batch_dispatch",
-    "worker_inspect",
-    "worker_steer",
-    "worker_cancel",
-    "worker_respond",
-    "workspace_topology",
-    "connector_offer",
-    "memory_read",
-    "memory_write",
-    "memory_search",
-];
-
-/// Read-only Bot v2 MCP tools eligible for `readOnlyHint: true`.
-pub const BOT_V2_READ_ONLY_TOOLS: &[&str] = &[
-    "bot_item_list",
-    "worker_inspect",
-    "workspace_topology",
-    "memory_read",
-    "memory_search",
-];
+/// Canonical Bot v2 MCP tool names, read-only tool list, and strict JSON schemas
+/// shared between Host (`server`) and `dimo-mcp`.
+pub use delegation_proto::{
+    BOT_V2_READ_ONLY_TOOLS, BOT_V2_TOOL_NAMES, bot_v2_tool_schemas, is_bot_v2_tool,
+};
 
 /// Scope strings enforced by least-privilege `bot_coordinator_scopes()` and `bot_worker_scopes()`.
 pub const SCOPE_BOT_ITEM_READ: &str = "bot.item.read";
@@ -71,11 +50,6 @@ pub const SCOPE_BOT_TOPOLOGY_READ: &str = "bot.topology.read";
 pub const SCOPE_BOT_CONNECTOR_OFFER: &str = "bot.connector.offer";
 pub const SCOPE_BOT_MEMORY_READ: &str = "bot.memory.read";
 pub const SCOPE_BOT_MEMORY_WRITE: &str = "bot.memory.write";
-
-/// Returns `true` when `name` is one of the 14 Bot v2 MCP tools.
-pub fn is_bot_v2_tool(name: &str) -> bool {
-    BOT_V2_TOOL_NAMES.contains(&name)
-}
 
 /// Returns the required scope string for a Bot v2 MCP tool.
 pub fn required_scope_for_bot_tool(tool_name: &str) -> Option<&'static str> {
@@ -209,6 +183,16 @@ impl BotSessionTokenRegistry {
 /// Optional sink invoked whenever `connector_offer` emits a [`BotConnectorOffer`].
 pub type ConnectorOfferSink = Arc<dyn Fn(BotConnectorOffer) + Send + Sync>;
 
+/// Optional async persister invoked whenever `connector_offer` emits a [`BotConnectorOfferRecord`].
+pub type ConnectorOfferPersister = Arc<
+    dyn Fn(
+            BotConnectorOfferRecord,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BotError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Service bundle delegating all 14 Bot v2 MCP tools to `crates/bots` domain traits.
 #[derive(Clone)]
 pub struct BotMcpToolsContext {
@@ -219,6 +203,8 @@ pub struct BotMcpToolsContext {
     pub connectors: Arc<dyn BotConnectorService>,
     pub events: Option<Arc<crate::HostEventBus>>,
     pub offer_sink: Option<ConnectorOfferSink>,
+    pub offer_persister: Option<ConnectorOfferPersister>,
+    pub relay_tokens: Option<Arc<crate::bot_mcp_relay::BotRelayTokenRegistry>>,
 }
 
 impl BotMcpToolsContext {
@@ -237,6 +223,8 @@ impl BotMcpToolsContext {
             connectors,
             events: None,
             offer_sink: None,
+            offer_persister: None,
+            relay_tokens: None,
         }
     }
 
@@ -247,6 +235,19 @@ impl BotMcpToolsContext {
 
     pub fn with_offer_sink(mut self, sink: ConnectorOfferSink) -> Self {
         self.offer_sink = Some(sink);
+        self
+    }
+
+    pub fn with_offer_persister(mut self, persister: ConnectorOfferPersister) -> Self {
+        self.offer_persister = Some(persister);
+        self
+    }
+
+    pub fn with_relay_tokens(
+        mut self,
+        relay_tokens: Arc<crate::bot_mcp_relay::BotRelayTokenRegistry>,
+    ) -> Self {
+        self.relay_tokens = Some(relay_tokens);
         self
     }
 }
@@ -422,282 +423,6 @@ pub fn authorize_bot_v2_tool(
     Ok(())
 }
 
-/// Returns strict JSON schemas for all 14 Bot v2 MCP tools.
-pub fn bot_v2_tool_schemas() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "bot_item_create",
-            "description": "Create a persistent BotItem to track non-trivial work for this Bot.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["title"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string", "description": "Optional bot_id (must match authenticated session bot_id)." },
-                    "title": { "type": "string", "minLength": 1, "description": "Short action-oriented title for the work item." },
-                    "summary": { "type": "string", "description": "Detailed brief or acceptance criteria." },
-                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
-                    "status": { "type": "string", "enum": ["open", "working", "needs_you", "waiting"] },
-                    "group_id": { "type": "string", "description": "Optional GroupSpace ID when projecting into a multi-Bot group." },
-                    "parent_item_id": { "type": "string", "description": "Optional parent BotItem ID for decomposition." },
-                    "source_kind": { "type": "string", "enum": ["user", "im", "pulse", "look_around", "group", "system"] },
-                    "source_ref": { "type": "string", "description": "Optional source message/event reference." },
-                    "needs_you_reason": { "type": "string" },
-                    "needs_you_payload": { "type": "object" },
-                    "waiting_until": { "type": "string", "description": "Optional RFC3339 UTC wake timestamp." },
-                    "waiting_event_topic": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "bot_item_update",
-            "description": "Update an existing BotItem using optimistic locking (`expected_version`).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["item_id", "expected_version"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "item_id": { "type": "string", "minLength": 1 },
-                    "expected_version": { "type": "integer", "minimum": 1 },
-                    "title": { "type": "string", "minLength": 1 },
-                    "summary": { "type": "string" },
-                    "status": { "type": "string", "enum": ["open", "working", "needs_you", "waiting", "done", "dismissed"] },
-                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
-                    "needs_you_reason": { "type": ["string", "null"] },
-                    "needs_you_payload": { "type": ["object", "null"] },
-                    "waiting_until": { "type": ["string", "null"] },
-                    "waiting_event_topic": { "type": ["string", "null"] }
-                }
-            }
-        }),
-        read_only_tool(json!({
-            "name": "bot_item_list",
-            "description": "List persistent BotItems owned by this Bot, optionally filtered by status.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "status": { "type": "string", "enum": ["open", "working", "needs_you", "waiting", "done", "dismissed"] },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
-                }
-            }
-        })),
-        json!({
-            "name": "worker_dispatch",
-            "description": "Dispatch an observable Bot Worker in an isolated Git worktree or paired remote host for a BotItem.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["item_id", "prompt"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "item_id": { "type": "string", "minLength": 1 },
-                    "prompt": { "type": "string", "minLength": 1, "description": "Self-contained brief for the Worker." },
-                    "role_label": { "type": "string", "description": "Short role label shown in the Worker card (e.g. 'Backend Fix', 'Test Audit')." },
-                    "host": { "type": "string", "description": "Target host ('local' or paired environment_id)." },
-                    "target_environment_id": { "type": "string", "description": "Alias for `host`." },
-                    "project": { "type": "string", "description": "Target project_id from `workspace_topology`." },
-                    "target_project_id": { "type": "string", "description": "Alias for `project`." },
-                    "worktree": { "type": "string", "enum": ["new_worktree", "existing_worktree", "root", "scratch"] },
-                    "worktree_strategy": { "type": "string", "enum": ["new_worktree", "existing_worktree", "root", "scratch"] },
-                    "worktree_path": { "type": "string" },
-                    "git_branch": { "type": "string" },
-                    "agent_id": { "type": "string", "description": "Agent ID from `workspace_topology`." },
-                    "model": { "type": "string", "description": "Optional model override." },
-                    "model_id": { "type": "string", "description": "Alias for `model`." },
-                    "completion_wake": { "type": "string", "enum": ["always", "settled_only"] },
-                    "connector_grants": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Binding IDs marked `inheritable_by_workers = true` to expose to this Worker."
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "worker_batch_dispatch",
-            "description": "Dispatch 1..N observable Bot Workers in parallel across projects, worktrees, or paired hosts.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["workers"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "workers": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "items": {
-                            "type": "object",
-                            "required": ["item_id", "prompt"],
-                            "additionalProperties": false,
-                            "properties": {
-                                "bot_id": { "type": "string" },
-                                "item_id": { "type": "string", "minLength": 1 },
-                                "prompt": { "type": "string", "minLength": 1 },
-                                "role_label": { "type": "string" },
-                                "host": { "type": "string" },
-                                "target_environment_id": { "type": "string" },
-                                "project": { "type": "string" },
-                                "target_project_id": { "type": "string" },
-                                "worktree": { "type": "string", "enum": ["new_worktree", "existing_worktree", "root", "scratch"] },
-                                "worktree_strategy": { "type": "string", "enum": ["new_worktree", "existing_worktree", "root", "scratch"] },
-                                "worktree_path": { "type": "string" },
-                                "git_branch": { "type": "string" },
-                                "agent_id": { "type": "string" },
-                                "model": { "type": "string" },
-                                "model_id": { "type": "string" },
-                                "completion_wake": { "type": "string", "enum": ["always", "settled_only"] },
-                                "connector_grants": {
-                                    "type": "array",
-                                    "items": { "type": "string" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        read_only_tool(json!({
-            "name": "worker_inspect",
-            "description": "Inspect a Bot Worker's live status, progress phase, recent turn summaries, and pending questions.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["worker_run_id"],
-                "additionalProperties": false,
-                "properties": {
-                    "worker_run_id": { "type": "string", "minLength": 1 }
-                }
-            }
-        })),
-        json!({
-            "name": "worker_steer",
-            "description": "Send a follow-up steering instruction to a running or paused Bot Worker.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["worker_run_id", "instruction"],
-                "additionalProperties": false,
-                "properties": {
-                    "worker_run_id": { "type": "string", "minLength": 1 },
-                    "instruction": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "worker_cancel",
-            "description": "Cancel an active Bot Worker and roll back its temporary worktree if safe.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["worker_run_id"],
-                "additionalProperties": false,
-                "properties": {
-                    "worker_run_id": { "type": "string", "minLength": 1 },
-                    "reason": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "worker_respond",
-            "description": "Respond to a blocked Bot Worker's pending question or permission request within OrchestrationModeLimit (escalating above ceiling to BotItem(needs_you)).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["worker_run_id", "response"],
-                "additionalProperties": false,
-                "properties": {
-                    "worker_run_id": { "type": "string", "minLength": 1 },
-                    "response": { "description": "Structured JSON object or plain string answer for the Worker's pending request." }
-                }
-            }
-        }),
-        read_only_tool(json!({
-            "name": "workspace_topology",
-            "description": "Return a single-call aggregate snapshot of paired hosts, local/remote projects, and ready agents.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "include_offline_hosts": { "type": "boolean" },
-                    "include_unavailable_agents": { "type": "boolean" }
-                }
-            }
-        })),
-        json!({
-            "name": "connector_offer",
-            "description": "Emit an inline UI offer card proposing to bind an unassigned MCP server, IM channel, or Pulse source to this Bot.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["provider", "reason"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "provider": { "type": "string", "minLength": 1, "description": "Provider identifier (e.g. 'github', 'linear', 'feishu', 'slack')." },
-                    "connector_kind": { "type": "string", "enum": ["mcp_server", "im_channel", "pulse_source"] },
-                    "suggested_binding_id": { "type": "string", "description": "Suggested binding_id slug (defaults to normalized provider)." },
-                    "reason": { "type": "string", "minLength": 1, "description": "Why this Bot needs the connector." },
-                    "suggested_account_id": { "type": "string" },
-                    "suggested_allowed_tools": {
-                        "type": "array",
-                        "items": { "type": "string" }
-                    },
-                    "inheritable_by_workers": { "type": "boolean" }
-                }
-            }
-        }),
-        read_only_tool(json!({
-            "name": "memory_read",
-            "description": "Read scoped Bot Home memory (`MEMORY.md`, `SOUL.md`, `memory/topics/<slug>.md`, `memory/archive.md`, `memory/journal`, or full snapshot) wrapped in prompt-injection data fences.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "target": { "type": "string", "enum": ["memory", "soul", "topic", "archive", "journal", "snapshot"] },
-                    "topic": { "type": "string", "description": "Single-segment safe topic slug when target='topic'." },
-                    "max_journal_lines": { "type": "integer", "minimum": 1, "maximum": 200 },
-                    "fenced": { "type": "boolean", "description": "Wrap content in <untrusted_memory_data> fence (default: true)." }
-                }
-            }
-        })),
-        json!({
-            "name": "memory_write",
-            "description": "Write, update, or remove scoped Bot Home memory (`MEMORY.md`, `memory/topics/<slug>.md`, or `memory/journal/YYYY-MM.md`) enforcing SecretScanner, 14-day Re-add Guard, and line caps.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "target": { "type": "string", "enum": ["memory", "topic", "journal"] },
-                    "op": { "type": "string", "enum": ["add", "replace", "remove", "append"] },
-                    "content": { "type": "string", "description": "Memory text to write (required for add/replace/append)." },
-                    "section": { "type": "string", "description": "Optional Markdown heading in MEMORY.md." },
-                    "dated": { "type": "boolean", "description": "Prefix new MEMORY.md entry with [YYYY-MM-DD] (default: true; false for pinned rules)." },
-                    "match_text": { "type": "string", "description": "Line substring to match when op='replace' or op='remove' in MEMORY.md." },
-                    "topic": { "type": "string", "description": "Single-segment safe topic slug when target='topic'." },
-                    "reason": { "type": "string", "description": "Archival reason when op='remove'." }
-                }
-            }
-        }),
-        read_only_tool(json!({
-            "name": "memory_search",
-            "description": "Search scoped Bot Home memory (`MEMORY.md` and `memory/topics/*.md`) with prompt-injection data fencing.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "additionalProperties": false,
-                "properties": {
-                    "bot_id": { "type": "string" },
-                    "query": { "type": "string", "minLength": 1 },
-                    "topic": { "type": "string", "description": "Optional single-segment topic slug filter." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                    "fenced": { "type": "boolean", "description": "Wrap matched excerpts in <untrusted_memory_data> fence (default: true)." }
-                }
-            }
-        })),
-    ]
-}
-
 /// Returns only the Bot v2 tool schemas permitted for the given caller claims,
 /// `TokenPermissions`, and granted scopes.
 pub fn bot_v2_tool_schemas_for_caller(
@@ -715,21 +440,6 @@ pub fn bot_v2_tool_schemas_for_caller(
                 })
         })
         .collect()
-}
-
-fn read_only_tool(mut tool: Value) -> Value {
-    if let Some(obj) = tool.as_object_mut() {
-        obj.insert(
-            "annotations".to_string(),
-            json!({
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }),
-        );
-    }
-    tool
 }
 
 /// Executes one of the 14 Bot v2 MCP tools after enforcing role, scope, and
@@ -1025,16 +735,27 @@ async fn parse_and_validate_dispatch_request(
         }
     };
 
-    // Verify requested connector grants belong to this Bot, are enabled, and are inheritable.
+    // Verify requested connector grants are visible to this Bot (Bot-owned or active Group-owned
+    // MCP bindings, with Bot-overrides-Group precedence), enabled, and marked inheritable.
     if !connector_grants.is_empty() {
-        let bindings = ctx
+        let bot_bindings = ctx
             .connectors
             .list_bindings(ConnectorOwnerKind::Bot, &claims.bot_id)
             .await?;
+        let authorized_mcp_bindings = ctx
+            .connectors
+            .list_authorized_mcp_bindings(&claims.bot_id, false, &[])
+            .await?;
         for grant in &connector_grants {
-            let matching = bindings
+            let matching = bot_bindings
                 .iter()
-                .find(|binding| binding.binding_id == *grant && binding.enabled);
+                .find(|binding| binding.binding_id == *grant)
+                .filter(|binding| binding.enabled)
+                .or_else(|| {
+                    authorized_mcp_bindings
+                        .iter()
+                        .find(|binding| binding.binding_id == *grant && binding.enabled)
+                });
             match matching {
                 Some(binding) if binding.inheritable_by_workers => {}
                 Some(_) => {
@@ -1134,10 +855,26 @@ async fn handle_worker_inspect(
             claims.bot_id
         )));
     }
+    let pending_permission = snapshot
+        .pending_question
+        .as_ref()
+        .and_then(|v| v.get("pendingPermission"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    let pending_question = snapshot.pending_question.as_ref().and_then(|v| {
+        if v.get("pendingQuestion").is_some() || v.get("pendingPermission").is_some() {
+            v.get("pendingQuestion")
+                .filter(|q| !q.is_null())
+                .cloned()
+        } else {
+            Some(v.clone())
+        }
+    });
     Ok(json!({
         "worker": snapshot.worker,
         "recentTurnSummaries": snapshot.recent_turn_summaries,
-        "pendingQuestion": snapshot.pending_question,
+        "pendingPermission": pending_permission,
+        "pendingQuestion": pending_question,
     }))
 }
 
@@ -1179,6 +916,9 @@ async fn handle_worker_cancel(
     assert_worker_owned_by_bot(ctx, claims, worker_run_id).await?;
 
     let worker = ctx.workers.cancel_worker(worker_run_id, reason).await?;
+    if let Some(relay_tokens) = &ctx.relay_tokens {
+        relay_tokens.revoke_by_worker_run_id(&worker.id);
+    }
     Ok(json!({ "worker": worker }))
 }
 
@@ -1301,17 +1041,50 @@ async fn handle_connector_offer(
                 .map(|acct| acct.id.clone())
         });
 
+    let suggested_config = args
+        .get("suggested_config")
+        .or_else(|| args.get("suggestedConfig"))
+        .filter(|v| !v.is_null())
+        .cloned()
+        .or_else(|| {
+            optional_non_empty_str(args, "endpoint_url")
+                .or_else(|| optional_non_empty_str(args, "endpointUrl"))
+                .map(|url| json!({ "endpointUrl": url }))
+        });
+    let display_name = optional_non_empty_str(args, "name")
+        .map(str::to_string)
+        .unwrap_or_else(|| suggested_binding_id.clone());
+
     let offer = BotConnectorOffer {
         offer_id: Uuid::new_v4().to_string(),
         bot_id: claims.bot_id.clone(),
-        provider,
+        provider: provider.clone(),
         connector_kind,
-        suggested_binding_id,
-        reason,
+        suggested_binding_id: suggested_binding_id.clone(),
+        reason: reason.clone(),
+        suggested_account_id: suggested_account_id.clone(),
+        suggested_allowed_tools: suggested_allowed_tools.clone(),
+        inheritable_by_workers,
+    };
+
+    let offer_record = BotConnectorOfferRecord {
+        offer_id: offer.offer_id.clone(),
+        bot_id: offer.bot_id.clone(),
+        connector_kind: offer.connector_kind,
+        name: display_name,
+        summary: reason,
+        suggested_config,
+        created_at: Utc::now().to_rfc3339(),
+        provider: Some(provider),
+        suggested_binding_id: Some(suggested_binding_id),
         suggested_account_id,
         suggested_allowed_tools,
         inheritable_by_workers,
     };
+
+    if let Some(persister) = &ctx.offer_persister {
+        persister(offer_record.clone()).await?;
+    }
 
     if let Some(events) = &ctx.events {
         events.emit(
@@ -1329,6 +1102,7 @@ async fn handle_connector_offer(
         "emitted": true,
         "alreadyBound": already_bound,
         "offer": offer,
+        "offerRecord": offer_record,
         "availableAccounts": accounts,
     }))
 }
@@ -2178,6 +1952,7 @@ pub(crate) mod tests {
     #[test]
     fn exposes_all_14_bot_v2_tool_schemas_with_strict_definitions() {
         let schemas = bot_v2_tool_schemas();
+        assert_eq!(schemas, delegation_proto::bot_v2_tool_schemas());
         assert_eq!(schemas.len(), 14);
         let names: Vec<&str> = schemas
             .iter()
@@ -2192,7 +1967,16 @@ pub(crate) mod tests {
                     .is_some_and(|d| !d.trim().is_empty())
             );
             assert_eq!(schema["inputSchema"]["type"], "object");
+            assert_eq!(schema["inputSchema"]["additionalProperties"], false);
         }
+        let connector_offer = schemas
+            .iter()
+            .find(|s| s["name"] == "connector_offer")
+            .expect("connector_offer schema");
+        assert_eq!(
+            connector_offer["inputSchema"]["properties"]["connector_kind"]["enum"],
+            json!(["mcp_server", "im_channel", "pulse_source"])
+        );
         for ro in BOT_V2_READ_ONLY_TOOLS {
             let schema = schemas.iter().find(|s| s["name"] == *ro).expect("ro tool");
             assert_eq!(schema["annotations"]["readOnlyHint"], true, "{ro}");

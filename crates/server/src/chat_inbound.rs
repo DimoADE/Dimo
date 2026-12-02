@@ -1,19 +1,19 @@
 //! Host-owned IM inbound loops. Desktop and `vibex-server` start the same runtime.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex as StdMutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use api_types::{
     bot_v2::{
-        BotItemPriority, BotItemSourceKind, BotItemStatus, BotRecord, BotStatus,
-        ConnectorBindingKind, ConnectorOwnerKind, CreateBotItemRequest, GroupGovernanceMode,
-        GroupSpaceV2Record,
+        BotHostEvent, BotItemPriority, BotItemSourceKind, BotItemStatus, BotRecord, BotStatus,
+        ConnectorBindingKind, ConnectorOwnerKind, CreateBotItemRequest, GroupChatDispatchedTurn,
+        GroupGovernanceMode, GroupSpaceV2Record,
     },
     pulse::{BotConversationScope, BotMailboxPolicy},
 };
@@ -25,11 +25,15 @@ use bots::{
     },
     items::{BotItemService, SqliteBotItemService},
 };
+use agents::{ContentBlock, ConversationTimelineRow, TimelineRow, TurnRole};
 use chrono::Utc;
 use conversations::ConversationContext;
 use db::models::{
-    bot_v2::{BotConnectorBindingDb, BotDb, GroupSpaceV2Db, ensure_bot_v2_schema},
-    pulse::{PulseBotMailboxItem, SqlitePulseStore, ensure_pulse_schema},
+    bot_v2::{
+        BotConnectorBindingDb, BotDb, GroupChatMessageV2Db, GroupSpaceV2Db,
+        NewGroupChatMessageV2Row, ensure_bot_v2_schema,
+    },
+    pulse::{PulseBotMailboxItem, SqlitePulseStore, ensure_pulse_schema, pulse_outbox_wake},
 };
 use futures::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
@@ -39,27 +43,89 @@ use services::{
     services::chat_delivery::{feishu_tenant_token, http_client, load_channel_tokens},
     vault::CredentialVault,
 };
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite;
 use tokio_util::sync::CancellationToken;
 use utils::secret_scanner::SecretScanner;
 use uuid::Uuid;
 
-use crate::chat_notify::{
-    self, HttpImReactionAdapter, ImAckHandle, ImAckRequest, ImPlatform, ImReactionAdapter,
-    NeedsYouImNotification,
+use crate::{
+    chat_notify::{
+        self, HttpImReactionAdapter, ImAckHandle, ImAckRequest, ImPlatform, ImReactionAdapter,
+        NeedsYouImNotification,
+    },
+    host::events::{BOT_V2_HOST_EVENT, HostEventBus},
 };
 
 #[path = "chat_inbound_commands.rs"]
 mod commands;
-pub(crate) use commands::dispatch_command;
-use commands::{
-    dispatch_inbound_im_reply, handle_telegram_callback, telegram_send_reply, today_conversations,
-};
+use commands::{handle_telegram_callback, telegram_send_reply, today_conversations};
+
+fn maybe_wake_pulse_outbox_after_needs_you(raw_text: &str, reply_text: &str) -> bool {
+    let trimmed = raw_text.trim();
+    if (trimmed.starts_with("cb:ny:approve:") || trimmed.starts_with("cb:ny:deny:"))
+        && (reply_text.starts_with("Approved ") || reply_text.starts_with("Denied "))
+    {
+        pulse_outbox_wake().notify_one();
+        return true;
+    }
+    false
+}
+
+async fn handle_needs_you_callback_with_wake(
+    pool: &SqlitePool,
+    msg: &InboundImMessage,
+    callback_data: &str,
+) -> commands::CommandReply {
+    let reply = commands::handle_needs_you_callback(pool, msg, callback_data).await;
+    maybe_wake_pulse_outbox_after_needs_you(callback_data, &reply.text);
+    reply
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_command(
+    pool: &SqlitePool,
+    conversations: &ConversationContext,
+    text: &str,
+    sender_id: &str,
+    chat_id: &str,
+    channel_id: &str,
+    kind: &str,
+    config: &Value,
+) -> String {
+    let reply = commands::dispatch_command(
+        pool,
+        conversations,
+        text,
+        sender_id,
+        chat_id,
+        channel_id,
+        kind,
+        config,
+    )
+    .await;
+    maybe_wake_pulse_outbox_after_needs_you(text, &reply);
+    reply
+}
+
+async fn dispatch_inbound_im_reply(
+    pool: &SqlitePool,
+    conversations: &ConversationContext,
+    msg: &InboundImMessage,
+) -> commands::CommandReply {
+    let trimmed = msg.text.trim();
+    if trimmed.starts_with("cb:ny:") {
+        return handle_needs_you_callback_with_wake(pool, msg, trimmed).await;
+    }
+    let reply = commands::dispatch_inbound_im_reply(pool, conversations, msg).await;
+    maybe_wake_pulse_outbox_after_needs_you(&msg.text, &reply.text);
+    reply
+}
 
 const RECONCILE_SECS: u64 = 5;
 const SETTINGS_SECTION: &str = "chat_channels";
+pub(crate) const DEFAULT_WEIXIN_ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 struct ChatChannelRecord {
@@ -195,6 +261,11 @@ fn reconcile_notify() -> &'static tokio::sync::Notify {
     NOTIFY.get_or_init(tokio::sync::Notify::new)
 }
 
+/// Wakes the inbound IM reconciler immediately after channel or Bot IM connector binding changes.
+pub fn notify_chat_inbound_reconcile() {
+    reconcile_notify().notify_waiters();
+}
+
 pub(crate) fn set_connection_state(channel_id: &str, state: &str) {
     if let Ok(mut states) = connection_states().lock() {
         states.insert(channel_id.to_string(), state.to_string());
@@ -256,7 +327,7 @@ pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) 
         let mut running: HashMap<String, RunningChannel> = HashMap::new();
         let mut last_daily_report = String::new();
         loop {
-            if let Ok(targets) = inbound_targets().await {
+            if let Ok(targets) = inbound_targets(&pool).await {
                 let desired = targets
                     .iter()
                     .map(|target| target.channel_id.clone())
@@ -339,80 +410,323 @@ pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) 
     })
 }
 
-async fn inbound_targets() -> Result<Vec<InboundTarget>, String> {
-    let store = load_store().await?;
-    let ids = store
-        .channels
-        .iter()
-        .map(|channel| channel.id.clone())
-        .collect::<Vec<_>>();
-    let tokens = load_channel_tokens(&ids).await;
-    let mut targets = Vec::new();
-    for channel in store.channels.into_iter().filter(|channel| channel.enabled) {
-        if is_paused(&channel.id) {
-            continue;
+fn normalize_im_channel_kind(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "wechat" | "weixin-ilink" | "weixin_ilink" | "wechat-ilink" | "wechat_ilink" => {
+            "weixin".to_string()
         }
-        let token = tokens
-            .get(&channel.id)
-            .cloned()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| config_token(&channel.config));
-        match channel.kind.as_str() {
-            "telegram" if !token.is_empty() => targets.push(InboundTarget {
-                channel_id: channel.id,
+        other => other.to_string(),
+    }
+}
+
+fn normalize_bot_v2_im_config(kind: &str, config: &mut Value) {
+    let Some(obj) = config.as_object_mut() else {
+        return;
+    };
+    for (camel, snake) in [
+        ("baseUrl", "base_url"),
+        ("appId", "app_id"),
+        ("wsUrl", "ws_url"),
+        ("botToken", "bot_token"),
+        ("appSecret", "app_secret"),
+        ("accessToken", "access_token"),
+        ("transportMode", "mode"),
+    ] {
+        let missing = obj
+            .get(snake)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if missing
+            && let Some(val) = obj
+                .get(camel)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+        {
+            obj.insert(snake.to_string(), json!(val));
+        }
+    }
+
+    if kind == "weixin" {
+        let mode_missing = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if mode_missing {
+            obj.insert("mode".to_string(), json!("ilink"));
+        }
+        let is_ilink = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|v| v.trim().eq_ignore_ascii_case("ilink"))
+            .unwrap_or(false);
+        let base_url_missing = obj
+            .get("base_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if is_ilink && base_url_missing {
+            obj.insert("base_url".to_string(), json!(DEFAULT_WEIXIN_ILINK_BASE_URL));
+        }
+    }
+}
+
+fn push_inbound_target_for_channel(
+    targets: &mut Vec<InboundTarget>,
+    seen_ids: &mut HashSet<String>,
+    channel_id: String,
+    kind: &str,
+    token: String,
+    mut config: Value,
+) {
+    if is_paused(&channel_id) || !seen_ids.insert(channel_id.clone()) {
+        return;
+    }
+    let normalized_kind = normalize_im_channel_kind(kind);
+    match normalized_kind.as_str() {
+        "telegram" => {
+            if token.is_empty() {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    platform = "telegram",
+                    "skipping Telegram inbound polling: missing bot token"
+                );
+                set_connection_state(&channel_id, "error");
+                return;
+            }
+            targets.push(InboundTarget {
+                channel_id,
                 kind: "telegram".into(),
                 signature: format!("tg:{token}"),
                 token,
-                config: channel.config,
-            }),
-            "feishu" if !token.is_empty() => targets.push(InboundTarget {
-                channel_id: channel.id,
+                config,
+            });
+        }
+        "feishu" => {
+            if token.is_empty() {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    platform = "feishu",
+                    "skipping Feishu inbound listener: missing app_secret/token"
+                );
+                set_connection_state(&channel_id, "error");
+                return;
+            }
+            targets.push(InboundTarget {
+                channel_id,
                 kind: "feishu".into(),
-                signature: format!("fs:{}:{token}", config_str(&channel.config, "app_id")),
+                signature: format!("fs:{}:{token}", config_str(&config, "app_id")),
                 token,
-                config: channel.config,
-            }),
-            "weixin"
-                if !token.is_empty()
-                    && (config_str(&channel.config, "mode") == "ilink"
-                        || !config_str(&channel.config, "base_url").is_empty()) =>
-            {
-                targets.push(InboundTarget {
-                    channel_id: channel.id,
-                    kind: "weixin".into(),
-                    signature: format!("wx:{}:{token}", config_str(&channel.config, "base_url")),
-                    token,
-                    config: channel.config,
-                });
+                config,
+            });
+        }
+        "weixin" => {
+            let mode = config_str(&config, "mode").to_ascii_lowercase();
+            let use_ilink = mode.is_empty()
+                || mode == "ilink"
+                || !config_str(&config, "base_url").is_empty();
+            if !use_ilink {
+                tracing::info!(
+                    channel_id = %channel_id,
+                    platform = "weixin",
+                    mode = %mode,
+                    "Weixin channel configured in passive mode; background iLink polling disabled"
+                );
+                set_connection_state(&channel_id, "webhook");
+                return;
             }
-            "qq" => {
-                let ws_url = qq_ws_url(&channel.config);
-                if !ws_url.is_empty() {
-                    targets.push(InboundTarget {
-                        channel_id: channel.id,
-                        kind: "qq".into(),
-                        signature: format!(
-                            "qq:{ws_url}:{token}:{}",
-                            config_str(&channel.config, "base_url")
-                        ),
-                        token,
-                        config: channel.config,
-                    });
+            if token.is_empty() {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    platform = "weixin",
+                    mode = "ilink",
+                    "skipping Weixin iLink inbound polling: missing bot token"
+                );
+                set_connection_state(&channel_id, "error");
+                return;
+            }
+            let base_url = {
+                let configured = config_str(&config, "base_url");
+                if configured.is_empty() {
+                    if let Some(obj) = config.as_object_mut() {
+                        obj.insert("base_url".to_string(), json!(DEFAULT_WEIXIN_ILINK_BASE_URL));
+                        if mode.is_empty() {
+                            obj.insert("mode".to_string(), json!("ilink"));
+                        }
+                    }
+                    DEFAULT_WEIXIN_ILINK_BASE_URL.to_string()
+                } else {
+                    configured
                 }
+            };
+            tracing::debug!(
+                channel_id = %channel_id,
+                platform = "weixin",
+                mode = "ilink",
+                base_url = %base_url,
+                "enrolling Weixin iLink inbound polling target"
+            );
+            targets.push(InboundTarget {
+                channel_id,
+                kind: "weixin".into(),
+                signature: format!("wx:{base_url}:{token}"),
+                token,
+                config,
+            });
+        }
+        "qq" => {
+            let ws_url = qq_ws_url(&config);
+            if ws_url.is_empty() {
+                tracing::warn!(
+                    channel_id = %channel_id,
+                    platform = "qq",
+                    "skipping QQ inbound listener: missing ws_url"
+                );
+                set_connection_state(&channel_id, "error");
+                return;
             }
-            _ => {
-                let _ = channel.webhook_url;
-            }
+            targets.push(InboundTarget {
+                channel_id,
+                kind: "qq".into(),
+                signature: format!("qq:{ws_url}:{token}:{}", config_str(&config, "base_url")),
+                token,
+                config,
+            });
+        }
+        "slack" | "wecom" | "discord" | "dingtalk" | "webhook" => {
+            tracing::info!(
+                channel_id = %channel_id,
+                platform = %normalized_kind,
+                "IM channel uses passive webhook ingress (no background polling loop)"
+            );
+            set_connection_state(&channel_id, "webhook");
+        }
+        other => {
+            tracing::debug!(
+                channel_id = %channel_id,
+                platform = %other,
+                "ignoring unsupported IM inbound platform"
+            );
         }
     }
+}
+
+async fn inbound_targets(pool: &SqlitePool) -> Result<Vec<InboundTarget>, String> {
+    let mut targets = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    if let Ok(store) = load_store().await {
+        let ids = store
+            .channels
+            .iter()
+            .map(|channel| channel.id.clone())
+            .collect::<Vec<_>>();
+        let tokens = load_channel_tokens(&ids).await;
+        for channel in store.channels.into_iter().filter(|channel| channel.enabled) {
+            let token = tokens
+                .get(&channel.id)
+                .cloned()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| config_token(&channel.config));
+            let kind = channel.kind.clone();
+            let _ = channel.webhook_url;
+            push_inbound_target_for_channel(
+                &mut targets,
+                &mut seen_ids,
+                channel.id,
+                kind.as_str(),
+                token,
+                channel.config,
+            );
+        }
+    }
+
+    if let Ok(bindings) =
+        BotConnectorBindingDb::list_enabled_by_kind(pool, ConnectorBindingKind::ImChannel).await
+    {
+        let vault = chat_notify::default_im_credential_vault().await;
+        for binding in bindings {
+            let mut config = binding.config_json.clone();
+            let mut kind = binding_str(&config, &["platform", "provider", "kind", "channelKind"])
+                .map(normalize_im_channel_kind)
+                .unwrap_or_default();
+            if kind.is_empty()
+                && let Some(account_id) = binding.account_id.as_deref()
+                && let Ok(Some(account)) =
+                    db::models::bot_v2::ConnectorAccountDb::get_by_id(pool, account_id).await
+            {
+                kind = normalize_im_channel_kind(&account.provider);
+            }
+            if kind.is_empty() {
+                continue;
+            }
+            normalize_bot_v2_im_config(&kind, &mut config);
+
+            let channel_id = config
+                .get("channel_id")
+                .or_else(|| config.get("channelId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("bot-im:{}:{}", binding.owner_id, binding.binding_id));
+
+            let creds = chat_notify::resolve_im_credentials(
+                pool,
+                vault.as_deref(),
+                binding.account_id.as_deref(),
+                Some(&channel_id),
+                ImPlatform::parse(&kind),
+                &config,
+            )
+            .await;
+
+            if let Some(obj) = config.as_object_mut() {
+                if let Some(app_id) = creds.app_id.as_deref().filter(|v| !v.trim().is_empty())
+                    && !obj.contains_key("app_id")
+                {
+                    obj.insert("app_id".to_string(), json!(app_id));
+                }
+                if let Some(base_url) = creds.base_url.as_deref().filter(|v| !v.trim().is_empty())
+                    && !obj.contains_key("base_url")
+                {
+                    obj.insert("base_url".to_string(), json!(base_url));
+                }
+            }
+            normalize_bot_v2_im_config(&kind, &mut config);
+
+            let token = creds
+                .token
+                .or(creds.app_secret)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| config_token(&config));
+
+            push_inbound_target_for_channel(
+                &mut targets,
+                &mut seen_ids,
+                channel_id,
+                kind.as_str(),
+                token,
+                config,
+            );
+        }
+    }
+
     Ok(targets)
 }
 
 fn config_token(config: &Value) -> String {
     config
         .get("bot_token")
+        .or_else(|| config.get("botToken"))
         .or_else(|| config.get("app_secret"))
+        .or_else(|| config.get("appSecret"))
         .or_else(|| config.get("access_token"))
+        .or_else(|| config.get("accessToken"))
+        .or_else(|| config.get("token"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
@@ -560,12 +874,20 @@ fn spawn_receiver(
             cancel,
         )),
         "weixin" => {
+            let base_url = {
+                let configured = config_str(&target.config, "base_url");
+                if configured.is_empty() {
+                    DEFAULT_WEIXIN_ILINK_BASE_URL.to_string()
+                } else {
+                    configured
+                }
+            };
             crate::weixin_ilink::spawn_weixin_ilink_loop(
                 pool,
                 conversations,
                 target.channel_id.clone(),
                 target.token.clone(),
-                config_str(&target.config, "base_url"),
+                base_url,
                 target.config.clone(),
                 shutdown,
             );
@@ -633,6 +955,13 @@ fn spawn_telegram_loop(
                     offset = update_id + 1;
                 }
                 if let Some(callback) = update.get("callback_query") {
+                    let is_needs_you_cb = callback
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|data| {
+                            data.starts_with("cb:ny:approve:") || data.starts_with("cb:ny:deny:")
+                        });
                     handle_telegram_callback(
                         &pool,
                         &conversations,
@@ -643,6 +972,9 @@ fn spawn_telegram_loop(
                         callback,
                     )
                     .await;
+                    if is_needs_you_cb {
+                        pulse_outbox_wake().notify_one();
+                    }
                     continue;
                 }
                 let Some(text) = update.pointer("/message/text").and_then(Value::as_str) else {
@@ -1238,27 +1570,335 @@ pub struct ImReplyRouteContext {
     pub owner_kind: ConnectorOwnerKind,
     pub owner_id: String,
     #[serde(default)]
+    pub group_message_id: Option<String>,
+    #[serde(default)]
     pub ack_handle: Option<ImAckHandle>,
 }
 
-fn im_reply_routes() -> &'static StdMutex<HashMap<String, ImReplyRouteContext>> {
-    static ROUTES: OnceLock<StdMutex<HashMap<String, ImReplyRouteContext>>> = OnceLock::new();
-    ROUTES.get_or_init(|| StdMutex::new(HashMap::new()))
+fn bot_v2_event_bus() -> &'static StdMutex<Option<Arc<HostEventBus>>> {
+    static BUS: OnceLock<StdMutex<Option<Arc<HostEventBus>>>> = OnceLock::new();
+    BUS.get_or_init(|| StdMutex::new(None))
 }
 
-/// Registers an inbound IM reply route keyed by `thread_key` or `mailbox_item_id`.
+/// Registers the Host event bus so inbound IM group routing can broadcast
+/// [`BotHostEvent::GroupSpaceChanged`] live to connected UI clients.
+pub(crate) fn register_bot_v2_event_bus(events: Arc<HostEventBus>) {
+    if let Ok(mut guard) = bot_v2_event_bus().lock() {
+        *guard = Some(events);
+    }
+}
+
+pub(crate) fn emit_bot_v2_group_space_changed(group_id: &str) {
+    let bus = bot_v2_event_bus()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(events) = bus
+        && let Ok(payload) = serde_json::to_value(BotHostEvent::GroupSpaceChanged {
+            group_id: group_id.to_string(),
+        })
+    {
+        events.emit(BOT_V2_HOST_EVENT, payload);
+    }
+}
+
+/// Atomically appends a dispatched Bot turn into a persisted `group_chat_messages_v2` row
+/// so inbound IM messages appear with live turn references in the Group V2 UI.
+pub(crate) async fn backfill_group_message_dispatched_turn(
+    pool: &SqlitePool,
+    group_message_id: &str,
+    turn: GroupChatDispatchedTurn,
+) -> Result<bool, String> {
+    let trimmed_id = group_message_id.trim();
+    if trimmed_id.is_empty() {
+        return Ok(false);
+    }
+    let row = sqlx::query(
+        "SELECT dispatched_turns_json FROM group_chat_messages_v2 WHERE id = ?",
+    )
+    .bind(trimmed_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let existing_json: String = row
+        .try_get("dispatched_turns_json")
+        .unwrap_or_else(|_| "[]".to_string());
+    let mut turns: Vec<GroupChatDispatchedTurn> =
+        serde_json::from_str(&existing_json).unwrap_or_default();
+    if let Some(existing) = turns
+        .iter_mut()
+        .find(|t| t.bot_id == turn.bot_id && t.conversation_id == turn.conversation_id)
+    {
+        if existing.turn_id == turn.turn_id {
+            return Ok(false);
+        }
+        existing.turn_id = turn.turn_id;
+    } else {
+        turns.push(turn);
+    }
+    let serialized = serde_json::to_string(&turns).map_err(|err| err.to_string())?;
+    sqlx::query("UPDATE group_chat_messages_v2 SET dispatched_turns_json = ? WHERE id = ?")
+        .bind(serialized)
+        .bind(trimmed_id)
+        .execute(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+fn format_multiline_im_reply(blocks: &[ContentBlock], max_chars: usize) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for block in blocks {
+        if let ContentBlock::Text { text } = block {
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            let trimmed = normalized.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let combined = parts.join("\n");
+    if max_chars == 0 || combined.chars().count() <= max_chars {
+        Some(combined)
+    } else {
+        let mut truncated: String = combined.chars().take(max_chars).collect();
+        truncated.push('…');
+        Some(truncated)
+    }
+}
+
+/// Extracts the outbound IM reply text strictly from an [`TurnRole::Assistant`] turn.
+///
+/// Expects `rows` ordered newest-first (`ORDER BY sort_index DESC`).
+/// Never echoes [`TurnRole::User`] input and returns `None` when the completed assistant
+/// turn has no text blocks (e.g. a tool-only turn), while preserving multiline Markdown.
+pub(crate) fn extract_assistant_reply_from_timeline_rows(
+    rows: &[TimelineRow],
+    turn_id: Option<Uuid>,
+    max_chars: usize,
+) -> Option<String> {
+    if let Some(target_tid) = turn_id {
+        let target_tid_str = target_tid.to_string();
+        for timeline_row in rows {
+            if let ConversationTimelineRow::MessageTurn { turn, .. } = &timeline_row.row
+                && turn.role == TurnRole::Assistant
+                && (turn.id == target_tid_str
+                    || timeline_row.row_id == target_tid_str
+                    || timeline_row.row_id.contains(&target_tid_str)
+                    || turn.id.contains(&target_tid_str))
+            {
+                return format_multiline_im_reply(&turn.blocks, max_chars);
+            }
+        }
+    }
+
+    for timeline_row in rows {
+        let ConversationTimelineRow::MessageTurn { turn, .. } = &timeline_row.row else {
+            continue;
+        };
+        match turn.role {
+            TurnRole::System => continue,
+            TurnRole::User => return None,
+            TurnRole::Assistant => return format_multiline_im_reply(&turn.blocks, max_chars),
+        }
+    }
+    None
+}
+
+/// Loads recent timeline rows for `conversation_id` and extracts the assistant reply
+/// strictly for `TurnRole::Assistant` (matching `turn_id` when supplied), preserving
+/// multiline Markdown line breaks and never echoing user messages.
+#[allow(dead_code)]
+pub(crate) async fn extract_im_assistant_reply_for_turn(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+    turn_id: Option<Uuid>,
+    max_chars: usize,
+) -> Option<String> {
+    let raw_rows = sqlx::query(
+        "SELECT row_json FROM conversation_timeline_rows
+         WHERE conversation_id = ?
+           AND deleted_sequence IS NULL
+         ORDER BY sort_index DESC
+         LIMIT 32",
+    )
+    .bind(conversation_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+
+    let timeline_rows: Vec<TimelineRow> = raw_rows
+        .into_iter()
+        .filter_map(|row| row.try_get::<String, _>("row_json").ok())
+        .filter_map(|raw| serde_json::from_str::<TimelineRow>(&raw).ok())
+        .collect();
+
+    extract_assistant_reply_from_timeline_rows(&timeline_rows, turn_id, max_chars)
+}
+
+const IM_REPLY_ROUTE_TTL: Duration = Duration::from_secs(60 * 60);
+
+fn is_im_reply_route_expired(inserted_at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(inserted_at) >= IM_REPLY_ROUTE_TTL
+}
+
+#[derive(Default)]
+struct ImReplyRouteStore {
+    routes: HashMap<String, (Instant, ImReplyRouteContext)>,
+    conv_queues: HashMap<String, VecDeque<(Instant, ImReplyRouteContext)>>,
+}
+
+impl ImReplyRouteStore {
+    fn prune_routes(&mut self, now: Instant) {
+        self.routes
+            .retain(|_, (inserted_at, _)| !is_im_reply_route_expired(*inserted_at, now));
+    }
+
+    fn prune_conv_queues(&mut self, now: Instant) {
+        self.conv_queues.retain(|_, queue| {
+            queue.retain(|(inserted_at, _)| !is_im_reply_route_expired(*inserted_at, now));
+            !queue.is_empty()
+        });
+    }
+
+    fn register(&mut self, key: impl Into<String>, route: ImReplyRouteContext, now: Instant) {
+        self.prune_routes(now);
+        let key = key.into();
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.routes.insert(trimmed.to_string(), (now, route));
+    }
+
+    fn get(&mut self, key: &str, now: Instant) -> Option<ImReplyRouteContext> {
+        self.prune_routes(now);
+        self.routes
+            .get(key.trim())
+            .map(|(_, route)| route.clone())
+    }
+
+    fn take(&mut self, key: &str, now: Instant) -> Option<ImReplyRouteContext> {
+        self.prune_routes(now);
+        self.routes.remove(key.trim()).map(|(_, route)| route)
+    }
+
+    fn enqueue_conv(&mut self, conversation_id: &str, route: ImReplyRouteContext, now: Instant) {
+        self.prune_conv_queues(now);
+        let conv_id = conversation_id.trim();
+        if conv_id.is_empty() {
+            return;
+        }
+        self.conv_queues
+            .entry(conv_id.to_string())
+            .or_default()
+            .push_back((now, route));
+    }
+
+    fn cancel_conv(&mut self, conversation_id: &str, now: Instant) {
+        self.prune_conv_queues(now);
+        let conv_id = conversation_id.trim();
+        if conv_id.is_empty() {
+            return;
+        }
+        let remove_key = if let Some(queue) = self.conv_queues.get_mut(conv_id) {
+            queue.pop_back();
+            queue.is_empty()
+        } else {
+            false
+        };
+        if remove_key {
+            self.conv_queues.remove(conv_id);
+        }
+    }
+
+    fn take_for_turn(
+        &mut self,
+        conv_id: Uuid,
+        turn_id: Uuid,
+        now: Instant,
+    ) -> Option<ImReplyRouteContext> {
+        self.prune_routes(now);
+        self.prune_conv_queues(now);
+
+        let turn_key = format!("turn:{turn_id}");
+        if let Some((_, route)) = self.routes.remove(&turn_key) {
+            return Some(route);
+        }
+
+        let conv_key = conv_id.to_string();
+        if let Some(queue) = self.conv_queues.get_mut(&conv_key) {
+            let popped = queue.pop_front().map(|(_, route)| route);
+            if queue.is_empty() {
+                self.conv_queues.remove(&conv_key);
+            }
+            if popped.is_some() {
+                return popped;
+            }
+        }
+
+        let legacy_conv_key = format!("conv:{conv_id}");
+        self.routes.remove(&legacy_conv_key).map(|(_, route)| route)
+    }
+}
+
+fn im_reply_route_store() -> &'static StdMutex<ImReplyRouteStore> {
+    static STORE: OnceLock<StdMutex<ImReplyRouteStore>> = OnceLock::new();
+    STORE.get_or_init(|| StdMutex::new(ImReplyRouteStore::default()))
+}
+
+/// Registers an inbound IM reply route keyed by `thread_key`, `mailbox_item_id`, `turn:{id}`, or `conv:{id}`.
 pub fn register_im_reply_route(key: impl Into<String>, route: ImReplyRouteContext) {
-    if let Ok(mut map) = im_reply_routes().lock() {
-        map.insert(key.into(), route);
+    if let Ok(mut store) = im_reply_route_store().lock() {
+        store.register(key, route, Instant::now());
     }
 }
 
 /// Looks up a previously registered inbound IM reply route by `thread_key` or `mailbox_item_id`.
 pub fn get_im_reply_route(key: &str) -> Option<ImReplyRouteContext> {
-    im_reply_routes()
+    im_reply_route_store()
         .lock()
         .ok()
-        .and_then(|map| map.get(key.trim()).cloned())
+        .and_then(|mut store| store.get(key, Instant::now()))
+}
+
+/// Removes and returns a registered inbound IM reply route once claimed for outbound delivery.
+pub fn take_im_reply_route(key: &str) -> Option<ImReplyRouteContext> {
+    im_reply_route_store()
+        .lock()
+        .ok()
+        .and_then(|mut store| store.take(key, Instant::now()))
+}
+
+/// Enqueues an inbound IM reply route in FIFO order for a conversation before turn submission.
+pub fn enqueue_im_conv_reply_route(conversation_id: &str, route: ImReplyRouteContext) {
+    if let Ok(mut store) = im_reply_route_store().lock() {
+        store.enqueue_conv(conversation_id, route, Instant::now());
+    }
+}
+
+/// Pops the most recently enqueued IM reply route for a conversation when dispatch fails before submission.
+pub fn cancel_im_conv_reply_route(conversation_id: &str) {
+    if let Ok(mut store) = im_reply_route_store().lock() {
+        store.cancel_conv(conversation_id, Instant::now());
+    }
+}
+
+/// Resolves the IM reply route for a completed turn:
+/// 1. Exact `turn:{turn_id}` route if explicitly registered.
+/// 2. Front non-expired route from the per-conversation FIFO queue.
+/// 3. Legacy `conv:{conv_id}` fallback route.
+pub fn take_im_reply_route_for_turn(conv_id: Uuid, turn_id: Uuid) -> Option<ImReplyRouteContext> {
+    im_reply_route_store()
+        .lock()
+        .ok()
+        .and_then(|mut store| store.take_for_turn(conv_id, turn_id, Instant::now()))
 }
 
 /// Resolved Bot v2 owner target for an inbound IM connector binding.
@@ -1823,6 +2463,7 @@ pub async fn route_inbound_im_message_with_deps(
                 binding_id: Some(binding.binding_id.clone()),
                 owner_kind: binding.owner_kind,
                 owner_id: binding.owner_id.clone(),
+                group_message_id: None,
                 ack_handle: ack_handle.clone(),
             };
             register_im_reply_route(&thread_key, route_ctx.clone());
@@ -1862,6 +2503,7 @@ pub async fn route_inbound_im_message_with_deps(
                         tracing::warn!(error = %err, bot_id = %bot.id, "failed to enqueue IM turn into bot mailbox");
                     }
                     register_im_reply_route(&mailbox_item_id, route_ctx);
+                    pulse_outbox_wake().notify_one();
                     InboundImRouteOutcome::DeliveredToBot {
                         bot_id: bot.id,
                         bot_name: bot.name,
@@ -1873,6 +2515,42 @@ pub async fn route_inbound_im_message_with_deps(
                 ResolvedImTarget::Group { group, roster, .. } => {
                     let target_bot_ids = select_group_target_bots(&group, &roster, &msg.text);
                     let prompt_text = format_inbound_im_prompt(msg, Some(&group));
+                    let group_message_id = Uuid::new_v4().to_string();
+                    let mut group_route_ctx = route_ctx;
+                    group_route_ctx.group_message_id = Some(group_message_id.clone());
+                    register_im_reply_route(&thread_key, group_route_ctx.clone());
+
+                    let sender_label = msg
+                        .sender_display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(sender_base);
+                    if let Err(err) = GroupChatMessageV2Db::insert(
+                        pool,
+                        NewGroupChatMessageV2Row {
+                            id: group_message_id.clone(),
+                            group_id: group.id.clone(),
+                            sender_name: Some(format!(
+                                "{} ({})",
+                                sender_label,
+                                msg.platform.as_str()
+                            )),
+                            content: msg.text.clone(),
+                            routed_bot_ids: target_bot_ids.clone(),
+                            dispatched_turns: Vec::new(),
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            group_id = %group.id,
+                            "failed to persist inbound IM group message in group_chat_messages_v2"
+                        );
+                    }
+                    emit_bot_v2_group_space_changed(&group.id);
+
                     let mut mailbox_item_ids = Vec::with_capacity(target_bot_ids.len());
                     for bot_id in &target_bot_ids {
                         let mailbox_item_id = Uuid::new_v4().to_string();
@@ -1899,8 +2577,11 @@ pub async fn route_inbound_im_message_with_deps(
                         if let Err(err) = store.enqueue_bot_mailbox(&item).await {
                             tracing::warn!(error = %err, group_id = %group.id, bot_id = %bot_id, "failed to enqueue IM group turn");
                         }
-                        register_im_reply_route(&mailbox_item_id, route_ctx.clone());
+                        register_im_reply_route(&mailbox_item_id, group_route_ctx.clone());
                         mailbox_item_ids.push(mailbox_item_id);
+                    }
+                    if !mailbox_item_ids.is_empty() {
+                        pulse_outbox_wake().notify_one();
                     }
                     InboundImRouteOutcome::DeliveredToGroup {
                         group_id: group.id,
@@ -2580,4 +3261,658 @@ mod tests {
             other => panic!("expected fallback DeliveredToGroup, got {other:?}"),
         }
     }
+
+    #[test]
+    fn extract_im_assistant_reply_preserves_multiline_markdown_and_never_echoes_user_or_tool_only_turns()
+     {
+        let make_row = |row_id: &str, turn_id: &str, role: &str, blocks: Value| -> TimelineRow {
+            serde_json::from_value(json!({
+                "row_id": row_id,
+                "revision": 1,
+                "row": {
+                    "kind": "message_turn",
+                    "phase": "complete",
+                    "turn": {
+                        "id": turn_id,
+                        "role": role,
+                        "blocks": blocks,
+                        "timestamp": "2026-01-01T00:00:00Z"
+                    }
+                }
+            }))
+            .expect("valid TimelineRow")
+        };
+
+        let target_turn_id = Uuid::new_v4();
+        let older_turn_id = Uuid::new_v4();
+
+        // 1. Multiline Markdown reply from matching Assistant turn is preserved verbatim (newlines intact)
+        let multiline_md = "## Release Summary\r\n- Item A\r\n- Item B\n\n```rust\nfn ok() {}\n```";
+        let rows = vec![
+            make_row(
+                &format!("assistant:{target_turn_id}"),
+                &target_turn_id.to_string(),
+                "assistant",
+                json!([
+                    { "type": "text", "text": multiline_md },
+                    { "type": "text", "text": "Next steps:\n1. Ship it" }
+                ]),
+            ),
+            make_row(
+                "user:1",
+                "u1",
+                "user",
+                json!([{ "type": "text", "text": "Please summarize the release" }]),
+            ),
+        ];
+        let extracted = extract_assistant_reply_from_timeline_rows(&rows, Some(target_turn_id), 4000)
+            .expect("assistant reply should be extracted");
+        assert!(extracted.contains("## Release Summary\n- Item A\n- Item B"));
+        assert!(extracted.contains("```rust\nfn ok() {}\n```\nNext steps:\n1. Ship it"));
+
+        // 2. Tool-only Assistant turn returns None (NEVER echoes user input or replays older turn)
+        let tool_only_rows = vec![
+            make_row(
+                &format!("assistant:{target_turn_id}"),
+                &target_turn_id.to_string(),
+                "assistant",
+                json!([
+                    { "type": "thinking", "text": "calling tool..." }
+                ]),
+            ),
+            make_row(
+                "user:2",
+                "u2",
+                "user",
+                json!([{ "type": "text", "text": "Do NOT echo this user prompt" }]),
+            ),
+            make_row(
+                &format!("assistant:{older_turn_id}"),
+                &older_turn_id.to_string(),
+                "assistant",
+                json!([{ "type": "text", "text": "Old stale assistant message" }]),
+            ),
+        ];
+        assert_eq!(
+            extract_assistant_reply_from_timeline_rows(&tool_only_rows, Some(target_turn_id), 4000),
+            None
+        );
+
+        // 3. When newest row is a User turn (assistant produced no row yet), returns None (never echoes user)
+        let user_latest_rows = vec![
+            make_row(
+                "user:3",
+                "u3",
+                "user",
+                json!([{ "type": "text", "text": "User message only" }]),
+            ),
+            make_row(
+                &format!("assistant:{older_turn_id}"),
+                &older_turn_id.to_string(),
+                "assistant",
+                json!([{ "type": "text", "text": "Earlier assistant reply" }]),
+            ),
+        ];
+        assert_eq!(
+            extract_assistant_reply_from_timeline_rows(&user_latest_rows, None, 4000),
+            None
+        );
+        assert_eq!(
+            extract_assistant_reply_from_timeline_rows(&user_latest_rows, Some(target_turn_id), 4000),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn group_im_inbound_emits_group_space_changed_and_backfills_dispatched_turns() {
+        use api_types::bot_v2::{GroupMemberRole, WhoCanAskConfig, WhoCanAskPolicy};
+        use db::models::bot_v2::{
+            GroupMembershipV2Db, NewBotRow, NewGroupSpaceV2Row, UpsertBotConnectorBindingRow,
+            UpsertGroupMembershipV2Row,
+        };
+
+        let pool = bot_v2_test_pool().await;
+        let bus = Arc::new(HostEventBus::new());
+        let mut rx = bus.subscribe();
+        register_bot_v2_event_bus(bus);
+
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-im-grp-1".into(),
+                slug: "ops".into(),
+                name: "Ops Bot".into(),
+                home_path: "/tmp/bots/ops".into(),
+                default_agent_id: None,
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create bot");
+        GroupSpaceV2Db::insert(
+            &pool,
+            NewGroupSpaceV2Row {
+                id: "grp-im-live".into(),
+                slug: "im-live".into(),
+                name: "IM Live Group".into(),
+                home_path: "/tmp/groups/im-live".into(),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                tag_hue: None,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create group");
+        GroupMembershipV2Db::upsert(
+            &pool,
+            UpsertGroupMembershipV2Row {
+                id: "gm-im-live".into(),
+                group_id: "grp-im-live".into(),
+                bot_id: "bot-im-grp-1".into(),
+                role: GroupMemberRole::Supervisor,
+            },
+        )
+        .await
+        .expect("upsert member");
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-im-live".into(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-im-live".into(),
+                binding_id: "feishu-live".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "feishu",
+                    "channelId": "ch-im-live",
+                    "chatId": "oc_im_live"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: Some(WhoCanAskConfig {
+                    policy: WhoCanAskPolicy::Open,
+                    allowlist: vec![],
+                }),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("bind group");
+
+        let adapter = RecordingReactionAdapter::new();
+        let outcome = route_inbound_im_message_with_deps(
+            &pool,
+            None,
+            Some(&adapter),
+            &InboundImMessage {
+                platform: ImPlatform::Feishu,
+                channel_id: "ch-im-live".into(),
+                chat_id: "oc_im_live".into(),
+                sender_id: "ou_tester".into(),
+                sender_display_name: Some("Alice".into()),
+                text: "Check prod health".into(),
+                message_id: Some("om_live_1".into()),
+                thread_id: None,
+                message_type: Some("group".into()),
+                channel_config: json!({}),
+            },
+        )
+        .await;
+
+        let mailbox_item_id = match outcome {
+            InboundImRouteOutcome::DeliveredToGroup {
+                mailbox_item_ids, ..
+            } => mailbox_item_ids.into_iter().next().expect("mailbox item"),
+            other => panic!("expected DeliveredToGroup, got {other:?}"),
+        };
+
+        // 1. Verify GroupSpaceChanged was broadcast live on the HostEventBus
+        let mut saw_group_changed = false;
+        while let Ok(evt) = rx.try_recv() {
+            if evt.channel == BOT_V2_HOST_EVENT
+                && evt.payload.get("kind").and_then(Value::as_str) == Some("group_space_changed")
+                && evt.payload.get("groupId").and_then(Value::as_str) == Some("grp-im-live")
+            {
+                saw_group_changed = true;
+                break;
+            }
+        }
+        assert!(
+            saw_group_changed,
+            "expected BotHostEvent::GroupSpaceChanged to be emitted on inbound Group IM message"
+        );
+
+        // 2. Verify route carries group_message_id and backfill updates dispatched_turns_json
+        let route = take_im_reply_route(&mailbox_item_id).expect("route registered");
+        let group_msg_id = route
+            .group_message_id
+            .clone()
+            .expect("group_message_id attached to route");
+        let updated = backfill_group_message_dispatched_turn(
+            &pool,
+            &group_msg_id,
+            GroupChatDispatchedTurn {
+                bot_id: "bot-im-grp-1".into(),
+                conversation_id: "conv-grp-1".into(),
+                turn_id: "turn-grp-1".into(),
+            },
+        )
+        .await
+        .expect("backfill dispatched turn");
+        assert!(updated);
+
+        let messages = GroupChatMessageV2Db::list_by_group(&pool, "grp-im-live", Some(10))
+            .await
+            .expect("list group messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, group_msg_id);
+        assert_eq!(messages[0].dispatched_turns.len(), 1);
+        assert_eq!(messages[0].dispatched_turns[0].bot_id, "bot-im-grp-1");
+        assert_eq!(messages[0].dispatched_turns[0].conversation_id, "conv-grp-1");
+        assert_eq!(messages[0].dispatched_turns[0].turn_id, "turn-grp-1");
+    }
+
+    #[tokio::test]
+    async fn weixin_bot_v2_channel_defaults_to_ilink_transport_and_base_url() {
+        use db::models::bot_v2::{NewBotRow, UpsertBotConnectorBindingRow};
+
+        let pool = bot_v2_test_pool().await;
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-wx-1".into(),
+                slug: "wx-bot".into(),
+                name: "Weixin Bot".into(),
+                home_path: "/tmp/bots/wx-bot".into(),
+                default_agent_id: None,
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create bot");
+
+        // Binding omits `mode` and `base_url` — must default to `ilink` + DEFAULT_WEIXIN_ILINK_BASE_URL
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-wx-ilink".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-wx-1".into(),
+                binding_id: "wx-default".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "weixin",
+                    "channelId": "ch-wx-default-test",
+                    "botToken": "ilink-token-xyz"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert weixin binding");
+
+        let targets = inbound_targets(&pool).await.expect("load inbound targets");
+        let wx_target = targets
+            .iter()
+            .find(|t| t.channel_id == "ch-wx-default-test")
+            .expect("Weixin Bot V2 binding without explicit mode must default to ilink target");
+        assert_eq!(wx_target.kind, "weixin");
+        assert_eq!(wx_target.token, "ilink-token-xyz");
+        assert_eq!(config_str(&wx_target.config, "mode"), "ilink");
+        assert_eq!(
+            config_str(&wx_target.config, "base_url"),
+            DEFAULT_WEIXIN_ILINK_BASE_URL
+        );
+
+        // Explicit `wecom` passive mode should NOT enroll into ilink polling and should report `webhook` state
+        let mut passive_targets = Vec::new();
+        let mut seen = HashSet::new();
+        push_inbound_target_for_channel(
+            &mut passive_targets,
+            &mut seen,
+            "ch-wx-wecom-passive".into(),
+            "weixin",
+            "tok".into(),
+            json!({ "mode": "wecom" }),
+        );
+        assert!(passive_targets.is_empty());
+        assert_eq!(
+            connection_states()
+                .lock()
+                .expect("lock connection states")
+                .get("ch-wx-wecom-passive")
+                .map(String::as_str),
+            Some("webhook")
+        );
+    }
+
+    #[tokio::test]
+    async fn needs_you_im_approve_and_deny_callbacks_wake_pulse_outbox_immediately() {
+        use db::models::bot_v2::{NewBotRow, UpsertBotConnectorBindingRow};
+
+        let pool = bot_v2_test_pool().await;
+        ensure_pulse_schema(&pool).await.expect("pulse schema");
+
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-ny-wake".into(),
+                slug: "ny-wake-bot".into(),
+                name: "NY Wake Bot".into(),
+                home_path: "/tmp/bots/ny-wake-bot".into(),
+                default_agent_id: None,
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("create bot");
+
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: "bind-ny-wake".into(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-ny-wake".into(),
+                binding_id: "tg-ny".into(),
+                connector_kind: ConnectorBindingKind::ImChannel,
+                account_id: None,
+                config_json: json!({
+                    "platform": "telegram",
+                    "channelId": "ch-tg-ny",
+                    "ownerId": "owner-99"
+                }),
+                allowed_tools: Vec::new(),
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert owner binding");
+
+        let item_service = SqliteBotItemService::new(pool.clone());
+        let approve_item = item_service
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-ny-wake".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Approve external ask".into(),
+                summary: "Guest asked for status".into(),
+                status: BotItemStatus::NeedsYou,
+                priority: BotItemPriority::High,
+                source_kind: BotItemSourceKind::Im,
+                source_ref: Some("ch-tg-ny".into()),
+                needs_you_reason: Some("WhoCanAsk owner approval required".into()),
+                needs_you_payload: Some(json!({
+                    "kind": "im_who_can_ask_approval",
+                    "platform": "telegram",
+                    "chatId": "chat-guest",
+                    "senderId": "guest-1",
+                    "originalText": "Please summarize today's release"
+                })),
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create approve item");
+
+        let approve_cb = InboundImMessage {
+            platform: ImPlatform::Telegram,
+            channel_id: "ch-tg-ny".into(),
+            chat_id: "chat-owner".into(),
+            sender_id: "owner-99".into(),
+            sender_display_name: Some("Owner".into()),
+            text: format!("cb:ny:approve:{}", approve_item.id),
+            message_id: Some("m-approve".into()),
+            thread_id: None,
+            message_type: Some("private".into()),
+            channel_config: json!({}),
+        };
+
+        // Arm listener BEFORE resolving so any synchronous notify_one() is captured immediately.
+        let approve_woken = pulse_outbox_wake().notified();
+        tokio::pin!(approve_woken);
+        approve_woken.as_mut().enable();
+
+        let approve_reply =
+            handle_needs_you_callback_with_wake(&pool, &approve_cb, &approve_cb.text).await;
+        assert!(
+            approve_reply.text.starts_with("Approved "),
+            "expected Approved reply, got {:?}",
+            approve_reply.text
+        );
+        tokio::time::timeout(Duration::from_millis(250), approve_woken)
+            .await
+            .expect("cb:ny:approve must immediately wake pulse_outbox_wake()");
+
+        // Verify the approved mailbox item was enqueued for immediate pickup.
+        let store = SqlitePulseStore::new(pool.clone());
+        let claimed = store
+            .claim_next_bot_turn("bot-ny-wake", &Utc::now().to_rfc3339())
+            .await
+            .expect("claim bot turn");
+        assert!(
+            claimed.is_some(),
+            "approved im_who_can_ask_approval item must be queued in pulse_bot_mailbox"
+        );
+
+        // Also verify cb:ny:deny triggers instant wake.
+        let deny_item = item_service
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-ny-wake".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Deny external ask".into(),
+                summary: "Guest asked for secrets".into(),
+                status: BotItemStatus::NeedsYou,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::Im,
+                source_ref: Some("ch-tg-ny".into()),
+                needs_you_reason: Some("WhoCanAsk owner approval required".into()),
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create deny item");
+
+        let deny_cb = InboundImMessage {
+            text: format!("cb:ny:deny:{}", deny_item.id),
+            message_id: Some("m-deny".into()),
+            ..approve_cb
+        };
+        let deny_woken = pulse_outbox_wake().notified();
+        tokio::pin!(deny_woken);
+        deny_woken.as_mut().enable();
+
+        let deny_reply = handle_needs_you_callback_with_wake(&pool, &deny_cb, &deny_cb.text).await;
+        assert!(
+            deny_reply.text.starts_with("Denied "),
+            "expected Denied reply, got {:?}",
+            deny_reply.text
+        );
+        tokio::time::timeout(Duration::from_millis(250), deny_woken)
+            .await
+            .expect("cb:ny:deny must immediately wake pulse_outbox_wake()");
+    }
+
+    fn make_test_reply_route(tag: &str) -> ImReplyRouteContext {
+        ImReplyRouteContext {
+            platform: ImPlatform::Telegram,
+            channel_id: format!("ch-{tag}"),
+            chat_id: format!("chat-{tag}"),
+            reply_to_message_id: Some(format!("msg-{tag}")),
+            thread_id: Some(format!("thread-{tag}")),
+            message_type: Some("private".to_string()),
+            account_id: Some(format!("acct-{tag}")),
+            binding_id: Some(format!("bind-{tag}")),
+            owner_kind: ConnectorOwnerKind::Bot,
+            owner_id: format!("bot-{tag}"),
+            group_message_id: None,
+            ack_handle: None,
+        }
+    }
+
+    #[test]
+    fn im_conv_reply_queue_resolves_two_queued_turns_in_strict_fifo_order() {
+        let conv_id = Uuid::new_v4();
+        let conv_str = conv_id.to_string();
+        let real_turn_1 = Uuid::new_v4();
+        let real_turn_2 = Uuid::new_v4();
+
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("first"));
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("second"));
+
+        let r1 = take_im_reply_route_for_turn(conv_id, real_turn_1)
+            .expect("first queued turn must resolve first route");
+        assert_eq!(r1.chat_id, "chat-first");
+        assert_eq!(r1.reply_to_message_id.as_deref(), Some("msg-first"));
+
+        let r2 = take_im_reply_route_for_turn(conv_id, real_turn_2)
+            .expect("second queued turn must resolve second route");
+        assert_eq!(r2.chat_id, "chat-second");
+        assert_eq!(r2.reply_to_message_id.as_deref(), Some("msg-second"));
+
+        assert!(
+            take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).is_none(),
+            "queue must be empty after draining all enqueued routes"
+        );
+    }
+
+    #[test]
+    fn cancel_im_conv_reply_route_pops_failed_dispatch_without_disturbing_earlier_routes() {
+        let conv_id = Uuid::new_v4();
+        let conv_str = conv_id.to_string();
+
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("keep-1"));
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("keep-2"));
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("failed-dispatch"));
+
+        cancel_im_conv_reply_route(&conv_str);
+
+        let r1 = take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).expect("keep-1 route");
+        assert_eq!(r1.chat_id, "chat-keep-1");
+        let r2 = take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).expect("keep-2 route");
+        assert_eq!(r2.chat_id, "chat-keep-2");
+        assert!(
+            take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).is_none(),
+            "cancelled route must not remain in FIFO queue"
+        );
+
+        // Cancelling an empty/unknown conversation is a safe no-op.
+        cancel_im_conv_reply_route(&conv_str);
+    }
+
+    #[test]
+    fn im_reply_route_store_prunes_expired_routes_and_queues() {
+        let mut store = ImReplyRouteStore::default();
+        let t0 = Instant::now();
+        let t_fresh = t0 + Duration::from_secs(60);
+        let t_expired = t0 + IM_REPLY_ROUTE_TTL + Duration::from_secs(1);
+
+        let conv_expired = Uuid::new_v4();
+        let conv_mixed = Uuid::new_v4();
+
+        store.register("thread:stale", make_test_reply_route("stale-thread"), t0);
+        store.register("thread:fresh", make_test_reply_route("fresh-thread"), t_fresh);
+        store.enqueue_conv(
+            &conv_expired.to_string(),
+            make_test_reply_route("expired-q"),
+            t0,
+        );
+        store.enqueue_conv(
+            &conv_mixed.to_string(),
+            make_test_reply_route("mixed-old"),
+            t0,
+        );
+        store.enqueue_conv(
+            &conv_mixed.to_string(),
+            make_test_reply_route("mixed-new"),
+            t_fresh,
+        );
+
+        // At `t_expired`, `t0` entries have exceeded TTL while `t_fresh` entries are still live.
+        assert!(store.get("thread:stale", t_expired).is_none());
+        assert_eq!(
+            store
+                .get("thread:fresh", t_expired)
+                .expect("fresh thread route stays live")
+                .chat_id,
+            "chat-fresh-thread"
+        );
+        assert!(
+            !store.routes.contains_key("thread:stale"),
+            "expired route entry must be evicted from map"
+        );
+
+        assert!(
+            store
+                .take_for_turn(conv_expired, Uuid::new_v4(), t_expired)
+                .is_none()
+        );
+        assert!(
+            !store.conv_queues.contains_key(&conv_expired.to_string()),
+            "expired conversation queue key must be evicted"
+        );
+
+        let mixed = store
+            .take_for_turn(conv_mixed, Uuid::new_v4(), t_expired)
+            .expect("fresh entry in mixed queue must survive pruning of older entry");
+        assert_eq!(mixed.chat_id, "chat-mixed-new");
+        assert!(
+            !store.conv_queues.contains_key(&conv_mixed.to_string()),
+            "emptied conversation queue key must be removed"
+        );
+    }
+
+    #[test]
+    fn turn_exact_route_takes_precedence_over_conv_queue_and_legacy_conv_fallback() {
+        let conv_id = Uuid::new_v4();
+        let conv_str = conv_id.to_string();
+        let exact_turn_id = Uuid::new_v4();
+        let queued_turn_id = Uuid::new_v4();
+        let legacy_turn_id = Uuid::new_v4();
+
+        register_im_reply_route(
+            format!("conv:{conv_id}"),
+            make_test_reply_route("legacy-conv"),
+        );
+        enqueue_im_conv_reply_route(&conv_str, make_test_reply_route("fifo-queued"));
+        register_im_reply_route(
+            format!("turn:{exact_turn_id}"),
+            make_test_reply_route("exact-turn"),
+        );
+
+        // 1. Exact `turn:{turn_id}` wins first without consuming the FIFO queue.
+        let r_exact = take_im_reply_route_for_turn(conv_id, exact_turn_id)
+            .expect("exact turn route must resolve first");
+        assert_eq!(r_exact.chat_id, "chat-exact-turn");
+
+        // 2. Next turn resolves from the per-conversation FIFO queue.
+        let r_queued = take_im_reply_route_for_turn(conv_id, queued_turn_id)
+            .expect("FIFO queued route must resolve second");
+        assert_eq!(r_queued.chat_id, "chat-fifo-queued");
+
+        // 3. Once the FIFO queue is empty, legacy `conv:{conv_id}` fallback resolves.
+        let r_legacy = take_im_reply_route_for_turn(conv_id, legacy_turn_id)
+            .expect("legacy conv fallback must resolve third");
+        assert_eq!(r_legacy.chat_id, "chat-legacy-conv");
+
+        assert!(take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).is_none());
+    }
 }
+

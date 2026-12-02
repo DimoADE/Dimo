@@ -37,7 +37,6 @@ import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { openWorkspaceTerminal } from '@/components/layout/panels/openWorkspaceTerminal';
 import { contributionIconComponent } from '@/components/plugins/contributionIcon';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
-import { useOptionalCollaborationSpaceStore } from '@/features/collaboration/space/SpaceStoreContext';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
 import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
@@ -149,7 +148,6 @@ export const SessionCanvasDock = memo(function SessionCanvasDock({
   const { t } = useTranslation(['tasks', 'panels']);
   const system = useOptionalUserSystem();
   const worktree = useOptionalWorktree();
-  const collaboration = useOptionalCollaborationSpaceStore();
   const pluginPanels = usePluginHostContributions('app_panel');
   const selectableAgents = useSelectableAgents();
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -279,24 +277,6 @@ export const SessionCanvasDock = memo(function SessionCanvasDock({
               ))}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          <DropdownMenuItem
-            disabled={!collaboration}
-            onSelect={() =>
-              collaboration?.getSnapshot().openCreateMemberDialog()
-            }
-          >
-            <Bot className="size-4 text-muted-foreground" />
-            {t('hubCanvas.createAssistant')}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={!collaboration}
-            onSelect={() =>
-              collaboration?.getSnapshot().openCreateSpaceDialog()
-            }
-          >
-            <Bot className="size-4 text-muted-foreground" />
-            {t('hubCanvas.createGroupChat')}
-          </DropdownMenuItem>
 
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">

@@ -1,5 +1,9 @@
 import type { SerializedDockview } from 'dockview-core';
 import { LEFT_PANEL_IDS } from '@/utils/dockviewGroupPolicy';
+import {
+  MIN_LEFT_PANEL_HEIGHT,
+  MIN_LEFT_PANEL_WIDTH,
+} from '@/utils/dockviewWorkspaceConstraints';
 
 export type WorkspaceSidebarSide = 'left' | 'right';
 
@@ -34,8 +38,12 @@ type SerializedBranch = SerializedNode & {
 };
 
 const STORAGE_PREFIX = 'dimo:workspace-sidebar:';
-const MIN_SIDEBAR_WIDTH = 200;
-const MAX_SIDEBAR_WIDTH = 560;
+export const WORKSPACE_ACTIVITY_RAIL_WIDTH = 36;
+export const MIN_SIDEBAR_PANEL_WIDTH = MIN_LEFT_PANEL_WIDTH;
+export const MIN_SIDEBAR_PANEL_HEIGHT = MIN_LEFT_PANEL_HEIGHT;
+export const MIN_SIDEBAR_WIDTH =
+  WORKSPACE_ACTIVITY_RAIL_WIDTH + MIN_SIDEBAR_PANEL_WIDTH;
+export const MAX_SIDEBAR_WIDTH = 720;
 
 export const DEFAULT_WORKSPACE_SIDEBAR_STATE: WorkspaceSidebarState = {
   side: 'left',
@@ -57,9 +65,13 @@ function isSidebarPanelId(panelId: string): boolean {
   return LEFT_PANEL_IDS.has(panelId);
 }
 
-function copyNode(node: SerializedNode, views: string[]): SerializedLeaf {
+function copyNode(
+  node: SerializedNode,
+  views: string[],
+  shouldInclude: (panelId: string) => boolean
+): SerializedLeaf {
   const leaf = node as SerializedLeaf;
-  const activeView = isSidebarPanelId(leaf.data.activeView ?? '')
+  const activeView = shouldInclude(leaf.data.activeView ?? '')
     ? leaf.data.activeView
     : views[0];
   return {
@@ -74,43 +86,35 @@ function copyNode(node: SerializedNode, views: string[]): SerializedLeaf {
 
 function filterNode(
   node: SerializedNode,
-  includeSidebarPanels: boolean
+  shouldInclude: (panelId: string) => boolean
 ): SerializedNode | null {
   if (isLeaf(node)) {
-    const views = node.data.views.filter((panelId) =>
-      includeSidebarPanels
-        ? isSidebarPanelId(panelId)
-        : !isSidebarPanelId(panelId)
-    );
-    return views.length > 0 ? copyNode(node, views) : null;
+    const views = node.data.views.filter((panelId) => shouldInclude(panelId));
+    return views.length > 0 ? copyNode(node, views, shouldInclude) : null;
   }
 
   if (!isBranch(node)) return null;
   const children = node.data
-    .map((child) => filterNode(child, includeSidebarPanels))
+    .map((child) => filterNode(child, shouldInclude))
     .filter((child): child is SerializedNode => child !== null);
   if (children.length === 0) return null;
   if (children.length === 1) return children[0];
   return { ...node, data: children };
 }
 
-function filterLayout(
+function filterLayoutByPredicate(
   layout: SerializedDockview | null,
-  includeSidebarPanels: boolean
+  shouldInclude: (panelId: string) => boolean
 ): SerializedDockview | null {
   if (!layout?.grid?.root) return null;
   const root = filterNode(
     layout.grid.root as unknown as SerializedNode,
-    includeSidebarPanels
+    shouldInclude
   );
   if (!root) return null;
 
   const panels = Object.fromEntries(
-    Object.entries(layout.panels).filter(([panelId]) =>
-      includeSidebarPanels
-        ? isSidebarPanelId(panelId)
-        : !isSidebarPanelId(panelId)
-    )
+    Object.entries(layout.panels).filter(([panelId]) => shouldInclude(panelId))
   );
   const rootGroupIds = new Set<string>();
   const collectGroupIds = (node: SerializedNode) => {
@@ -143,19 +147,34 @@ function filterLayout(
 export function extractSidebarLayout(
   layout: SerializedDockview | null
 ): SerializedDockview | null {
-  return filterLayout(layout, true);
+  return filterLayoutByPredicate(layout, isSidebarPanelId);
 }
 
 export function removeSidebarPanels(
   layout: SerializedDockview | null
 ): SerializedDockview | null {
-  return filterLayout(layout, false);
+  return filterLayoutByPredicate(layout, (panelId) => !isSidebarPanelId(panelId));
 }
 
-export function clampWorkspaceSidebarWidth(width: number): number {
+export function removePanelsFromLayout(
+  layout: SerializedDockview | null,
+  panelIds: ReadonlySet<string>
+): SerializedDockview | null {
+  if (!layout || panelIds.size === 0) return layout;
+  return filterLayoutByPredicate(layout, (panelId) => !panelIds.has(panelId));
+}
+
+export function clampWorkspaceSidebarWidth(
+  width: number,
+  minWidth = MIN_SIDEBAR_WIDTH
+): number {
+  const effectiveMin = Math.min(
+    MAX_SIDEBAR_WIDTH,
+    Math.max(MIN_SIDEBAR_WIDTH, Math.round(minWidth))
+  );
   return Math.min(
     MAX_SIDEBAR_WIDTH,
-    Math.max(MIN_SIDEBAR_WIDTH, Math.round(width))
+    Math.max(effectiveMin, Math.round(width))
   );
 }
 

@@ -1,4 +1,4 @@
-//! HostCommand single-seam handlers for all 51 `bot_v2.*` and `group_v2.*` commands.
+//! HostCommand single-seam handlers for all 57 `bot_v2.*` and `group_v2.*` commands.
 //!
 //! Strict `[I2]` Port Purity: this module delegates 100% of operations through `crates/bots`
 //! service traits and `BotRuntime` helpers on `domains.bots` and never touches database internals directly.
@@ -8,18 +8,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agents::ConversationFileRef;
 use api_types::bot_v2::{
-    BotHostEvent, BotItemStatus, BotStatus, ConnectorOwnerKind, CreateBotItemRequest,
-    CreateBotRequest, DispatchWorkerRequest, ResolveNeedsYouRequest, UpdateBotItemRequest,
-    UpdateBotRequest, deserialize_double_option,
+    BotHostEvent, BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOwnerKind,
+    CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, ResolveNeedsYouRequest,
+    UpdateBotItemRequest, UpdateBotRequest, deserialize_double_option,
 };
 use application::{ApplicationError, DomainCommand};
 use bots::{
     BotConnectorService, BotError, BotHomeService, BotItemService, BotMemoryService,
     BotWorkerOrchestrator, GroupSpaceV2Service,
-    connectors::{
-        AcceptConnectorOfferInput, SaveConnectorAccountInput, UpsertConnectorBindingInput,
-    },
+    connectors::{SaveConnectorAccountInput, UpsertConnectorBindingInput},
     group::{CreateGroupSpaceV2Input, UpdateGroupSpaceV2Input},
     home::BotBundleImportRequest,
     items::BotItemListQuery,
@@ -29,6 +28,7 @@ use bots::{
     },
 };
 use chrono::Utc;
+use deployment::Deployment;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -36,7 +36,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 51 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 57 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -73,7 +73,9 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ConnectorBindingsList
             | DomainCommand::BotV2ConnectorBindingUpsert
             | DomainCommand::BotV2ConnectorBindingDelete
+            | DomainCommand::BotV2ConnectorOffersList
             | DomainCommand::BotV2ConnectorOfferAccept
+            | DomainCommand::BotV2ConnectorOfferDecide
             | DomainCommand::BotV2ChatEnsure
             | DomainCommand::BotV2ChatSend
             | DomainCommand::BotV2ChatListSessions
@@ -91,6 +93,10 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::GroupV2ChatSend
             | DomainCommand::GroupV2CharterRead
             | DomainCommand::GroupV2CharterWrite
+            | DomainCommand::GroupV2HomeList
+            | DomainCommand::GroupV2HomeRead
+            | DomainCommand::GroupV2HomeWrite
+            | DomainCommand::GroupV2UsageSummary
     )
 }
 
@@ -101,6 +107,15 @@ pub async fn dispatch(
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let bots = &domains.bots;
+    let global_default_agent = domains
+        .deployment
+        .config()
+        .read()
+        .await
+        .executor_profile
+        .executor
+        .clone();
+    bots.set_global_default_agent(Some(global_default_agent.clone()));
 
     match command {
         DomainCommand::BotV2List => {
@@ -126,6 +141,7 @@ pub async fn dispatch(
         }
         DomainCommand::BotV2Create => {
             let request: CreateBotRequest = parse_wrapped_or_flat(args, "request")?;
+            let skip_bootstrap_greeting = request.skip_bootstrap_greeting;
             let created = bots
                 .homes
                 .create_bot(request)
@@ -133,6 +149,15 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             sync_builtin_automations_for_bot(domains, &created.id).await;
             bots.watch_bot_home(&created.id, Path::new(&created.home_path));
+            if !skip_bootstrap_greeting {
+                let bots_clone = bots.clone();
+                let created_clone = created.clone();
+                tokio::spawn(async move {
+                    bots_clone
+                        .dispatch_bot_bootstrap_greeting(&created_clone)
+                        .await;
+                });
+            }
             to_json(created)
         }
         DomainCommand::BotV2Update => {
@@ -142,13 +167,24 @@ pub async fn dispatch(
                 .update_bot(&bot_id, request)
                 .await
                 .map_err(map_bot_error)?;
+            if matches!(updated.status, BotStatus::Archived | BotStatus::Paused) {
+                bots.revoke_and_evict_bot_mcp(&updated.id).await;
+            }
             to_json(updated)
         }
         DomainCommand::BotV2Delete => {
             let input: BotDeleteArgs = parse_args(args)?;
-            // Stop watching before removing the directory so OS file handles (especially on Windows)
-            // do not block directory removal.
+            // Stop watching and evict relay tokens/stdio subprocesses before removing the
+            // directory so OS file handles (especially on Windows) do not block removal.
             bots.unwatch_bot_home(&input.bot_id);
+            bots.revoke_and_evict_bot_mcp(&input.bot_id).await;
+            if let Err(err) = bots.remove_bot_from_all_groups(&input.bot_id).await {
+                tracing::warn!(
+                    bot_id = %input.bot_id,
+                    error = %err,
+                    "failed to remove deleted bot from group memberships"
+                );
+            }
             let deleted = bots
                 .homes
                 .delete_bot(&input.bot_id, input.delete_home_dir.unwrap_or(false))
@@ -171,6 +207,22 @@ pub async fn dispatch(
                         error = %err,
                         "failed to remove built-in Pulse automations for deleted bot"
                     );
+                }
+                match bots.cleanup_bot_pulse_rules(&input.bot_id).await {
+                    Ok(deleted_rule_ids) if !deleted_rule_ids.is_empty() => {
+                        for rule_id in &deleted_rule_ids {
+                            domains.pulse_engine.disarm_rule_sla(rule_id);
+                        }
+                        domains.emit_pulse_deck_changed();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            bot_id = %input.bot_id,
+                            error = %err,
+                            "failed to cascade-delete user-created Pulse rules for deleted bot"
+                        );
+                    }
                 }
             }
             to_json(deleted)
@@ -219,7 +271,23 @@ pub async fn dispatch(
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
             {
-                Some(explicit) => PathBuf::from(explicit),
+                Some(explicit) => {
+                    let candidate = PathBuf::from(explicit);
+                    if candidate.is_absolute() {
+                        candidate
+                    } else {
+                        if candidate
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                        {
+                            return Err(map_bot_error(BotError::PathTraversal(
+                                "dest_zip_path cannot contain parent directory traversal (`..`)"
+                                    .to_string(),
+                            )));
+                        }
+                        bots.exports_dir.join(candidate)
+                    }
+                }
                 None => {
                     let bot = bots
                         .homes
@@ -309,20 +377,42 @@ pub async fn dispatch(
         }
         DomainCommand::BotV2ItemResolveNeedsYou => {
             let request: ResolveNeedsYouRequest = parse_wrapped_or_flat(args, "request")?;
+            let decision = request.decision.clone();
+            let note = request.note.clone();
             let item = bots
                 .items
                 .resolve_needs_you(request)
                 .await
                 .map_err(map_bot_error)?;
+            bots.on_needs_you_resolved(&item, &decision, note.as_deref())
+                .await;
             to_json(item)
         }
         DomainCommand::BotV2WorkerDispatch => {
-            let request: DispatchWorkerRequest = parse_wrapped_or_flat(args, "request")?;
+            let mut request: DispatchWorkerRequest = parse_wrapped_or_flat(args, "request")?;
+            let has_explicit_agent = request
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            if !has_explicit_agent
+                && let Ok(bot) = bots.homes.get_bot(&request.bot_id).await
+                && bot
+                    .default_agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+            {
+                request.agent_id = Some(global_default_agent.as_str().to_string());
+            }
+            let completion_wake = request.completion_wake;
             let worker = bots
                 .workers
                 .dispatch_worker(request)
                 .await
                 .map_err(map_bot_error)?;
+            bots.record_worker_completion_wake(&worker.id, completion_wake)
+                .await;
             to_json(worker)
         }
         DomainCommand::BotV2WorkerInspect => {
@@ -350,6 +440,7 @@ pub async fn dispatch(
                 .cancel_worker(&input.worker_run_id, input.reason.as_deref())
                 .await
                 .map_err(map_bot_error)?;
+            bots.relay_tokens.revoke_by_worker_run_id(&worker.id);
             to_json(worker)
         }
         DomainCommand::BotV2WorkerHandOver => {
@@ -359,6 +450,8 @@ pub async fn dispatch(
                 .hand_over_worker(&input.worker_run_id)
                 .await
                 .map_err(map_bot_error)?;
+            bots.relay_tokens
+                .revoke_by_worker_run_id(&input.worker_run_id);
             to_json(result)
         }
         DomainCommand::BotV2WorkspaceTopology => {
@@ -382,7 +475,6 @@ pub async fn dispatch(
             let input: MemoryTidyRunArgs = parse_args(args)?;
             let dry_run = input.dry_run.unwrap_or(false);
             let run = bots
-                .memory
                 .trigger_tidy_up(MemoryTidyTriggerRequest {
                     bot_id: input.bot_id.clone(),
                     dry_run,
@@ -514,6 +606,8 @@ pub async fn dispatch(
                 .upsert_binding(input)
                 .await
                 .map_err(map_bot_error)?;
+            bots.evict_connector_binding_stdio(&saved.binding_id).await;
+            crate::chat_inbound::notify_chat_inbound_reconcile();
             to_json(saved)
         }
         DomainCommand::BotV2ConnectorBindingDelete => {
@@ -523,16 +617,70 @@ pub async fn dispatch(
                 .delete_binding(input.owner_kind, &input.owner_id, &input.binding_id)
                 .await
                 .map_err(map_bot_error)?;
+            if deleted {
+                bots.evict_connector_binding_stdio(&input.binding_id).await;
+                crate::chat_inbound::notify_chat_inbound_reconcile();
+            }
             to_json(deleted)
         }
-        DomainCommand::BotV2ConnectorOfferAccept => {
-            let input: AcceptConnectorOfferInput = parse_wrapped_or_flat(args, "input")?;
-            let binding = bots
-                .connectors
-                .accept_offer(input)
+        DomainCommand::BotV2ConnectorOffersList => {
+            let input: BotIdArgs = parse_args(args)?;
+            let offers = bots
+                .list_connector_offers(&input.bot_id)
                 .await
                 .map_err(map_bot_error)?;
-            to_json(binding)
+            to_json(offers)
+        }
+        DomainCommand::BotV2ConnectorOfferAccept => {
+            let input: ConnectorOfferDecideArgs = parse_wrapped_or_flat(args, "input")?;
+            let decision = input.decision.as_deref().unwrap_or("accept");
+            let result = bots
+                .decide_connector_offer(
+                    &input.bot_id,
+                    &input.offer_id,
+                    decision,
+                    input.binding_id.as_deref(),
+                    input.connector_kind,
+                    input.account_id,
+                    input.endpoint_url,
+                    input.config_json,
+                    input.allowed_tools,
+                    input.inheritable_by_workers,
+                )
+                .await
+                .map_err(map_bot_error)?;
+            if let Some(ref binding) = result.binding {
+                bots.evict_connector_binding_stdio(&binding.binding_id).await;
+                crate::chat_inbound::notify_chat_inbound_reconcile();
+            }
+            match result.binding {
+                Some(binding) => to_json(binding),
+                None => to_json(result),
+            }
+        }
+        DomainCommand::BotV2ConnectorOfferDecide => {
+            let input: ConnectorOfferDecideArgs = parse_wrapped_or_flat(args, "input")?;
+            let decision = input.decision.as_deref().unwrap_or("accept");
+            let result = bots
+                .decide_connector_offer(
+                    &input.bot_id,
+                    &input.offer_id,
+                    decision,
+                    input.binding_id.as_deref(),
+                    input.connector_kind,
+                    input.account_id,
+                    input.endpoint_url,
+                    input.config_json,
+                    input.allowed_tools,
+                    input.inheritable_by_workers,
+                )
+                .await
+                .map_err(map_bot_error)?;
+            if let Some(ref binding) = result.binding {
+                bots.evict_connector_binding_stdio(&binding.binding_id).await;
+                crate::chat_inbound::notify_chat_inbound_reconcile();
+            }
+            to_json(result)
         }
         DomainCommand::BotV2ChatEnsure => {
             let input: BotIdArgs = parse_args(args)?;
@@ -545,7 +693,13 @@ pub async fn dispatch(
         DomainCommand::BotV2ChatSend => {
             let input: BotChatSendArgs = parse_args(args)?;
             let result = bots
-                .send_bot_chat_message(&input.bot_id, &input.content, "bot_v2_chat")
+                .send_bot_chat_message_with_attachments(
+                    &input.bot_id,
+                    &input.content,
+                    input.images,
+                    input.file_refs,
+                    "bot_v2_chat",
+                )
                 .await
                 .map_err(map_bot_error)?;
             to_json(result)
@@ -619,6 +773,9 @@ pub async fn dispatch(
                 .update_group(&group_id, input)
                 .await
                 .map_err(map_bot_error)?;
+            if matches!(updated.group.status, BotStatus::Archived | BotStatus::Paused) {
+                bots.clear_active_group_round(&updated.group.id).await;
+            }
             to_json(updated)
         }
         DomainCommand::GroupV2Delete => {
@@ -628,16 +785,34 @@ pub async fn dispatch(
                 .delete_group(&input.group_id, input.delete_home_dir.unwrap_or(false))
                 .await
                 .map_err(map_bot_error)?;
-            if deleted
-                && let Err(err) = bots
+            if deleted {
+                bots.clear_active_group_round(&input.group_id).await;
+                if let Err(err) = bots
                     .cleanup_owner_connector_bindings(ConnectorOwnerKind::Group, &input.group_id)
                     .await
-            {
-                tracing::warn!(
-                    group_id = %input.group_id,
-                    error = %err,
-                    "failed to clean up polymorphic connector bindings for deleted group"
-                );
+                {
+                    tracing::warn!(
+                        group_id = %input.group_id,
+                        error = %err,
+                        "failed to clean up polymorphic connector bindings for deleted group"
+                    );
+                }
+                match bots.cleanup_group_pulse_rules(&input.group_id).await {
+                    Ok(deleted_rule_ids) if !deleted_rule_ids.is_empty() => {
+                        for rule_id in &deleted_rule_ids {
+                            domains.pulse_engine.disarm_rule_sla(rule_id);
+                        }
+                        domains.emit_pulse_deck_changed();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            group_id = %input.group_id,
+                            error = %err,
+                            "failed to cascade-delete Pulse rules for deleted group"
+                        );
+                    }
+                }
             }
             to_json(deleted)
         }
@@ -661,10 +836,12 @@ pub async fn dispatch(
         DomainCommand::GroupV2ChatSend => {
             let input: GroupChatSendArgs = parse_args(args)?;
             let result = bots
-                .send_group_chat_message(
+                .send_group_chat_message_with_attachments(
                     &input.group_id,
                     &input.content,
                     input.sender_name.as_deref(),
+                    input.images,
+                    input.file_refs,
                 )
                 .await
                 .map_err(map_bot_error)?;
@@ -685,6 +862,43 @@ pub async fn dispatch(
                 .await
                 .map_err(map_bot_error)?;
             to_json(result)
+        }
+        DomainCommand::GroupV2HomeList => {
+            let input: GroupHomeListArgs = parse_args(args)?;
+            let entries = bots
+                .list_group_home_files(&input.group_id, input.prefix.as_deref())
+                .await
+                .map_err(map_bot_error)?;
+            to_json(entries)
+        }
+        DomainCommand::GroupV2HomeRead => {
+            let input: GroupHomeReadArgs = parse_args(args)?;
+            let file = bots
+                .read_group_home_file(&input.group_id, &input.path)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(file)
+        }
+        DomainCommand::GroupV2HomeWrite => {
+            let input: GroupHomeWriteArgs = parse_args(args)?;
+            let file = bots
+                .write_group_home_file(
+                    &input.group_id,
+                    &input.path,
+                    &input.content,
+                    input.expected_sha256.as_deref(),
+                )
+                .await
+                .map_err(map_bot_error)?;
+            to_json(file)
+        }
+        DomainCommand::GroupV2UsageSummary => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let summary = bots
+                .group_usage_summary(&input.group_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(summary)
         }
         other => Err(ApplicationError::bad_request(format!(
             "unsupported bot_v2/group_v2 command `{}`",
@@ -994,7 +1208,12 @@ struct AutomationUpdateArgs {
 struct BotChatSendArgs {
     #[serde(alias = "bot_id")]
     bot_id: String,
+    #[serde(default)]
     content: String,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default, alias = "file_refs")]
+    file_refs: Vec<ConversationFileRef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1079,9 +1298,14 @@ struct GroupChatListArgs {
 struct GroupChatSendArgs {
     #[serde(alias = "group_id")]
     group_id: String,
+    #[serde(default)]
     content: String,
     #[serde(default, alias = "sender_name")]
     sender_name: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default, alias = "file_refs")]
+    file_refs: Vec<ConversationFileRef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1092,17 +1316,72 @@ struct GroupCharterWriteArgs {
     content: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorOfferDecideArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(alias = "offer_id")]
+    offer_id: String,
+    #[serde(default)]
+    decision: Option<String>,
+    #[serde(default, alias = "binding_id")]
+    binding_id: Option<String>,
+    #[serde(default, alias = "connector_kind")]
+    connector_kind: Option<ConnectorBindingKind>,
+    #[serde(default, alias = "account_id")]
+    account_id: Option<String>,
+    #[serde(default, alias = "endpoint_url", alias = "endpoint")]
+    endpoint_url: Option<String>,
+    #[serde(default, alias = "config_json")]
+    config_json: Option<Value>,
+    #[serde(default, alias = "allowed_tools")]
+    allowed_tools: Option<Vec<String>>,
+    #[serde(default, alias = "inheritable_by_workers")]
+    inheritable_by_workers: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupHomeListArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(default, alias = "subdir")]
+    prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupHomeReadArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(alias = "relativePath", alias = "relative_path")]
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupHomeWriteArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(alias = "relativePath", alias = "relative_path")]
+    path: String,
+    content: String,
+    #[serde(default, alias = "expected_sha256")]
+    expected_sha256: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use application::{DomainCommand, Principal};
     use remote_protocol::OperationId;
     use serde_json::json;
 
-    use super::{AutomationUpdateArgs, handles};
+    use super::{AutomationUpdateArgs, BotChatSendArgs, GroupChatSendArgs, handles};
     use crate::bot_runtime::test_support::build_bot_host_test_harness;
 
     #[test]
-    fn handles_covers_all_51_bot_v2_and_group_v2_domain_commands() {
+    fn handles_covers_all_57_bot_v2_and_group_v2_domain_commands() {
         let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
             .iter()
             .copied()
@@ -1113,8 +1392,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            51,
-            "expected exactly 51 bot_v2.* + group_v2.* DomainCommands"
+            57,
+            "expected exactly 57 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -1732,5 +2011,497 @@ mod tests {
             .expect("group_v2.chat_list");
         assert_eq!(chat_list.data.as_array().map(Vec::len), Some(0));
     }
+
+    #[test]
+    fn bot_chat_send_args_deserializes_multimodal_images_and_file_refs_aliases() {
+        let camel: BotChatSendArgs = serde_json::from_value(json!({
+            "botId": "bot-1",
+            "content": "Review this screenshot",
+            "images": ["data:image/png;base64,AAAA"],
+            "fileRefs": [
+                { "path": "src/main.rs", "startLine": 10, "endLine": 25 }
+            ]
+        }))
+        .expect("camelCase BotChatSendArgs");
+        assert_eq!(camel.bot_id, "bot-1");
+        assert_eq!(camel.content, "Review this screenshot");
+        assert_eq!(camel.images, vec!["data:image/png;base64,AAAA"]);
+        assert_eq!(camel.file_refs.len(), 1);
+        assert_eq!(camel.file_refs[0].path, "src/main.rs");
+        assert_eq!(camel.file_refs[0].start_line, Some(10));
+        assert_eq!(camel.file_refs[0].end_line, Some(25));
+
+        let snake: BotChatSendArgs = serde_json::from_value(json!({
+            "bot_id": "bot-2",
+            "images": ["img.png"],
+            "file_refs": [
+                { "path": "README.md" }
+            ]
+        }))
+        .expect("snake_case BotChatSendArgs with empty default content");
+        assert_eq!(snake.bot_id, "bot-2");
+        assert_eq!(snake.content, "");
+        assert_eq!(snake.images, vec!["img.png"]);
+        assert_eq!(snake.file_refs.len(), 1);
+        assert_eq!(snake.file_refs[0].path, "README.md");
+    }
+
+    #[test]
+    fn group_chat_send_args_deserializes_multimodal_images_and_file_refs_aliases() {
+        let camel: GroupChatSendArgs = serde_json::from_value(json!({
+            "groupId": "grp-1",
+            "content": "@all inspect attachment",
+            "senderName": "Alice",
+            "images": ["data:image/jpeg;base64,BBBB"],
+            "fileRefs": [
+                { "path": "crates/server/src/bot_runtime.rs", "startLine": 1, "endLine": 40 }
+            ]
+        }))
+        .expect("camelCase GroupChatSendArgs");
+        assert_eq!(camel.group_id, "grp-1");
+        assert_eq!(camel.sender_name.as_deref(), Some("Alice"));
+        assert_eq!(camel.images, vec!["data:image/jpeg;base64,BBBB"]);
+        assert_eq!(camel.file_refs.len(), 1);
+        assert_eq!(camel.file_refs[0].path, "crates/server/src/bot_runtime.rs");
+
+        let snake: GroupChatSendArgs = serde_json::from_value(json!({
+            "group_id": "grp-2",
+            "sender_name": "Bob",
+            "images": ["diagram.png"],
+            "file_refs": [
+                { "path": "docs/architecture.md" }
+            ]
+        }))
+        .expect("snake_case GroupChatSendArgs");
+        assert_eq!(snake.group_id, "grp-2");
+        assert_eq!(snake.content, "");
+        assert_eq!(snake.sender_name.as_deref(), Some("Bob"));
+        assert_eq!(snake.images, vec!["diagram.png"]);
+        assert_eq!(snake.file_refs.len(), 1);
+        assert_eq!(snake.file_refs[0].path, "docs/architecture.md");
+    }
+
+    #[tokio::test]
+    async fn bot_v2_create_accepts_skip_bootstrap_greeting_and_defaults_safely_headless() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        // Explicit opt-out
+        let opt_out = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Silent Starter",
+                    "slug": "silent-starter",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("bot_v2.create with skipBootstrapGreeting=true");
+        assert!(opt_out.data["id"].as_str().is_some());
+
+        // Default (false): best-effort background greeting must never fail bot_v2.create
+        let default_bot = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Proactive Starter",
+                    "slug": "proactive-starter"
+                }),
+            )
+            .await
+            .expect("bot_v2.create with default skipBootstrapGreeting");
+        assert!(default_bot.data["id"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn p1_host_commands_connector_offers_and_group_home_usage_roundtrip() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Wave2 Host Bot",
+                    "slug": "wave2-host-bot",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("bot_v2.create");
+        let bot_id = created.data["id"].as_str().expect("bot id").to_string();
+
+        // Persist an offer via BotRuntime, list via bot_v2.connector_offers_list, decide via bot_v2.connector_offer_decide
+        harness
+            .bots
+            .persist_connector_offer(api_types::BotConnectorOfferRecord {
+                offer_id: "offer_host_1".to_string(),
+                bot_id: bot_id.clone(),
+                connector_kind: api_types::ConnectorBindingKind::McpServer,
+                name: "Docs MCP".to_string(),
+                summary: "Search docs".to_string(),
+                suggested_config: Some(json!({})),
+                provider: Some("docs".to_string()),
+                suggested_binding_id: Some("docs-mcp".to_string()),
+                suggested_account_id: None,
+                suggested_allowed_tools: vec!["search".to_string()],
+                inheritable_by_workers: true,
+                created_at: "2026-12-01T14:00:00.000Z".to_string(),
+            })
+            .await
+            .expect("persist offer");
+
+        let listed = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_offers_list",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.connector_offers_list");
+        assert_eq!(listed.data.as_array().map(Vec::len), Some(1));
+        assert_eq!(listed.data[0]["offerId"], "offer_host_1");
+
+        let decided = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_offer_decide",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "offerId": "offer_host_1",
+                    "decision": "accept",
+                    "endpointUrl": "https://docs.example/mcp"
+                }),
+            )
+            .await
+            .expect("bot_v2.connector_offer_decide");
+        assert_eq!(decided.data["decision"], "accept");
+        assert_eq!(decided.data["binding"]["bindingId"], "docs-mcp");
+
+        let listed_after = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_offers_list",
+                OperationId::new(),
+                json!({ "botId": bot_id }),
+            )
+            .await
+            .expect("bot_v2.connector_offers_list after accept");
+        assert_eq!(listed_after.data.as_array().map(Vec::len), Some(0));
+
+        // Group home list/read/write + usage_summary
+        let group = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Wave2 Squad",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_id, "role": "lead" }]
+                }),
+            )
+            .await
+            .expect("group_v2.create");
+        let group_id = group.data["group"]["id"]
+            .as_str()
+            .expect("group id")
+            .to_string();
+
+        let written = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.home_write",
+                OperationId::new(),
+                json!({
+                    "groupId": group_id,
+                    "path": "MEMORY.md",
+                    "content": "# Group Memory\nAlways verify before deploy.\n"
+                }),
+            )
+            .await
+            .expect("group_v2.home_write");
+        assert_eq!(written.data["relativePath"], "MEMORY.md");
+
+        let read_back = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.home_read",
+                OperationId::new(),
+                json!({
+                    "groupId": group_id,
+                    "path": "MEMORY.md"
+                }),
+            )
+            .await
+            .expect("group_v2.home_read");
+        assert_eq!(read_back.data["content"], written.data["content"]);
+
+        let entries = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.home_list",
+                OperationId::new(),
+                json!({ "groupId": group_id }),
+            )
+            .await
+            .expect("group_v2.home_list");
+        assert!(
+            entries
+                .data
+                .as_array()
+                .is_some_and(|list| list.iter().any(|e| e["relativePath"] == "MEMORY.md"))
+        );
+
+        let usage = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.usage_summary",
+                OperationId::new(),
+                json!({ "groupId": group_id }),
+            )
+            .await
+            .expect("group_v2.usage_summary");
+        assert_eq!(usage.data["groupId"], group_id);
+        assert_eq!(usage.data["totalTokens"], 0);
+        assert_eq!(usage.data["members"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn bot_v2_delete_and_group_v2_delete_cascade_delete_user_created_pulse_rules() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        // Create two bots: bot_a (to be deleted) and bot_b (control, must keep its rules).
+        let bot_a = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Cascade Bot A",
+                    "slug": "cascade-bot-a",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("create bot_a");
+        let bot_a_id = bot_a.data["id"].as_str().expect("bot_a id").to_string();
+
+        let bot_b = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Cascade Bot B",
+                    "slug": "cascade-bot-b",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("create bot_b");
+        let bot_b_id = bot_b.data["id"].as_str().expect("bot_b id").to_string();
+
+        // Create two groups: group_a (to be deleted) and group_b (control).
+        let group_a = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Cascade Group A",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_b_id, "role": "lead" }]
+                }),
+            )
+            .await
+            .expect("create group_a");
+        let group_a_id = group_a.data["group"]["id"]
+            .as_str()
+            .expect("group_a id")
+            .to_string();
+
+        let group_b = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Cascade Group B",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_b_id, "role": "lead" }]
+                }),
+            )
+            .await
+            .expect("create group_b");
+        let group_b_id = group_b.data["group"]["id"]
+            .as_str()
+            .expect("group_b id")
+            .to_string();
+
+        // Save user-created Pulse rules targeting bot_a, bot_b, group_a, and group_b.
+        for (rule_id, target_json) in [
+            (
+                "user-rule-bot-a",
+                json!({
+                    "kind": "bot",
+                    "memberId": bot_a_id,
+                    "promptTemplate": "Run triage for bot A"
+                }),
+            ),
+            (
+                "user-rule-bot-b",
+                json!({
+                    "kind": "bot",
+                    "memberId": bot_b_id,
+                    "promptTemplate": "Run triage for bot B"
+                }),
+            ),
+            (
+                "user-rule-group-a",
+                json!({
+                    "kind": "group",
+                    "spaceId": group_a_id,
+                    "dispatchMode": { "type": "broadcast_log_only" },
+                    "messageTemplate": "Ping group A"
+                }),
+            ),
+            (
+                "user-rule-group-b",
+                json!({
+                    "kind": "group",
+                    "spaceId": group_b_id,
+                    "dispatchMode": { "type": "broadcast_log_only" },
+                    "messageTemplate": "Ping group B"
+                }),
+            ),
+        ] {
+            harness
+                .commands
+                .execute_name(
+                    &principal,
+                    "pulse_rule_save",
+                    OperationId::new(),
+                    json!({
+                        "id": rule_id,
+                        "enabled": true,
+                        "spec": {
+                            "name": format!("User Rule {rule_id}"),
+                            "evalMode": "auto",
+                            "filter": { "eventTypes": ["custom.ping"] },
+                            "targets": [target_json]
+                        }
+                    }),
+                )
+                .await
+                .unwrap_or_else(|err| panic!("save {rule_id}: {err:?}"));
+        }
+
+        // Delete bot_a -> must cascade-delete BOTH built-in automations and user-rule-bot-a.
+        let bot_deleted = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.delete",
+                OperationId::new(),
+                json!({ "botId": bot_a_id }),
+            )
+            .await
+            .expect("bot_v2.delete");
+        assert_eq!(bot_deleted.data, json!(true));
+
+        let rules_after_bot_delete = harness
+            .commands
+            .execute_name(
+                &principal,
+                "pulse_rule_list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("pulse_rule_list after bot delete");
+        let ids_after_bot: Vec<&str> = rules_after_bot_delete
+            .data
+            .as_array()
+            .expect("rule list array")
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert!(
+            !ids_after_bot.contains(&"user-rule-bot-a"),
+            "bot_v2.delete must cascade-delete user-created Pulse rules targeting deleted bot; remaining: {ids_after_bot:?}"
+        );
+        assert!(
+            !ids_after_bot.iter().any(|id| id.contains(&bot_a_id)),
+            "bot_v2.delete must remove built-in Pulse automations for deleted bot; remaining: {ids_after_bot:?}"
+        );
+        assert!(ids_after_bot.contains(&"user-rule-bot-b"));
+        assert!(ids_after_bot.contains(&"user-rule-group-a"));
+        assert!(ids_after_bot.contains(&"user-rule-group-b"));
+
+        // Delete group_a -> must cascade-delete user-rule-group-a while preserving group_b & bot_b.
+        let group_deleted = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.delete",
+                OperationId::new(),
+                json!({ "groupId": group_a_id }),
+            )
+            .await
+            .expect("group_v2.delete");
+        assert_eq!(group_deleted.data, json!(true));
+
+        let rules_after_group_delete = harness
+            .commands
+            .execute_name(
+                &principal,
+                "pulse_rule_list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("pulse_rule_list after group delete");
+        let ids_after_group: Vec<&str> = rules_after_group_delete
+            .data
+            .as_array()
+            .expect("rule list array")
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert!(
+            !ids_after_group.contains(&"user-rule-group-a"),
+            "group_v2.delete must cascade-delete Pulse rules targeting deleted group; remaining: {ids_after_group:?}"
+        );
+        assert!(ids_after_group.contains(&"user-rule-group-b"));
+        assert!(ids_after_group.contains(&"user-rule-bot-b"));
+    }
 }
+
+
 

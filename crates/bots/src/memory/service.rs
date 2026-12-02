@@ -109,6 +109,153 @@ impl DefaultBotMemoryService {
             .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
         Ok(PathBuf::from(bot.home_path))
     }
+
+    async fn load_recent_coordinator_turns(
+        &self,
+        bot_id: &str,
+        max_turns: usize,
+    ) -> Vec<ConversationTurnSnippet> {
+        let Some(conv_uuid) = resolve_active_coordinator_conversation_id(&self.pool, bot_id).await
+        else {
+            return Vec::new();
+        };
+        let fetch_limit = i64::try_from(max_turns.saturating_mul(2).max(20)).unwrap_or(60);
+        let rows = match sqlx::query_scalar::<_, String>(
+            "SELECT row_json
+             FROM conversation_timeline_rows
+             WHERE conversation_id = ?
+               AND deleted_sequence IS NULL
+             ORDER BY sort_index DESC, row_id DESC
+             LIMIT ?",
+        )
+        .bind(conv_uuid)
+        .bind(fetch_limit)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(_) => return Vec::new(),
+        };
+
+        let mut turns = Vec::with_capacity(max_turns.min(rows.len()));
+        for row_json in rows {
+            if let Some(snippet) = parse_timeline_turn_snippet(&row_json) {
+                turns.push(snippet);
+                if turns.len() >= max_turns {
+                    break;
+                }
+            }
+        }
+        turns.reverse();
+        turns
+    }
+}
+
+const DEFAULT_TIDY_RECENT_TURNS_LIMIT: usize = 30;
+const BOOTSTRAP_GREETING_MARKER: &str = "<dimo-private-bootstrap>";
+
+async fn resolve_active_coordinator_conversation_id(
+    pool: &SqlitePool,
+    bot_id: &str,
+) -> Option<uuid::Uuid> {
+    let coordinator_key = format!("coordinator_chat:{bot_id}");
+    if let Ok(Some(conv_str)) = sqlx::query_scalar::<_, String>(
+        "SELECT primary_conversation_id
+         FROM bot_v2_migration_state
+         WHERE entity_kind = 'run'
+           AND legacy_id = ?
+           AND primary_conversation_id IS NOT NULL
+         LIMIT 1",
+    )
+    .bind(&coordinator_key)
+    .fetch_optional(pool)
+    .await
+        && let Ok(uuid) = uuid::Uuid::parse_str(conv_str.trim())
+    {
+        return Some(uuid);
+    }
+
+    if let Ok(Some(conv_str)) = sqlx::query_scalar::<_, String>(
+        "SELECT primary_conversation_id
+         FROM bot_v2_migration_state
+         WHERE entity_kind = 'bot'
+           AND v2_id = ?
+           AND primary_conversation_id IS NOT NULL
+         LIMIT 1",
+    )
+    .bind(bot_id)
+    .fetch_optional(pool)
+    .await
+        && let Ok(uuid) = uuid::Uuid::parse_str(conv_str.trim())
+    {
+        return Some(uuid);
+    }
+
+    None
+}
+
+fn parse_timeline_turn_snippet(row_json: &str) -> Option<ConversationTurnSnippet> {
+    use super::salvage::TurnRole;
+
+    let value: serde_json::Value = serde_json::from_str(row_json).ok()?;
+    let inner = value.get("row").unwrap_or(&value);
+    if inner.get("kind").and_then(|v| v.as_str()) != Some("message_turn") {
+        return None;
+    }
+    let turn = inner.get("turn")?;
+    let role = match turn.get("role").and_then(|v| v.as_str())? {
+        "user" => TurnRole::User,
+        "assistant" => TurnRole::Assistant,
+        _ => return None,
+    };
+    let blocks = turn.get("blocks").and_then(|v| v.as_array())?;
+    let mut parts = Vec::new();
+    for block in blocks {
+        if block.get("type").and_then(|v| v.as_str()) == Some("text")
+            && let Some(text) = block.get("text").and_then(|v| v.as_str())
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let content = parts.join("\n");
+    if content.trim_start().starts_with(BOOTSTRAP_GREETING_MARKER) {
+        return None;
+    }
+    let timestamp = turn
+        .get("completed_at")
+        .or_else(|| turn.get("completedAt"))
+        .or_else(|| turn.get("timestamp"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    Some(ConversationTurnSnippet {
+        role,
+        content,
+        timestamp,
+    })
+}
+
+fn resolve_tidy_model_override(
+    home_dir: &Path,
+    explicit_override: Option<String>,
+) -> Option<String> {
+    if let Some(model) = explicit_override
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+    {
+        return Some(model);
+    }
+    find_automation_file(home_dir, BUILTIN_MEMORY_TIDY_UP_ID)
+        .ok()
+        .and_then(|(_, record)| record.model_id)
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
 }
 
 #[async_trait]
@@ -120,9 +267,14 @@ impl BotMemoryService for DefaultBotMemoryService {
 
     async fn trigger_tidy_up(
         &self,
-        request: MemoryTidyTriggerRequest,
+        mut request: MemoryTidyTriggerRequest,
     ) -> BotResult<MemoryTidyRunRecord> {
-        self.trigger_tidy_up_with_turns(request, &[]).await
+        let home_dir = self.resolve_bot_home(&request.bot_id).await?;
+        request.model_override = resolve_tidy_model_override(&home_dir, request.model_override);
+        let recent_turns = self
+            .load_recent_coordinator_turns(&request.bot_id, DEFAULT_TIDY_RECENT_TURNS_LIMIT)
+            .await;
+        self.trigger_tidy_up_with_turns(request, &recent_turns).await
     }
 
     async fn list_tidy_history(
@@ -471,5 +623,169 @@ mod tests {
         assert_eq!(history.len(), 1);
         let undone = service.undo_tidy_run(&bot_id, &run.id).await.unwrap();
         assert_eq!(undone.status, MemoryTidyRunStatus::Undone);
+    }
+
+    #[tokio::test]
+    async fn trigger_tidy_up_loads_recent_sqlite_turns_skips_bootstrap_and_forwards_model_override()
+    {
+        use std::sync::Mutex;
+
+        use db::bot_v2_migration::{
+            MigrationEntityKind, ensure_migration_state_table, upsert_migration_mapping,
+        };
+
+        struct CapturingTidyModel {
+            captured: Arc<Mutex<Vec<TidyPromptInput>>>,
+            inner: RuleBasedMemoryTidyModel,
+        }
+
+        #[async_trait]
+        impl ToolFreeMemoryTidyModel for CapturingTidyModel {
+            async fn propose_tidy(&self, input: TidyPromptInput) -> BotResult<TidyProposal> {
+                self.captured.lock().unwrap().push(input.clone());
+                self.inner.propose_tidy(input).await
+            }
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let model = Arc::new(CapturingTidyModel {
+            captured: captured.clone(),
+            inner: RuleBasedMemoryTidyModel::default(),
+        });
+        let (service, tmp, bot_id) = setup_service(model).await;
+
+        fs::write(tmp.path().join(SOUL_FILE), "# Soul\nOps assistant.\n").unwrap();
+        fs::write(
+            tmp.path().join(MEMORY_FILE),
+            "# Memory\n- Keep logs structured\n",
+        )
+        .unwrap();
+
+        // Create minimal conversation_timeline_rows table matching production schema.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS conversation_timeline_rows (
+                 conversation_id BLOB NOT NULL,
+                 sort_index INTEGER NOT NULL,
+                 row_id TEXT NOT NULL,
+                 revision INTEGER NOT NULL,
+                 row_json TEXT NOT NULL,
+                 deleted_sequence INTEGER
+             )",
+        )
+        .execute(&service.pool)
+        .await
+        .unwrap();
+
+        ensure_migration_state_table(&service.pool).await.unwrap();
+        let conv_id = uuid::Uuid::new_v4();
+        upsert_migration_mapping(
+            &service.pool,
+            MigrationEntityKind::Run,
+            &format!("coordinator_chat:{bot_id}"),
+            &bot_id,
+            Some(&conv_id.to_string()),
+            &json!({}),
+        )
+        .await
+        .unwrap();
+
+        // Row 1: bootstrap prompt (MUST be skipped even though it says "Always").
+        let bootstrap_row = json!({
+            "row_id": "turn-0:user",
+            "revision": 1,
+            "row": {
+                "kind": "message_turn",
+                "phase": "settled",
+                "turn": {
+                    "id": "turn-0",
+                    "role": "user",
+                    "blocks": [{ "type": "text", "text": "<dimo-private-bootstrap>Always greet warmly on startup</dimo-private-bootstrap>" }],
+                    "timestamp": "2026-12-01T10:00:00Z"
+                }
+            }
+        });
+        // Row 2: real owner directive (MUST be salvaged).
+        let owner_directive_row = json!({
+            "row_id": "turn-1:user",
+            "revision": 1,
+            "row": {
+                "kind": "message_turn",
+                "phase": "settled",
+                "turn": {
+                    "id": "turn-1",
+                    "role": "user",
+                    "blocks": [{ "type": "text", "text": "Remember: always run cargo test before pushing." }],
+                    "timestamp": "2026-12-01T10:05:00Z"
+                }
+            }
+        });
+        // Row 3: assistant reply.
+        let assistant_row = json!({
+            "row_id": "turn-2:assistant",
+            "revision": 1,
+            "row": {
+                "kind": "message_turn",
+                "phase": "settled",
+                "turn": {
+                    "id": "turn-2",
+                    "role": "assistant",
+                    "blocks": [{ "type": "text", "text": "Got it, I will run cargo test before pushing." }],
+                    "timestamp": "2026-12-01T10:05:10Z"
+                }
+            }
+        });
+
+        for (sort_index, row_id, payload) in [
+            (1_000_000_i64, "turn-0:user", bootstrap_row),
+            (2_000_000_i64, "turn-1:user", owner_directive_row),
+            (2_000_001_i64, "turn-2:assistant", assistant_row),
+        ] {
+            sqlx::query(
+                "INSERT INTO conversation_timeline_rows
+                 (conversation_id, sort_index, row_id, revision, row_json, deleted_sequence)
+                 VALUES (?, ?, ?, 1, ?, NULL)",
+            )
+            .bind(conv_id)
+            .bind(sort_index)
+            .bind(row_id)
+            .bind(payload.to_string())
+            .execute(&service.pool)
+            .await
+            .unwrap();
+        }
+
+        let run = service
+            .trigger_tidy_up(MemoryTidyTriggerRequest {
+                bot_id: bot_id.clone(),
+                dry_run: false,
+                model_override: Some("claude-sonnet-4-5".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(run.status, MemoryTidyRunStatus::Committed);
+
+        let recorded = captured.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            recorded[0].model_override.as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(recorded[0].salvaged_decisions.len(), 1);
+        assert!(
+            recorded[0].salvaged_decisions[0]
+                .text
+                .contains("cargo test before pushing"),
+            "expected salvaged owner decision, got: {:?}",
+            recorded[0].salvaged_decisions
+        );
+        assert!(
+            !recorded[0]
+                .salvaged_decisions
+                .iter()
+                .any(|d| d.text.contains("dimo-private-bootstrap")),
+            "bootstrap prompt must never be salvaged"
+        );
+        let diff = run.diff_summary.expect("diff summary");
+        assert_eq!(diff.salvaged_decisions_count, 1);
     }
 }

@@ -1,25 +1,56 @@
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, AtSign, ChevronDown, Loader2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Archive,
+  ArrowUpRight,
+  AtSign,
+  Check,
+  ChevronDown,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  PauseCircle,
+  Play,
+  RotateCcw,
+  Sparkles,
+  UserPlus,
+} from 'lucide-react';
+import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
 import type {
+  AgentElicitationResponse,
+  AgentPermissionResponse,
   BotRecord,
+  BotStatus,
   ContentBlock,
+  ConversationPermissionView,
+  ConversationQuestionRequest,
   DbConversationDetail,
+  GroupGovernanceMode,
   GroupMembershipV2Record,
+  TimelineRow,
 } from 'shared/types';
 
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
+import {
+  PermissionRequestStack,
+  type PermissionStackItem,
+} from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
+import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import type { AtReferenceMember } from '@/components/tasks/follow-up/composerAtReferences';
+import { Button } from '@/components/ui/button';
 import {
   deriveFallbackGroupAvatars,
   getBotAvatar,
@@ -46,14 +77,29 @@ import {
   type MessageDeliveryTickStatus,
 } from '@/features/collaboration/SpaceMessageBody';
 import '@/features/collaboration/collaboration.css';
+import {
+  dimoTurnIdFromTimelineRowId,
+  isTimelineTurnInFlight,
+} from '@/components/NormalizedConversation/timelineMemoHelpers';
+import { createConversationApi } from '@/features/conversation/conversationApi';
 import type { ConversationTimelineTurn } from '@/features/conversation/conversationStore';
+import {
+  conversationRuntimeStatus,
+  isRequestTerminal,
+} from '@/features/conversation/runtimeStatus';
 import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
+import { isDirectBrowserDisplayUrl } from '@/lib/hostAsset';
 import { useBackendTransport } from '@/lib/transport';
 
 import {
+  GOVERNANCE_MODE_OPTIONS,
+  useGlobalGroupDetail,
   useGroupChatMessages,
   useSendGroupChat,
+  useUpdateGlobalGroup,
+  type GroupChatFileRefInput,
+  type GroupChatSendAttachments,
   type GroupDispatchedTurn,
 } from './useGlobalGroups';
 
@@ -64,22 +110,206 @@ interface GroupChatEntry {
   deliveryStatus: MessageDeliveryTickStatus;
   routedBotIds: string[];
   dispatchedTurns: GroupDispatchedTurn[];
+  attachments?: GroupChatSendAttachments;
+}
+
+function normalizeGroupSendAttachments(
+  attachments?: GroupChatSendAttachments
+): GroupChatSendAttachments | undefined {
+  const images =
+    attachments?.images?.map((item) => item.trim()).filter(Boolean) ?? [];
+  const fileRefs =
+    attachments?.fileRefs?.filter((ref) => Boolean(ref.path?.trim())) ?? [];
+  if (images.length === 0 && fileRefs.length === 0) return undefined;
+  return {
+    ...(images.length > 0 ? { images } : {}),
+    ...(fileRefs.length > 0 ? { fileRefs } : {}),
+  };
+}
+
+function hasEntryAttachments(
+  attachments?: GroupChatSendAttachments
+): boolean {
+  return Boolean(
+    (attachments?.images && attachments.images.length > 0) ||
+      (attachments?.fileRefs && attachments.fileRefs.length > 0)
+  );
+}
+
+function canRetryGroupEntry(entry: GroupChatEntry): boolean {
+  return (
+    entry.content.trim().length > 0 || hasEntryAttachments(entry.attachments)
+  );
+}
+
+function attachmentFileName(path: string): string {
+  const normalized = path.replaceAll('\\', '/').trim();
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) || normalized : normalized;
+}
+
+function formatFileRefLabel(ref: GroupChatFileRefInput): string {
+  const base = attachmentFileName(ref.path);
+  if (ref.startLine && ref.endLine && ref.endLine !== ref.startLine) {
+    return `${base}:${ref.startLine}-${ref.endLine}`;
+  }
+  if (ref.startLine) {
+    return `${base}:${ref.startLine}`;
+  }
+  return base;
+}
+
+function isInlineImageUrl(value: string): boolean {
+  return (
+    isDirectBrowserDisplayUrl(value) ||
+    value.startsWith('data:image/') ||
+    value.startsWith('blob:')
+  );
+}
+
+function GroupUserMessageAttachments({
+  entryId,
+  attachments,
+}: {
+  entryId: string;
+  attachments: GroupChatSendAttachments;
+}) {
+  const { t } = useTranslation('bots');
+  const images = attachments.images ?? [];
+  const fileRefs = attachments.fileRefs ?? [];
+  if (images.length === 0 && fileRefs.length === 0) return null;
+
+  return (
+    <div
+      className="flex flex-wrap justify-end gap-1.5 px-4"
+      data-testid={`group-chat-msg-attachments-${entryId}`}
+    >
+      {images.map((imagePath, idx) => {
+        const label =
+          attachmentFileName(imagePath) ||
+          t('groups.chat.imageAttachmentPlaceholder', {
+            defaultValue: 'Image attachment',
+          });
+        const showThumb = isInlineImageUrl(imagePath);
+        return (
+          <div
+            key={`img-${idx}-${imagePath}`}
+            data-testid={`group-chat-msg-image-${entryId}-${idx}`}
+            title={imagePath}
+            className="inline-flex max-w-[240px] items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-1.5 text-xs text-foreground"
+          >
+            {showThumb ? (
+              <img
+                src={imagePath}
+                alt={label}
+                className="h-10 w-10 shrink-0 rounded object-cover"
+              />
+            ) : (
+              <ImageIcon
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate font-medium">{label}</span>
+          </div>
+        );
+      })}
+      {fileRefs.map((ref, idx) => {
+        const label = formatFileRefLabel(ref);
+        return (
+          <span
+            key={`file-${idx}-${ref.path}`}
+            data-testid={`group-chat-msg-fileref-${entryId}-${idx}`}
+            title={ref.path}
+            className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-1.5 text-xs text-foreground"
+          >
+            <FileText
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium">{label}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function GroupUserDeliveryTicks({
+  status,
+  testId,
+}: {
+  status: MessageDeliveryTickStatus;
+  testId: string;
+}) {
+  if (!status) return null;
+  const isClaimed = status === 'delivered';
+  return (
+    <span
+      className="collaboration-message-ticks"
+      data-status={isClaimed ? 'claimed' : 'sent'}
+      data-testid={testId}
+      aria-hidden="true"
+    >
+      <Check className="collaboration-message-tick" />
+      {isClaimed ? (
+        <Check className="collaboration-message-tick collaboration-message-tick--second" />
+      ) : null}
+    </span>
+  );
 }
 
 type MemberReplyPhase = 'waiting' | 'replying' | 'completed';
 
+const TERMINAL_TURN_PHASES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'canceled',
+  'interrupted',
+  'error',
+]);
+
+function isTerminalTurnPhase(phase: string | null | undefined): boolean {
+  if (!phase) return false;
+  return TERMINAL_TURN_PHASES.has(phase.trim().toLowerCase());
+}
+
+const ACTIVE_RUNTIME_STATUSES = new Set([
+  'running',
+  'queued',
+  'pending',
+  'starting',
+  'streaming',
+  'waiting',
+  'working',
+  'in_progress',
+  'inprogress',
+  'blocked',
+]);
+
+function isActiveRuntimeStatus(status: string | null | undefined): boolean {
+  if (!status) return false;
+  return ACTIVE_RUNTIME_STATUSES.has(status.trim().toLowerCase());
+}
+
 interface ExtractedMemberReply {
   text: string;
   streaming: boolean;
+  terminal: boolean;
   timestamp?: string;
 }
 
 export interface GroupChatPanelProps {
   groupId: string;
   groupName: string;
+  groupStatus?: BotStatus;
   memberships: GroupMembershipV2Record[];
   availableBots: BotRecord[];
+  governanceMode?: GroupGovernanceMode;
   onNavigateToBot?: (botId: string) => void;
+  onOpenMembers?: () => void;
+  onOpenCustomize?: () => void;
 }
 
 function extractTextFromBlocks(blocks: readonly ContentBlock[]): string {
@@ -92,36 +322,76 @@ function extractTextFromBlocks(blocks: readonly ContentBlock[]): string {
   return parts.join('\n').trim();
 }
 
+function extractTurnErrorText(errorObj: unknown): string {
+  if (!errorObj || typeof errorObj !== 'object') return '';
+  const record = errorObj as Record<string, unknown>;
+  if (record.error && typeof record.error === 'object') {
+    const nested = record.error as Record<string, unknown>;
+    if (typeof nested.message === 'string' && nested.message.trim()) {
+      return nested.message.trim();
+    }
+  }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    return record.message.trim();
+  }
+  return '';
+}
+
+function findTurnErrorInRows(
+  rows: readonly TimelineRow[] | undefined,
+  targetTurnId: string
+): { found: boolean; message: string } {
+  if (!rows) return { found: false, message: '' };
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const entry = rows[i];
+    if (entry.row.kind !== 'turn_error') continue;
+    if (entry.row.error.turn_id !== targetTurnId) continue;
+    return {
+      found: true,
+      message: extractTurnErrorText(entry.row.error),
+    };
+  }
+  return { found: false, message: '' };
+}
+
 function findAssistantReplyInTurns(
   turns: ReadonlyArray<{
     id: string;
     role: string;
     blocks: readonly ContentBlock[];
     timestamp?: string;
-    streaming: boolean;
+    phase: string;
   }>,
   targetTurnId: string
 ): ExtractedMemberReply | null {
   let matchedUserIndex = -1;
   for (let i = 0; i < turns.length; i += 1) {
     const item = turns[i];
+    const baseId = dimoTurnIdFromTimelineRowId(item.id);
     if (
       item.role !== 'user' &&
       item.role !== 'system' &&
-      (item.id === targetTurnId || item.id === `${targetTurnId}:assistant`)
+      (item.id === targetTurnId ||
+        item.id === `${targetTurnId}:assistant` ||
+        baseId === targetTurnId)
     ) {
       const text = extractTextFromBlocks(item.blocks);
-      if (text || item.streaming) {
+      const streaming = item.phase === 'streaming';
+      const terminal = isTerminalTurnPhase(item.phase);
+      if (text || streaming || terminal) {
         return {
           text,
-          streaming: item.streaming,
+          streaming,
+          terminal,
           timestamp: item.timestamp,
         };
       }
     }
     if (
       item.role === 'user' &&
-      (item.id === targetTurnId || item.id === `${targetTurnId}:user`)
+      (item.id === targetTurnId ||
+        item.id === `${targetTurnId}:user` ||
+        baseId === targetTurnId)
     ) {
       matchedUserIndex = i;
     }
@@ -133,10 +403,13 @@ function findAssistantReplyInTurns(
       if (next.role === 'user') break;
       if (next.role === 'system') continue;
       const text = extractTextFromBlocks(next.blocks);
-      if (text || next.streaming) {
+      const streaming = next.phase === 'streaming';
+      const terminal = isTerminalTurnPhase(next.phase);
+      if (text || streaming || terminal) {
         return {
           text,
-          streaming: next.streaming,
+          streaming,
+          terminal,
           timestamp: next.timestamp,
         };
       }
@@ -156,7 +429,7 @@ function extractReplyFromTimeline(
       role: entry.turn.role,
       blocks: entry.turn.blocks,
       timestamp: entry.turn.timestamp,
-      streaming: entry.phase === 'streaming',
+      phase: entry.phase,
     })),
     targetTurnId
   );
@@ -172,7 +445,7 @@ function extractReplyFromDetail(
     role: string;
     blocks: readonly ContentBlock[];
     timestamp?: string;
-    streaming: boolean;
+    phase: string;
   }> = [];
   for (const entry of rows) {
     if (entry.row.kind !== 'message_turn') continue;
@@ -181,7 +454,7 @@ function extractReplyFromDetail(
       role: entry.row.turn.role,
       blocks: entry.row.turn.blocks,
       timestamp: entry.row.turn.timestamp,
-      streaming: entry.row.phase === 'streaming',
+      phase: entry.row.phase,
     });
   }
   return findAssistantReplyInTurns(mapped, targetTurnId);
@@ -191,28 +464,70 @@ interface GroupMemberTurnReplyProps {
   turn: GroupDispatchedTurn;
   bot: BotRecord | undefined;
   avatarVersion: number;
+  isRecent?: boolean;
+  keepLive?: boolean;
+  isLatestForConversation?: boolean;
   onNavigateToBot?: (botId: string) => void;
-  onStatusChange?: (turnKey: string, phase: MemberReplyPhase) => void;
+  entry?: GroupChatEntry;
+  onRetry?: () => void;
+  onRetryEntry?: (entry: GroupChatEntry) => void | Promise<void>;
+  retryDisabled?: boolean;
+  retryTitle?: string;
+  onStatusChange?: (
+    turnKey: string,
+    phase: MemberReplyPhase,
+    wasLive: boolean
+  ) => void;
 }
 
-function GroupMemberTurnReply({
+const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   turn,
   bot,
   avatarVersion,
+  isRecent = true,
+  keepLive = false,
+  isLatestForConversation = isRecent,
   onNavigateToBot,
+  entry,
+  onRetry,
+  onRetryEntry,
+  retryDisabled = false,
+  retryTitle,
   onStatusChange,
 }: GroupMemberTurnReplyProps) {
   const { t } = useTranslation('bots');
   const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  const [promotedLive, setPromotedLive] = useState(false);
+  const liveActive = isRecent || keepLive || promotedLive;
   const liveTimeline = useConversationTimeline(turn.conversationId, {
-    active: true,
+    active: liveActive,
   });
+
+  const [respondingPermissionId, setRespondingPermissionId] = useState<
+    string | null
+  >(null);
+  const [resolvedPermissionIds, setResolvedPermissionIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [respondingQuestionId, setRespondingQuestionId] = useState<
+    string | null
+  >(null);
+  const [resolvedQuestionIds, setResolvedQuestionIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [dismissedQuestionIds, setDismissedQuestionIds] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  const liveReply = useMemo(
+    () => extractReplyFromTimeline(liveTimeline.timeline, turn.turnId),
+    [liveTimeline.timeline, turn.turnId]
+  );
 
   const detailQuery = useQuery({
     queryKey: ['group_v2', 'member_turn_detail', turn.conversationId],
-    enabled: Boolean(
-      turn.conversationId && liveTimeline.timeline.length === 0
-    ),
+    enabled: Boolean(turn.conversationId && !liveReply),
     staleTime: 10_000,
     retry: false,
     queryFn: async () => {
@@ -224,29 +539,196 @@ function GroupMemberTurnReply({
   });
 
   const reply = useMemo(() => {
-    const fromLive = extractReplyFromTimeline(
-      liveTimeline.timeline,
+    if (liveReply) return liveReply;
+    return extractReplyFromDetail(detailQuery.data, turn.turnId);
+  }, [detailQuery.data, liveReply, turn.turnId]);
+
+  const effectiveSideRows = useMemo<readonly TimelineRow[]>(() => {
+    if (liveTimeline.sideRows.length > 0) {
+      return liveTimeline.sideRows;
+    }
+    return detailQuery.data?.timeline?.rows ?? [];
+  }, [detailQuery.data?.timeline?.rows, liveTimeline.sideRows]);
+
+  const turnErrorMessage = useMemo<string | null>(() => {
+    const fromLive = findTurnErrorInRows(liveTimeline.sideRows, turn.turnId);
+    if (fromLive.found) {
+      return (
+        fromLive.message ||
+        t('chat.turnFailed', { defaultValue: 'Response failed' })
+      );
+    }
+    const fromDetail = findTurnErrorInRows(
+      detailQuery.data?.timeline?.rows,
       turn.turnId
     );
-    if (fromLive) return fromLive;
-    return extractReplyFromDetail(detailQuery.data, turn.turnId);
-  }, [detailQuery.data, liveTimeline.timeline, turn.turnId]);
+    if (fromDetail.found) {
+      return (
+        fromDetail.message ||
+        t('chat.turnFailed', { defaultValue: 'Response failed' })
+      );
+    }
+    return null;
+  }, [detailQuery.data?.timeline?.rows, liveTimeline.sideRows, t, turn.turnId]);
+
+  const pendingPermissions = useMemo<ConversationPermissionView[]>(() => {
+    if (!isLatestForConversation) return [];
+    const pending: ConversationPermissionView[] = [];
+    for (const entry of effectiveSideRows) {
+      if (
+        entry.row.kind === 'permission_request' &&
+        entry.row.request.status === 'pending' &&
+        !resolvedPermissionIds.has(entry.row.request.permission_id)
+      ) {
+        pending.push(entry.row.request);
+      }
+    }
+    return pending;
+  }, [effectiveSideRows, isLatestForConversation, resolvedPermissionIds]);
+
+  const pendingQuestions = useMemo<ConversationQuestionRequest[]>(() => {
+    if (!isLatestForConversation) return [];
+    const pending: ConversationQuestionRequest[] = [];
+    for (const entry of effectiveSideRows) {
+      if (
+        entry.row.kind === 'question_request' &&
+        !entry.row.response &&
+        !resolvedQuestionIds.has(entry.row.request.question_id) &&
+        !dismissedQuestionIds.has(entry.row.request.question_id)
+      ) {
+        pending.push(entry.row.request);
+      }
+    }
+    return pending;
+  }, [
+    dismissedQuestionIds,
+    effectiveSideRows,
+    isLatestForConversation,
+    resolvedQuestionIds,
+  ]);
+
+  const handleRespondPermission = useCallback(
+    (permissionId: string, response: AgentPermissionResponse) => {
+      if (!turn.conversationId) return;
+      setRespondingPermissionId(permissionId);
+      const api = createConversationApi(transport);
+      void api
+        .respondPermission({
+          conversationId: turn.conversationId,
+          permissionId,
+          response,
+        })
+        .then(() => {
+          setResolvedPermissionIds((prev) => new Set(prev).add(permissionId));
+          void queryClient.invalidateQueries({
+            queryKey: ['group_v2', 'member_turn_detail', turn.conversationId],
+          });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          setRespondingPermissionId((prev) =>
+            prev === permissionId ? null : prev
+          );
+        });
+    },
+    [queryClient, transport, turn.conversationId]
+  );
+
+  const handleRespondQuestion = useCallback(
+    async (questionId: string, response: AgentElicitationResponse) => {
+      if (!turn.conversationId) return;
+      setRespondingQuestionId(questionId);
+      const api = createConversationApi(transport);
+      try {
+        await api.respondQuestion({
+          conversationId: turn.conversationId,
+          questionId,
+          response,
+        });
+        setResolvedQuestionIds((prev) => new Set(prev).add(questionId));
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'member_turn_detail', turn.conversationId],
+        });
+      } finally {
+        setRespondingQuestionId((prev) => (prev === questionId ? null : prev));
+      }
+    },
+    [queryClient, transport, turn.conversationId]
+  );
+
+  const permissionStackItems = useMemo<PermissionStackItem[]>(
+    () =>
+      pendingPermissions.map((request) => ({
+        request,
+        responding: respondingPermissionId === request.permission_id,
+        onRespond: handleRespondPermission,
+      })),
+    [handleRespondPermission, pendingPermissions, respondingPermissionId]
+  );
+
+  const isTerminalFromSideRows = useMemo(() => {
+    const { request } = conversationRuntimeStatus(liveTimeline.sideRows);
+    if (
+      request &&
+      request.turn_id === turn.turnId &&
+      isRequestTerminal(request.activity.phase)
+    ) {
+      return true;
+    }
+    return turnErrorMessage !== null;
+  }, [liveTimeline.sideRows, turn.turnId, turnErrorMessage]);
+
+  const hasPendingInteraction =
+    permissionStackItems.length > 0 || pendingQuestions.length > 0;
+
+  const isTurnSettled = Boolean(
+    turnErrorMessage !== null ||
+      (!hasPendingInteraction &&
+        (reply?.terminal ||
+          (reply?.text && !reply.streaming) ||
+          isTerminalFromSideRows))
+  );
 
   const isActiveTurn =
-    liveTimeline.currentTurnId === turn.turnId ||
-    Boolean(reply?.streaming) ||
-    liveTimeline.connecting;
+    !isTurnSettled &&
+    (hasPendingInteraction ||
+      Boolean(reply?.streaming) ||
+      (isTimelineTurnInFlight(liveTimeline.timeline) &&
+        (liveTimeline.currentTurnId === turn.turnId ||
+          !liveTimeline.currentTurnId)));
 
-  const phase: MemberReplyPhase = reply?.text && !reply.streaming
+  const phase: MemberReplyPhase = isTurnSettled
     ? 'completed'
     : isActiveTurn
       ? 'replying'
       : 'waiting';
 
+  const detailSummary = detailQuery.data?.summary;
+  const detailRuntimeStatus =
+    detailSummary &&
+    'runtime_status' in detailSummary &&
+    typeof detailSummary.runtime_status === 'string'
+      ? detailSummary.runtime_status
+      : detailSummary?.status;
+  const detailIndicatesInFlight = Boolean(
+    !isTurnSettled &&
+      (reply?.streaming ||
+        hasPendingInteraction ||
+        isActiveRuntimeStatus(detailRuntimeStatus))
+  );
+
+  useEffect(() => {
+    if (detailIndicatesInFlight && !promotedLive) {
+      setPromotedLive(true);
+    } else if (isTurnSettled && promotedLive) {
+      setPromotedLive(false);
+    }
+  }, [detailIndicatesInFlight, isTurnSettled, promotedLive]);
+
   const turnKey = `${turn.botId}:${turn.turnId}`;
   useEffect(() => {
-    onStatusChange?.(turnKey, phase);
-  }, [onStatusChange, phase, turnKey]);
+    onStatusChange?.(turnKey, phase, liveActive);
+  }, [liveActive, onStatusChange, phase, turnKey]);
 
   const botLabel = bot?.name ?? turn.botId;
   const avatar = useMemo(() => {
@@ -259,6 +741,7 @@ function GroupMemberTurnReply({
       className="mt-2 flex flex-col gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2"
       data-testid={`group-member-reply-${turn.botId}-${turn.turnId}`}
       data-reply-phase={phase}
+      data-live-active={liveActive ? 'true' : 'false'}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -270,7 +753,14 @@ function GroupMemberTurnReply({
           <span className="truncate text-xs font-medium text-foreground">
             {botLabel}
           </span>
-          {phase !== 'completed' ? (
+          {turnErrorMessage !== null ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.1)] px-1.5 py-0.5 text-2xs font-medium text-[var(--status-danger-text)]">
+              <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" />
+              <span>
+                {t('chat.turnFailed', { defaultValue: 'Response failed' })}
+              </span>
+            </span>
+          ) : phase !== 'completed' ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-muted-foreground">
               {phase === 'replying' ? (
                 <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
@@ -302,9 +792,68 @@ function GroupMemberTurnReply({
           streaming={reply.streaming}
         />
       ) : null}
+
+      {turnErrorMessage !== null ? (
+        <div
+          role="alert"
+          data-testid={`group-member-turn-error-${turn.botId}-${turn.turnId}`}
+          className="flex items-start justify-between gap-2 rounded-md border border-[hsl(var(--destructive)/0.25)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-2 text-xs text-[var(--status-danger-text)]"
+        >
+          <div className="flex min-w-0 items-start gap-1.5">
+            <AlertCircle
+              className="mt-0.5 h-3.5 w-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="break-words">{turnErrorMessage}</span>
+          </div>
+          {onRetry || (onRetryEntry && entry) ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={retryDisabled}
+              title={retryTitle}
+              data-testid={`group-member-retry-${turn.botId}-${turn.turnId}`}
+              onClick={() => {
+                if (onRetry) {
+                  onRetry();
+                } else if (onRetryEntry && entry) {
+                  void onRetryEntry(entry);
+                }
+              }}
+              className="shrink-0"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>{t('common.retry', { defaultValue: 'Retry' })}</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {hasPendingInteraction ? (
+        <div
+          className="mt-1 flex flex-col gap-1.5"
+          data-testid={`group-member-interactions-${turn.botId}-${turn.turnId}`}
+        >
+          {permissionStackItems.length > 0 ? (
+            <PermissionRequestStack items={permissionStackItems} />
+          ) : null}
+          {pendingQuestions.map((question) => (
+            <AgentQuestionCard
+              key={question.question_id}
+              request={question}
+              responding={respondingQuestionId === question.question_id}
+              onRespond={handleRespondQuestion}
+              onDismiss={(qId) =>
+                setDismissedQuestionIds((prev) => new Set(prev).add(qId))
+              }
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
-}
+});
 
 async function copyText(value: string): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -335,23 +884,39 @@ async function copyText(value: string): Promise<void> {
 export function GroupChatPanel({
   groupId,
   groupName,
+  groupStatus,
   memberships,
   availableBots,
+  governanceMode,
   onNavigateToBot,
+  onOpenMembers,
+  onOpenCustomize,
 }: GroupChatPanelProps) {
   const { t, i18n } = useTranslation('bots');
+  const transport = useBackendTransport();
   const historyQuery = useGroupChatMessages(groupId);
+  const groupDetailQuery = useGlobalGroupDetail(
+    governanceMode && groupStatus ? null : groupId
+  );
   const sendGroupChat = useSendGroupChat();
+  const updateGroup = useUpdateGlobalGroup();
   const avatarVersion = useBotAvatarVersion();
   const tagHue = useGroupTagHue(groupId);
   const reactionScopeKey = `group:${groupId}`;
   const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
 
   const [pendingEntries, setPendingEntries] = useState<GroupChatEntry[]>([]);
+  const [attachmentsByMessageId, setAttachmentsByMessageId] = useState<
+    Record<string, GroupChatSendAttachments>
+  >({});
   const [replyPhases, setReplyPhases] = useState<
     Record<string, MemberReplyPhase>
   >({});
+  const [trackedLiveTurns, setTrackedLiveTurns] = useState<Set<string>>(
+    () => new Set()
+  );
   const [sendError, setSendError] = useState<string | null>(null);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{
     id: string;
     text: string;
@@ -366,23 +931,80 @@ export function GroupChatPanel({
   const draftRef = useRef('');
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const pinningRef = useRef(false);
+  const pinRafRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
-  useEffect(() => {
+  const pinLogToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = logRef.current;
+    if (!el) return;
+    if (pinRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(pinRafRef.current);
+      pinRafRef.current = null;
+    }
+    pinningRef.current = behavior === 'auto';
+    scrollCollabThreadLogToBottom(el, behavior);
+    if (behavior === 'auto' && typeof window !== 'undefined') {
+      pinRafRef.current = window.requestAnimationFrame(() => {
+        pinRafRef.current = null;
+        if (stickToBottomRef.current && logRef.current) {
+          scrollCollabThreadLogToBottom(logRef.current, 'auto');
+        }
+        pinningRef.current = false;
+      });
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (typeof window !== 'undefined') {
+        if (pinRafRef.current !== null) {
+          window.cancelAnimationFrame(pinRafRef.current);
+          pinRafRef.current = null;
+        }
+        if (scrollRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+      }
+    },
+    []
+  );
+
+  useLayoutEffect(() => {
     setPendingEntries([]);
     setReplyPhases({});
+    setTrackedLiveTurns(new Set());
     setSendError(null);
+    setResumeError(null);
     setReplyingTo(null);
     setBubbleMenu(null);
     setAtBottom(true);
     stickToBottomRef.current = true;
-  }, [groupId]);
+    pinLogToBottom('auto');
+  }, [groupId, pinLogToBottom]);
 
   const handleTurnStatusChange = useCallback(
-    (turnKey: string, phase: MemberReplyPhase) => {
+    (turnKey: string, phase: MemberReplyPhase, wasLive: boolean) => {
       setReplyPhases((prev) =>
         prev[turnKey] === phase ? prev : { ...prev, [turnKey]: phase }
       );
+      setTrackedLiveTurns((prev) => {
+        if (phase === 'completed') {
+          if (!prev.has(turnKey)) return prev;
+          const next = new Set(prev);
+          next.delete(turnKey);
+          return next;
+        }
+        if (wasLive && !prev.has(turnKey)) {
+          const next = new Set(prev);
+          next.add(turnKey);
+          return next;
+        }
+        return prev;
+      });
     },
     []
   );
@@ -395,38 +1017,146 @@ export function GroupChatPanel({
       deliveryStatus: 'delivered',
       routedBotIds: msg.routedBotIds ?? [],
       dispatchedTurns: msg.dispatchedTurns ?? [],
+      attachments: attachmentsByMessageId[`${groupId}:${msg.id}`],
     }));
     if (pendingEntries.length === 0) {
       return persisted;
     }
     const persistedIds = new Set(persisted.map((item) => item.id));
-    const remainingPending = pendingEntries.filter(
-      (item) => !persistedIds.has(item.id)
-    );
+    const remainingPending = pendingEntries
+      .filter((item) => !persistedIds.has(item.id))
+      .map((item) => ({
+        ...item,
+        attachments:
+          item.attachments ?? attachmentsByMessageId[`${groupId}:${item.id}`],
+      }));
     return [...persisted, ...remainingPending];
-  }, [historyQuery.data, pendingEntries]);
+  }, [attachmentsByMessageId, groupId, historyQuery.data, pendingEntries]);
 
-  useEffect(() => {
-    const el = logRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    scrollCollabThreadLogToBottom(el, 'auto');
-  }, [entries.length]);
+  const formattedEntryTimestamps = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of entries) {
+      map.set(entry.id, formatLocaleDateTime(entry.createdAt, i18n.language));
+    }
+    return map;
+  }, [entries, i18n.language]);
+
+  const hasEntries = entries.length > 0;
+  const hasMembers = memberships.length > 0;
+
+  const resolvedStatus: BotStatus =
+    groupStatus ?? groupDetailQuery.data?.group.status ?? 'active';
+  const isArchived = resolvedStatus === 'archived';
+  const isPaused = resolvedStatus === 'paused';
+  const isInactiveGroup = isArchived || isPaused;
+
+  const resolvedGovernanceMode: GroupGovernanceMode =
+    governanceMode ??
+    groupDetailQuery.data?.group.governanceMode ??
+    'lead_coordinated';
+
+  const governanceOption = useMemo(
+    () =>
+      GOVERNANCE_MODE_OPTIONS.find(
+        (opt) => opt.value === resolvedGovernanceMode
+      ) ?? GOVERNANCE_MODE_OPTIONS[0],
+    [resolvedGovernanceMode]
+  );
+
+  const handleOpenMembers = useCallback(() => {
+    if (onOpenMembers) {
+      onOpenMembers();
+      return;
+    }
+    if (onOpenCustomize) {
+      onOpenCustomize();
+      return;
+    }
+    const customizeTab = document.querySelector<HTMLButtonElement>(
+      '[data-testid="group-glass-capsule-tab-customize"]'
+    );
+    if (customizeTab) {
+      customizeTab.click();
+      return;
+    }
+    const capsuleTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="group-glass-capsule-trigger"]'
+    );
+    if (capsuleTrigger) {
+      capsuleTrigger.click();
+      if (typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="group-glass-capsule-tab-customize"]'
+            )
+            ?.click();
+        });
+      }
+    }
+  }, [onOpenCustomize, onOpenMembers]);
+
+  useLayoutEffect(() => {
+    if (!stickToBottomRef.current) return;
+    pinLogToBottom('auto');
+  }, [groupId, entries.length, pinLogToBottom]);
+
+  useLayoutEffect(() => {
+    const logEl = logRef.current;
+    if (!logEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!stickToBottomRef.current) return;
+      if (!logRef.current || logRef.current.clientHeight === 0) return;
+      pinLogToBottom('auto');
+    });
+    observer.observe(logEl);
+    if (contentRef.current) {
+      observer.observe(contentRef.current);
+    }
+    return () => observer.disconnect();
+  }, [groupId, hasEntries, pinLogToBottom]);
+
+  const handleUserScrollIntent = useCallback(() => {
+    if (pinRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(pinRafRef.current);
+      pinRafRef.current = null;
+    }
+    pinningRef.current = false;
+  }, []);
 
   const handleLogScroll = useCallback(() => {
-    const el = logRef.current;
-    if (!el) return;
-    const isNearBottom = isCollabThreadLogAtBottom(el);
-    stickToBottomRef.current = isNearBottom;
-    setAtBottom(isNearBottom);
+    if (pinningRef.current) return;
+    const syncScrollState = () => {
+      const el = logRef.current;
+      if (!el || el.clientHeight === 0) return;
+      if (pinningRef.current) return;
+      const isNearBottom = isCollabThreadLogAtBottom(el);
+      stickToBottomRef.current = isNearBottom;
+      setAtBottom(isNearBottom);
+    };
+    if (
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      syncScrollState();
+      return;
+    }
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      syncScrollState();
+    });
   }, []);
 
   const handleJumpToBottom = useCallback(() => {
-    const el = logRef.current;
-    if (!el) return;
+    if (scrollRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
     stickToBottomRef.current = true;
     setAtBottom(true);
-    scrollCollabThreadLogToBottom(el, 'smooth');
-  }, []);
+    pinLogToBottom('smooth');
+  }, [pinLogToBottom]);
 
   const botsById = useMemo(() => {
     const map = new Map<string, BotRecord>();
@@ -444,7 +1174,9 @@ export function GroupChatPanel({
           bot: botsById.get(m.botId),
         }))
         .filter(
-          (entry): entry is { membership: GroupMembershipV2Record; bot: BotRecord } =>
+          (
+            entry
+          ): entry is { membership: GroupMembershipV2Record; bot: BotRecord } =>
             Boolean(entry.bot)
         ),
     [botsById, memberships]
@@ -470,16 +1202,50 @@ export function GroupChatPanel({
     return buildMemberMentionContextValue(entriesList, true);
   }, [avatarVersion, memberBots]);
 
+  const duplicateMemberNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { bot } of memberBots) {
+      const normalized = bot.name.trim().toLowerCase();
+      if (!normalized) continue;
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+    }
+    return new Set(
+      Array.from(counts.entries())
+        .filter(([, count]) => count > 1)
+        .map(([name]) => name)
+    );
+  }, [memberBots]);
+
+  const getBotMentionToken = useCallback(
+    (bot: BotRecord): string => {
+      const trimmed = bot.name.trim();
+      if (!trimmed || duplicateMemberNames.has(trimmed.toLowerCase())) {
+        return bot.slug;
+      }
+      return trimmed;
+    },
+    [duplicateMemberNames]
+  );
+
   const spaceMemberRefs = useMemo<AtReferenceMember[]>(() => {
     void avatarVersion;
-    return memberBots.map(({ bot, membership }) => ({
-      id: bot.id,
-      nickname: bot.slug,
-      detail: bot.name,
-      avatar: getBotAvatar(bot.id, bot.name),
-      isLead: membership.role === 'lead',
-    }));
-  }, [avatarVersion, memberBots]);
+    return memberBots.map(({ bot, membership }) => {
+      const mentionToken = getBotMentionToken(bot);
+      const displayName = bot.name.trim() || bot.slug;
+      return {
+        id: bot.id,
+        nickname: mentionToken,
+        detail:
+          mentionToken !== bot.slug
+            ? `@${bot.slug}`
+            : displayName !== mentionToken
+              ? displayName
+              : undefined,
+        avatar: getBotAvatar(bot.id, bot.name),
+        isLead: membership.role === 'lead' || membership.role === 'supervisor',
+      };
+    });
+  }, [avatarVersion, getBotMentionToken, memberBots]);
 
   const promptContextMessages = useMemo<PromptEnhancementContextMessage[]>(
     () =>
@@ -491,9 +1257,28 @@ export function GroupChatPanel({
     [entries]
   );
 
-  const handleInsertMention = (slug: string) => {
+  const starterPrompts = useMemo(
+    () => [
+      t('groups.chat.starterIntroduce', {
+        defaultValue:
+          'Introduce your roles and confirm how we will collaborate in this group.',
+      }),
+      t('groups.chat.starterPlan', {
+        defaultValue:
+          'Review our current goals and propose a step-by-step action plan.',
+      }),
+      t('groups.chat.starterTriage', {
+        defaultValue:
+          'Triage open priorities, call out blockers, and suggest next owners.',
+      }),
+    ],
+    [t]
+  );
+
+  const handleInsertMention = (mentionToken: string) => {
+    if (isInactiveGroup) return;
     const current = draftRef.current;
-    const token = `@${slug} `;
+    const token = `@${mentionToken} `;
     const nextValue = !current
       ? token
       : current.endsWith(' ')
@@ -518,27 +1303,53 @@ export function GroupChatPanel({
     (event: MouseEvent<HTMLElement>, entry: GroupChatEntry) => {
       event.preventDefault();
       event.stopPropagation();
+      const replyPreview =
+        entry.content.trim() ||
+        t('groups.chat.imageAttachmentPlaceholder', {
+          defaultValue: 'Image attachment',
+        });
       const items = buildMessageBubbleMenuItems({
         canCopyRequestId: Boolean(entry.id),
         onReact: (emoji) =>
           toggleBotMessageReaction(reactionScopeKey, entry.id, emoji),
-        onReply: () => setReplyingTo({ id: entry.id, text: entry.content }),
+        onReply: () => setReplyingTo({ id: entry.id, text: replyPreview }),
         onCopy: () => void copyText(entry.content),
         onCopyRequestId: () => void copyText(entry.id),
       });
       setBubbleMenu({ x: event.clientX, y: event.clientY, items });
     },
-    [reactionScopeKey]
+    [reactionScopeKey, t]
   );
 
-  const handleSend = async (content: string) => {
-    if (sendGroupChat.isPending) return;
+  const handleSend = async (
+    content: string,
+    attachments?: GroupChatSendAttachments
+  ) => {
+    if (sendGroupChat.isPending || isInactiveGroup) return;
+    const normalizedAttachments = normalizeGroupSendAttachments(attachments);
+    if (!content.trim() && !normalizedAttachments) {
+      setSendError(
+        t('groups.chat.retryMissingAttachmentError', {
+          defaultValue:
+            'Cannot retry an attachment-only message after reload. Re-attach the image and send again.',
+        })
+      );
+      return;
+    }
+
     stickToBottomRef.current = true;
     setAtBottom(true);
     setSendError(null);
 
     const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tempAttachmentKey = `${groupId}:${entryId}`;
     const createdAt = new Date().toISOString();
+    if (normalizedAttachments) {
+      setAttachmentsByMessageId((prev) => ({
+        ...prev,
+        [tempAttachmentKey]: normalizedAttachments,
+      }));
+    }
     setPendingEntries((prev) => [
       ...prev,
       {
@@ -548,6 +1359,7 @@ export function GroupChatPanel({
         deliveryStatus: 'sent',
         routedBotIds: [],
         dispatchedTurns: [],
+        attachments: normalizedAttachments,
       },
     ]);
 
@@ -555,29 +1367,159 @@ export function GroupChatPanel({
       const result = await sendGroupChat.mutateAsync({
         groupId,
         content,
+        images: normalizedAttachments?.images,
+        fileRefs: normalizedAttachments?.fileRefs,
       });
+      const resolvedId = result.messageId ?? entryId;
+      if (normalizedAttachments) {
+        const resolvedAttachmentKey = `${groupId}:${resolvedId}`;
+        setAttachmentsByMessageId((prev) => {
+          const next = { ...prev };
+          if (tempAttachmentKey !== resolvedAttachmentKey) {
+            delete next[tempAttachmentKey];
+          }
+          next[resolvedAttachmentKey] = normalizedAttachments;
+          return next;
+        });
+      }
+      const dispatchedTurns = result.dispatchedTurns ?? [];
+      if (dispatchedTurns.length > 0) {
+        setTrackedLiveTurns((prev) => {
+          const next = new Set(prev);
+          for (const turn of dispatchedTurns) {
+            next.add(`${turn.botId}:${turn.turnId}`);
+          }
+          return next;
+        });
+      }
       setPendingEntries((prev) =>
         prev.map((item) =>
           item.id === entryId
             ? {
                 ...item,
-                id: result.messageId ?? entryId,
+                id: resolvedId,
                 createdAt: result.createdAt ?? createdAt,
                 deliveryStatus: 'delivered',
                 routedBotIds: result.routedBotIds ?? [],
-                dispatchedTurns: result.dispatchedTurns ?? [],
+                dispatchedTurns,
+                attachments: normalizedAttachments,
               }
             : item
         )
       );
     } catch (err) {
       setPendingEntries((prev) => prev.filter((item) => item.id !== entryId));
+      if (normalizedAttachments) {
+        setAttachmentsByMessageId((prev) => {
+          if (!(tempAttachmentKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[tempAttachmentKey];
+          return next;
+        });
+      }
       setSendError(
         err instanceof Error ? err.message : t('groups.chat.sendError')
       );
       throw err;
     }
   };
+
+  const handleStarterPrompt = async (prompt: string) => {
+    if (sendGroupChat.isPending || isInactiveGroup) return;
+    try {
+      await handleSend(prompt);
+    } catch (err) {
+      setSendError(
+        err instanceof Error ? err.message : t('groups.chat.sendError')
+      );
+    }
+  };
+
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+  const sendPendingRef = useRef(sendGroupChat.isPending);
+  sendPendingRef.current = sendGroupChat.isPending;
+
+  const handleRetryEntry = useCallback(
+    async (entry: GroupChatEntry) => {
+      if (sendPendingRef.current || isInactiveGroup) return;
+      if (!canRetryGroupEntry(entry)) {
+        setSendError(
+          t('groups.chat.retryMissingAttachmentError', {
+            defaultValue:
+              'Cannot retry an attachment-only message after reload. Re-attach the image and send again.',
+          })
+        );
+        return;
+      }
+      try {
+        await handleSendRef.current(entry.content, entry.attachments);
+      } catch (err) {
+        setSendError(
+          err instanceof Error ? err.message : t('groups.chat.sendError')
+        );
+      }
+    },
+    [isInactiveGroup, t]
+  );
+
+  const handleDraftChange = useCallback((next: string) => {
+    draftRef.current = next;
+  }, []);
+
+  const handleDismissReply = useCallback(() => {
+    setReplyingTo(null);
+  }, []);
+
+  const handleResumeGroup = async () => {
+    setResumeError(null);
+    try {
+      await updateGroup.mutateAsync({ groupId, status: 'active' });
+    } catch (err) {
+      setResumeError(
+        err instanceof Error ? err.message : t('groups.chat.sendError')
+      );
+    }
+  };
+
+  const latestTurnEntryIndexByConversation = useMemo(() => {
+    const map = new Map<string, number>();
+    entries.forEach((entry, idx) => {
+      for (const turn of entry.dispatchedTurns) {
+        if (turn.conversationId) {
+          map.set(turn.conversationId, idx);
+        }
+      }
+    });
+    return map;
+  }, [entries]);
+
+  const activeMemberConversationIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      for (const turn of entry.dispatchedTurns) {
+        const phase = replyPhases[`${turn.botId}:${turn.turnId}`];
+        if (phase === 'replying') {
+          ids.add(turn.conversationId);
+        }
+      }
+    }
+    return Array.from(ids);
+  }, [entries, replyPhases]);
+
+  const handleStopActiveTurns = useCallback(async () => {
+    if (activeMemberConversationIds.length === 0) return;
+    await Promise.allSettled(
+      activeMemberConversationIds.map((conversationId) =>
+        transport.call('conversation_cancel_turn', {
+          request: {
+            conversation_id: conversationId,
+            reason: 'user_cancelled',
+          },
+        })
+      )
+    );
+  }, [activeMemberConversationIds, transport]);
 
   return (
     <CollaborationMemberMentionContext.Provider value={mentionContextValue}>
@@ -592,6 +1534,9 @@ export function GroupChatPanel({
             ref={logRef}
             className="collaboration-thread-log"
             onScroll={handleLogScroll}
+            onWheel={handleUserScrollIntent}
+            onPointerDown={handleUserScrollIntent}
+            onTouchStart={handleUserScrollIntent}
           >
             {historyQuery.isLoading && entries.length === 0 ? (
               <div className="collaboration-default-space-empty">
@@ -603,30 +1548,154 @@ export function GroupChatPanel({
                   {t('groups.chat.loadingHistory')}
                 </p>
               </div>
+            ) : !hasMembers && entries.length === 0 ? (
+              <div
+                className="collaboration-default-space-empty"
+                data-testid="group-chat-no-members-empty"
+              >
+                <div className="settings-surface flex w-full max-w-md flex-col items-center gap-3 rounded-lg border border-[var(--border-subtle)] p-6 text-center">
+                  <GroupAvatar
+                    avatars={memberAvatars}
+                    tagHue={tagHue}
+                    size={52}
+                  />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-foreground">
+                      {groupName}
+                    </p>
+                    <p className="text-xs font-medium text-foreground">
+                      {t('groups.chat.noMembersTitle', {
+                        defaultValue:
+                          'Add member Bots to start collaborating in this group',
+                      })}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {t('groups.chat.noMembersHint', {
+                        defaultValue:
+                          'Assign at least one bot in Customize so messages can be routed and answered.',
+                      })}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    data-testid="group-chat-add-members-cta"
+                    onClick={handleOpenMembers}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {t('groups.chat.addMembersCta', {
+                        defaultValue: 'Add member bots',
+                      })}
+                    </span>
+                  </Button>
+                </div>
+              </div>
             ) : entries.length === 0 ? (
               <div className="collaboration-default-space-empty">
-                <GroupAvatar
-                  avatars={memberAvatars}
-                  tagHue={tagHue}
-                  size={56}
-                />
-                <div className="flex flex-col items-center gap-2 text-center">
-                  <p className="text-sm font-semibold text-foreground">
-                    {groupName}
-                  </p>
-                  <span className="collaboration-empty-member-pill">
-                    {t('groups.chat.subtitle')}
-                  </span>
+                <div
+                  className="settings-surface flex w-full max-w-lg flex-col items-center gap-4 rounded-lg border border-[var(--border-subtle)] p-5 text-center"
+                  data-testid="group-chat-welcome-card"
+                >
+                  <div className="flex flex-col items-center gap-2">
+                    <GroupAvatar
+                      avatars={memberAvatars}
+                      tagHue={tagHue}
+                      size={48}
+                    />
+                    <p className="text-sm font-semibold text-foreground">
+                      {groupName}
+                    </p>
+                    <div
+                      className="flex flex-col items-center gap-1"
+                      data-testid="group-welcome-governance"
+                    >
+                      <span className="inline-flex items-center rounded-full bg-[var(--surface-control)] px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                        {t(governanceOption.labelKey as never)}
+                      </span>
+                      <p className="max-w-md text-xs text-muted-foreground">
+                        {t(governanceOption.descriptionKey as never)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {memberBots.length > 0 ? (
+                    <div
+                      className="flex flex-wrap items-center justify-center gap-1.5"
+                      data-testid="group-welcome-members"
+                    >
+                      {memberBots.map(({ bot, membership }) => {
+                        const isPrimary =
+                          membership.role === 'lead' ||
+                          membership.role === 'supervisor';
+                        const roleLabel =
+                          membership.role === 'supervisor'
+                            ? t('groups.members.role.supervisor')
+                            : t('groups.members.role.lead');
+                        return (
+                          <span
+                            key={bot.id}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-content)] px-2 py-1 text-xs text-foreground"
+                            data-testid={`group-welcome-member-${bot.id}`}
+                          >
+                            <MemberBotAvatar
+                              config={getBotAvatar(bot.id, bot.name)}
+                              animated={false}
+                              className="h-4 w-4 shrink-0"
+                            />
+                            <span className="font-medium">{bot.name}</span>
+                            {isPrimary ? (
+                              <span
+                                className="inline-flex items-center rounded-full bg-[hsl(var(--primary))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[hsl(var(--primary-foreground))]"
+                                data-testid={`group-welcome-role-badge-${bot.id}`}
+                              >
+                                {roleLabel}
+                              </span>
+                            ) : null}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div
+                    className="flex w-full flex-col gap-1.5 pt-1"
+                    data-testid="group-welcome-starter-prompts"
+                  >
+                    {starterPrompts.map((prompt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={sendGroupChat.isPending || isInactiveGroup}
+                        data-testid={`group-welcome-starter-${idx}`}
+                        onClick={() => void handleStarterPrompt(prompt)}
+                        className="raised-control flex items-center gap-2 rounded-md border border-[var(--border-subtle)] px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Sparkles
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span>{prompt}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="collaboration-thread-content">
-                {entries.map((entry) => {
+              <div ref={contentRef} className="collaboration-thread-content">
+                {entries.map((entry, entryIndex) => {
                   const totalTurns = entry.dispatchedTurns.length;
                   const completedTurns = entry.dispatchedTurns.filter(
                     (turn) =>
                       replyPhases[`${turn.botId}:${turn.turnId}`] === 'completed'
                   ).length;
+                  const isRecent = entryIndex >= entries.length - 2;
+                  const hasText = entry.content.trim().length > 0;
+                  const entryHasAttachments = hasEntryAttachments(
+                    entry.attachments
+                  );
+                  const entryCanRetry = canRetryGroupEntry(entry);
 
                   return (
                     <article
@@ -636,13 +1705,67 @@ export function GroupChatPanel({
                       data-message-id={entry.id}
                       onContextMenu={(event) => openEntryContextMenu(event, entry)}
                     >
-                      <SpaceMessageBody
-                        fromYou
-                        text={entry.content}
-                        deliveryStatus={entry.deliveryStatus}
-                        deliveryTickTestId={`group-chat-ticks-${entry.id}`}
-                        reactions={reactionsByMessageId[entry.id] ?? null}
-                      />
+                      {hasText ? (
+                        <>
+                          {entryHasAttachments && entry.attachments ? (
+                            <div className="mb-1.5">
+                              <GroupUserMessageAttachments
+                                entryId={entry.id}
+                                attachments={entry.attachments}
+                              />
+                            </div>
+                          ) : null}
+                          <SpaceMessageBody
+                            fromYou
+                            text={entry.content}
+                            deliveryStatus={entry.deliveryStatus}
+                            deliveryTickTestId={`group-chat-ticks-${entry.id}`}
+                            reactions={reactionsByMessageId[entry.id] ?? null}
+                          />
+                        </>
+                      ) : entryHasAttachments && entry.attachments ? (
+                        <div className="conv-entry-item conv-user-msg flex flex-col items-end gap-1.5">
+                          <GroupUserMessageAttachments
+                            entryId={entry.id}
+                            attachments={entry.attachments}
+                          />
+                          <div className="px-4">
+                            <GroupUserDeliveryTicks
+                              status={entry.deliveryStatus}
+                              testId={`group-chat-ticks-${entry.id}`}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="conv-entry-item conv-user-msg">
+                          <ChatMessage
+                            sender="user"
+                            density="compact"
+                            className="dimo-user-message"
+                          >
+                            <ChatMessageBubble className="conv-user-bubble">
+                              <span
+                                className="inline-flex items-center gap-1.5 text-xs italic opacity-85"
+                                data-testid={`group-chat-msg-placeholder-${entry.id}`}
+                              >
+                                <ImageIcon
+                                  className="h-3.5 w-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {t('groups.chat.imageAttachmentPlaceholder', {
+                                    defaultValue: 'Image attachment',
+                                  })}
+                                </span>
+                              </span>
+                            </ChatMessageBubble>
+                            <GroupUserDeliveryTicks
+                              status={entry.deliveryStatus}
+                              testId={`group-chat-ticks-${entry.id}`}
+                            />
+                          </ChatMessage>
+                        </div>
+                      )}
 
                       {entry.deliveryStatus === 'delivered' ? (
                         <ul className="collaboration-receipts">
@@ -660,7 +1783,7 @@ export function GroupChatPanel({
                                   })}`
                                 : ''}
                               {' · '}
-                              {formatLocaleDateTime(entry.createdAt, i18n.language)}
+                              {formattedEntryTimestamps.get(entry.id) ?? ''}
                             </span>
                           </li>
                         </ul>
@@ -674,7 +1797,32 @@ export function GroupChatPanel({
                               turn={turn}
                               bot={botsById.get(turn.botId)}
                               avatarVersion={avatarVersion}
+                              isRecent={isRecent}
+                              keepLive={trackedLiveTurns.has(
+                                `${turn.botId}:${turn.turnId}`
+                              )}
+                              isLatestForConversation={
+                                entryIndex ===
+                                latestTurnEntryIndexByConversation.get(
+                                  turn.conversationId
+                                )
+                              }
                               onNavigateToBot={onNavigateToBot}
+                              entry={entry}
+                              onRetryEntry={handleRetryEntry}
+                              retryDisabled={
+                                sendGroupChat.isPending ||
+                                isInactiveGroup ||
+                                !entryCanRetry
+                              }
+                              retryTitle={
+                                !entryCanRetry
+                                  ? t('groups.chat.retryUnavailableHint', {
+                                      defaultValue:
+                                        'Re-attach the image to send again',
+                                    })
+                                  : undefined
+                              }
                               onStatusChange={handleTurnStatusChange}
                             />
                           ))}
@@ -686,19 +1834,6 @@ export function GroupChatPanel({
               </div>
             )}
           </div>
-
-          {!atBottom && entries.length > 0 ? (
-            <button
-              type="button"
-              className="collaboration-jump-bottom"
-              data-testid="collaboration-jump-bottom"
-              aria-label={t('chat.jumpToBottom')}
-              title={t('chat.jumpToBottom')}
-              onClick={handleJumpToBottom}
-            >
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
-            </button>
-          ) : null}
 
           <ConversationSelectionToolbar
             rootRef={logRef}
@@ -716,51 +1851,169 @@ export function GroupChatPanel({
           ) : null}
         </div>
 
-        <CollaborationV2Composer
-          scopeKey={`group:${groupId}`}
-          sessionId={`group-v2-chat-${groupId}`}
-          placeholder={t('groups.chat.composerPlaceholder', {
-            name: groupName,
-          })}
-          sendLabel={t('groups.chat.send')}
-          disabled={sendGroupChat.isPending}
-          sending={sendGroupChat.isPending}
-          error={sendError}
-          onErrorChange={setSendError}
-          spaceMembers={spaceMemberRefs}
-          contextMessages={promptContextMessages}
-          externalReplaceDraftRef={replaceDraftRef}
-          onDraftChange={(next) => {
-            draftRef.current = next;
-          }}
-          replyingTo={replyingTo}
-          onDismissReply={() => setReplyingTo(null)}
-          leadingExtra={
-            memberBots.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1">
-                {memberBots.map(({ bot }) => (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    onClick={() => handleInsertMention(bot.slug)}
-                    aria-label={bot.slug}
-                    className="inline-flex h-6 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 text-2xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    <MemberBotAvatar
-                      config={getBotAvatar(bot.id, bot.name)}
-                      animated={false}
-                      className="h-3.5 w-3.5 shrink-0"
-                    />
-                    <AtSign className="h-2.5 w-2.5 text-muted-foreground" />
-                    <span className="font-mono">{bot.slug}</span>
-                  </button>
-                ))}
+        {!atBottom && entries.length > 0 ? (
+          <div className="collaboration-back-to-bottom">
+            <button
+              type="button"
+              className="tahoe-popover collaboration-back-to-bottom-btn"
+              data-testid="collaboration-jump-bottom"
+              aria-label={t('chat.jumpToBottom')}
+              title={t('chat.jumpToBottom')}
+              onClick={handleJumpToBottom}
+            >
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {isInactiveGroup ? (
+          <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-2">
+            <div
+              role="status"
+              data-testid="group-chat-status-banner"
+              className="settings-surface flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {isArchived ? (
+                  <Archive
+                    className="h-4 w-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <PauseCircle
+                    className="h-4 w-4 shrink-0 text-[var(--status-warning-text)]"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0">
+                  <p className="font-medium text-foreground">
+                    {isArchived
+                      ? t('groups.chat.statusBanner.archivedTitle', {
+                          defaultValue: 'This group is archived',
+                        })
+                      : t('groups.chat.statusBanner.pausedTitle', {
+                          defaultValue: 'This group is paused',
+                        })}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {isArchived
+                      ? t('groups.chat.statusBanner.archivedDescription', {
+                          defaultValue:
+                            'Sending messages is disabled while archived. Resume to continue collaborating.',
+                        })
+                      : t('groups.chat.statusBanner.pausedDescription', {
+                          defaultValue:
+                            'Sending messages is disabled while paused. Resume to continue collaborating.',
+                        })}
+                  </p>
+                  {resumeError ? (
+                    <p
+                      role="alert"
+                      className="mt-1 text-[var(--status-danger-text)]"
+                    >
+                      {resumeError}
+                    </p>
+                  ) : null}
+                </div>
               </div>
-            ) : null
-          }
-          onSend={handleSend}
-          testId="group-chat-composer"
-        />
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                data-testid="group-chat-resume-btn"
+                disabled={updateGroup.isPending}
+                onClick={() => void handleResumeGroup()}
+              >
+                <Play className="mr-1 h-3 w-3" aria-hidden="true" />
+                {t('groups.chat.statusBanner.resume', {
+                  defaultValue: 'Resume',
+                })}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {hasMembers ? (
+          <CollaborationV2Composer
+            scopeKey={`group:${groupId}`}
+            sessionId={`group-v2-chat-${groupId}`}
+            placeholder={t('groups.chat.composerPlaceholder', {
+              name: groupName,
+            })}
+            sendLabel={t('groups.chat.send')}
+            stopLabel={t('chat.stop')}
+            disabled={sendGroupChat.isPending || isInactiveGroup}
+            sending={sendGroupChat.isPending}
+            isWorking={activeMemberConversationIds.length > 0}
+            onStop={handleStopActiveTurns}
+            error={sendError}
+            onErrorChange={setSendError}
+            spaceMembers={spaceMemberRefs}
+            contextMessages={promptContextMessages}
+            externalReplaceDraftRef={replaceDraftRef}
+            onDraftChange={handleDraftChange}
+            replyingTo={replyingTo}
+            onDismissReply={handleDismissReply}
+            leadingExtra={
+              memberBots.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  {memberBots.map(({ bot }) => {
+                    const displayName = bot.name.trim() || bot.slug;
+                    const mentionToken = getBotMentionToken(bot);
+                    return (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        disabled={sendGroupChat.isPending || isInactiveGroup}
+                        onClick={() => handleInsertMention(mentionToken)}
+                        aria-label={displayName}
+                        title={`@${mentionToken}`}
+                        data-testid={`group-mention-chip-${bot.id}`}
+                        className="inline-flex h-6 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 text-2xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <MemberBotAvatar
+                          config={getBotAvatar(bot.id, bot.name)}
+                          animated={false}
+                          className="h-3.5 w-3.5 shrink-0"
+                        />
+                        <AtSign className="h-2.5 w-2.5 text-muted-foreground" />
+                        <span className="font-medium">{displayName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null
+            }
+            onSend={handleSend}
+            testId="group-chat-composer"
+          />
+        ) : entries.length > 0 ? (
+          <div
+            className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-content)] px-4 py-3"
+            data-testid="group-chat-no-members-composer-bar"
+          >
+            <p className="text-xs text-muted-foreground">
+              {t('groups.chat.noMembersTitle', {
+                defaultValue:
+                  'Add member Bots to start collaborating in this group',
+              })}
+            </p>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="group-chat-add-members-cta"
+              onClick={handleOpenMembers}
+            >
+              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {t('groups.chat.addMembersCta', {
+                  defaultValue: 'Add member bots',
+                })}
+              </span>
+            </Button>
+          </div>
+        ) : null}
       </section>
     </CollaborationMemberMentionContext.Provider>
   );

@@ -73,7 +73,7 @@ describe('workspace tab strip chrome', () => {
 
     expect(strip['border-bottom']?.value).toBe('0');
     expect(tabs['--dv-tab-scroll-slack']?.value).toBe('0px');
-    expect(tabs.padding?.value).toBe('0');
+    expect(tabs.padding?.value).toBe('4px 0 0');
     expect(active['background-color']?.value).toBe(
       'var(--dv-connected-chrome)'
     );
@@ -126,12 +126,15 @@ describe('workspace tab strip chrome', () => {
     expect(tab['min-width']?.value).toBe('var(--dv-tab-floor-width)');
   });
 
-  it('keeps idle and selected tab faces the same height', () => {
+  it('keeps idle and selected tab faces the same height and darkens hovered tab text without a grey pill', () => {
     const strip = declarationsFor(
       "[class*='dockview-theme-ayu'] .dv-groupview > .dv-tabs-and-actions-container"
     );
     const idle = declarationsFor(
       "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab .workspace-tab-surface"
+    );
+    const tabHover = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab:hover"
     );
     const hover = declarationsFor(
       "[class*='dockview-theme-ayu'] .dv-tabs-container:not(.dv-vertical) > .dv-tab.dv-inactive-tab:hover .workspace-tab-surface"
@@ -140,9 +143,9 @@ describe('workspace tab strip chrome', () => {
     expect(strip['z-index']?.value).toBe('1');
     expect(idle.height?.value).toBe('100%');
     expect(idle.margin?.value).toBe('0');
-    expect(hover['background-color']?.value).toBe(
-      'var(--surface-control-hover)'
-    );
+    expect(tabHover.color?.value).toBe('var(--dv-theme-text)');
+    expect(tabHover['background-color']?.value).toBe('transparent');
+    expect(hover['background-color']?.value).toBe('transparent');
   });
 
   it('hides the native tab-strip scrollbar without turning the strip into a scrollport', () => {
@@ -252,5 +255,42 @@ describe('workspace tab strip chrome', () => {
     expect(creationOverlay.overflow?.value).toBe('hidden');
     expect(hiddenUnderlay.visibility?.value).toBe('hidden');
     expect(hiddenUnderlay['pointer-events']?.value).toBe('none');
+  });
+
+  it('styles floating tab drag ghosts, inset drop gaps, and Dockview 5 drop-target anchors cleanly', () => {
+    const ghost = declarationsFor(
+      '.workspace-tab-drag-ghost, .workspace-session-tab-ghost'
+    );
+    const gap = declarationsFor('.workspace-tab-drop-gap');
+    const rootDropzone = declarationsFor(
+      ".workspace-stage-host [class*='dockview-theme-ayu'].dv-drop-target > .dv-drop-target-dropzone"
+    );
+    const dropAnchor = declarationsFor(
+      "[class*='dockview-theme-ayu'] .dv-drop-target-container > .dv-drop-target-anchor, [class*='dockview-theme-ayu'] .dv-drop-target > .dv-drop-target-dropzone > .dv-drop-target-selection, [class*='dockview-theme-ayu'].dv-drop-target > .dv-drop-target-dropzone > .dv-drop-target-selection"
+    );
+
+    expect(ghost.height?.value).toBe('32px');
+    expect(ghost['border-radius']?.value).toBe('var(--radius)');
+    expect(ghost['background-color']?.value).toBe(
+      'var(--surface-popover, var(--surface-dialog))'
+    );
+
+    expect(gap['box-sizing']?.value).toBe('border-box');
+    expect(gap.border?.value).toContain('dashed');
+    expect(gap.outline).toBeUndefined();
+    expect(gap['border-radius']?.value).toBe('var(--radius-inner)');
+
+    expect(rootDropzone.top?.value).toBe(
+      'var(--dv-tabs-and-actions-container-height, 36px)'
+    );
+    expect(rootDropzone.height?.value).toBe(
+      'calc(100% - var(--dv-tabs-and-actions-container-height, 36px))'
+    );
+
+    expect(dropAnchor['border-radius']?.value).toBe('var(--radius-container)');
+    expect(dropAnchor.border?.value).toContain('dashed');
+    expect(dropAnchor['background-color']?.value).toContain(
+      '--dv-drag-over-background-color'
+    );
   });
 });

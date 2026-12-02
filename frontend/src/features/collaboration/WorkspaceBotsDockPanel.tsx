@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -104,6 +105,7 @@ import {
   type MemberBotAvatarConfig,
 } from '@/features/bots/api/botAvatarStore';
 import { translateGroupGovernanceShort } from '@/features/bots/api/botFormatters';
+import { botStatusTone, copyText } from '@/features/bots/lib/botUiUtils';
 import { DeleteBotDialog } from '@/features/bots/shell/BotLifecycleDialogs';
 import { CreateBotDialog } from '@/features/bots/shell/CreateBotDialog';
 import { CollaborationGlobalSearchModal } from '@/features/collaboration/CollaborationGlobalSearchModal';
@@ -136,8 +138,10 @@ import {
   useGlobalGroupDetailsMap,
   useGlobalGroups,
   useUpdateGlobalGroup,
+  type GroupSpaceV2Detail,
 } from '@/features/groups/useGlobalGroups';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
+import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 
@@ -183,33 +187,33 @@ type InlineRenameState =
       name: string;
     };
 
-function botStatusTone(
-  status: BotRecord['status'],
-  runningWorkers: number
-): 'inprogress' | 'done' | 'todo' {
-  if (runningWorkers > 0) return 'inprogress';
-  if (status === 'active') return 'done';
-  return 'todo';
-}
-
 function parseTimestamp(value: string | null | undefined): number {
   const parsed = Date.parse(value ?? '');
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function formatCompactAge(iso: string | null | undefined): string {
+function formatCompactAge(
+  iso: string | null | undefined,
+  t: TFunction<'bots'>
+): string {
   const ts = parseTimestamp(iso);
   if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'now';
+  if (diffSec < 60) return t('sidebar.relativeTime.now');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
+  if (diffMin < 60) {
+    return t('sidebar.relativeTime.minutes', { count: diffMin });
+  }
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h`;
+  if (diffHour < 24) {
+    return t('sidebar.relativeTime.hours', { count: diffHour });
+  }
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay}d`;
+  if (diffDay < 30) {
+    return t('sidebar.relativeTime.days', { count: diffDay });
+  }
   const diffMonth = Math.floor(diffDay / 30);
-  return `${diffMonth}mo`;
+  return t('sidebar.relativeTime.months', { count: diffMonth });
 }
 
 function compareEntriesByName(
@@ -236,34 +240,9 @@ function sortEntries(
   return entries;
 }
 
-async function copyTextToClipboard(text: string): Promise<void> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Fall through to execCommand fallback
-    }
-  }
-  if (typeof document !== 'undefined') {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand('copy');
-    } catch {
-      // Ignore copy failure
-    }
-    document.body.removeChild(textarea);
-  }
-}
-
 export default function WorkspaceBotsDockPanel() {
   const { t } = useTranslation('bots');
+  const transport = useBackendTransport();
   const panelActions = useOptionalPanelActionsContext();
   const botApi = useBotV2Api();
   const storeVersion = useBotAvatarVersion();
@@ -371,8 +350,6 @@ export default function WorkspaceBotsDockPanel() {
             botId: existingMaster.id,
             request: {
               name: null,
-              defaultAgentId: null,
-              defaultModel: null,
               isSupervisor: true,
               status: null,
             },
@@ -485,16 +462,16 @@ export default function WorkspaceBotsDockPanel() {
     async (bot: BotRecord) => {
       try {
         const ensured = await botApi.ensureBotChat(bot.id);
-        await copyTextToClipboard(ensured.conversationId || bot.id);
+        await copyText(ensured.conversationId || bot.id);
       } catch {
-        await copyTextToClipboard(bot.id);
+        await copyText(bot.id);
       }
     },
     [botApi]
   );
 
   const handleCopyGroupThreadId = useCallback(async (group: GroupSpaceV2Record) => {
-    await copyTextToClipboard(group.id);
+    await copyText(group.id);
   }, []);
 
   const beginRenameBot = useCallback(
@@ -537,8 +514,6 @@ export default function WorkspaceBotsDockPanel() {
             botId: inlineRename.id,
             request: {
               name: trimmed !== existing.name ? trimmed : null,
-              defaultAgentId: null,
-              defaultModel: null,
               avatarJson: serializedAvatar,
               status: null,
             },
@@ -814,8 +789,6 @@ export default function WorkspaceBotsDockPanel() {
           botId: nextBotId,
           request: {
             name: null,
-            defaultAgentId: null,
-            defaultModel: null,
             isSupervisor: true,
             status: null,
           },
@@ -825,8 +798,6 @@ export default function WorkspaceBotsDockPanel() {
           botId: previousSupervisorId,
           request: {
             name: null,
-            defaultAgentId: null,
-            defaultModel: null,
             isSupervisor: false,
             status: null,
           },
@@ -874,21 +845,30 @@ export default function WorkspaceBotsDockPanel() {
       event.dataTransfer?.getData(BOT_DRAG_MIME) ||
       event.dataTransfer?.getData('text/plain');
     if (!droppedBotId || !botById.has(droppedBotId)) return;
-    const detail = groupDetailsById[group.id];
-    const currentMembers = (detail?.memberships ?? []).map((m) => ({
-      botId: m.botId,
-      role: m.role,
-    }));
-    if (currentMembers.some((m) => m.botId === droppedBotId)) {
-      return;
-    }
     try {
+      let detail: GroupSpaceV2Detail | undefined = groupDetailsById[group.id];
+      if (!detail) {
+        detail = (await transport.call('group_v2.get', {
+          groupId: group.id,
+        })) as GroupSpaceV2Detail | undefined;
+      }
+      if (!detail) return;
+      const currentMembers = detail.memberships.map((m) => ({
+        botId: m.botId,
+        role: m.role,
+      }));
+      if (currentMembers.some((m) => m.botId === droppedBotId)) {
+        return;
+      }
       await updateGroupMutation.mutateAsync({
         groupId: group.id,
         members: [...currentMembers, { botId: droppedBotId, role: 'member' }],
       });
-    } catch {
-      // Ignore update errors
+    } catch (error) {
+      console.error(
+        `[WorkspaceBotsDockPanel] failed to add bot ${droppedBotId} to group ${group.id}:`,
+        error
+      );
     }
   };
 
@@ -1173,7 +1153,7 @@ export default function WorkspaceBotsDockPanel() {
   const renderEntryRow = (entry: DockListEntry) => {
     const isPinned = chrome.pinned.includes(entry.key);
     const unreadCount = getUnreadCount(entry.key, storeVersion);
-    const compactAge = formatCompactAge(entry.updatedAt);
+    const compactAge = formatCompactAge(entry.updatedAt, t);
 
     if (entry.kind === 'group') {
       const { group } = entry;

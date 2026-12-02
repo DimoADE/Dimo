@@ -13,6 +13,7 @@ function declarationsFor(
   const declarations: Record<string, { value: string; important: boolean }> =
     {};
   parse(css).walkRules((rule: Rule) => {
+    if (rule.parent?.type !== 'root') return;
     const normalized = rule.selector.replace(/\s+/g, ' ').trim();
     if (normalized !== selector) return;
     rule.walkDecls((declaration) => {
@@ -235,7 +236,7 @@ describe('collaboration contact row chrome', () => {
 
   it('animates the group avatar tag ring when a group is active', () => {
     const breathing = declarationsFor(
-      '.collaboration-group-avatar.is-breathing'
+      '.collaboration-group-avatar.is-breathing::after'
     );
     expect(breathing['box-shadow']?.value).toContain('--group-avatar-tag');
     expect(breathing.animation?.value).toContain(

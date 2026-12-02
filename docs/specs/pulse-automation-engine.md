@@ -74,8 +74,8 @@ Every event entering `PulseEngine` is normalized into an `EventEnvelope`:
 ### Pulse Rule Targets (`PulseTargetSpec`)
 
 - **`Session`**: Launches an isolated ephemeral workspace/conversation turn.
-- **`Bot`**: Dispatches to a persistent Collaboration Space bot seat governed by `BotTurnMailbox`.
-- **`Group`**: Posts into a multi-bot Collaboration Space room.
+- **`Bot`**: Dispatches to a persistent Bot Coordinator (rooted at its Bot Home) governed by `BotTurnMailbox`.
+- **`Group`**: Routes a message into a global `GroupSpace` via `GroupRoundScheduler`.
 - **`User`**: Delivers an interactive user notification or approval gate.
 - **`Workflow`**: Starts an immutable published `WorkflowDefinition` version.
 
@@ -84,8 +84,8 @@ Every event entering `PulseEngine` is normalized into an `EventEnvelope`:
 Workflows (`*.dimo-workflow.json`) combine ephemeral and persistent execution primitives in one DAG:
 
 - `SessionStepSpec` — ephemeral isolated Agent turn step
-- `BotStepSpec` — persistent Collaboration Space bot step with `BotMailboxPolicy`
-- `GroupStageStepSpec` — multi-bot group collaboration stage
+- `BotStepSpec` — persistent Bot Coordinator step with `BotMailboxPolicy`
+- `GroupStageStepSpec` — multi-Bot `GroupSpace` collaboration stage
 - `UserGateStepSpec` — explicit human approval/decision gate
 - `BoundedLoopStepSpec` — iteration with mandatory upper bound
 - `WaitForEventStepSpec` — pauses run until a matching `EventEnvelope` arrives

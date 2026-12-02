@@ -346,6 +346,15 @@ impl GroupRoundScheduler {
         }
     }
 
+    pub fn with_round_robin_cursor(mut self, cursor: usize) -> Self {
+        self.round_robin_cursor = cursor;
+        self
+    }
+
+    pub const fn round_robin_cursor(&self) -> usize {
+        self.round_robin_cursor
+    }
+
     pub fn group_id(&self) -> &str {
         &self.group_id
     }
@@ -356,6 +365,10 @@ impl GroupRoundScheduler {
 
     pub fn members(&self) -> &[GroupSeatMember] {
         &self.members
+    }
+
+    pub fn member_by_seat(&self, seat: &RemoteBotSeat) -> Option<&GroupSeatMember> {
+        self.members.iter().find(|member| &member.seat == seat)
     }
 
     pub fn state(&self) -> RoundState {
@@ -857,4 +870,124 @@ fn filter_role(members: &[GroupSeatMember], role: GroupMemberRole) -> Vec<GroupS
         .filter(|member| member.role == role)
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    fn sample_members() -> Vec<GroupSeatMember> {
+        vec![
+            GroupSeatMember::local("bot-sup", "sup", "Supervisor", GroupMemberRole::Supervisor),
+            GroupSeatMember::local("bot-lead", "lead", "Lead", GroupMemberRole::Lead),
+            GroupSeatMember::local("bot-dev", "dev", "Dev", GroupMemberRole::Member),
+        ]
+    }
+
+    #[test]
+    fn sequential_broadcast_advances_one_seat_at_a_time_and_handles_pass() {
+        let mut scheduler = GroupRoundScheduler::new(
+            "grp-1",
+            GroupRoundPolicy::new(GroupGovernanceMode::LeadCoordinated),
+            sample_members(),
+        );
+        let plan = scheduler.on_user_message("@all review release checklist");
+        assert_eq!(plan.round_number, 1);
+        assert_eq!(plan.queue.len(), 3);
+        let first = plan.active_turn.expect("first active turn");
+        assert_eq!(first.seat, RemoteBotSeat::local("bot-sup"));
+        assert_eq!(first.status, TurnSlotStatus::Running);
+        assert_eq!(plan.queue[1].status, TurnSlotStatus::Queued);
+        assert_eq!(plan.queue[2].status, TurnSlotStatus::Queued);
+
+        // First seat replies [PASS] -> early grace detach to second seat without incrementing chain_depth.
+        let adv1 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-sup"), "[PASS]")
+            .expect("complete first turn with PASS");
+        assert_eq!(scheduler.chain_depth(), 0);
+        let second = match adv1 {
+            RoundAdvance::NextTurn { turn } => turn,
+            other => panic!("expected NextTurn, got {other:?}"),
+        };
+        assert_eq!(second.seat, RemoteBotSeat::local("bot-lead"));
+
+        let adv2 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-lead"), "Checked CI pipeline.")
+            .expect("complete second turn");
+        let third = match adv2 {
+            RoundAdvance::NextTurn { turn } => turn,
+            other => panic!("expected NextTurn, got {other:?}"),
+        };
+        assert_eq!(third.seat, RemoteBotSeat::local("bot-dev"));
+
+        let adv3 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-dev"), "All tests green.")
+            .expect("complete third turn");
+        assert!(matches!(
+            adv3,
+            RoundAdvance::RoundCompleted {
+                round_number: 1,
+                state: RoundState::Completed
+            }
+        ));
+    }
+
+    #[test]
+    fn mention_handoff_enforces_chain_limit_and_escalates_to_supervisor() {
+        let policy = GroupRoundPolicy::new(GroupGovernanceMode::LeadCoordinated)
+            .with_chain_limit(1)
+            .with_max_rounds(4)
+            .with_supervisor_escalation(true);
+        let mut scheduler = GroupRoundScheduler::new("grp-chain", policy, sample_members());
+
+        let plan = scheduler.on_user_message("@lead start investigation");
+        let first = plan.active_turn.expect("lead seat");
+        assert_eq!(first.seat, RemoteBotSeat::local("bot-lead"));
+
+        // Lead hands off to @dev -> chain_depth becomes 1, Round 2 starts.
+        let adv1 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-lead"), "Over to @dev to check logs.")
+            .expect("handoff to dev");
+        match adv1 {
+            RoundAdvance::NextRoundStarted {
+                round_number,
+                active_turn,
+                ..
+            } => {
+                assert_eq!(round_number, 2);
+                assert_eq!(active_turn.seat, RemoteBotSeat::local("bot-dev"));
+            }
+            other => panic!("expected NextRoundStarted, got {other:?}"),
+        }
+        assert_eq!(scheduler.chain_depth(), 1);
+
+        // Dev pings back @lead -> hits chain_limit(1) -> escalates to Supervisor!
+        let adv2 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-dev"), "@lead can you re-verify?")
+            .expect("chain_limit escalation");
+        match adv2 {
+            RoundAdvance::EscalatedToSupervisor {
+                round_number,
+                turn,
+                ..
+            } => {
+                assert_eq!(round_number, 3);
+                assert_eq!(turn.seat, RemoteBotSeat::local("bot-sup"));
+                assert!(turn.escalated);
+            }
+            other => panic!("expected EscalatedToSupervisor, got {other:?}"),
+        }
+
+        // Supervisor still mentioning @dev after escalation -> Halted with StoppedChainLimit.
+        let adv3 = scheduler
+            .complete_turn(&RemoteBotSeat::local("bot-sup"), "@dev final note")
+            .expect("halt after escalation");
+        assert!(matches!(
+            adv3,
+            RoundAdvance::Halted {
+                state: RoundState::StoppedChainLimit,
+                ..
+            }
+        ));
+    }
 }

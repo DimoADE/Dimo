@@ -23,11 +23,11 @@ import {
   SessionComposerAttachmentDrawer,
   SessionComposerInput,
 } from '@/components/tasks/follow-up/SessionComposerInput';
+import { getSessionComposerFileRefs } from '@/components/tasks/follow-up/sessionComposerStructuredTokens';
 import { useSessionComposerPromptEnhancement } from '@/components/tasks/follow-up/useSessionComposerPromptEnhancement';
 import { Button } from '@/components/ui/button';
 import {
   beginCollaborationComposerSend,
-  buildCollaborationSendContent,
   restoreCollaborationComposerAfterSendFailure,
   revokeCollaborationSendAttachments,
 } from '@/features/collaboration/collaborationComposerSend';
@@ -41,6 +41,11 @@ import { imagesApi } from '@/lib/api';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
 import { useBackendTransport } from '@/lib/transport';
 import { prepareImageFileForUpload } from '@/utils/clipboard';
+
+export interface ComposerSendAttachments {
+  images?: string[];
+  fileRefs?: Array<{ path: string; startLine?: number; endLine?: number }>;
+}
 
 export interface CollaborationV2ComposerProps {
   /** Scopes draft / attachment persistence & prompt enhancement run state. */
@@ -73,8 +78,11 @@ export interface CollaborationV2ComposerProps {
   sessionSettingsSlot?: ReactNode;
   /** Optional footer row rendered below the composer frame (e.g. context usage ring). */
   footer?: ReactNode;
-  /** Sends the composed message text (including any uploaded attachment markdown). */
-  onSend: (content: string) => Promise<void>;
+  /** Sends the composed message text along with any structured image/file attachments. */
+  onSend: (
+    content: string,
+    attachments?: ComposerSendAttachments
+  ) => Promise<void> | void;
   /** Stops the currently running assistant turn when working. */
   onStop?: () => void | Promise<void>;
   testId?: string;
@@ -127,18 +135,20 @@ export function CollaborationV2Composer({
   const attachedImagesRef = useRef(attachedImages);
   attachedImagesRef.current = attachedImages;
   const sentAttachmentsRef = useRef<SessionComposerImageAttachment[]>([]);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
 
   const setDraft = useCallback(
     (next: string) => {
       draftRef.current = next;
       setDraftState(next);
-      onDraftChange?.(next);
+      onDraftChangeRef.current?.(next);
       sharedSpaceComposerDraftStore.remember(
         { text: next, images: attachedImagesRef.current },
         draftKey
       );
     },
-    [draftKey, onDraftChange]
+    [draftKey]
   );
 
   const applyDraftValue = useCallback(
@@ -170,11 +180,11 @@ export function CollaborationV2Composer({
     prevDraftKeyRef.current = draftKey;
     draftRef.current = nextSnapshot.text;
     setDraftState(nextSnapshot.text);
-    onDraftChange?.(nextSnapshot.text);
+    onDraftChangeRef.current?.(nextSnapshot.text);
     replaceDraftRef.current?.(nextSnapshot.text);
     setAttachedImages(nextSnapshot.images);
     setLocalError(null);
-  }, [draftKey, onDraftChange]);
+  }, [draftKey]);
 
   useEffect(() => {
     return () => {
@@ -230,6 +240,14 @@ export function CollaborationV2Composer({
       if (files.length === 0) return;
       reportError(null);
       for (const file of files) {
+        if (file.type && !file.type.startsWith('image/')) {
+          reportError(
+            t('bots:chat.imageOnlyAttachmentError', {
+              defaultValue: 'Only image attachments are supported here.',
+            })
+          );
+          continue;
+        }
         try {
           const prepared = prepareImageFileForUpload(file);
           const response = await imagesApi.upload(prepared);
@@ -325,16 +343,26 @@ export function CollaborationV2Composer({
     async (rawText?: string) => {
       const sourceText = rawText ?? draftRef.current;
       const sendingAttachments = attachedImagesRef.current;
-      const baseContent = buildCollaborationSendContent(
-        sourceText,
-        sendingAttachments
-      );
-      if (!baseContent || disabled || sending) return;
+      const textPart = sourceText.replace(/\u00a0/g, ' ').trim();
+      const imagePaths = sendingAttachments
+        .map((image) => image.path)
+        .filter(Boolean);
+      const fileRefs = getSessionComposerFileRefs(sourceText);
+      const structuredAttachments: ComposerSendAttachments | undefined =
+        imagePaths.length > 0 || fileRefs.length > 0
+          ? {
+              ...(imagePaths.length > 0 ? { images: imagePaths } : {}),
+              ...(fileRefs.length > 0 ? { fileRefs } : {}),
+            }
+          : undefined;
+      if ((!textPart && !structuredAttachments) || disabled || sending) return;
 
       const replySnippet = replyingTo ? replyCapsuleText(replyingTo.text) : '';
       const content = replySnippet
-        ? `> ${replySnippet}\n\n${baseContent}`
-        : baseContent;
+        ? textPart
+          ? `> ${replySnippet}\n\n${textPart}`
+          : `> ${replySnippet}`
+        : textPart;
 
       const beforeSend = beginCollaborationComposerSend(sendingAttachments);
       sentAttachmentsRef.current = beforeSend.sentAttachments;
@@ -349,7 +377,11 @@ export function CollaborationV2Composer({
       onDismissReply?.();
 
       try {
-        await onSend(content);
+        if (structuredAttachments) {
+          await onSend(content, structuredAttachments);
+        } else {
+          await onSend(content);
+        }
         revokeCollaborationSendAttachments(sentAttachmentsRef.current);
         sentAttachmentsRef.current = [];
       } catch (cause) {
@@ -452,6 +484,7 @@ export function CollaborationV2Composer({
           <input
             ref={composerFileInputRef}
             type="file"
+            accept="image/*"
             multiple
             disabled={effectiveDisabled}
             className="hidden"

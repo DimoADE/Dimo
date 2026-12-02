@@ -383,31 +383,6 @@ impl CollaborationHost for HostCollaborationHost {
             ("collaboration", "space.listConversations" | "space.list_conversations") => {
                 self.list_conversations(&input).await
             }
-            // Compat: the pre-redesign frontend (and stale callers) may still ask for
-            // team/member templates, which no longer exist on the backend. Answer with an
-            // empty list / no-op success so those screens stay parseable.
-            (
-                "collaboration",
-                "template.list"
-                | "templates.list"
-                | "team.template.list"
-                | "team.templates"
-                | "team.listTemplates"
-                | "member.template.list"
-                | "member.templates",
-            ) => Ok(json!({ "templates": [], "items": [] })),
-            (
-                "collaboration",
-                "template.create"
-                | "template.update"
-                | "template.delete"
-                | "template.apply"
-                | "team.template.create"
-                | "team.template.update"
-                | "team.template.delete"
-                | "team.template.apply"
-                | "member.template.apply",
-            ) => Ok(json!({ "ok": true, "noop": true })),
             ("workspace", "focusConversation" | "focus_conversation") => {
                 self.focus_conversation(&input).await
             }
@@ -3205,27 +3180,6 @@ mod tests {
     }
 
     // ---- Compat shims for the pre-redesign frontend --------------------------
-
-    #[tokio::test]
-    async fn compat_template_ops_return_empty_list_and_noop_success() {
-        let pool = setup_pool().await;
-        let host = HostCollaborationHost::new(pool, Arc::new(HostEventBus::new()));
-        for op in ["template.list", "team.template.list", "member.templates"] {
-            let listed = host
-                .call("host", "collaboration", op, json!({}))
-                .await
-                .unwrap();
-            assert_eq!(listed["templates"], json!([]), "{op}");
-            assert_eq!(listed["items"], json!([]), "{op}");
-        }
-        for op in ["template.create", "template.delete", "team.template.apply"] {
-            let done = host
-                .call("host", "collaboration", op, json!({ "id": "x" }))
-                .await
-                .unwrap();
-            assert_eq!(done["ok"], json!(true), "{op}");
-        }
-    }
 
     #[tokio::test]
     async fn compat_create_member_without_agent_or_config_uses_defaults() {

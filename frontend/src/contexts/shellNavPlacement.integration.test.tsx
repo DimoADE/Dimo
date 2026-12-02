@@ -356,4 +356,231 @@ describe('shell nav placement regressions', () => {
     api.dispose();
     container.remove();
   });
+
+  it('docks a dragged panel independently on the opposite edge without moving the sidebar or sibling panels and enforces 200px minimum widths', () => {
+    const { api: stageApi, container: stageContainer } = setupDock();
+    const detachStage = attachWorkspaceListeners(stageApi);
+    const sidebarContainer = document.createElement('div');
+    document.body.appendChild(sidebarContainer);
+    const sidebarApi = createDockview(sidebarContainer, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    sidebarApi.layout(240, 720, true);
+    const leftGroup = sidebarApi.addGroup();
+    (leftGroup as { id: string }).id = 'group-left';
+    leftGroup.header.hidden = true;
+    leftGroup.element?.setAttribute('data-left-dock', 'true');
+    syncDockviewGroupRegistry(sidebarApi);
+
+    let sidebarSide: 'left' | 'right' = 'left';
+    let sidebarVisible = true;
+    let sidebarWidth = 276;
+    const setSide = vi.fn((nextSide: 'left' | 'right') => {
+      sidebarSide = nextSide;
+    });
+    const setVisible = vi.fn((visible: boolean) => {
+      sidebarVisible = visible;
+    });
+    const setWidth = vi.fn((width: number) => {
+      sidebarWidth = width;
+    });
+
+    const getActions = renderActions();
+    act(() => {
+      getActions()?.setDockviewApi(stageApi as unknown as DockviewApi);
+      getActions()?.setSidebarDockviewApi(sidebarApi as unknown as DockviewApi);
+      getActions()?.setWorkspaceSidebarController({
+        isVisible: () => sidebarVisible,
+        setVisible,
+        getSide: () => sidebarSide,
+        setSide,
+        toggleSide: () => setSide(sidebarSide === 'left' ? 'right' : 'left'),
+        getWidth: () => sidebarWidth,
+        setWidth,
+      });
+    });
+
+    act(() => {
+      getActions()?.toggleFileTree();
+      getActions()?.placeLeftDockPanel(PANEL_IDS.GIT, 'right', {
+        side: 'left',
+        targetPanelId: PANEL_IDS.FILE_TREE,
+      });
+    });
+
+    // Horizontal split inside WorkspaceSidebar must expand sidebar width and
+    // keep both panels at >= 200px instead of shrinking to 80-100px slivers.
+    expect(setWidth).toHaveBeenCalled();
+    expect(sidebarWidth).toBeGreaterThanOrEqual(436);
+    const splitSnapshot = shellSnapshot(sidebarApi as unknown as DockviewApi);
+    expect(splitSnapshot.map((panel) => panel.id).sort()).toEqual(
+      [PANEL_IDS.FILE_TREE, PANEL_IDS.GIT].sort()
+    );
+    expect(splitSnapshot.every((panel) => panel.visible)).toBe(true);
+    expect(splitSnapshot.every((panel) => panel.width >= 200)).toBe(true);
+    const gitWidthBeforeMove = splitSnapshot.find(
+      (panel) => panel.id === PANEL_IDS.GIT
+    )!.width;
+
+    // Dragging file-tree to the right edge docks ONLY file-tree on the right of
+    // stageApi; WorkspaceSidebar (rail + git) stays untouched on the left and
+    // shrinks back so git preserves its previous width instead of expanding.
+    act(() => {
+      getActions()?.placeLeftDockPanel(PANEL_IDS.FILE_TREE, 'right', {
+        side: 'right',
+      });
+    });
+
+    expect(setSide).not.toHaveBeenCalled();
+    expect(sidebarSide).toBe('left');
+    expect(sidebarVisible).toBe(true);
+    expect(sidebarApi.panels.map((panel) => panel.id)).toEqual([PANEL_IDS.GIT]);
+    expect(sidebarWidth).toBe(36 + gitWidthBeforeMove);
+    const remainingGit = shellSnapshot(sidebarApi as unknown as DockviewApi)[0];
+    expect(
+      Math.abs((remainingGit?.width ?? 0) - gitWidthBeforeMove)
+    ).toBeLessThanOrEqual(4);
+
+    const stageShell = shellSnapshot(stageApi as unknown as DockviewApi);
+    expect(stageShell).toEqual([
+      expect.objectContaining({
+        id: PANEL_IDS.FILE_TREE,
+        side: 'right',
+        visible: true,
+      }),
+    ]);
+    expect(stageShell[0]?.width).toBeGreaterThanOrEqual(200);
+    expect(getActions()?.hasRightSidebarPanels()).toBe(true);
+    expect(getActions()?.isRightSidebarVisible()).toBe(true);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(true);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.GIT)).toBe(true);
+
+    // Dragging the remaining sidebar panel (git) to the right side collapses the
+    // empty sidebar panel area while keeping the sidebar rail on the left.
+    act(() => {
+      getActions()?.placeLeftDockPanel(PANEL_IDS.GIT, 'bottom', {
+        side: 'right',
+        targetPanelId: PANEL_IDS.FILE_TREE,
+      });
+    });
+    expect(setSide).not.toHaveBeenCalled();
+    expect(sidebarSide).toBe('left');
+    expect(sidebarVisible).toBe(false);
+    expect(
+      shellSnapshot(stageApi as unknown as DockviewApi)
+        .map((panel) => panel.id)
+        .sort()
+    ).toEqual([PANEL_IDS.FILE_TREE, PANEL_IDS.GIT].sort());
+    expect(
+      shellSnapshot(stageApi as unknown as DockviewApi).every(
+        (panel) => panel.width >= 200
+      )
+    ).toBe(true);
+
+    // Dragging file-tree back to the left edge restores it inside WorkspaceSidebar.
+    act(() => {
+      getActions()?.placeLeftDockPanel(PANEL_IDS.FILE_TREE, 'left', {
+        side: 'left',
+      });
+    });
+    expect(sidebarVisible).toBe(true);
+    expect(sidebarApi.getPanel(PANEL_IDS.FILE_TREE)).toBeDefined();
+    expect(stageApi.getPanel(PANEL_IDS.FILE_TREE)).toBeUndefined();
+    expect(stageApi.getPanel(PANEL_IDS.GIT)).toBeDefined();
+
+    detachStage();
+    sidebarApi.dispose();
+    sidebarContainer.remove();
+    stageApi.dispose();
+    stageContainer.remove();
+  });
+
+  it('toggles sidebar panel visibility without destroying panels and re-opens when a rail panel icon is clicked', () => {
+    const { api: stageApi, container: stageContainer } = setupDock();
+    const sidebarContainer = document.createElement('div');
+    document.body.appendChild(sidebarContainer);
+    const sidebarApi = createDockview(sidebarContainer, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    sidebarApi.layout(280, 720, true);
+    const leftGroup = sidebarApi.addGroup();
+    (leftGroup as { id: string }).id = 'group-left';
+    leftGroup.header.hidden = true;
+    leftGroup.element?.setAttribute('data-left-dock', 'true');
+    syncDockviewGroupRegistry(sidebarApi);
+
+    let sidebarSide: 'left' | 'right' = 'left';
+    let sidebarVisible = true;
+    const setVisible = vi.fn((visible: boolean) => {
+      sidebarVisible = visible;
+    });
+
+    const getActions = renderActions();
+    act(() => {
+      getActions()?.setDockviewApi(stageApi as unknown as DockviewApi);
+      getActions()?.setSidebarDockviewApi(sidebarApi as unknown as DockviewApi);
+      getActions()?.setWorkspaceSidebarController({
+        isVisible: () => sidebarVisible,
+        setVisible,
+        getSide: () => sidebarSide,
+        setSide: (nextSide) => {
+          sidebarSide = nextSide;
+        },
+        toggleSide: () => {
+          sidebarSide = sidebarSide === 'left' ? 'right' : 'left';
+        },
+      });
+    });
+
+    act(() => {
+      getActions()?.toggleFileTree();
+    });
+    expect(getActions()?.isLeftSidebarVisible()).toBe(true);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(true);
+
+    // Clicking "切换侧边栏" hides the sidebar panel while preserving its content.
+    act(() => {
+      getActions()?.toggleLeftSidebar();
+    });
+    expect(sidebarVisible).toBe(false);
+    expect(getActions()?.isLeftSidebarVisible()).toBe(false);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(false);
+    expect(sidebarApi.getPanel(PANEL_IDS.FILE_TREE)).toBeDefined();
+
+    // Clicking the same panel icon on the still-visible rail re-opens it.
+    act(() => {
+      getActions()?.toggleFileTree();
+    });
+    expect(sidebarVisible).toBe(true);
+    expect(getActions()?.isLeftSidebarVisible()).toBe(true);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(true);
+
+    // Clicking the active sole panel icon collapses the panel cleanly instead of leaving an empty pane.
+    act(() => {
+      getActions()?.toggleFileTree();
+    });
+    expect(sidebarVisible).toBe(false);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(false);
+    expect(sidebarApi.getPanel(PANEL_IDS.FILE_TREE)).toBeDefined();
+
+    // Toggling the toolbar button back on restores the panel immediately.
+    act(() => {
+      getActions()?.toggleLeftSidebar();
+    });
+    expect(sidebarVisible).toBe(true);
+    expect(getActions()?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(true);
+
+    sidebarApi.dispose();
+    sidebarContainer.remove();
+    stageApi.dispose();
+    stageContainer.remove();
+  });
 });

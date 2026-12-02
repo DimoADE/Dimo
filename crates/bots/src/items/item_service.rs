@@ -372,12 +372,18 @@ impl BotItemService for SqliteBotItemService {
             "previousPayload": existing.needs_you_payload,
         });
 
+        let next_status = match decision.to_ascii_lowercase().as_str() {
+            "reject" | "rejected" | "dismiss" | "dismissed" | "cancel" | "cancelled"
+            | "canceled" => BotItemStatus::Dismissed,
+            _ => BotItemStatus::Working,
+        };
+
         let updated = BotItemDb::update_optimistic(
             &self.pool,
             &request.item_id,
             request.expected_version,
             UpdateBotItemRow {
-                status: Some(BotItemStatus::Working),
+                status: Some(next_status),
                 needs_you_reason: Some(None),
                 needs_you_payload: Some(Some(resolution_record)),
                 ..Default::default()

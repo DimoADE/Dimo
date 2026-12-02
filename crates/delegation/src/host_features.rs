@@ -13,8 +13,9 @@ use conversations::{
     ScopedConversationControl, ScopedConversationControlError, collaboration,
     resolve_referenced_session, session_info_value,
 };
+use db::models::bot_v2::{BotDb, GroupMembershipV2Db, GroupSpaceV2Db, ensure_bot_v2_schema};
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::{CompanionFeaturePort, DelegationScope, InMemoryCompanionFeatures, PendingQuestion};
@@ -1785,6 +1786,370 @@ async fn record_provisioned_group_for_caller(
     collaboration::notify_space_turn_streaming(pool, caller_id, delivery).await;
 }
 
+fn slugify_v2_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("bot-{}", &Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        trimmed
+    }
+}
+
+fn default_v2_home_path(kind_dir: &str, slug: &str) -> String {
+    let base = std::env::var_os("DIMO_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| std::path::PathBuf::from(home).join(".dimo"))
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("dimo"));
+    base.join(kind_dir)
+        .join(slug)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn collab_db_err(err: impl std::fmt::Display) -> collaboration::CollaborationError {
+    collaboration::CollaborationError::new("internal_error", err.to_string())
+}
+
+async fn ensure_v2_tables(pool: &SqlitePool) -> Result<(), collaboration::CollaborationError> {
+    ensure_bot_v2_schema(pool).await.map_err(collab_db_err)
+}
+
+async fn resolve_bot_v2_id(pool: &SqlitePool, bot_ref: &str) -> Option<String> {
+    let needle = bot_ref.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let _ = ensure_bot_v2_schema(pool).await;
+    if let Ok(Some(bot)) = BotDb::get_by_id(pool, needle).await {
+        return Some(bot.id);
+    }
+    if let Ok(Some(bot)) = BotDb::get_by_slug(pool, needle).await {
+        return Some(bot.id);
+    }
+    sqlx::query_scalar::<_, String>("SELECT id FROM bots WHERE lower(name) = lower(?) LIMIT 1")
+        .bind(needle)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn resolve_group_v2_id(pool: &SqlitePool, group_ref: &str) -> Option<String> {
+    let needle = group_ref.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let _ = ensure_bot_v2_schema(pool).await;
+    if let Ok(Some(group)) = GroupSpaceV2Db::get_by_id(pool, needle).await {
+        return Some(group.id);
+    }
+    if let Ok(Some(group)) = GroupSpaceV2Db::get_by_slug(pool, needle).await {
+        return Some(group.id);
+    }
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM group_spaces_v2 WHERE lower(name) = lower(?) LIMIT 1",
+    )
+    .bind(needle)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn unique_v2_slug(pool: &SqlitePool, table: &str, base: &str) -> String {
+    let candidate = slugify_v2_name(base);
+    let query_sql = match table {
+        "bots" => "SELECT COUNT(*) FROM bots WHERE slug = ?",
+        _ => "SELECT COUNT(*) FROM group_spaces_v2 WHERE slug = ?",
+    };
+    let exists: i64 = sqlx::query_scalar(query_sql)
+        .bind(&candidate)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    if exists == 0 {
+        candidate
+    } else {
+        format!("{candidate}-{}", &Uuid::new_v4().simple().to_string()[..6])
+    }
+}
+
+async fn upsert_bot_v2_record(
+    pool: &SqlitePool,
+    preferred_id: Option<&str>,
+    name: &str,
+    requested_slug: Option<&str>,
+    default_agent_id: Option<&str>,
+    default_model: Option<&str>,
+    is_supervisor: bool,
+) -> Result<Value, collaboration::CollaborationError> {
+    ensure_v2_tables(pool).await?;
+    let bot_id = preferred_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("bot_{}", Uuid::new_v4().simple()));
+    let now = Utc::now().to_rfc3339();
+    if let Ok(Some(_)) = BotDb::get_by_id(pool, &bot_id).await {
+        sqlx::query(
+            "UPDATE bots
+             SET name = ?,
+                 default_agent_id = COALESCE(?, default_agent_id),
+                 default_model = COALESCE(?, default_model),
+                 updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(name)
+        .bind(default_agent_id)
+        .bind(default_model)
+        .bind(&now)
+        .bind(&bot_id)
+        .execute(pool)
+        .await
+        .map_err(collab_db_err)?;
+    } else {
+        let slug = unique_v2_slug(pool, "bots", requested_slug.unwrap_or(name)).await;
+        let home_path = default_v2_home_path("bots", &slug);
+        if is_supervisor {
+            let _ = sqlx::query("UPDATE bots SET is_supervisor = 0 WHERE is_supervisor != 0")
+                .execute(pool)
+                .await;
+        }
+        sqlx::query(
+            "INSERT INTO bots (id, slug, name, home_path, default_agent_id, default_model, avatar_json, is_supervisor, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'active', ?, ?)",
+        )
+        .bind(&bot_id)
+        .bind(&slug)
+        .bind(name)
+        .bind(&home_path)
+        .bind(default_agent_id)
+        .bind(default_model)
+        .bind(if is_supervisor { 1i64 } else { 0i64 })
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .map_err(collab_db_err)?;
+    }
+    let bot = BotDb::get_by_id(pool, &bot_id)
+        .await
+        .map_err(collab_db_err)?
+        .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+    Ok(serde_json::to_value(bot).unwrap_or_else(|_| json!({ "id": bot_id })))
+}
+
+async fn update_bot_v2_record(
+    pool: &SqlitePool,
+    bot_id: &str,
+    name: Option<&str>,
+    default_agent_id: Option<&str>,
+    default_model: Option<&str>,
+    status: Option<&str>,
+    is_supervisor: Option<bool>,
+) -> Result<Value, collaboration::CollaborationError> {
+    ensure_v2_tables(pool).await?;
+    let now = Utc::now().to_rfc3339();
+    if let Some(true) = is_supervisor {
+        let _ = sqlx::query("UPDATE bots SET is_supervisor = 0 WHERE is_supervisor != 0 AND id != ?")
+            .bind(bot_id)
+            .execute(pool)
+            .await;
+    }
+    if let Some(name) = name.map(str::trim).filter(|v| !v.is_empty()) {
+        sqlx::query("UPDATE bots SET name = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(&now)
+            .bind(bot_id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    }
+    if let Some(agent_id) = default_agent_id.map(str::trim).filter(|v| !v.is_empty()) {
+        sqlx::query("UPDATE bots SET default_agent_id = ?, updated_at = ? WHERE id = ?")
+            .bind(agent_id)
+            .bind(&now)
+            .bind(bot_id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    }
+    if let Some(model) = default_model.map(str::trim).filter(|v| !v.is_empty()) {
+        sqlx::query("UPDATE bots SET default_model = ?, updated_at = ? WHERE id = ?")
+            .bind(model)
+            .bind(&now)
+            .bind(bot_id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    }
+    if let Some(status) = status.map(str::trim).filter(|v| !v.is_empty()) {
+        let normalized = status.to_ascii_lowercase();
+        if matches!(normalized.as_str(), "active" | "paused" | "archived") {
+            sqlx::query("UPDATE bots SET status = ?, updated_at = ? WHERE id = ?")
+                .bind(normalized)
+                .bind(&now)
+                .bind(bot_id)
+                .execute(pool)
+                .await
+                .map_err(collab_db_err)?;
+        }
+    }
+    if let Some(is_sup) = is_supervisor {
+        sqlx::query("UPDATE bots SET is_supervisor = ?, updated_at = ? WHERE id = ?")
+            .bind(if is_sup { 1i64 } else { 0i64 })
+            .bind(&now)
+            .bind(bot_id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    }
+    let bot = BotDb::get_by_id(pool, bot_id)
+        .await
+        .map_err(collab_db_err)?
+        .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+    Ok(serde_json::to_value(bot).unwrap_or_else(|_| json!({ "id": bot_id })))
+}
+
+async fn upsert_group_v2_record(
+    pool: &SqlitePool,
+    preferred_id: Option<&str>,
+    name: &str,
+    requested_slug: Option<&str>,
+    governance_mode: Option<&str>,
+    tag_hue: Option<&str>,
+) -> Result<Value, collaboration::CollaborationError> {
+    ensure_v2_tables(pool).await?;
+    let group_id = preferred_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("grp_{}", Uuid::new_v4().simple()));
+    let now = Utc::now().to_rfc3339();
+    let mode = match governance_mode
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("lead_coordinated" | "leadcoordinated") => "lead_coordinated",
+        Some("peer_round_robin" | "peerroundrobin") => "peer_round_robin",
+        _ => "supervisor_led",
+    };
+    if let Ok(Some(_)) = GroupSpaceV2Db::get_by_id(pool, &group_id).await {
+        sqlx::query("UPDATE group_spaces_v2 SET name = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(&now)
+            .bind(&group_id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    } else {
+        let slug = unique_v2_slug(pool, "group_spaces_v2", requested_slug.unwrap_or(name)).await;
+        let home_path = default_v2_home_path("groups", &slug);
+        sqlx::query(
+            "INSERT INTO group_spaces_v2 (id, slug, name, home_path, governance_mode, tag_hue, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+        )
+        .bind(&group_id)
+        .bind(&slug)
+        .bind(name)
+        .bind(&home_path)
+        .bind(mode)
+        .bind(tag_hue)
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .map_err(collab_db_err)?;
+    }
+    group_v2_detail_json(pool, &group_id).await
+}
+
+async fn group_v2_detail_json(
+    pool: &SqlitePool,
+    group_id: &str,
+) -> Result<Value, collaboration::CollaborationError> {
+    ensure_v2_tables(pool).await?;
+    let group = GroupSpaceV2Db::get_by_id(pool, group_id)
+        .await
+        .map_err(collab_db_err)?
+        .ok_or_else(|| {
+            collaboration::CollaborationError::new("not_found", "group space was not found")
+        })?;
+    let memberships = GroupMembershipV2Db::list_by_group(pool, &group.id)
+        .await
+        .map_err(collab_db_err)?;
+    Ok(json!({
+        "id": group.id,
+        "group_id": group.id,
+        "space_id": group.id,
+        "slug": group.slug,
+        "name": group.name,
+        "group": group,
+        "memberships": memberships,
+    }))
+}
+
+async fn upsert_group_v2_membership(
+    pool: &SqlitePool,
+    group_id: &str,
+    bot_id: &str,
+    role: &str,
+) -> Result<(), collaboration::CollaborationError> {
+    ensure_v2_tables(pool).await?;
+    let normalized_role = match role.trim().to_ascii_lowercase().as_str() {
+        "supervisor" => "supervisor",
+        "lead" => "lead",
+        _ => "member",
+    };
+    let now = Utc::now().to_rfc3339();
+    let existing = sqlx::query(
+        "SELECT id FROM group_memberships_v2 WHERE group_id = ? AND bot_id = ? LIMIT 1",
+    )
+    .bind(group_id)
+    .bind(bot_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(collab_db_err)?;
+    if let Some(row) = existing {
+        let id: String = row.try_get("id").map_err(collab_db_err)?;
+        sqlx::query("UPDATE group_memberships_v2 SET role = ? WHERE id = ?")
+            .bind(normalized_role)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(collab_db_err)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO group_memberships_v2 (id, group_id, bot_id, role, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(format!("gm_{}", Uuid::new_v4().simple()))
+        .bind(group_id)
+        .bind(bot_id)
+        .bind(normalized_role)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .map_err(collab_db_err)?;
+    }
+    Ok(())
+}
+
 async fn manage_bot_tool(
     pool: &SqlitePool,
     caller_id: Uuid,
@@ -1798,21 +2163,47 @@ async fn manage_bot_tool(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    let space_id = first_nonempty_arg(arguments, &["space_id"]);
-    let nickname = first_nonempty_arg(arguments, &["nickname"]);
+    let space_id = first_nonempty_arg(arguments, &["space_id", "group_id", "groupId"]);
+    let nickname = first_nonempty_arg(arguments, &["nickname", "name"]);
     let mut bot_ref = first_nonempty_arg(
         arguments,
         &[
             "bot_id",
+            "botId",
+            "id",
             "conversation_id",
             "member_id",
             "identity_member_id",
+            "slug",
         ],
     );
     if bot_ref.is_empty() && action != "create" && action != "update" {
         bot_ref = nickname.clone();
     }
     match action {
+        "list" => {
+            ensure_v2_tables(pool).await?;
+            let status_filter = optional_arg(arguments, "status").map(|s| s.to_ascii_lowercase());
+            let mut bots = BotDb::list(pool, None).await.map_err(collab_db_err)?;
+            if let Some(filter) = status_filter.as_deref() {
+                bots.retain(|b| b.status.as_str() == filter);
+            }
+            let count = bots.len();
+            Ok(json!({ "bots": bots, "count": count }))
+        }
+        "get" => {
+            if bot_ref.is_empty() {
+                return Err(missing_arg("bot_id"));
+            }
+            let bot_id = resolve_bot_v2_id(pool, &bot_ref)
+                .await
+                .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+            let bot = BotDb::get_by_id(pool, &bot_id)
+                .await
+                .map_err(collab_db_err)?
+                .ok_or_else(|| collaboration::CollaborationError::new("not_found", "bot was not found"))?;
+            Ok(serde_json::to_value(bot).unwrap_or_else(|_| json!({ "id": bot_id })))
+        }
         "list_agents" | "list_options" => {
             let agent_filter = optional_arg(arguments, "agent_id");
             collaboration::list_available_bot_agents(pool, caller_id, agent_filter.as_deref()).await
@@ -1821,8 +2212,18 @@ async fn manage_bot_tool(
             if nickname.is_empty() {
                 return Err(missing_arg("nickname"));
             }
-            let requested_agent_id = optional_arg(arguments, "agent_id");
-            let model = optional_arg(arguments, "model");
+            let requested_agent_id = optional_arg(arguments, "agent_id")
+                .or_else(|| optional_arg(arguments, "default_agent_id"))
+                .or_else(|| optional_arg(arguments, "defaultAgentId"));
+            let model = optional_arg(arguments, "model")
+                .or_else(|| optional_arg(arguments, "default_model"))
+                .or_else(|| optional_arg(arguments, "defaultModel"));
+            let requested_slug = optional_arg(arguments, "slug");
+            let is_supervisor = arguments
+                .get("is_supervisor")
+                .or_else(|| arguments.get("isSupervisor"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let thinking_level = optional_arg(arguments, "thinking_level")
                 .or_else(|| optional_arg(arguments, "effort"));
             let raw_config_values = arguments.get("config_values").filter(|v| v.is_object());
@@ -1844,21 +2245,56 @@ async fn manage_bot_tool(
                 } else {
                     None
                 };
-            let created = collaboration::create_space_member(
+            let v1_result = collaboration::create_space_member(
                 pool,
                 caller_id,
                 collaboration::CreateSpaceMemberRequest {
                     nickname: nickname.clone(),
                     role_id: optional_arg(arguments, "role_id"),
-                    agent_id: requested_agent_id,
+                    agent_id: requested_agent_id.clone(),
                     team_id: optional_arg(arguments, "team_id"),
                     mode_id: optional_arg(arguments, "mode_id"),
                     config_values,
-                    persona_prompt: optional_arg(arguments, "persona_prompt"),
+                    persona_prompt: optional_arg(arguments, "persona_prompt")
+                        .or_else(|| optional_arg(arguments, "soul_markdown"))
+                        .or_else(|| optional_arg(arguments, "soulMarkdown")),
                     operation_id,
                 },
             )
-            .await?;
+            .await;
+
+            let mut created = match v1_result {
+                Ok(v1_created) => v1_created,
+                Err(err) if err.code == "not_found" => {
+                    // Standalone Bot V2 creation (no legacy V1 workspace/session for caller).
+                    let bot_v2 = upsert_bot_v2_record(
+                        pool,
+                        None,
+                        &nickname,
+                        requested_slug.as_deref(),
+                        requested_agent_id.as_deref(),
+                        model.as_deref(),
+                        is_supervisor,
+                    )
+                    .await?;
+                    let bot_id = bot_v2["id"].as_str().unwrap_or_default().to_string();
+                    if !space_id.is_empty()
+                        && let Some(group_id) = resolve_group_v2_id(pool, &space_id).await
+                    {
+                        let _ = upsert_group_v2_membership(pool, &group_id, &bot_id, "member").await;
+                    }
+                    return Ok(json!({
+                        "id": bot_id,
+                        "bot_id": bot_id,
+                        "slug": bot_v2["slug"],
+                        "name": bot_v2["name"],
+                        "default_agent_id": bot_v2["defaultAgentId"],
+                        "default_model": bot_v2["defaultModel"],
+                        "bot": bot_v2,
+                    }));
+                }
+                Err(err) => return Err(err),
+            };
             let mut creator_name =
                 conversations::collaboration_sidebar::identity_member_name_of_conversation(
                     pool, caller_id,
@@ -1882,6 +2318,24 @@ async fn manage_bot_tool(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            // Mirror newly created bot into Bot V2 `bots` table so it appears immediately in Bot V2 UI.
+            if let Ok(bot_v2) = upsert_bot_v2_record(
+                pool,
+                identity_member_id.as_deref(),
+                &nickname,
+                requested_slug.as_deref(),
+                requested_agent_id.as_deref(),
+                model.as_deref(),
+                is_supervisor,
+            )
+            .await
+                && let Some(object) = created.as_object_mut()
+            {
+                if let Some(id) = bot_v2.get("id").and_then(Value::as_str) {
+                    object.insert("bot_id".into(), json!(id));
+                }
+                object.insert("bot_v2".into(), bot_v2);
+            }
             if let Some(created_space_id) = created
                 .get("space_id")
                 .and_then(Value::as_str)
@@ -1955,6 +2409,12 @@ async fn manage_bot_tool(
                     add_operation_id,
                 )
                 .await?;
+                if let (Some(group_v2_id), Some(bot_v2_id)) = (
+                    resolve_group_v2_id(pool, &space_id).await,
+                    identity_member_id.as_deref(),
+                ) {
+                    let _ = upsert_group_v2_membership(pool, &group_v2_id, bot_v2_id, "member").await;
+                }
                 emit_space_changed(
                     pool,
                     on_space_changed,
@@ -1974,10 +2434,21 @@ async fn manage_bot_tool(
             Ok(created)
         }
         "update" => {
-            let persona = optional_arg(arguments, "persona_prompt");
+            let persona = optional_arg(arguments, "persona_prompt")
+                .or_else(|| optional_arg(arguments, "soul_markdown"))
+                .or_else(|| optional_arg(arguments, "soulMarkdown"));
             let mode_id = optional_arg(arguments, "mode_id");
-            let agent_id = optional_arg(arguments, "agent_id");
-            let model = optional_arg(arguments, "model");
+            let agent_id = optional_arg(arguments, "agent_id")
+                .or_else(|| optional_arg(arguments, "default_agent_id"))
+                .or_else(|| optional_arg(arguments, "defaultAgentId"));
+            let model = optional_arg(arguments, "model")
+                .or_else(|| optional_arg(arguments, "default_model"))
+                .or_else(|| optional_arg(arguments, "defaultModel"));
+            let status = optional_arg(arguments, "status");
+            let is_supervisor = arguments
+                .get("is_supervisor")
+                .or_else(|| arguments.get("isSupervisor"))
+                .and_then(Value::as_bool);
             let thinking_level = optional_arg(arguments, "thinking_level")
                 .or_else(|| optional_arg(arguments, "effort"));
             let raw_config_values = arguments.get("config_values").filter(|v| v.is_object());
@@ -1985,17 +2456,52 @@ async fn manage_bot_tool(
                 || mode_id.is_some()
                 || agent_id.is_some()
                 || model.is_some()
+                || status.is_some()
+                || is_supervisor.is_some()
                 || thinking_level.is_some()
                 || raw_config_values.is_some();
             if nickname.is_empty() && !has_config_mutation {
                 return Err(missing_arg("nickname"));
             }
-            let target_id = if bot_ref.is_empty() {
-                caller_id
+
+            // Direct Bot V2 update when targeting a Bot V2 record without a legacy V1 conversation.
+            let v1_target = if bot_ref.is_empty() {
+                Ok(caller_id)
             } else {
                 collaboration::resolve_bot_conversation(pool, caller_id, &space_id, &bot_ref)
-                    .await?
-                    .0
+                    .await
+                    .map(|(cid, _)| cid)
+            };
+            let target_id = match v1_target {
+                Ok(id) => id,
+                Err(_) if !bot_ref.is_empty() => {
+                    if let Some(bot_v2_id) = resolve_bot_v2_id(pool, &bot_ref).await {
+                        let updated_bot = update_bot_v2_record(
+                            pool,
+                            &bot_v2_id,
+                            (!nickname.is_empty()).then_some(nickname.as_str()),
+                            agent_id.as_deref(),
+                            model.as_deref(),
+                            status.as_deref(),
+                            is_supervisor,
+                        )
+                        .await?;
+                        return Ok(json!({
+                            "updated": true,
+                            "id": bot_v2_id,
+                            "bot_id": bot_v2_id,
+                            "name": updated_bot["name"],
+                            "defaultAgentId": updated_bot["defaultAgentId"],
+                            "defaultModel": updated_bot["defaultModel"],
+                            "bot": updated_bot,
+                        }));
+                    }
+                    return Err(collaboration::CollaborationError::new(
+                        "not_found",
+                        "bot was not found",
+                    ));
+                }
+                Err(err) => return Err(err),
             };
             let caller_identity = collaboration::identity_member_id_for_conversation(
                 pool,
@@ -2048,7 +2554,7 @@ async fn manage_bot_tool(
                 result = serde_json::to_value(&member).unwrap_or(result);
             }
             if has_config_mutation {
-                let identity = target_identity.ok_or_else(|| {
+                let identity = target_identity.clone().ok_or_else(|| {
                     collaboration::CollaborationError::new("not_found", "member was not found")
                 })?;
                 let mut config = collaboration::load_member_session_config(pool, &identity)
@@ -2065,7 +2571,7 @@ async fn manage_bot_tool(
                 if let Some(mode_id) = mode_id {
                     config.mode_id = Some(mode_id);
                 }
-                if let Some(agent_id) = agent_id {
+                if let Some(agent_id) = agent_id.clone() {
                     config.agent_id = Some(agent_id);
                 }
                 if model.is_some() || thinking_level.is_some() || raw_config_values.is_some() {
@@ -2100,6 +2606,25 @@ async fn manage_bot_tool(
             {
                 collaboration::enrich_member_json_with_session_config(object, Some(&existing_cfg));
             }
+            // Mirror update into Bot V2 `bots` table when a matching Bot V2 record exists.
+            if let Some(v2_id) = match target_identity.as_deref() {
+                Some(tid) => resolve_bot_v2_id(pool, tid).await,
+                None => resolve_bot_v2_id(pool, &bot_ref).await,
+            } && let Ok(updated_bot) = update_bot_v2_record(
+                pool,
+                &v2_id,
+                (!nickname.is_empty()).then_some(nickname.as_str()),
+                agent_id.as_deref(),
+                model.as_deref(),
+                status.as_deref(),
+                is_supervisor,
+            )
+            .await
+                && let Some(object) = result.as_object_mut()
+            {
+                object.insert("bot_id".into(), json!(v2_id));
+                object.insert("bot_v2".into(), updated_bot);
+            }
             Ok(result)
         }
         "delete" => {
@@ -2107,6 +2632,12 @@ async fn manage_bot_tool(
                 return Err(missing_arg("bot_id"));
             }
             if space_id.is_empty() {
+                if let Some(bot_v2_id) = resolve_bot_v2_id(pool, &bot_ref).await {
+                    let deleted = BotDb::delete(pool, &bot_v2_id)
+                        .await
+                        .map_err(collab_db_err)?;
+                    return Ok(json!({ "deleted": deleted, "bot_id": bot_v2_id }));
+                }
                 return Err(missing_arg("space_id"));
             }
             let result = collaboration::delete_space_member(
@@ -2117,6 +2648,9 @@ async fn manage_bot_tool(
                 operation_id,
             )
             .await?;
+            if let Some(v2_id) = resolve_bot_v2_id(pool, &bot_ref).await {
+                let _ = BotDb::delete(pool, &v2_id).await;
+            }
             let member = result
                 .get("member_id")
                 .and_then(Value::as_str)
@@ -2170,57 +2704,193 @@ async fn manage_group_tool(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    let space_id = first_nonempty_arg(arguments, &["space_id"]);
+    let space_id = first_nonempty_arg(arguments, &["group_id", "groupId", "space_id", "id"]);
     let name = first_nonempty_arg(arguments, &["name"]);
     let nickname = first_nonempty_arg(arguments, &["nickname"]);
     let mut bot_ref = first_nonempty_arg(
         arguments,
         &[
             "bot_id",
+            "botId",
             "conversation_id",
             "member_id",
             "identity_member_id",
+            "slug",
         ],
     );
     if bot_ref.is_empty() {
         bot_ref = nickname.clone();
     }
     match action {
+        "list" => {
+            ensure_v2_tables(pool).await?;
+            let status_filter = optional_arg(arguments, "status").map(|s| s.to_ascii_lowercase());
+            let mut groups = GroupSpaceV2Db::list(pool, None)
+                .await
+                .map_err(collab_db_err)?;
+            if let Some(filter) = status_filter.as_deref() {
+                groups.retain(|g| g.status.as_str() == filter);
+            }
+            let count = groups.len();
+            Ok(json!({ "groups": groups, "count": count }))
+        }
+        "get" => {
+            if space_id.is_empty() {
+                return Err(missing_arg("group_id"));
+            }
+            let group_id = resolve_group_v2_id(pool, &space_id).await.ok_or_else(|| {
+                collaboration::CollaborationError::new("not_found", "group space was not found")
+            })?;
+            group_v2_detail_json(pool, &group_id).await
+        }
         "create" => {
             if name.is_empty() {
                 return Err(missing_arg("name"));
             }
-            collaboration::require_workspace_supervisor(
+            let requested_slug = optional_arg(arguments, "slug");
+            let governance_mode = optional_arg(arguments, "governance_mode")
+                .or_else(|| optional_arg(arguments, "governanceMode"));
+            let tag_hue = optional_arg(arguments, "tag_hue")
+                .or_else(|| optional_arg(arguments, "tagHue"));
+
+            let v1_allowed = collaboration::require_workspace_supervisor(
                 pool,
                 caller_id,
                 "create group spaces (创建群组)",
             )
-            .await?;
-            let space =
-                collaboration::create_collaboration_space(pool, caller_id, &name, operation_id)
-                    .await?;
-            emit_space_changed(pool, on_space_changed, &space.space_id, None).await;
-            record_provisioned_group_for_caller(
-                pool,
-                caller_id,
-                &space.space_id,
-                Some(&space.name),
-                delivery,
-            )
             .await;
-            Ok(serde_json::to_value(space).unwrap_or(json!({})))
+            match v1_allowed {
+                Ok(()) => {
+                    let space = collaboration::create_collaboration_space(
+                        pool,
+                        caller_id,
+                        &name,
+                        operation_id,
+                    )
+                    .await?;
+                    let _ = upsert_group_v2_record(
+                        pool,
+                        Some(&space.space_id),
+                        &space.name,
+                        requested_slug.as_deref(),
+                        governance_mode.as_deref(),
+                        tag_hue.as_deref(),
+                    )
+                    .await;
+                    emit_space_changed(pool, on_space_changed, &space.space_id, None).await;
+                    record_provisioned_group_for_caller(
+                        pool,
+                        caller_id,
+                        &space.space_id,
+                        Some(&space.name),
+                        delivery,
+                    )
+                    .await;
+                    Ok(serde_json::to_value(space).unwrap_or(json!({})))
+                }
+                Err(err) if err.code == "not_found" => {
+                    // Standalone Group V2 creation when caller is not inside a legacy V1 workspace.
+                    upsert_group_v2_record(
+                        pool,
+                        None,
+                        &name,
+                        requested_slug.as_deref(),
+                        governance_mode.as_deref(),
+                        tag_hue.as_deref(),
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
+            }
         }
-        "rename" => {
+        "rename" | "update" => {
             if space_id.is_empty() {
                 return Err(missing_arg("space_id"));
             }
-            if name.is_empty() {
+            let governance_mode = optional_arg(arguments, "governance_mode")
+                .or_else(|| optional_arg(arguments, "governanceMode"));
+            let tag_hue = optional_arg(arguments, "tag_hue")
+                .or_else(|| optional_arg(arguments, "tagHue"));
+            let status = optional_arg(arguments, "status");
+            if action == "rename" && name.is_empty() {
                 return Err(missing_arg("name"));
             }
-            collaboration::require_supervisor_or_group_admin(pool, caller_id, &space_id).await?;
-            let space = collaboration::rename_workspace_space(pool, &space_id, &name).await?;
-            emit_space_changed(pool, on_space_changed, &space_id, None).await;
-            Ok(serde_json::to_value(space).unwrap_or(json!({})))
+            if action == "rename"
+                && collaboration::require_supervisor_or_group_admin(pool, caller_id, &space_id)
+                    .await
+                    .is_ok()
+                && let Ok(space) =
+                    collaboration::rename_workspace_space(pool, &space_id, &name).await
+            {
+                if let Some(group_v2_id) = resolve_group_v2_id(pool, &space_id).await {
+                    let _ = sqlx::query(
+                        "UPDATE group_spaces_v2 SET name = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&name)
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(&group_v2_id)
+                    .execute(pool)
+                    .await;
+                }
+                emit_space_changed(pool, on_space_changed, &space_id, None).await;
+                return Ok(serde_json::to_value(space).unwrap_or(json!({})));
+            }
+            let group_id = resolve_group_v2_id(pool, &space_id).await.ok_or_else(|| {
+                collaboration::CollaborationError::new("not_found", "group space was not found")
+            })?;
+            let now = Utc::now().to_rfc3339();
+            if !name.is_empty() {
+                sqlx::query("UPDATE group_spaces_v2 SET name = ?, updated_at = ? WHERE id = ?")
+                    .bind(&name)
+                    .bind(&now)
+                    .bind(&group_id)
+                    .execute(pool)
+                    .await
+                    .map_err(collab_db_err)?;
+            }
+            if let Some(raw_mode) = governance_mode.as_deref() {
+                let mode = match raw_mode.trim().to_ascii_lowercase().as_str() {
+                    "lead_coordinated" | "leadcoordinated" => Some("lead_coordinated"),
+                    "peer_round_robin" | "peerroundrobin" => Some("peer_round_robin"),
+                    "supervisor_led" | "supervisorled" => Some("supervisor_led"),
+                    _ => None,
+                };
+                if let Some(mode) = mode {
+                    sqlx::query(
+                        "UPDATE group_spaces_v2 SET governance_mode = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(mode)
+                    .bind(&now)
+                    .bind(&group_id)
+                    .execute(pool)
+                    .await
+                    .map_err(collab_db_err)?;
+                }
+            }
+            if let Some(hue) = tag_hue.as_deref() {
+                sqlx::query("UPDATE group_spaces_v2 SET tag_hue = ?, updated_at = ? WHERE id = ?")
+                    .bind(hue)
+                    .bind(&now)
+                    .bind(&group_id)
+                    .execute(pool)
+                    .await
+                    .map_err(collab_db_err)?;
+            }
+            if let Some(raw_status) = status.as_deref() {
+                let normalized = raw_status.trim().to_ascii_lowercase();
+                if matches!(normalized.as_str(), "active" | "paused" | "archived") {
+                    sqlx::query(
+                        "UPDATE group_spaces_v2 SET status = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(normalized)
+                    .bind(&now)
+                    .bind(&group_id)
+                    .execute(pool)
+                    .await
+                    .map_err(collab_db_err)?;
+                }
+            }
+            group_v2_detail_json(pool, &group_id).await
         }
         "delete" => {
             if space_id.is_empty() {
@@ -2229,17 +2899,38 @@ async fn manage_group_tool(
             let workspace_id = collaboration::space_workspace_id(pool, &space_id)
                 .await
                 .ok();
-            let result =
-                collaboration::delete_collaboration_space(pool, caller_id, &space_id, operation_id)
-                    .await?;
-            if let (Some(listener), Some(workspace_id)) = (on_space_changed.as_ref(), workspace_id)
+            match collaboration::delete_collaboration_space(pool, caller_id, &space_id, operation_id)
+                .await
             {
-                let evt =
-                    collaboration::latest_space_changed_event(pool, workspace_id, &space_id, None)
+                Ok(result) => {
+                    if let Some(group_v2_id) = resolve_group_v2_id(pool, &space_id).await {
+                        let _ = GroupSpaceV2Db::delete(pool, &group_v2_id).await;
+                    }
+                    if let (Some(listener), Some(workspace_id)) =
+                        (on_space_changed.as_ref(), workspace_id)
+                    {
+                        let evt = collaboration::latest_space_changed_event(
+                            pool,
+                            workspace_id,
+                            &space_id,
+                            None,
+                        )
                         .await;
-                listener(evt);
+                        listener(evt);
+                    }
+                    Ok(result)
+                }
+                Err(err) if err.code == "not_found" => {
+                    if let Some(group_v2_id) = resolve_group_v2_id(pool, &space_id).await {
+                        let deleted = GroupSpaceV2Db::delete(pool, &group_v2_id)
+                            .await
+                            .map_err(collab_db_err)?;
+                        return Ok(json!({ "deleted": deleted, "group_id": group_v2_id }));
+                    }
+                    Err(err)
+                }
+                Err(err) => Err(err),
             }
-            Ok(result)
         }
         "add_bot" => {
             if space_id.is_empty() {
@@ -2248,40 +2939,59 @@ async fn manage_group_tool(
             if bot_ref.is_empty() {
                 return Err(missing_arg("bot_id"));
             }
-            collaboration::require_supervisor_or_group_admin(pool, caller_id, &space_id).await?;
-            let (conversation_id, current_nick) =
-                collaboration::resolve_bot_conversation(pool, caller_id, &space_id, &bot_ref)
-                    .await?;
-            let seat_name = if nickname.is_empty() {
-                current_nick
-            } else {
-                nickname
-            };
-            let member = collaboration::add_space_member(
-                pool,
-                caller_id,
-                &space_id,
-                conversation_id,
-                &seat_name,
-                operation_id,
-            )
-            .await?;
-            emit_space_changed(
-                pool,
-                on_space_changed,
-                &space_id,
-                Some(member.member_id.clone()),
-            )
-            .await;
-            let should_record_group = collaboration::has_space_turn_provision_activity(caller_id)
-                || collaboration::is_caller_workspace_supervisor(pool, caller_id)
-                    .await
-                    .unwrap_or(false);
-            if should_record_group {
-                record_provisioned_group_for_caller(pool, caller_id, &space_id, None, delivery)
-                    .await;
+            let role = optional_arg(arguments, "role").unwrap_or_else(|| "member".to_string());
+            if collaboration::require_supervisor_or_group_admin(pool, caller_id, &space_id)
+                .await
+                .is_ok()
+                && let Ok((conversation_id, current_nick)) =
+                    collaboration::resolve_bot_conversation(pool, caller_id, &space_id, &bot_ref)
+                        .await
+            {
+                let seat_name = if nickname.is_empty() {
+                    current_nick
+                } else {
+                    nickname
+                };
+                let member = collaboration::add_space_member(
+                    pool,
+                    caller_id,
+                    &space_id,
+                    conversation_id,
+                    &seat_name,
+                    operation_id,
+                )
+                .await?;
+                if let (Some(group_v2_id), Some(bot_v2_id)) = (
+                    resolve_group_v2_id(pool, &space_id).await,
+                    resolve_bot_v2_id(pool, &bot_ref).await,
+                ) {
+                    let _ = upsert_group_v2_membership(pool, &group_v2_id, &bot_v2_id, &role).await;
+                }
+                emit_space_changed(
+                    pool,
+                    on_space_changed,
+                    &space_id,
+                    Some(member.member_id.clone()),
+                )
+                .await;
+                let should_record_group = collaboration::has_space_turn_provision_activity(caller_id)
+                    || collaboration::is_caller_workspace_supervisor(pool, caller_id)
+                        .await
+                        .unwrap_or(false);
+                if should_record_group {
+                    record_provisioned_group_for_caller(pool, caller_id, &space_id, None, delivery)
+                        .await;
+                }
+                return collaboration::space_member_tool_value(pool, &member).await;
             }
-            collaboration::space_member_tool_value(pool, &member).await
+            let group_id = resolve_group_v2_id(pool, &space_id).await.ok_or_else(|| {
+                collaboration::CollaborationError::new("not_found", "group space was not found")
+            })?;
+            let bot_id = resolve_bot_v2_id(pool, &bot_ref).await.ok_or_else(|| {
+                collaboration::CollaborationError::new("not_found", "bot was not found")
+            })?;
+            upsert_group_v2_membership(pool, &group_id, &bot_id, &role).await?;
+            group_v2_detail_json(pool, &group_id).await
         }
         "remove_bot" => {
             if space_id.is_empty() {
@@ -2290,20 +3000,52 @@ async fn manage_group_tool(
             if bot_ref.is_empty() {
                 return Err(missing_arg("bot_id"));
             }
-            let result = collaboration::remove_space_member(
+            match collaboration::remove_space_member(
                 pool,
                 caller_id,
                 &space_id,
                 &bot_ref,
                 operation_id,
             )
-            .await?;
-            let member = result
-                .get("member_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            emit_space_changed(pool, on_space_changed, &space_id, member).await;
-            Ok(result)
+            .await
+            {
+                Ok(result) => {
+                    if let (Some(group_v2_id), Some(bot_v2_id)) = (
+                        resolve_group_v2_id(pool, &space_id).await,
+                        resolve_bot_v2_id(pool, &bot_ref).await,
+                    ) {
+                        let _ = sqlx::query(
+                            "DELETE FROM group_memberships_v2 WHERE group_id = ? AND bot_id = ?",
+                        )
+                        .bind(&group_v2_id)
+                        .bind(&bot_v2_id)
+                        .execute(pool)
+                        .await;
+                    }
+                    let member = result
+                        .get("member_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    emit_space_changed(pool, on_space_changed, &space_id, member).await;
+                    Ok(result)
+                }
+                Err(err) if err.code == "not_found" => {
+                    let group_id = resolve_group_v2_id(pool, &space_id).await.ok_or(err)?;
+                    let bot_id = resolve_bot_v2_id(pool, &bot_ref).await.ok_or_else(|| {
+                        collaboration::CollaborationError::new("not_found", "bot was not found")
+                    })?;
+                    sqlx::query(
+                        "DELETE FROM group_memberships_v2 WHERE group_id = ? AND bot_id = ?",
+                    )
+                    .bind(&group_id)
+                    .bind(&bot_id)
+                    .execute(pool)
+                    .await
+                    .map_err(collab_db_err)?;
+                    group_v2_detail_json(pool, &group_id).await
+                }
+                Err(err) => Err(err),
+            }
         }
         "leave" => {
             if space_id.is_empty() {
@@ -2321,20 +3063,40 @@ async fn manage_group_tool(
             if bot_ref.is_empty() {
                 return Err(missing_arg("bot_id"));
             }
-            let result = collaboration::transfer_space_lead(
+            match collaboration::transfer_space_lead(
                 pool,
                 caller_id,
                 &space_id,
                 &bot_ref,
                 operation_id,
             )
-            .await?;
-            let lead = result
-                .get("lead_member_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            emit_space_changed(pool, on_space_changed, &space_id, lead).await;
-            Ok(result)
+            .await
+            {
+                Ok(result) => {
+                    if let (Some(group_v2_id), Some(bot_v2_id)) = (
+                        resolve_group_v2_id(pool, &space_id).await,
+                        resolve_bot_v2_id(pool, &bot_ref).await,
+                    ) {
+                        let _ =
+                            upsert_group_v2_membership(pool, &group_v2_id, &bot_v2_id, "lead").await;
+                    }
+                    let lead = result
+                        .get("lead_member_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    emit_space_changed(pool, on_space_changed, &space_id, lead).await;
+                    Ok(result)
+                }
+                Err(err) if err.code == "not_found" => {
+                    let group_id = resolve_group_v2_id(pool, &space_id).await.ok_or(err)?;
+                    let bot_id = resolve_bot_v2_id(pool, &bot_ref).await.ok_or_else(|| {
+                        collaboration::CollaborationError::new("not_found", "bot was not found")
+                    })?;
+                    upsert_group_v2_membership(pool, &group_id, &bot_id, "lead").await?;
+                    group_v2_detail_json(pool, &group_id).await
+                }
+                Err(err) => Err(err),
+            }
         }
         _ => Err(collaboration::CollaborationError::new(
             "invalid_argument",
@@ -2694,5 +3456,220 @@ mod tests {
         assert_eq!(updated["thinking_level"], "xhigh");
         assert_eq!(updated["config_values"]["model"], "gpt-5.3-codex");
         assert_eq!(updated["config_values"]["reasoning_effort"], "xhigh");
+    }
+
+    #[tokio::test]
+    async fn manage_bot_and_manage_group_route_to_bot_v2_and_group_v2_tables() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("sqlite memory pool");
+        sqlx::migrate!("../../crates/db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+
+        // Caller without any legacy V1 supervisor membership exercises direct Bot V2 / Group V2 CRUD.
+        let caller_id = Uuid::new_v4();
+        let delivery = collaboration::DeliveryContext::default();
+        let on_space_changed = None;
+
+        // 1. Create a Bot V2 directly via manage_bot
+        let created_bot = manage_bot_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "create",
+                "nickname": "Atlas",
+                "agent_id": "claude-code",
+                "model": "claude-sonnet-4-6"
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_bot create v2");
+        assert_eq!(created_bot["name"], "Atlas");
+        let bot_id = created_bot["id"]
+            .as_str()
+            .expect("bot v2 id")
+            .to_string();
+        assert!(
+            db::models::bot_v2::BotDb::get_by_id(&pool, &bot_id)
+                .await
+                .expect("query bots table")
+                .is_some()
+        );
+
+        // 2. List & get Bot V2
+        let listed_bots = manage_bot_tool(
+            &pool,
+            caller_id,
+            &json!({ "action": "list" }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_bot list v2");
+        let bots_arr = listed_bots["bots"].as_array().expect("bots array");
+        assert_eq!(bots_arr.len(), 1);
+        assert_eq!(bots_arr[0]["id"], bot_id);
+
+        let fetched_bot = manage_bot_tool(
+            &pool,
+            caller_id,
+            &json!({ "action": "get", "bot_id": bot_id }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_bot get v2");
+        assert_eq!(fetched_bot["name"], "Atlas");
+        assert_eq!(fetched_bot["defaultAgentId"], "claude-code");
+
+        // 3. Update Bot V2
+        let updated_bot = manage_bot_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "update",
+                "bot_id": bot_id,
+                "name": "Atlas Prime",
+                "model": "claude-opus-4-6"
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_bot update v2");
+        assert_eq!(updated_bot["name"], "Atlas Prime");
+        assert_eq!(updated_bot["defaultModel"], "claude-opus-4-6");
+
+        // 4. Create, rename/update, add_bot, set_lead, remove_bot, list, get, delete Group V2
+        let created_group = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "create",
+                "name": "Ops Squad",
+                "governance_mode": "lead_coordinated"
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group create v2");
+        let group_id = created_group["group"]["id"]
+            .as_str()
+            .expect("group v2 id")
+            .to_string();
+        assert!(
+            db::models::bot_v2::GroupSpaceV2Db::get_by_id(&pool, &group_id)
+                .await
+                .expect("query group_spaces_v2")
+                .is_some()
+        );
+
+        let added = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "add_bot",
+                "group_id": group_id,
+                "bot_id": bot_id
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group add_bot v2");
+        assert_eq!(added["memberships"].as_array().unwrap().len(), 1);
+        assert_eq!(added["memberships"][0]["botId"], bot_id);
+        assert_eq!(added["memberships"][0]["role"], "member");
+
+        let lead_set = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "set_lead",
+                "group_id": group_id,
+                "bot_id": bot_id
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group set_lead v2");
+        assert_eq!(lead_set["memberships"][0]["role"], "lead");
+
+        let renamed = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "rename",
+                "group_id": group_id,
+                "name": "Ops Core"
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group rename v2");
+        assert_eq!(renamed["group"]["name"], "Ops Core");
+
+        let removed = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "remove_bot",
+                "group_id": group_id,
+                "bot_id": bot_id
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group remove_bot v2");
+        assert!(removed["memberships"].as_array().unwrap().is_empty());
+
+        let deleted_group = manage_group_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "delete",
+                "group_id": group_id
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_group delete v2");
+        assert_eq!(deleted_group["deleted"], true);
+
+        let deleted_bot = manage_bot_tool(
+            &pool,
+            caller_id,
+            &json!({
+                "action": "delete",
+                "bot_id": bot_id
+            }),
+            Uuid::new_v4(),
+            &delivery,
+            &on_space_changed,
+        )
+        .await
+        .expect("manage_bot delete v2");
+        assert_eq!(deleted_bot["deleted"], true);
     }
 }

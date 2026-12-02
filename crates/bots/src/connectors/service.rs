@@ -7,13 +7,13 @@ use std::{
 };
 
 use api_types::bot_v2::{
-    BotConnectorBindingRecord, BotHostEvent, ConnectorAccountRecord, ConnectorBindingKind,
-    ConnectorOwnerKind,
+    BotConnectorBindingRecord, BotHostEvent, BotStatus, ConnectorAccountRecord,
+    ConnectorBindingKind, ConnectorOwnerKind,
 };
 use async_trait::async_trait;
 use db::models::bot_v2::{
-    BotConnectorBindingDb, BotDb, ConnectorAccountDb, GroupSpaceV2Db, UpsertBotConnectorBindingRow,
-    UpsertConnectorAccountRow,
+    BotConnectorBindingDb, BotDb, ConnectorAccountDb, GroupMembershipV2Db, GroupSpaceV2Db,
+    UpsertBotConnectorBindingRow, UpsertConnectorAccountRow,
 };
 use serde_json::{Value, json};
 use services::vault::{CredentialVault, validate_vault_key};
@@ -78,31 +78,94 @@ impl DefaultBotConnectorService {
             .map_err(BotError::from)
     }
 
-    /// Returns all enabled MCP server bindings visible to `bot_id` (applying Worker
-    /// inheritance and explicit grant filtering when `is_worker == true`).
+    async fn active_group_ids_for_bot(&self, bot_id: &str) -> BotResult<Vec<String>> {
+        let memberships = GroupMembershipV2Db::list_by_bot(&self.pool, bot_id).await?;
+        let mut seen = HashSet::with_capacity(memberships.len());
+        let mut active_groups = Vec::new();
+        for membership in memberships {
+            if !seen.insert(membership.group_id.clone()) {
+                continue;
+            }
+            if let Some(group) = GroupSpaceV2Db::get_by_id(&self.pool, &membership.group_id).await?
+                && group.status == BotStatus::Active
+            {
+                active_groups.push(group.id);
+            }
+        }
+        Ok(active_groups)
+    }
+
+    fn is_mcp_binding_eligible(
+        binding: &BotConnectorBindingRecord,
+        is_worker: bool,
+        worker_connector_grants: &[String],
+    ) -> bool {
+        binding.connector_kind == ConnectorBindingKind::McpServer
+            && binding.enabled
+            && (!is_worker
+                || (binding.inheritable_by_workers
+                    && worker_connector_grants
+                        .iter()
+                        .any(|grant| grant == &binding.binding_id)))
+    }
+
+    /// Returns all enabled MCP server bindings visible to `bot_id` (both Bot-owned bindings and
+    /// bindings owned by active groups where `bot_id` is a member, applying Worker inheritance
+    /// and explicit grant filtering when `is_worker == true`).
+    ///
+    /// Bot-owned MCP bindings always take precedence over group-owned bindings with the same
+    /// `binding_id` (even when disabled or narrower) to prevent privilege escalation.
     pub async fn list_authorized_mcp_bindings(
         &self,
         bot_id: &str,
         is_worker: bool,
         worker_connector_grants: &[String],
     ) -> BotResult<Vec<BotConnectorBindingRecord>> {
-        let bindings =
+        let bot_bindings =
             BotConnectorBindingDb::list_by_owner(&self.pool, ConnectorOwnerKind::Bot, bot_id)
                 .await?;
-        Ok(bindings
-            .into_iter()
-            .filter(|binding| {
-                binding.owner_kind == ConnectorOwnerKind::Bot
-                    && binding.owner_id == bot_id
-                    && binding.connector_kind == ConnectorBindingKind::McpServer
-                    && binding.enabled
-                    && (!is_worker
-                        || (binding.inheritable_by_workers
-                            && worker_connector_grants
-                                .iter()
-                                .any(|grant| grant == &binding.binding_id)))
-            })
-            .collect())
+
+        let mut claimed_binding_ids = HashSet::new();
+        let mut authorized = Vec::new();
+
+        for binding in bot_bindings {
+            if binding.owner_kind != ConnectorOwnerKind::Bot
+                || binding.owner_id != bot_id
+                || binding.connector_kind != ConnectorBindingKind::McpServer
+            {
+                continue;
+            }
+            claimed_binding_ids.insert(binding.binding_id.clone());
+            if Self::is_mcp_binding_eligible(&binding, is_worker, worker_connector_grants) {
+                authorized.push(binding);
+            }
+        }
+
+        for group_id in self.active_group_ids_for_bot(bot_id).await? {
+            let group_bindings = BotConnectorBindingDb::list_by_owner(
+                &self.pool,
+                ConnectorOwnerKind::Group,
+                &group_id,
+            )
+            .await?;
+            for binding in group_bindings {
+                if binding.owner_kind != ConnectorOwnerKind::Group
+                    || binding.owner_id != group_id
+                    || binding.connector_kind != ConnectorBindingKind::McpServer
+                    || !binding.enabled
+                {
+                    continue;
+                }
+                if !claimed_binding_ids.insert(binding.binding_id.clone()) {
+                    continue;
+                }
+                if Self::is_mcp_binding_eligible(&binding, is_worker, worker_connector_grants) {
+                    authorized.push(binding);
+                }
+            }
+        }
+
+        Ok(authorized)
     }
 
     /// Checks whether `tool_name` is permitted by `binding.allowed_tools`.
@@ -526,22 +589,55 @@ impl BotConnectorService for DefaultBotConnectorService {
             return Err(unauthorized());
         }
 
-        let Some(binding) = BotConnectorBindingDb::get_by_owner_and_binding_id(
+        let bot_binding = BotConnectorBindingDb::get_by_owner_and_binding_id(
             &self.pool,
             ConnectorOwnerKind::Bot,
             &check.bot_id,
             &check.binding_id,
         )
-        .await?
-        else {
-            return Err(unauthorized());
+        .await?;
+
+        // Bot-level MCP bindings always take precedence (even if disabled or narrower) so a
+        // group-level binding with the same binding_id can never escalate privileges.
+        let binding = match bot_binding {
+            Some(candidate)
+                if candidate.owner_kind == ConnectorOwnerKind::Bot
+                    && candidate.owner_id == check.bot_id
+                    && candidate.connector_kind == ConnectorBindingKind::McpServer =>
+            {
+                candidate
+            }
+            _ => {
+                let mut resolved_group_binding = None;
+                for group_id in self.active_group_ids_for_bot(&check.bot_id).await? {
+                    if let Some(candidate) = BotConnectorBindingDb::get_by_owner_and_binding_id(
+                        &self.pool,
+                        ConnectorOwnerKind::Group,
+                        &group_id,
+                        &check.binding_id,
+                    )
+                    .await?
+                        && candidate.owner_kind == ConnectorOwnerKind::Group
+                        && candidate.owner_id == group_id
+                        && candidate.connector_kind == ConnectorBindingKind::McpServer
+                        && candidate.enabled
+                    {
+                        resolved_group_binding = Some(candidate);
+                        break;
+                    }
+                }
+                let Some(group_binding) = resolved_group_binding else {
+                    return Err(unauthorized());
+                };
+                group_binding
+            }
         };
 
-        if binding.owner_kind != ConnectorOwnerKind::Bot
-            || binding.owner_id != check.bot_id
-            || binding.connector_kind != ConnectorBindingKind::McpServer
-            || !binding.enabled
-        {
+        if !Self::is_mcp_binding_eligible(
+            &binding,
+            check.is_worker,
+            &check.worker_connector_grants,
+        ) {
             return Err(unauthorized());
         }
 
@@ -549,17 +645,22 @@ impl BotConnectorService for DefaultBotConnectorService {
             return Err(unauthorized());
         }
 
-        if check.is_worker {
-            let explicitly_granted = check
-                .worker_connector_grants
-                .iter()
-                .any(|grant| grant == &binding.binding_id);
-            if !binding.inheritable_by_workers || !explicitly_granted {
-                return Err(unauthorized());
-            }
-        }
-
         Ok(binding)
+    }
+
+    async fn list_authorized_mcp_bindings(
+        &self,
+        bot_id: &str,
+        is_worker: bool,
+        worker_connector_grants: &[String],
+    ) -> BotResult<Vec<BotConnectorBindingRecord>> {
+        DefaultBotConnectorService::list_authorized_mcp_bindings(
+            self,
+            bot_id,
+            is_worker,
+            worker_connector_grants,
+        )
+        .await
     }
 }
 
@@ -577,4 +678,369 @@ fn build_vault_key(provider: &str, account_id: &str) -> BotResult<String> {
     let key = format!("dimo:connector:{sanitized_provider}:{account_id}");
     validate_vault_key(&key).map_err(|err| BotError::InvalidInput(err.to_string()))?;
     Ok(key)
+}
+
+#[cfg(test)]
+mod group_authorization_tests {
+    use std::str::FromStr;
+
+    use api_types::bot_v2::{GroupGovernanceMode, GroupMemberRole};
+    use db::models::bot_v2::{
+        NewBotRow, NewGroupSpaceV2Row, UpsertGroupMembershipV2Row, ensure_bot_v2_schema,
+    };
+    use services::vault::MemoryVault;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::*;
+
+    async fn test_pool() -> SqlitePool {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory sqlite pool");
+        ensure_bot_v2_schema(&pool)
+            .await
+            .expect("bot_v2 migration sql");
+        pool
+    }
+
+    async fn insert_bot(pool: &SqlitePool, id: &str, slug: &str) {
+        BotDb::insert(
+            pool,
+            NewBotRow {
+                id: id.to_string(),
+                slug: slug.to_string(),
+                name: format!("Bot {slug}"),
+                home_path: format!("/tmp/bots/{slug}"),
+                default_agent_id: None,
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert bot");
+    }
+
+    async fn insert_group(pool: &SqlitePool, id: &str, slug: &str, status: BotStatus) {
+        GroupSpaceV2Db::insert(
+            pool,
+            NewGroupSpaceV2Row {
+                id: id.to_string(),
+                slug: slug.to_string(),
+                name: format!("Group {slug}"),
+                home_path: format!("/tmp/groups/{slug}"),
+                governance_mode: GroupGovernanceMode::LeadCoordinated,
+                tag_hue: None,
+                status,
+            },
+        )
+        .await
+        .expect("insert group");
+    }
+
+    async fn add_member(pool: &SqlitePool, group_id: &str, bot_id: &str) {
+        GroupMembershipV2Db::upsert(
+            pool,
+            UpsertGroupMembershipV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: group_id.to_string(),
+                bot_id: bot_id.to_string(),
+                role: GroupMemberRole::Member,
+            },
+        )
+        .await
+        .expect("upsert group member");
+    }
+
+    #[tokio::test]
+    async fn active_group_mcp_bindings_authorize_member_bots_and_deny_non_members_and_inactive_groups()
+    {
+        let pool = test_pool().await;
+        let vault = Arc::new(MemoryVault::new());
+        let service = DefaultBotConnectorService::new(pool.clone(), vault);
+
+        insert_bot(&pool, "bot-member", "member").await;
+        insert_bot(&pool, "bot-outsider", "outsider").await;
+        insert_group(&pool, "grp-active", "active", BotStatus::Active).await;
+        insert_group(&pool, "grp-archived", "archived", BotStatus::Archived).await;
+        add_member(&pool, "grp-active", "bot-member").await;
+        add_member(&pool, "grp-archived", "bot-member").await;
+
+        // Active group MCP binding (inheritable by workers, allowlisted tools).
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: Uuid::new_v4().to_string(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-active".into(),
+                binding_id: "shared-linear".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": "http://127.0.0.1:9999/mcp" }),
+                allowed_tools: vec!["list_issues".into()],
+                inheritable_by_workers: true,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert active group binding");
+
+        // Active group non-inheritable MCP binding.
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: Uuid::new_v4().to_string(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-active".into(),
+                binding_id: "coord-only-group-mcp".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": "http://127.0.0.1:9999/mcp" }),
+                allowed_tools: vec!["admin_read".into()],
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert non-inheritable group binding");
+
+        // Archived group MCP binding (must NOT be exposed even to members).
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: Uuid::new_v4().to_string(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-archived".into(),
+                binding_id: "archived-mcp".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": "http://127.0.0.1:9999/mcp" }),
+                allowed_tools: vec!["*".into()],
+                inheritable_by_workers: true,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert archived group binding");
+
+        // Member coordinator sees both active group bindings, NOT the archived group binding.
+        let member_list = service
+            .list_authorized_mcp_bindings("bot-member", false, &[])
+            .await
+            .expect("list member bindings");
+        let member_ids: Vec<&str> = member_list.iter().map(|b| b.binding_id.as_str()).collect();
+        assert_eq!(member_ids, vec!["coord-only-group-mcp", "shared-linear"]);
+
+        // Member coordinator can invoke allowlisted tool on active group binding.
+        let authorized = service
+            .authorize_tool_call(AuthorizedToolCallCheck {
+                bot_id: "bot-member".into(),
+                binding_id: "shared-linear".into(),
+                tool_name: "list_issues".into(),
+                is_worker: false,
+                worker_connector_grants: vec![],
+            })
+            .await
+            .expect("member coordinator should be authorized");
+        assert_eq!(authorized.owner_kind, ConnectorOwnerKind::Group);
+        assert_eq!(authorized.owner_id, "grp-active");
+
+        // Disallowed tool on group binding is rejected.
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-member".into(),
+                    binding_id: "shared-linear".into(),
+                    tool_name: "delete_issue".into(),
+                    is_worker: false,
+                    worker_connector_grants: vec![],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+
+        // Archived group binding is denied even for member.
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-member".into(),
+                    binding_id: "archived-mcp".into(),
+                    tool_name: "anything".into(),
+                    is_worker: false,
+                    worker_connector_grants: vec![],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+
+        // Outsider bot sees nothing and is denied.
+        let outsider_list = service
+            .list_authorized_mcp_bindings("bot-outsider", false, &[])
+            .await
+            .expect("list outsider bindings");
+        assert!(outsider_list.is_empty());
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-outsider".into(),
+                    binding_id: "shared-linear".into(),
+                    tool_name: "list_issues".into(),
+                    is_worker: false,
+                    worker_connector_grants: vec![],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+
+        // Worker scope requires both inheritable_by_workers and explicit grant.
+        let worker_without_grant = service
+            .list_authorized_mcp_bindings("bot-member", true, &[])
+            .await
+            .expect("worker without grant");
+        assert!(worker_without_grant.is_empty());
+
+        let worker_with_grants = service
+            .list_authorized_mcp_bindings(
+                "bot-member",
+                true,
+                &["shared-linear".into(), "coord-only-group-mcp".into()],
+            )
+            .await
+            .expect("worker with grants");
+        assert_eq!(worker_with_grants.len(), 1);
+        assert_eq!(worker_with_grants[0].binding_id, "shared-linear");
+
+        service
+            .authorize_tool_call(AuthorizedToolCallCheck {
+                bot_id: "bot-member".into(),
+                binding_id: "shared-linear".into(),
+                tool_name: "list_issues".into(),
+                is_worker: true,
+                worker_connector_grants: vec!["shared-linear".into()],
+            })
+            .await
+            .expect("worker with explicit grant on inheritable group binding must pass");
+
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-member".into(),
+                    binding_id: "coord-only-group-mcp".into(),
+                    tool_name: "admin_read".into(),
+                    is_worker: true,
+                    worker_connector_grants: vec!["coord-only-group-mcp".into()],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn bot_level_binding_shadows_group_binding_without_privilege_escalation() {
+        let pool = test_pool().await;
+        let vault = Arc::new(MemoryVault::new());
+        let service = DefaultBotConnectorService::new(pool.clone(), vault);
+
+        insert_bot(&pool, "bot-a", "bot-a").await;
+        insert_group(&pool, "grp-1", "grp-1", BotStatus::Active).await;
+        add_member(&pool, "grp-1", "bot-a").await;
+
+        // Group grants wildcard + inheritable_by_workers = true on `github`.
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: Uuid::new_v4().to_string(),
+                owner_kind: ConnectorOwnerKind::Group,
+                owner_id: "grp-1".into(),
+                binding_id: "github".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": "http://127.0.0.1:9999/group" }),
+                allowed_tools: vec!["*".into()],
+                inheritable_by_workers: true,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert group github");
+
+        // Bot restricts `github` to ONLY `read_issue` and non-inheritable.
+        BotConnectorBindingDb::upsert(
+            &pool,
+            UpsertBotConnectorBindingRow {
+                id: Uuid::new_v4().to_string(),
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: "bot-a".into(),
+                binding_id: "github".into(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: None,
+                config_json: json!({ "endpoint": "http://127.0.0.1:9999/bot" }),
+                allowed_tools: vec!["read_issue".into()],
+                inheritable_by_workers: false,
+                who_can_ask: None,
+                enabled: true,
+            },
+        )
+        .await
+        .expect("upsert bot github");
+
+        // Deduplicated list returns ONLY bot-a's own `github` binding.
+        let listed = service
+            .list_authorized_mcp_bindings("bot-a", false, &[])
+            .await
+            .expect("list bindings");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].owner_kind, ConnectorOwnerKind::Bot);
+
+        // Allowed on bot-a's binding -> resolves to Bot-owned binding.
+        let ok = service
+            .authorize_tool_call(AuthorizedToolCallCheck {
+                bot_id: "bot-a".into(),
+                binding_id: "github".into(),
+                tool_name: "read_issue".into(),
+                is_worker: false,
+                worker_connector_grants: vec![],
+            })
+            .await
+            .expect("read_issue allowed");
+        assert_eq!(ok.owner_kind, ConnectorOwnerKind::Bot);
+
+        // Disallowed on bot-a's binding MUST NOT escalate to group's wildcard binding!
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-a".into(),
+                    binding_id: "github".into(),
+                    tool_name: "delete_repo".into(),
+                    is_worker: false,
+                    worker_connector_grants: vec![],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+
+        // Worker MUST NOT escalate to group's inheritable binding when bot's binding is non-inheritable!
+        assert!(matches!(
+            service
+                .authorize_tool_call(AuthorizedToolCallCheck {
+                    bot_id: "bot-a".into(),
+                    binding_id: "github".into(),
+                    tool_name: "read_issue".into(),
+                    is_worker: true,
+                    worker_connector_grants: vec!["github".into()],
+                })
+                .await,
+            Err(BotError::UnauthorizedConnector { .. })
+        ));
+    }
 }

@@ -9,7 +9,11 @@ import {
   type BackendTransport,
 } from '@/lib/transport';
 
-import { BotSidebarList, BotWorkbenchShell } from './index';
+import {
+  BotSidebarList,
+  BotWorkbenchShell,
+  FloatingGlassCapsule,
+} from './index';
 
 const BOTS: BotRecord[] = [
   {
@@ -187,7 +191,6 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       <BotWorkbenchShell
         bot={BOTS[0]}
         renderFilesTab={({ bot }) => <div>Files slot for {bot.slug}</div>}
-        renderMemoryTab={({ bot }) => <div>Memory slot for {bot.slug}</div>}
         renderConnectorsTab={({ bot }) => (
           <div>Connectors slot for {bot.slug}</div>
         )}
@@ -219,15 +222,14 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       screen.getByText('Automations slot for release-ops')
     ).toBeInTheDocument();
 
-    // Files -> File Space slot (default), then Memory sub-tab
+    // Files -> Bot Home files directly (no Memory sub-tab)
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-files'));
     expect(screen.getByText('Files slot for release-ops')).toBeInTheDocument();
+    expect(screen.queryByText('Memory')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Memory'));
-    expect(screen.getByText('Memory slot for release-ops')).toBeInTheDocument();
-
-    // Customize -> Connectors slot
+    // Customize -> Basic Info by default, switch to Connectors segment
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
+    fireEvent.click(screen.getByRole('radio', { name: 'Connectors' }));
     expect(
       screen.getByText('Connectors slot for release-ops')
     ).toBeInTheDocument();
@@ -309,7 +311,7 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       );
     });
 
-    // Files -> File Space (default) + Memory
+    // Files -> Bot Home files directly (no Memory sub-tab)
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-files'));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
@@ -317,21 +319,17 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
         expect.objectContaining({ botId: 'bot-alpha' })
       );
     });
-
-    fireEvent.click(screen.getByText('Memory'));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith(
-        'bot_v2.memory_get',
-        expect.objectContaining({ botId: 'bot-alpha' })
-      );
-    });
+    expect(screen.queryByText('Memory')).not.toBeInTheDocument();
 
     // Details -> Session & Token Usage
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-details'));
     expect(await screen.findByTestId('bot-details-panel')).toBeInTheDocument();
 
-    // Customize -> Profile + Connectors
+    // Customize -> Basic Info (default) + Connectors
     fireEvent.click(screen.getByTestId('bot-glass-capsule-tab-customize'));
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'Connectors' })
+    );
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         'bot_v2.connector_bindings_list',
@@ -414,5 +412,54 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
       });
     });
     expect(onBotDeleted).toHaveBeenCalledWith('bot-alpha');
+  });
+
+  it('renders accessible tab labels, tab-label spans, and status pill classes on FloatingGlassCapsule', () => {
+    const onSelectSection = vi.fn();
+    const { rerender } = render(
+      <FloatingGlassCapsule
+        title="Triage Bot"
+        status="paused"
+        avatar={<span data-testid="capsule-avatar" />}
+        activeSection="tasks"
+        tasksBadgeCount={2}
+        onSelectSection={onSelectSection}
+        testId="narrow-capsule"
+      />
+    );
+
+    const statusPill = screen.getByTestId('narrow-capsule-status-pill');
+    expect(statusPill).toHaveClass('bot-glass-capsule-status-pill');
+
+    const expectedTabs: Array<{ id: string; label: string }> = [
+      { id: 'tasks', label: i18n.t('bots:capsule.tasks') },
+      { id: 'files', label: i18n.t('bots:capsule.files') },
+      { id: 'details', label: i18n.t('bots:capsule.details') },
+      { id: 'customize', label: i18n.t('bots:capsule.customize') },
+    ];
+
+    for (const { id, label } of expectedTabs) {
+      const tab = screen.getByTestId(`narrow-capsule-tab-${id}`);
+      expect(tab).toHaveAttribute('title', label);
+      expect(tab).toHaveAttribute('aria-label', label);
+      const labelSpan = tab.querySelector('.bot-glass-capsule-tab-label');
+      expect(labelSpan).not.toBeNull();
+      expect(labelSpan).toHaveTextContent(label);
+    }
+
+    rerender(
+      <FloatingGlassCapsule
+        title="Triage Bot"
+        status="archived"
+        avatar={<span data-testid="capsule-avatar" />}
+        activeSection="files"
+        onSelectSection={onSelectSection}
+        testId="narrow-capsule"
+      />
+    );
+
+    expect(screen.getByTestId('narrow-capsule-status-pill')).toHaveClass(
+      'bot-glass-capsule-status-pill'
+    );
   });
 });

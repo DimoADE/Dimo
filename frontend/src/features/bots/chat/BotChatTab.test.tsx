@@ -14,10 +14,16 @@ import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
+import * as panelActionsModule from '@/contexts/PanelActionsContext';
 import { resetSharedSpaceComposerDrafts } from '@/features/collaboration/spaceComposerDrafts';
+import {
+  DEFAULT_MASTER_BOT_PERSONA_PROMPT,
+  getDefaultMasterBotPersonaPrompt,
+} from '@/features/collaboration/spaceModel';
 import * as conversationTimelineHook from '@/features/conversation/useConversationTimeline';
+import { imagesApi } from '@/lib/api';
 
-import { BotChatTab } from './index';
+import { BotChatTab, BotV2SessionSettings } from './index';
 
 const BOT: BotRecord = {
   id: 'bot-1',
@@ -111,6 +117,24 @@ describe('BotChatTab', () => {
     };
 
     const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return [
+          {
+            offerId: OFFER.offerId,
+            botId: OFFER.botId,
+            connectorKind: OFFER.connectorKind,
+            name: OFFER.provider,
+            summary: OFFER.reason,
+            provider: OFFER.provider,
+            suggestedBindingId: OFFER.suggestedBindingId,
+            suggestedAccountId: OFFER.suggestedAccountId,
+            suggestedAllowedTools: OFFER.suggestedAllowedTools,
+            inheritableByWorkers: OFFER.inheritableByWorkers,
+            suggestedConfig: { endpoint: 'https://mcp.github.example/sse' },
+            createdAt: '2026-11-30T00:00:00Z',
+          },
+        ];
+      }
       if (command === 'bot_v2.connector_offer_accept') return boundRecord;
       return [];
     });
@@ -165,12 +189,13 @@ describe('BotChatTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /rust auth worker/i }));
     expect(onOpenWorkerTimeline).toHaveBeenCalledWith(
       'conv-worker-42',
-      'env-remote-mac'
+      'env-remote-mac',
+      'proj-dimo'
     );
 
     // 3. Toggle worker inheritance and accept inline ConnectorOfferCard
     fireEvent.click(
-      screen.getByRole('checkbox', {
+      await screen.findByRole('checkbox', {
         name: /allow dispatched workers to inherit/i,
       })
     );
@@ -559,7 +584,7 @@ describe('BotChatTab', () => {
     }
   });
 
-  it('lists mentionable Bots in the @ reference menu inside Bot chat composer', async () => {
+  it('does not show other Bots in the @ reference menu inside 1-on-1 Bot DM composer', async () => {
     await i18n.changeLanguage('zh-CN');
     const secondBot: BotRecord = {
       ...BOT,
@@ -599,14 +624,1973 @@ describe('BotChatTab', () => {
       </QueryClientProvider>
     );
 
-    // Wait for bots list query to resolve, then click @ button
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith('bot_v2.list', {});
-    });
-
     const atBtn = screen.getByRole('button', { name: '@助手' });
     await user.click(atBtn);
 
-    expect(await screen.findByText('QA 助手')).toBeInTheDocument();
+    expect(call).not.toHaveBeenCalledWith('bot_v2.list', expect.anything());
+    expect(screen.queryByText('QA 助手')).not.toBeInTheDocument();
+  });
+
+  it('opens the current Bot session tab when clicking the Bot avatar on a coordinator message', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const openSessionTab = vi.fn();
+    const panelActionsSpy = vi
+      .spyOn(panelActionsModule, 'useOptionalPanelActionsContext')
+      .mockReturnValue({
+        openSessionTab,
+      } as never);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-current',
+            sessionId: 'conv-bot-current',
+          };
+        }
+        if (command === 'conversation_detail') {
+          return {
+            summary: {
+              id: 'conv-bot-current',
+              workspace_id: 'ws-bot-home',
+              agent_id: 'claude-code',
+            },
+            timeline: {
+              rows: [
+                {
+                  row: {
+                    kind: 'message_turn',
+                    phase: 'completed',
+                    turn: {
+                      id: 'turn-bot-1',
+                      role: 'assistant',
+                      timestamp: '2026-12-01T00:00:00Z',
+                      model: 'sonnet-4',
+                      blocks: [{ type: 'text', text: '准备就绪。' }],
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      const avatarBtn = await screen.findByTestId(
+        'bot-chat-avatar-btn-turn-bot-1'
+      );
+      expect(avatarBtn).toHaveAttribute('aria-label', '预览 Release Ops 会话');
+
+      fireEvent.click(avatarBtn);
+
+      await waitFor(() => {
+        expect(openSessionTab).toHaveBeenCalledWith({
+          sessionId: 'conv-bot-current',
+          workspaceId: 'ws-bot-home',
+          title: BOT.name,
+          agentId: 'claude-code',
+          activate: true,
+        });
+      });
+    } finally {
+      panelActionsSpy.mockRestore();
+    }
+  });
+
+  it('renders onboarding card with starter chips and quick actions, and does not open a raw session tab when clicking the empty-state avatar', async () => {
+    await i18n.changeLanguage('en');
+    const onOpenBotSession = vi.fn();
+    const onOpenWorkerTimeline = vi.fn();
+    const onOpenFiles = vi.fn();
+    const onOpenConnectors = vi.fn();
+    const onOpenAutomations = vi.fn();
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-empty',
+            sessionId: 'conv-bot-empty',
+          };
+        }
+        if (command === 'bot_v2.chat_send') {
+          return {
+            botId: String(args.botId),
+            conversationId: 'conv-bot-empty',
+            turnId: 'turn-starter-1',
+          };
+        }
+        if (command === 'conversation_detail') return null;
+        if (command === 'get_session') return null;
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      }
+    );
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            onOpenBotSession={onOpenBotSession}
+            onOpenWorkerTimeline={onOpenWorkerTimeline}
+            onOpenFiles={onOpenFiles}
+            onOpenConnectors={onOpenConnectors}
+            onOpenAutomations={onOpenAutomations}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('bot-chat-empty-onboarding')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-chat-empty-agent-pill')).toHaveTextContent(
+      /claude-code.*sonnet-4/i
+    );
+    expect(screen.getByTestId('bot-chat-empty-summary')).toBeInTheDocument();
+
+    // Clicking empty-state avatar must NOT open an empty raw internal conversation tab
+    const emptyAvatar = screen.getByTestId('bot-chat-empty-avatar');
+    expect(emptyAvatar.tagName).not.toBe('BUTTON');
+    fireEvent.click(emptyAvatar);
+    expect(onOpenBotSession).not.toHaveBeenCalled();
+    expect(onOpenWorkerTimeline).not.toHaveBeenCalled();
+
+    // Quick-action links invoke optional callbacks
+    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-files'));
+    expect(onOpenFiles).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-connectors'));
+    expect(onOpenConnectors).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-automations'));
+    expect(onOpenAutomations).toHaveBeenCalledTimes(1);
+
+    // 3 clickable starter chips immediately send the prompt
+    const chip0 = screen.getByTestId('bot-chat-starter-chip-0');
+    expect(screen.getByTestId('bot-chat-starter-chip-1')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-chat-starter-chip-2')).toBeInTheDocument();
+    const expectedPrompt = chip0.textContent?.trim() ?? '';
+    expect(expectedPrompt.length).toBeGreaterThan(0);
+
+    fireEvent.click(chip0);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_send', {
+        botId: 'bot-1',
+        content: expectedPrompt,
+      });
+    });
+  });
+
+  it('anchors piano-key message nav inside conv-message-nav-anchor and floats jump-to-bottom button above composer', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: vi.fn(async () => []),
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            messages={[
+              { id: 'u1', role: 'user', content: '第一条提问' },
+              { id: 'a1', role: 'coordinator', content: '第一条回复' },
+              { id: 'u2', role: 'user', content: '第二条提问' },
+              { id: 'a2', role: 'coordinator', content: '第二条回复' },
+            ]}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const threadBody = container.querySelector('.collaboration-thread-body');
+    const navAnchor = container.querySelector('.conv-message-nav-anchor');
+    const navRail = container.querySelector('.conv-message-nav-rail');
+    expect(threadBody).toBeTruthy();
+    expect(navAnchor).toBeTruthy();
+    expect(navRail).toBeTruthy();
+    expect(threadBody?.contains(navAnchor)).toBe(true);
+    expect(navAnchor?.contains(navRail)).toBe(true);
+
+    const logEl = container.querySelector(
+      '.collaboration-thread-log'
+    ) as HTMLDivElement;
+    Object.defineProperty(logEl, 'scrollHeight', {
+      value: 1200,
+      configurable: true,
+    });
+    Object.defineProperty(logEl, 'clientHeight', {
+      value: 400,
+      configurable: true,
+    });
+    Object.defineProperty(logEl, 'scrollTop', {
+      value: 100,
+      writable: true,
+      configurable: true,
+    });
+
+    fireEvent.wheel(logEl);
+    fireEvent.scroll(logEl);
+
+    const jumpBtn = await screen.findByTestId('collaboration-jump-bottom');
+    const backToBottomWrapper = jumpBtn.closest('.collaboration-back-to-bottom');
+    expect(backToBottomWrapper).toBeTruthy();
+    expect(jumpBtn).toHaveClass('collaboration-back-to-bottom-btn');
+    expect(threadBody?.contains(jumpBtn)).toBe(false);
+  });
+
+  it('splits an assistant turn with multiple prose text blocks separated by tool calls into separate message bubbles', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-bot-split',
+          sessionId: 'conv-bot-split',
+        };
+      }
+      if (command === 'conversation_detail') {
+        return {
+          summary: {
+            id: 'conv-bot-split',
+            workspace_id: 'ws-bot-home',
+            agent_id: 'claude-code',
+          },
+          timeline: {
+            rows: [
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-multi-1',
+                    role: 'assistant',
+                    timestamp: '2026-12-01T00:00:00Z',
+                    model: 'sonnet-4',
+                    blocks: [
+                      { type: 'text', text: '我先确认 Bot Home 里的配置。' },
+                      {
+                        type: 'tool_use',
+                        tool_use_id: 'call-1',
+                        tool_name: 'Read',
+                        status: 'completed',
+                      },
+                      {
+                        type: 'tool_result',
+                        tool_use_id: 'call-1',
+                        content: 'ok',
+                        is_error: false,
+                      },
+                      { type: 'text', text: '再看一下 worker 能力。' },
+                      {
+                        type: 'tool_use',
+                        tool_use_id: 'call-2',
+                        tool_name: 'Read',
+                        status: 'completed',
+                      },
+                      { type: 'text', text: '我这边可以直接派发 worker。' },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByTestId('bot-chat-msg-turn-multi-1')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-chat-msg-turn-multi-1#seg-1')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-chat-msg-turn-multi-1#seg-2')
+    ).toBeInTheDocument();
+
+    // Avatar belongs to the end of the cluster (last split bubble)
+    expect(
+      screen.queryByTestId('bot-chat-avatar-btn-turn-multi-1')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-chat-avatar-btn-turn-multi-1#seg-2')
+    ).toBeInTheDocument();
+  });
+
+  it('pins the message log to the bottom on entry and when container resizes into view', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const captured: { callback: ResizeObserverCallback | null } = {
+      callback: null,
+    };
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        captured.callback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call: vi.fn(async () => []),
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab
+              bot={BOT}
+              messages={[
+                { id: 'u1', role: 'user', content: '第一条' },
+                { id: 'a1', role: 'coordinator', content: '回复一' },
+                { id: 'u2', role: 'user', content: '第二条' },
+                { id: 'a2', role: 'coordinator', content: '回复二' },
+              ]}
+            />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      const logEl = container.querySelector(
+        '.collaboration-thread-log'
+      ) as HTMLDivElement;
+
+      let currentScrollTop = 0;
+      Object.defineProperty(logEl, 'scrollHeight', {
+        value: 1400,
+        configurable: true,
+      });
+      Object.defineProperty(logEl, 'clientHeight', {
+        value: 500,
+        configurable: true,
+      });
+      Object.defineProperty(logEl, 'scrollTop', {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+
+      captured.callback?.([], {} as ResizeObserver);
+      expect(currentScrollTop).toBe(900);
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
+    }
+  });
+
+  it('clears the thinking indicator immediately on turn completion and turn_error even when currentTurnId lingers', async () => {
+    await i18n.changeLanguage('zh-CN');
+
+    type MockTimelineState = {
+      timeline: Array<{
+        phase: 'streaming' | 'completed' | 'error';
+        turn: {
+          id: string;
+          role: 'user' | 'assistant';
+          timestamp: string;
+          blocks: Array<{ type: 'text'; text: string }>;
+        };
+      }>;
+      timelineRows: Array<{
+        row:
+          | {
+              kind: 'turn_error';
+              error: {
+                turn_id?: string | null;
+                message: string;
+              };
+            }
+          | {
+              kind: 'request_status';
+              request_status: {
+                request_id: string;
+                status: 'running' | 'completed' | 'cancelled' | 'failed';
+              };
+            };
+      }>;
+      status: 'running' | 'completed' | 'idle' | 'failed';
+      currentTurnId: string | null;
+      isExecuting: boolean;
+    };
+
+    const mockState: MockTimelineState = {
+      timeline: [
+        {
+          phase: 'streaming',
+          turn: {
+            id: 'turn-live-1:user',
+            role: 'user',
+            timestamp: '2026-12-01T00:00:01Z',
+            blocks: [{ type: 'text', text: '帮我检查一下构建状态' }],
+          },
+        },
+      ],
+      timelineRows: [],
+      status: 'running',
+      currentTurnId: 'turn-live-1',
+      isExecuting: true,
+    };
+
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockImplementation(
+        () =>
+          ({
+            rows: mockState.timelineRows,
+            sideRows: mockState.timelineRows,
+            timeline: mockState.timeline,
+            timelineRows: mockState.timelineRows,
+            status: mockState.status,
+            currentTurnId: mockState.currentTurnId,
+            isExecuting: mockState.isExecuting,
+            error: null,
+            pendingPermission: null,
+            pendingQuestion: null,
+            sessionInfo: { agent_id: 'claude_code', model: 'sonnet-4' },
+            activeProvider: null,
+            activeModel: 'sonnet-4',
+            capabilities: null,
+            streamingPlan: null,
+            sessionGoal: null,
+            asyncTasks: [],
+            promptSuggestion: null,
+            goalControl: vi.fn(),
+            stopAsyncTask: vi.fn(),
+            clearPromptSuggestion: vi.fn(),
+            sendOptimisticTurn: vi.fn(),
+            removeOptimisticTurn: vi.fn(),
+            refresh: vi.fn(),
+            resetAndReload: vi.fn(),
+            reconnectAndReload: vi.fn(),
+            rebindAndReload: vi.fn(),
+            cancel: vi.fn(),
+            respondPermission: vi.fn(),
+            respondQuestion: vi.fn(),
+            hasEarlier: false,
+            loadOlder: vi.fn(),
+            olderTurnsPrependEpoch: 0,
+            userTurnsBeforeOffset: 0,
+            sessionBindReady: true,
+            connecting: false,
+            connectingSince: null,
+            handoffPending: false,
+          }) as never
+      );
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-thinking',
+            sessionId: 'sess-thinking',
+          };
+        }
+        if (command === 'conversation_detail') return null;
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      // 1. In-flight user turn awaiting assistant text shows the thinking indicator
+      expect(
+        await screen.findByTestId('bot-chat-working-indicator')
+      ).toBeInTheDocument();
+
+      // 2. Assistant turn completes while currentTurnId still lingers -> indicator clears immediately
+      mockState.timeline = [
+        {
+          phase: 'completed',
+          turn: {
+            id: 'turn-live-1:user',
+            role: 'user',
+            timestamp: '2026-12-01T00:00:01Z',
+            blocks: [{ type: 'text', text: '帮我检查一下构建状态' }],
+          },
+        },
+        {
+          phase: 'completed',
+          turn: {
+            id: 'turn-live-1:assistant',
+            role: 'assistant',
+            timestamp: '2026-12-01T00:00:05Z',
+            blocks: [{ type: 'text', text: '处理已完成。' }],
+          },
+        },
+      ];
+      mockState.status = 'completed';
+      mockState.isExecuting = false;
+      mockState.currentTurnId = 'turn-live-1';
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('bot-chat-working-indicator')
+        ).not.toBeInTheDocument();
+      });
+
+      // 3. Second turn enters thinking, then fails with turn_error while currentTurnId still lingers -> indicator clears
+      mockState.timeline = [
+        ...mockState.timeline,
+        {
+          phase: 'streaming',
+          turn: {
+            id: 'turn-live-2:user',
+            role: 'user',
+            timestamp: '2026-12-01T00:00:10Z',
+            blocks: [{ type: 'text', text: '再跑一次测试' }],
+          },
+        },
+      ];
+      mockState.status = 'running';
+      mockState.isExecuting = true;
+      mockState.currentTurnId = 'turn-live-2';
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      expect(
+        await screen.findByTestId('bot-chat-working-indicator')
+      ).toBeInTheDocument();
+
+      mockState.timelineRows = [
+        {
+          row: {
+            kind: 'turn_error',
+            error: {
+              turn_id: 'turn-live-2',
+              message: 'Provider timed out',
+            },
+          },
+        },
+      ];
+      mockState.status = 'failed';
+      mockState.isExecuting = false;
+      mockState.currentTurnId = 'turn-live-2';
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('bot-chat-working-indicator')
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('omits defaultAgentId when switching models in BotV2SessionSettings so default_agent_id is not wiped', async () => {
+    await i18n.changeLanguage('en');
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [],
+        items: [],
+        sideRows: [],
+        agentId: 'claude-code',
+        controlsAgentId: 'claude-code',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp',
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 0n,
+        sessionModes: { current: null, modes: [] },
+        sessionConfigOptions: [
+          {
+            key: 'model',
+            label: 'Model',
+            category: 'model',
+            value: 'sonnet-4',
+            choices: [
+              { value: 'sonnet-4', label: 'Claude Sonnet 4' },
+              { value: 'opus-4', label: 'Claude Opus 4' },
+            ],
+          },
+        ],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const updateCalls: Array<Record<string, unknown>> = [];
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'bot_v2.update') {
+            updateCalls.push(args);
+            return { ...BOT, defaultModel: 'opus-4' };
+          }
+          return [];
+        }
+      );
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const user = userEvent.setup();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotV2SessionSettings
+              bot={BOT}
+              conversationId="conv-model-switch"
+            />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      await user.click(await screen.findByTestId('session-settings-summary'));
+      await user.click(await screen.findByText('Model'));
+      fireEvent.click(
+        await screen.findByRole('menuitem', { name: 'Claude Opus 4' })
+      );
+
+      await waitFor(() => {
+        expect(updateCalls.length).toBeGreaterThan(0);
+      });
+      const updatePayload = updateCalls[0]!;
+      expect(updatePayload.botId).toBe('bot-1');
+      const request = updatePayload.request as Record<string, unknown>;
+      expect(request.defaultModel).toBe('opus-4');
+      expect('defaultAgentId' in request).toBe(false);
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('filters out synthetic <dimo-private-bootstrap> user turns while rendering the Bot greeting reply', async () => {
+    await i18n.changeLanguage('en');
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-bot-bootstrap',
+          sessionId: 'conv-bot-bootstrap',
+        };
+      }
+      if (command === 'conversation_detail') {
+        return {
+          summary: {
+            id: 'conv-bot-bootstrap',
+            workspace_id: 'ws-bot-home',
+            agent_id: 'claude-code',
+          },
+          timeline: {
+            rows: [
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-boot-1:user',
+                    role: 'user',
+                    timestamp: '2026-12-01T00:00:00Z',
+                    blocks: [
+                      {
+                        type: 'text',
+                        text: '<dimo-private-bootstrap>\nIntroduce yourself warmly to the user.\n</dimo-private-bootstrap>',
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-boot-1:assistant',
+                    role: 'assistant',
+                    timestamp: '2026-12-01T00:00:01Z',
+                    model: 'sonnet-4',
+                    blocks: [
+                      {
+                        type: 'text',
+                        text: 'Hi! I am Release Ops. What release should we check first?',
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByText(
+        'Hi! I am Release Ops. What release should we check first?'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/dimo-private-bootstrap/i)).toBeNull();
+    expect(screen.queryByText(/Introduce yourself warmly/i)).toBeNull();
+  });
+
+  it('surfaces turn_error inline with a Retry button that resends the last user message and clears the error', async () => {
+    await i18n.changeLanguage('en');
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [
+          {
+            key: 'turn-err-1:user',
+            phase: 'completed' as const,
+            revision: 1n,
+            turn: {
+              id: 'turn-err-1:user',
+              role: 'user' as const,
+              blocks: [{ type: 'text' as const, text: 'Run release checks' }],
+              timestamp: '2026-12-01T00:00:00Z',
+            },
+          },
+        ],
+        items: [],
+        sideRows: [
+          {
+            row_id: 'err-1',
+            sequence: 2n,
+            row: {
+              kind: 'turn_error' as const,
+              error: {
+                turn_id: 'turn-err-1',
+                error: {
+                  message: 'Rate limit exceeded',
+                  kind: 'provider',
+                },
+              },
+            },
+          },
+        ],
+        agentId: 'claude_code',
+        controlsAgentId: 'claude_code',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp' as const,
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 2n,
+        sessionModes: { current: null, modes: [] },
+        sessionConfigOptions: [],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'bot_v2.chat_ensure') {
+            return {
+              botId: 'bot-1',
+              conversationId: 'conv-bot-err',
+              sessionId: 'conv-bot-err',
+            };
+          }
+          if (command === 'bot_v2.chat_send') {
+            return {
+              botId: String(args.botId),
+              conversationId: 'conv-bot-err',
+              turnId: 'turn-err-retry-1',
+            };
+          }
+          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          return [];
+        }
+      );
+
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      const errorCallout = await screen.findByTestId('bot-chat-turn-error');
+      expect(errorCallout).toHaveTextContent('Rate limit exceeded');
+
+      const retryButton = screen.getByTestId('bot-chat-turn-error-retry');
+      fireEvent.click(retryButton);
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith('bot_v2.chat_send', {
+          botId: 'bot-1',
+          content: 'Run release checks',
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('bot-chat-turn-error')).toBeNull();
+      });
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('passes structured images array to bot_v2.chat_send when sending a multimodal image attachment', async () => {
+    await i18n.changeLanguage('en');
+    const uploadSpy = vi.spyOn(imagesApi, 'upload').mockResolvedValue({
+      id: 'img-1',
+      file_path: 'screenshot-1.png',
+      original_name: 'screenshot.png',
+      mime_type: 'image/png',
+      size_bytes: 128n,
+      hash: 'abc123',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:screenshot-preview');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'bot_v2.chat_ensure') {
+            return {
+              botId: 'bot-1',
+              conversationId: 'conv-bot-img',
+              sessionId: 'conv-bot-img',
+            };
+          }
+          if (command === 'bot_v2.chat_send') {
+            return {
+              botId: String(args.botId),
+              conversationId: 'conv-bot-img',
+              turnId: 'turn-img-1',
+            };
+          }
+          if (command === 'conversation_detail') return null;
+          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          return [];
+        }
+      );
+
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const user = userEvent.setup();
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      const fileInput = container.querySelector(
+        'input[type="file"]'
+      ) as HTMLInputElement;
+      expect(fileInput).toBeTruthy();
+
+      const imageFile = new File(['png-bytes'], 'screenshot.png', {
+        type: 'image/png',
+      });
+      fireEvent.change(fileInput, { target: { files: [imageFile] } });
+
+      await waitFor(() => {
+        expect(uploadSpy).toHaveBeenCalledTimes(1);
+      });
+
+      const editor = screen
+        .getByTestId('session-composer-editor')
+        .querySelector('[contenteditable="true"]') as HTMLDivElement;
+      await user.click(editor);
+      await user.type(editor, 'Inspect this screenshot');
+      await user.click(screen.getByRole('button', { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith('bot_v2.chat_send', {
+          botId: 'bot-1',
+          content: 'Inspect this screenshot',
+          images: ['.vibe-images/screenshot-1.png'],
+        });
+      });
+    } finally {
+      uploadSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('returns localized Master Bot persona prompts via getDefaultMasterBotPersonaPrompt', () => {
+    expect(getDefaultMasterBotPersonaPrompt('zh-CN')).toBe(
+      DEFAULT_MASTER_BOT_PERSONA_PROMPT
+    );
+    expect(getDefaultMasterBotPersonaPrompt('zh')).toBe(
+      DEFAULT_MASTER_BOT_PERSONA_PROMPT
+    );
+    const englishPrompt = getDefaultMasterBotPersonaPrompt('en');
+    expect(englishPrompt).toContain('Supervisor Bot');
+    expect(englishPrompt).not.toContain('首席协调官');
+  });
+
+  it('renders inline NeedsYou banner with Approve, Reject, and Open in Tasks actions', async () => {
+    await i18n.changeLanguage('en');
+    const needsYouItem: BotItemRecord = {
+      ...ITEM,
+      id: 'item-needs-you',
+      title: 'Deploy staging migration',
+      status: 'needs_you',
+      needsYouReason: 'Approve database schema migration before running workers.',
+      version: 3,
+    };
+
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.item_resolve_needs_you') {
+        return { ...needsYouItem, status: 'working', version: 4 };
+      }
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const onSelectItem = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[{ item: needsYouItem, workers: [] }]}
+            messages={[]}
+            onSelectItem={onSelectItem}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const banner = screen.getByTestId('bot-chat-needs-you-banner');
+    expect(banner).toBeInTheDocument();
+    expect(banner).toHaveTextContent('Deploy staging migration');
+    expect(banner).toHaveTextContent(
+      'Approve database schema migration before running workers.'
+    );
+
+    fireEvent.click(
+      screen.getByTestId('bot-chat-needs-you-open-item-needs-you')
+    );
+    expect(onSelectItem).toHaveBeenCalledWith('item-needs-you');
+
+    fireEvent.click(
+      screen.getByTestId('bot-chat-needs-you-approve-item-needs-you')
+    );
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
+        request: {
+          itemId: 'item-needs-you',
+          expectedVersion: 3,
+          decision: 'approve',
+          note: null,
+          responsePayload: null,
+        },
+      });
+    });
+
+    fireEvent.click(
+      screen.getByTestId('bot-chat-needs-you-reject-item-needs-you')
+    );
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
+        request: {
+          itemId: 'item-needs-you',
+          expectedVersion: 3,
+          decision: 'reject',
+          note: null,
+          responsePayload: null,
+        },
+      });
+    });
+  });
+
+  it('shows Paused/Archived top banner with Resume action and disables sending when archived', async () => {
+    await i18n.changeLanguage('en');
+    const archivedBot: BotRecord = {
+      ...BOT,
+      status: 'archived',
+    };
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.update') {
+        return { ...archivedBot, status: 'active' };
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const onSendMessage = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={archivedBot}
+            items={[]}
+            messages={[]}
+            onSendMessage={onSendMessage}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const statusBanner = screen.getByTestId('bot-chat-status-banner');
+    expect(statusBanner).toHaveTextContent(/archived/i);
+    expect(screen.getByTestId('bot-chat-starter-chip-0')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('bot-chat-resume-btn'));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.update', {
+        botId: 'bot-1',
+        request: {
+          name: null,
+          status: 'active',
+        },
+      });
+    });
+  });
+
+  it('supports quick + New chat and session switcher popover in BotChatTab', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_new_session') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-new-3',
+          sessionId: 'sess-new-3',
+        };
+      }
+      if (command === 'bot_v2.chat_list_sessions') {
+        return [
+          {
+            conversationId: 'conv-active-1',
+            name: 'Current Release Thread',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            messageCount: 4,
+          },
+          {
+            conversationId: 'conv-prev-2',
+            name: 'Earlier Incident Triage',
+            createdAt: '2026-11-30T00:00:00Z',
+            updatedAt: '2026-11-30T02:00:00Z',
+            isActive: false,
+            messageCount: 2,
+          },
+        ];
+      }
+      if (command === 'bot_v2.chat_switch_session') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-prev-2',
+          sessionId: 'sess-prev-2',
+        };
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} items={[]} messages={[]} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByTestId('bot-chat-new-session-btn'));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_new_session', {
+        botId: 'bot-1',
+      });
+    });
+
+    await user.click(screen.getByTestId('bot-chat-session-switcher-btn'));
+    const popover = await screen.findByTestId(
+      'bot-chat-session-switcher-popover'
+    );
+    expect(popover).toHaveTextContent('Current Release Thread');
+    expect(popover).toHaveTextContent('Earlier Incident Triage');
+
+    await user.click(
+      screen.getByTestId('bot-chat-session-option-conv-prev-2')
+    );
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
+        botId: 'bot-1',
+        conversationId: 'conv-prev-2',
+      });
+    });
+  });
+
+  it('loads persisted ConnectorOffers and accepts HTTP MCP endpoints atomically in one RPC', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const persistedBinding: BotConnectorBindingRecord = {
+      id: 'binding-mcp-1',
+      ownerKind: 'bot',
+      ownerId: 'bot-1',
+      bindingId: 'linear-mcp',
+      connectorKind: 'mcp_server',
+      accountId: null,
+      configJson: { endpoint: 'https://mcp.linear.app/sse' },
+      allowedTools: [],
+      inheritableByWorkers: false,
+      whoCanAsk: null,
+      enabled: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    let offerAccepted = false;
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return offerAccepted
+          ? []
+          : [
+              {
+                offerId: 'offer-persisted-mcp',
+                botId: 'bot-1',
+                connectorKind: 'mcp_server',
+                name: 'Linear MCP',
+                summary: 'Connect Linear MCP to triage team issues.',
+                suggestedConfig: null,
+                createdAt: '2026-12-01T00:00:00Z',
+              },
+            ];
+      }
+      if (command === 'bot_v2.connector_offer_accept') {
+        offerAccepted = true;
+        return persistedBinding;
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const onOpenConnectors = vi.fn();
+    const onOfferAccepted = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[]}
+            messages={[]}
+            onOpenConnectors={onOpenConnectors}
+            onOfferAccepted={onOfferAccepted}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const card = await screen.findByTestId(
+      'connector-offer-card-offer-persisted-mcp'
+    );
+    expect(card).toHaveTextContent('Linear MCP');
+
+    const acceptBtn = screen.getByTestId(
+      'connector-offer-accept-offer-persisted-mcp'
+    );
+    expect(acceptBtn).toBeDisabled();
+
+    await user.click(
+      screen.getByTestId('connector-offer-configure-offer-persisted-mcp')
+    );
+    expect(onOpenConnectors).toHaveBeenCalledTimes(1);
+
+    const endpointInput = screen.getByTestId(
+      'connector-offer-mcp-endpoint-offer-persisted-mcp'
+    );
+    await user.type(endpointInput, 'https://mcp.linear.app/sse');
+    expect(acceptBtn).toBeEnabled();
+
+    await user.click(acceptBtn);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.connector_offer_accept', {
+        input: {
+          offerId: 'offer-persisted-mcp',
+          botId: 'bot-1',
+          bindingId: 'linear-mcp',
+          connectorKind: 'mcp_server',
+          accountId: null,
+          endpointUrl: 'https://mcp.linear.app/sse',
+          configJson: { endpoint: 'https://mcp.linear.app/sse' },
+          allowedTools: [],
+          inheritableByWorkers: false,
+        },
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith(
+      'bot_v2.connector_binding_upsert',
+      expect.anything()
+    );
+    expect(onOfferAccepted).toHaveBeenCalled();
+    await waitFor(() => {
+      const listCalls = call.mock.calls.filter(
+        ([cmd]) => cmd === 'bot_v2.connector_offers_list'
+      );
+      expect(listCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it('prefers top-level BotConnectorOfferRecord fields, preserves inheritableByWorkers=false, and requires transport config even when suggestedAccountId is present', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const acceptedBinding: BotConnectorBindingRecord = {
+      id: 'binding-gh-ent',
+      ownerKind: 'bot',
+      ownerId: 'bot-1',
+      bindingId: 'gh-ent',
+      connectorKind: 'mcp_server',
+      accountId: 'acct-gh-ent',
+      configJson: {
+        region: 'eu',
+        endpoint: 'https://mcp.github.enterprise/sse',
+      },
+      allowedTools: ['list_prs', 'create_comment'],
+      inheritableByWorkers: false,
+      whoCanAsk: null,
+      enabled: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return [
+          {
+            offerId: 'offer-top-level',
+            botId: 'bot-1',
+            connectorKind: 'mcp_server',
+            name: 'Fallback Name',
+            summary: 'Connect GitHub Enterprise MCP.',
+            provider: 'GitHub Enterprise',
+            suggestedBindingId: 'gh-ent',
+            suggestedAccountId: 'acct-gh-ent',
+            suggestedAllowedTools: ['list_prs', 'create_comment'],
+            inheritableByWorkers: false,
+            suggestedConfig: {
+              provider: 'Legacy Config Provider',
+              suggestedBindingId: 'legacy-binding',
+              suggestedAccountId: 'acct-legacy',
+              suggestedAllowedTools: ['legacy_tool'],
+              inheritableByWorkers: true,
+              region: 'eu',
+            },
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+        ];
+      }
+      if (command === 'bot_v2.connector_offer_accept') {
+        return acceptedBinding;
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} items={[]} messages={[]} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const card = await screen.findByTestId(
+      'connector-offer-card-offer-top-level'
+    );
+    expect(card).toHaveTextContent('GitHub Enterprise');
+    expect(card).toHaveTextContent('gh-ent');
+
+    // Even with suggestedAccountId set, SafeMcpOfferCard must require endpoint/command.
+    const endpointInput = screen.getByTestId(
+      'connector-offer-mcp-endpoint-offer-top-level'
+    );
+    const acceptBtn = screen.getByTestId(
+      'connector-offer-accept-offer-top-level'
+    );
+    expect(acceptBtn).toBeDisabled();
+
+    await user.type(endpointInput, 'https://mcp.github.enterprise/sse');
+    await user.click(acceptBtn);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.connector_offer_accept', {
+        input: {
+          offerId: 'offer-top-level',
+          botId: 'bot-1',
+          bindingId: 'gh-ent',
+          connectorKind: 'mcp_server',
+          accountId: 'acct-gh-ent',
+          endpointUrl: 'https://mcp.github.enterprise/sse',
+          configJson: expect.objectContaining({
+            region: 'eu',
+            endpoint: 'https://mcp.github.enterprise/sse',
+          }),
+          allowedTools: ['list_prs', 'create_comment'],
+          inheritableByWorkers: false,
+        },
+      });
+    });
+  });
+
+  it('tokenizes stdio MCP commands atomically in SafeMcpOfferCard and recognizes endpoint_url in suggestedConfig', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const stdioBinding: BotConnectorBindingRecord = {
+      id: 'binding-stdio-1',
+      ownerKind: 'bot',
+      ownerId: 'bot-1',
+      bindingId: 'local-fs',
+      connectorKind: 'mcp_server',
+      accountId: null,
+      configJson: {
+        transport: 'stdio',
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', '@org/mcp-server', '--dir', '/tmp/my docs'],
+      },
+      allowedTools: [],
+      inheritableByWorkers: false,
+      whoCanAsk: null,
+      enabled: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return [
+          {
+            offerId: 'offer-stdio',
+            botId: 'bot-1',
+            connectorKind: 'mcp_server',
+            name: 'Local FS',
+            summary: 'Run local stdio MCP server.',
+            suggestedBindingId: 'local-fs',
+            suggestedConfig: { envPrefix: 'FS' },
+            inheritableByWorkers: false,
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+          {
+            offerId: 'offer-ready-snake',
+            botId: 'bot-1',
+            connectorKind: 'mcp_server',
+            name: 'Docs MCP',
+            summary: 'Pre-configured endpoint_url offer.',
+            suggestedBindingId: 'docs-mcp',
+            suggestedConfig: { endpoint_url: 'https://docs.example/mcp' },
+            inheritableByWorkers: false,
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+        ];
+      }
+      if (command === 'bot_v2.connector_offer_accept') {
+        return stdioBinding;
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} items={[]} messages={[]} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    // Pre-configured endpoint_url offer uses ConnectorOfferCard (no endpoint input).
+    expect(
+      await screen.findByTestId('connector-offer-card-offer-ready-snake')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('connector-offer-mcp-endpoint-offer-ready-snake')
+    ).not.toBeInTheDocument();
+
+    // Missing-transport offer accepts stdio command atomically.
+    const endpointInput = screen.getByTestId(
+      'connector-offer-mcp-endpoint-offer-stdio'
+    );
+    await user.type(
+      endpointInput,
+      'npx -y @org/mcp-server --dir "/tmp/my docs"'
+    );
+    await user.click(screen.getByTestId('connector-offer-accept-offer-stdio'));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.connector_offer_accept', {
+        input: {
+          offerId: 'offer-stdio',
+          botId: 'bot-1',
+          bindingId: 'local-fs',
+          connectorKind: 'mcp_server',
+          accountId: null,
+          configJson: {
+            envPrefix: 'FS',
+            transport: 'stdio',
+            type: 'stdio',
+            command: 'npx',
+            args: ['-y', '@org/mcp-server', '--dir', '/tmp/my docs'],
+          },
+          allowedTools: [],
+          inheritableByWorkers: false,
+        },
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith(
+      'bot_v2.connector_binding_upsert',
+      expect.anything()
+    );
+  });
+
+  it('persists connector offer dismissal via bot_v2.connector_offer_decide and invalidates persisted offers query', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    let dismissed = false;
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return dismissed
+          ? []
+          : [
+              {
+                offerId: 'offer-dismiss-1',
+                botId: 'bot-1',
+                connectorKind: 'mcp_server',
+                name: 'Notion MCP',
+                summary: 'Connect Notion docs.',
+                suggestedConfig: null,
+                createdAt: '2026-12-01T00:00:00Z',
+              },
+            ];
+      }
+      if (command === 'bot_v2.connector_offer_decide') {
+        dismissed = true;
+        return {
+          offerId: 'offer-dismiss-1',
+          botId: 'bot-1',
+          decision: 'dismiss',
+          binding: null,
+          needsConfiguration: false,
+        };
+      }
+      return [];
+    });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const onOfferDismissed = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[]}
+            messages={[]}
+            onOfferDismissed={onOfferDismissed}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByTestId('connector-offer-card-offer-dismiss-1')
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByTestId('connector-offer-dismiss-offer-dismiss-1')
+    );
+
+    expect(onOfferDismissed).toHaveBeenCalledWith('offer-dismiss-1');
+    expect(
+      screen.queryByTestId('connector-offer-card-offer-dismiss-1')
+    ).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.connector_offer_decide', {
+        botId: 'bot-1',
+        offerId: 'offer-dismiss-1',
+        decision: 'dismiss',
+      });
+      const listCalls = call.mock.calls.filter(
+        ([cmd]) => cmd === 'bot_v2.connector_offers_list'
+      );
+      expect(listCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it('uses destructive red status dot for failed workers in BotTaskPlanCard', async () => {
+    await i18n.changeLanguage('en');
+    const failedWorker: BotWorkerRunRecord = {
+      ...WORKER,
+      id: 'worker-failed-9',
+      status: 'failed',
+      errorMessage: 'Build exited with status 1',
+    };
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call: vi.fn(async () => []),
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            items={[{ item: ITEM, workers: [failedWorker] }]}
+            messages={[]}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const dot = screen.getByTestId(
+      'bot-task-plan-worker-dot-worker-failed-9'
+    );
+    expect(dot).toHaveClass('bg-destructive');
+  });
+
+  it('re-seeds bot.defaultModel when switching conversationId on the same bot in BotV2SessionSettings', async () => {
+    await i18n.changeLanguage('en');
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [],
+        items: [],
+        sideRows: [],
+        agentId: 'claude-code',
+        controlsAgentId: 'claude-code',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp',
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 0n,
+        sessionModes: { current: null, modes: [] },
+        sessionConfigOptions: [
+          {
+            key: 'model',
+            label: 'Model',
+            category: 'model',
+            value: 'sonnet-4',
+            choices: [
+              { value: 'sonnet-4', label: 'Claude Sonnet 4' },
+              { value: 'opus-4', label: 'Claude Opus 4' },
+            ],
+          },
+        ],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const botWithOpus: BotRecord = {
+        ...BOT,
+        defaultModel: 'opus-4',
+      };
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call: vi.fn(async () => []),
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotV2SessionSettings bot={botWithOpus} conversationId="conv-1" />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId('session-settings-summary')
+        ).toHaveTextContent('Claude Opus 4');
+      });
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotV2SessionSettings bot={botWithOpus} conversationId="conv-2" />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId('session-settings-summary')
+        ).toHaveTextContent('Claude Opus 4');
+      });
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('disables the turn_error Retry button when the bot is archived', async () => {
+    await i18n.changeLanguage('en');
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [
+          {
+            key: 'turn-arch-err-1:user',
+            phase: 'completed' as const,
+            revision: 1n,
+            turn: {
+              id: 'turn-arch-err-1:user',
+              role: 'user' as const,
+              blocks: [{ type: 'text' as const, text: 'Run release checks' }],
+              timestamp: '2026-12-01T00:00:00Z',
+            },
+          },
+        ],
+        items: [],
+        sideRows: [
+          {
+            row_id: 'err-arch-1',
+            sequence: 2n,
+            row: {
+              kind: 'turn_error' as const,
+              error: {
+                turn_id: 'turn-arch-err-1',
+                error: {
+                  message: 'Rate limit exceeded',
+                  kind: 'provider',
+                },
+              },
+            },
+          },
+        ],
+        agentId: 'claude_code',
+        controlsAgentId: 'claude_code',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp' as const,
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 2n,
+        sessionModes: { current: null, modes: [] },
+        sessionConfigOptions: [],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-bot-arch-err',
+            sessionId: 'conv-bot-arch-err',
+          };
+        }
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={{ ...BOT, status: 'archived' }} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      expect(await screen.findByTestId('bot-chat-turn-error')).toBeInTheDocument();
+      const retryButton = screen.getByTestId('bot-chat-turn-error-retry');
+      expect(retryButton).toBeDisabled();
+
+      fireEvent.click(retryButton);
+      expect(call).not.toHaveBeenCalledWith(
+        'bot_v2.chat_send',
+        expect.anything()
+      );
+    } finally {
+      timelineSpy.mockRestore();
+    }
   });
 });
