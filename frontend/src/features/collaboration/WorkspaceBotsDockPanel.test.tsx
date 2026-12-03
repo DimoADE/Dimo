@@ -1096,23 +1096,32 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       });
     });
 
-    // 4. Collapse/expand toggle hides nested sessions and shows collapsed count chip
-    await user.click(
-      screen.getByTestId(`dock-toggle-sessions-bot-${MOCK_BOT.id}`)
+    // 4. Multi-session count badge renders next to Bot name (no chevron) and expand toggle blurs pointer focus
+    const toggleBtn = screen.getByTestId(
+      `dock-toggle-sessions-bot-${MOCK_BOT.id}`
     );
+    const countBadge = screen.getByTestId(
+      `dock-collapsed-count-bot-${MOCK_BOT.id}`
+    );
+    expect(countBadge).toHaveTextContent('1');
+    expect(countBadge.closest('.collaboration-contact-name-line')).not.toBeNull();
+    expect(countBadge.closest('.workspace-session-meta-idle')).toBeNull();
+    expect(countBadge.querySelector('svg')).toBeNull();
+
+    await user.click(toggleBtn);
     expect(
       screen.queryByTestId(`dock-nested-sessions-bot-${MOCK_BOT.id}`)
     ).toBeNull();
+    expect(document.activeElement).not.toBe(toggleBtn);
     expect(
       screen.getByTestId(`dock-collapsed-count-bot-${MOCK_BOT.id}`)
     ).toHaveTextContent('1');
 
-    await user.click(
-      screen.getByTestId(`dock-toggle-sessions-bot-${MOCK_BOT.id}`)
-    );
+    await user.click(toggleBtn);
     expect(
       screen.getByTestId(`dock-nested-sessions-bot-${MOCK_BOT.id}`)
     ).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(toggleBtn);
 
     // 5. Group context menu can start a new group conversation
     fireEvent.contextMenu(

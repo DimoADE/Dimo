@@ -1909,9 +1909,10 @@
 }
 
 .collaboration-space-row:hover .collaboration-space-meta--hide-on-hover,
-.collaboration-space-row:focus-within .collaboration-space-meta--hide-on-hover,
+.collaboration-space-row:has(:focus-visible)
+  .collaboration-space-meta--hide-on-hover,
 .collaboration-member-row:hover .collaboration-member-meta--hide-on-hover,
-.collaboration-member-row:focus-within
+.collaboration-member-row:has(:focus-visible)
   .collaboration-member-meta--hide-on-hover {
   visibility: hidden;
 }
@@ -1939,15 +1940,16 @@
 }
 
 .collaboration-space-row:hover .collaboration-space-hover-actions,
-.collaboration-space-row:focus-within .collaboration-space-hover-actions,
+.collaboration-space-row:has(:focus-visible) .collaboration-space-hover-actions,
 .collaboration-member-row:hover .collaboration-member-hover-actions,
-.collaboration-member-row:focus-within .collaboration-member-hover-actions {
+.collaboration-member-row:has(:focus-visible)
+  .collaboration-member-hover-actions {
   opacity: 1;
   pointer-events: auto;
 }
 
 .collaboration-space-row:hover .collaboration-contact-row-main,
-.collaboration-space-row:focus-within .collaboration-contact-row-main {
+.collaboration-space-row:has(:focus-visible) .collaboration-contact-row-main {
   -webkit-mask-image: linear-gradient(
     to right,
     #000 50%,
@@ -2304,7 +2306,7 @@ body.is-dragging-collaboration-member * {
   .collaboration-member-row:hover
   .workspace-session-meta-idle,
 .collaboration-shell
-  .collaboration-member-row:focus-within
+  .collaboration-member-row:has(:focus-visible)
   .workspace-session-meta-idle,
 .collaboration-shell
   .collaboration-member-row.is-hovered
@@ -2313,7 +2315,7 @@ body.is-dragging-collaboration-member * {
   .collaboration-member-row:hover
   .workspace-session-meta-idle,
 .collaboration-bots-dock
-  .collaboration-member-row:focus-within
+  .collaboration-member-row:has(:focus-visible)
   .workspace-session-meta-idle,
 .collaboration-bots-dock
   .collaboration-member-row.is-hovered
@@ -5223,6 +5225,24 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   color: var(--text-muted);
   font-size: 0.75rem;
   font-weight: 400;
+}
+
+.collaboration-session-count-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-control);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .collaboration-contact-row-main > .workspace-session-meta-idle {

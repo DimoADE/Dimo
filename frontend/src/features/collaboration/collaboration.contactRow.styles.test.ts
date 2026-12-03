@@ -62,20 +62,20 @@ describe('collaboration contact row chrome', () => {
     expect(actions.overflow).toBeUndefined();
 
     const shown = declarationsFor(
-      '.collaboration-space-row:hover .collaboration-space-hover-actions, .collaboration-space-row:focus-within .collaboration-space-hover-actions, .collaboration-member-row:hover .collaboration-member-hover-actions, .collaboration-member-row:focus-within .collaboration-member-hover-actions'
+      '.collaboration-space-row:hover .collaboration-space-hover-actions, .collaboration-space-row:has(:focus-visible) .collaboration-space-hover-actions, .collaboration-member-row:hover .collaboration-member-hover-actions, .collaboration-member-row:has(:focus-visible) .collaboration-member-hover-actions'
     );
     expect(shown.opacity?.value).toBe('1');
     expect(shown['max-width']).toBeUndefined();
     expect(shown.overflow).toBeUndefined();
 
     const hiddenMeta = declarationsFor(
-      '.collaboration-space-row:hover .collaboration-space-meta--hide-on-hover, .collaboration-space-row:focus-within .collaboration-space-meta--hide-on-hover, .collaboration-member-row:hover .collaboration-member-meta--hide-on-hover, .collaboration-member-row:focus-within .collaboration-member-meta--hide-on-hover'
+      '.collaboration-space-row:hover .collaboration-space-meta--hide-on-hover, .collaboration-space-row:has(:focus-visible) .collaboration-space-meta--hide-on-hover, .collaboration-member-row:hover .collaboration-member-meta--hide-on-hover, .collaboration-member-row:has(:focus-visible) .collaboration-member-meta--hide-on-hover'
     );
     expect(hiddenMeta.visibility?.value).toBe('hidden');
     expect(hiddenMeta.display).toBeUndefined();
 
     const hoveredSpaceMain = declarationsFor(
-      '.collaboration-space-row:hover .collaboration-contact-row-main, .collaboration-space-row:focus-within .collaboration-contact-row-main'
+      '.collaboration-space-row:hover .collaboration-contact-row-main, .collaboration-space-row:has(:focus-visible) .collaboration-contact-row-main'
     );
     const collapse = (value: string | undefined) =>
       (value ?? '')
@@ -89,6 +89,12 @@ describe('collaboration contact row chrome', () => {
     expect(collapse(hoveredSpaceMain['mask-image']?.value)).toBe(
       'linear-gradient(to right, #000 50%, transparent calc(100% - 3.5rem))'
     );
+
+    const sessionBadge = declarationsFor('.collaboration-session-count-badge');
+    expect(sessionBadge.display?.value).toBe('inline-flex');
+    expect(sessionBadge.flex?.value).toBe('0 0 auto');
+    expect(sessionBadge['border-radius']?.value).toBe('999px');
+    expect(sessionBadge['font-variant-numeric']?.value).toBe('tabular-nums');
   });
 
   it('paints the left contact pane with the shell gray', () => {

@@ -1770,6 +1770,14 @@ export default function WorkspaceBotsDockPanel() {
                         ({memberCount})
                       </span>
                     ) : null}
+                    {hasChildSessions ? (
+                      <span
+                        className="collaboration-session-count-badge"
+                        data-testid={`dock-collapsed-count-group-${group.id}`}
+                      >
+                        {childSessions.length}
+                      </span>
+                    ) : null}
                     {isPinned ? (
                       <Pin
                         className="h-3 w-3 shrink-0 text-muted-foreground"
@@ -1786,15 +1794,6 @@ export default function WorkspaceBotsDockPanel() {
                 </span>
                 {!isDeleteMode ? (
                   <span className="workspace-session-meta-idle collaboration-space-meta--hide-on-hover">
-                    {hasChildSessions && isSessionsCollapsed ? (
-                      <span
-                        className="inline-flex items-center gap-0.5 text-2xs text-muted-foreground"
-                        data-testid={`dock-collapsed-count-group-${group.id}`}
-                      >
-                        <ChevronRight className="h-3 w-3" aria-hidden="true" />
-                        {childSessions.length}
-                      </span>
-                    ) : null}
                     {compactAge ? (
                       <span className="workspace-session-age text-2xs text-muted-foreground">
                         {compactAge}
@@ -1828,6 +1827,9 @@ export default function WorkspaceBotsDockPanel() {
                       onClick={(event) => {
                         event.stopPropagation();
                         toggleSessionList(entry.key);
+                        if (event.detail > 0) {
+                          event.currentTarget.blur();
+                        }
                       }}
                     >
                       {isSessionsCollapsed ? (
@@ -2032,6 +2034,14 @@ export default function WorkspaceBotsDockPanel() {
               <span className="collaboration-member-title-group">
                 <span className="collaboration-contact-name-line">
                   <span className="collaboration-member-name">{bot.name}</span>
+                  {hasChildSessions ? (
+                    <span
+                      className="collaboration-session-count-badge"
+                      data-testid={`dock-collapsed-count-bot-${bot.id}`}
+                    >
+                      {childSessions.length}
+                    </span>
+                  ) : null}
                   {isPinned ? (
                     <Pin
                       className="h-3 w-3 shrink-0 text-muted-foreground"
@@ -2050,15 +2060,6 @@ export default function WorkspaceBotsDockPanel() {
               </span>
               {!isDeleteMode ? (
                 <span className="workspace-session-meta-idle collaboration-member-meta--hide-on-hover">
-                  {hasChildSessions && isSessionsCollapsed ? (
-                    <span
-                      className="inline-flex items-center gap-0.5 text-2xs text-muted-foreground"
-                      data-testid={`dock-collapsed-count-bot-${bot.id}`}
-                    >
-                      <ChevronRight className="h-3 w-3" aria-hidden="true" />
-                      {childSessions.length}
-                    </span>
-                  ) : null}
                   {bot.defaultAgentId ? (
                     <AgentIcon
                       agent={bot.defaultAgentId}
@@ -2128,6 +2129,9 @@ export default function WorkspaceBotsDockPanel() {
                     onClick={(event) => {
                       event.stopPropagation();
                       toggleSessionList(entry.key);
+                      if (event.detail > 0) {
+                        event.currentTarget.blur();
+                      }
                     }}
                   >
                     {isSessionsCollapsed ? (
@@ -2338,6 +2342,9 @@ export default function WorkspaceBotsDockPanel() {
                   onClick={(event) => {
                     event.stopPropagation();
                     toggleSessionList(supKey);
+                    if (event.detail > 0) {
+                      event.currentTarget.blur();
+                    }
                   }}
                 >
                   {isSupSessionsCollapsed ? (
