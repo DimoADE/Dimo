@@ -583,9 +583,18 @@ impl Companion {
             "ping" => respond(id, modernize_result(params, json!({}), &self.product))
                 .map(LineAction::Respond)
                 .unwrap_or(LineAction::Ignore),
+            // The 2026-07-28 revision makes `tools/list` carry cache hints and
+            // its SDK schema requires both fields, so a modern client rejects
+            // the list outright when they are absent. This list depends on the
+            // session's `--features` and conversation scope, so it is never
+            // publicly cacheable.
             "tools/list" => respond(
                 id,
-                modernize_result(params, json!({ "tools": self.tools }), &self.product),
+                modernize_result(
+                    params,
+                    json!({ "tools": self.tools, "ttlMs": 0, "cacheScope": "private" }),
+                    &self.product,
+                ),
             )
             .map(LineAction::Respond)
             .unwrap_or(LineAction::Ignore),
@@ -1266,10 +1275,15 @@ fn meta_protocol_version(params: Option<&Value>) -> Option<&str> {
 }
 
 fn discover_result(product: &str) -> Value {
+    // rmcp decodes this reply as `DiscoverResult`, whose `ttl_ms` and
+    // `cache_scope` are required; without them the reply falls through to
+    // another result variant and the modern handshake fails.
     json!({
         "resultType": "complete",
         "supportedVersions": [MODERN_MCP_PROTOCOL],
         "capabilities": { "tools": {} },
+        "ttlMs": 0,
+        "cacheScope": "private",
         "_meta": { MCP_SERVER_INFO_META: server_info(product) }
     })
 }

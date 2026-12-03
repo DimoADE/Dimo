@@ -106,6 +106,11 @@ fn discover_answers_claude_code_2026_stdio_probe() {
     );
     assert_eq!(value["result"]["capabilities"]["tools"], json!({}));
     assert_eq!(
+        value["result"]["ttlMs"], 0,
+        "DiscoverResult requires a cache TTL; its absence makes rmcp decode the reply as another result variant"
+    );
+    assert_eq!(value["result"]["cacheScope"], "private");
+    assert_eq!(
         value["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         "dimo-mcp"
     );
@@ -119,6 +124,14 @@ fn tools_list_after_modern_discover_does_not_need_initialize() {
     ));
     assert!(value["result"]["tools"].is_array());
     assert_eq!(value["result"]["resultType"], "complete");
+    assert_eq!(
+        value["result"]["ttlMs"], 0,
+        "the 2026-07-28 tools/list schema requires a cache TTL"
+    );
+    assert_eq!(
+        value["result"]["cacheScope"], "private",
+        "the tool set depends on the session, so it must not be cached publicly"
+    );
     assert_eq!(
         value["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         "dimo-mcp"
