@@ -228,6 +228,9 @@ export function WorkspaceSidebar({
   onLayoutChange,
 }: WorkspaceSidebarProps) {
   const { t } = useTranslation('panels');
+  const isPanelVisible = mode === 'workspace' && visible;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const layoutDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const dockviewRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -278,7 +281,7 @@ export function WorkspaceSidebar({
         // Fall back to the default file-tree panel.
       }
     }
-    if (api.panels.length === 0 && (initialLayout === null || visible)) {
+    if (api.panels.length === 0 && (initialLayout === null || isPanelVisible)) {
       const group = api.addGroup({
         id: 'group-sidebar',
         direction: 'right',
@@ -304,6 +307,7 @@ export function WorkspaceSidebar({
     });
     const layoutDisposable = api.onDidLayoutChange(() => {
       api.groups.forEach(markSidebarGroup);
+      if (modeRef.current !== 'workspace') return;
       onLayoutChange(api.toJSON());
     });
     layoutDisposableRef.current = {
@@ -313,16 +317,18 @@ export function WorkspaceSidebar({
       },
     };
     onReady(api);
-    onLayoutChange(api.toJSON());
+    if (modeRef.current === 'workspace') {
+      onLayoutChange(api.toJSON());
+    }
   };
 
   return (
     <aside
       data-testid="workspace-sidebar"
       data-workspace-sidebar-side={side}
-      data-workspace-sidebar-panel-visible={visible ? 'true' : 'false'}
-      className={`workspace-sidebar ${visible ? '' : 'is-panel-hidden'}`}
-      style={visible ? { width } : undefined}
+      data-workspace-sidebar-panel-visible={isPanelVisible ? 'true' : 'false'}
+      className={`workspace-sidebar ${isPanelVisible ? '' : 'is-panel-hidden'}`}
+      style={isPanelVisible ? { width } : undefined}
     >
       <div
         className={`workspace-sidebar-body ${
@@ -338,9 +344,10 @@ export function WorkspaceSidebar({
           ref={dockviewRootRef}
           data-testid="workspace-sidebar-panel"
           className={`workspace-sidebar-dockview min-h-0 min-w-0 ${
-            visible ? 'flex-1' : 'is-hidden'
+            isPanelVisible ? 'flex-1' : 'is-hidden'
           }`}
-          aria-hidden={!visible}
+          aria-hidden={!isPanelVisible}
+          inert={!isPanelVisible}
         >
           <DockviewReact
             components={panelComponents}

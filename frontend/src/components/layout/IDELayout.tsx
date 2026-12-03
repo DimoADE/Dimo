@@ -1180,6 +1180,8 @@ export function IDELayout({
   const showWorkspaceSidebar =
     hasProject &&
     (effectiveActiveTab === 'workspace' || effectiveActiveTab === 'kanban');
+  const isWorkspaceSidebarPanelVisible =
+    effectiveActiveTab === 'workspace' && workspaceSidebarState.visible;
   const workspaceSidebar = showWorkspaceSidebar ? (
     <WorkspaceSidebar
       key={projectKey}
@@ -1189,7 +1191,7 @@ export function IDELayout({
           ? workspaceSidebarState.leftWidth
           : workspaceSidebarState.rightWidth
       }
-      visible={workspaceSidebarState.visible}
+      visible={isWorkspaceSidebarPanelVisible}
       mode={effectiveActiveTab === 'kanban' ? 'kanban' : 'workspace'}
       isEditorAreaVisible={isEditorAreaVisible}
       initialLayout={sidebarInitialLayout}
@@ -1210,7 +1212,7 @@ export function IDELayout({
           ? workspaceSidebarState.leftWidth
           : workspaceSidebarState.rightWidth
       }
-      visible={workspaceSidebarState.visible}
+      visible={isWorkspaceSidebarPanelVisible}
       onWidthChange={updateWorkspaceSidebarWidth}
     />
   ) : null;
