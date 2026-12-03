@@ -12,7 +12,7 @@ use agent_client_protocol::schema::v1::{
 };
 use serde_json::Value;
 
-use crate::omp_auth::agent_dir;
+use crate::{mcp_wire::server_name, omp_auth::agent_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionMcpOffer {
@@ -242,16 +242,6 @@ fn string_map(value: Option<&Value>) -> BTreeMap<String, String> {
             }
         })
         .collect()
-}
-
-fn server_name(server: &McpServer) -> &str {
-    match server {
-        McpServer::Http(server) => &server.name,
-        McpServer::Sse(server) => &server.name,
-        McpServer::Stdio(server) => &server.name,
-        #[allow(unreachable_patterns)]
-        _ => "",
-    }
 }
 
 #[cfg(test)]

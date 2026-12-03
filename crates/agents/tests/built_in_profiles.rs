@@ -355,10 +355,7 @@ fn agents_that_skip_session_mcp() {
     let catalog = BuiltInProfileCatalog::bundled();
     for profile in catalog.profiles() {
         let delivers = profile.delivers_session_mcp();
-        let skips = matches!(
-            profile.agent_id.as_str(),
-            "openclaw" | "cline" | "pi" | "deepseek_harness"
-        );
+        let skips = matches!(profile.agent_id.as_str(), "openclaw" | "cline" | "pi");
         assert_eq!(
             delivers, !skips,
             "{} session MCP delivery",
@@ -374,9 +371,10 @@ fn agents_that_skip_session_mcp() {
     assert!(!agents::profile_delivers_session_mcp(
         &AgentId::parse("pi").unwrap()
     ));
-    assert!(!agents::profile_delivers_session_mcp(
-        &AgentId::parse("deepseek_harness").unwrap()
-    ));
+    assert!(
+        agents::profile_delivers_session_mcp(&AgentId::parse("deepseek_harness").unwrap()),
+        "DeepSeek Harness mounts the session/new list through its ACP adapter"
+    );
     assert!(agents::profile_delivers_session_mcp(
         &AgentId::parse("claude_code").unwrap()
     ));

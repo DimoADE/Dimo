@@ -473,7 +473,9 @@ impl AgentConnectionRunner {
                 },
             );
         }
-        servers
+        // Independent sources may name the same server; adapters reject a
+        // repeated name, so the first source wins.
+        crate::mcp_wire::dedupe_by_name(servers)
     }
 
     pub(in crate::manager) async fn session_mcp_servers(&self) -> Vec<acp::schema::v1::McpServer> {

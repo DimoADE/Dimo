@@ -55,6 +55,7 @@ pub mod managed_toolchain;
 pub mod management_boundary;
 pub mod management_state;
 pub mod manager;
+mod mcp_wire;
 pub mod metadata;
 pub mod native_config;
 mod native_steering;

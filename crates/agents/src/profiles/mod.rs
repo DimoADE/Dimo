@@ -299,17 +299,16 @@ impl BuiltInProfile {
     }
 
     /// Whether Host may put `mcpServers` on `session/new`, `session/load`, and
-    /// `session/resume`. OpenClaw rejects a non-empty list. Cline, Pi, and
-    /// DeepSeek Harness accept the field but load their companion MCP servers
-    /// from their own config file on disk (`~/.dsh/mcp.json` for DeepSeek),
-    /// so injecting via `session/new` would cause a duplicate that fails
-    /// `failOnStartupError` in the agent's MCP client.
+    /// `session/resume`. OpenClaw rejects a non-empty list. Cline and Pi accept
+    /// the field but never connect those servers (companion is wire-only).
+    ///
+    /// DeepSeek Harness stays deliverable: its ACP adapter mounts the
+    /// `session/new` list itself, so the Host keeps `~/.dsh/mcp.json` for the
+    /// adapter's own runs and injects the same servers per session.
     pub fn delivers_session_mcp(&self) -> bool {
         !matches!(
             AgentKind::from_lenient(self.agent_id.as_str()),
-            Some(
-                AgentKind::Openclaw | AgentKind::Cline | AgentKind::Pi | AgentKind::DeepseekHarness
-            )
+            Some(AgentKind::Openclaw | AgentKind::Cline | AgentKind::Pi)
         )
     }
 
