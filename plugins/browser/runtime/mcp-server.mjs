@@ -708,6 +708,10 @@ function discoverResult() {
     resultType: 'complete',
     supportedVersions: [MODERN_MCP_PROTOCOL],
     capabilities: { tools: {} },
+    // DiscoverResult requires both cache hints; rmcp falls back to another
+    // result variant and fails the handshake when either is missing.
+    ttlMs: 0,
+    cacheScope: 'private',
     _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
   };
 }
@@ -716,6 +720,8 @@ function modernize(params, result) {
   if (!isModernRequest(params)) return result;
   return {
     resultType: 'complete',
+    // 2026-07-28 requires both cache hints on a list result; without them a modern client rejects the whole list.
+    ...(Array.isArray(result.tools) ? { ttlMs: 0, cacheScope: 'private' } : {}),
     ...result,
     _meta: {
       ...(result._meta || {}),
