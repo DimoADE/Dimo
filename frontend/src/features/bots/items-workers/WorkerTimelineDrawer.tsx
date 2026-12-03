@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { Check, Copy, ExternalLink, Server } from 'lucide-react';
 import type { DbConversationDetail } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -35,6 +35,7 @@ export interface WorkerTimelineDrawerProps {
 
 export function WorkerTimelineDrawer({
   conversationId,
+  targetEnvironmentId = null,
   targetProjectId = null,
   onClose,
   onOpenInWorkspace,
@@ -43,13 +44,18 @@ export function WorkerTimelineDrawer({
   const transport = useBackendTransport();
   const [copied, setCopied] = useState(false);
 
+  const remoteEnvId = targetEnvironmentId?.trim() || null;
+  const isRemoteHost = Boolean(
+    remoteEnvId && remoteEnvId.toLowerCase() !== 'local'
+  );
+
   const liveTimeline = useConversationTimeline(conversationId, {
-    active: Boolean(conversationId),
+    active: Boolean(conversationId) && !isRemoteHost,
   });
 
   const detailQuery = useQuery({
     queryKey: ['bot_v2', 'worker_timeline_detail', conversationId],
-    enabled: Boolean(conversationId),
+    enabled: Boolean(conversationId) && !isRemoteHost,
     retry: false,
     queryFn: async () => {
       const result = await transport.call('conversation_detail', {
@@ -60,15 +66,21 @@ export function WorkerTimelineDrawer({
   });
 
   const messages = useMemo(() => {
+    if (isRemoteHost) return [];
     const fromLive = extractMessagesFromTimeline(liveTimeline.timeline);
     if (fromLive.length > 0) return fromLive;
     return extractMessagesFromConversationDetail(detailQuery.data);
-  }, [detailQuery.data, liveTimeline.timeline]);
-  const workspaceId =
-    getConversationWorkspaceId(conversationId) ??
-    detailQuery.data?.summary?.workspace_id ??
-    null;
-  const uri = conversationId ? `dimo://conversation/${conversationId}` : '';
+  }, [detailQuery.data, isRemoteHost, liveTimeline.timeline]);
+  const workspaceId = isRemoteHost
+    ? null
+    : (getConversationWorkspaceId(conversationId) ??
+      detailQuery.data?.summary?.workspace_id ??
+      null);
+  const uri = conversationId
+    ? isRemoteHost && remoteEnvId
+      ? `dimo://conversation/${conversationId}?env=${encodeURIComponent(remoteEnvId)}`
+      : `dimo://conversation/${conversationId}`
+    : '';
 
   const handleCopyUri = async () => {
     if (!uri) return;
@@ -95,6 +107,17 @@ export function WorkerTimelineDrawer({
                 id: conversationId ?? '',
               })}
             </span>
+            {isRemoteHost && remoteEnvId && (
+              <span
+                data-testid="worker-timeline-remote-host"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-xs font-mono text-foreground"
+              >
+                <Server className="h-3 w-3" aria-hidden="true" />
+                {t('workers.timelineDrawer.remoteHostBadge', {
+                  host: remoteEnvId,
+                })}
+              </span>
+            )}
             <Button
               type="button"
               variant="ghost"
@@ -110,7 +133,7 @@ export function WorkerTimelineDrawer({
                 ? t('workers.timelineDrawer.copied')
                 : t('workers.timelineDrawer.copyLink')}
             </Button>
-            {workspaceId && conversationId && onOpenInWorkspace && (
+            {!isRemoteHost && workspaceId && conversationId && onOpenInWorkspace && (
               <Button
                 type="button"
                 variant="secondary"
@@ -128,7 +151,16 @@ export function WorkerTimelineDrawer({
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-          {detailQuery.isLoading && messages.length === 0 ? (
+          {isRemoteHost && remoteEnvId ? (
+            <div
+              data-testid="worker-timeline-remote-hint"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 text-xs text-muted-foreground"
+            >
+              {t('workers.timelineDrawer.remoteHostHint', {
+                host: remoteEnvId,
+              })}
+            </div>
+          ) : detailQuery.isLoading && messages.length === 0 ? (
             <p className="text-xs text-muted-foreground py-4">
               {t('workers.timelineDrawer.loading')}
             </p>

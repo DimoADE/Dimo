@@ -521,6 +521,8 @@
       "copyLink": "Copy link",
       "copied": "Copied",
       "openInWorkspace": "Open in workspace",
+      "remoteHostBadge": "Remote Host: {{host}}",
+      "remoteHostHint": "This worker runs on remote host \"{{host}}\". Use Worker Details to inspect recent turns, steer, or cancel.",
       "turnUser": "Prompt",
       "turnAssistant": "Response"
     }

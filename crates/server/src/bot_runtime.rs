@@ -7,6 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock as StdRwLock},
+    time::Duration,
 };
 
 use agents::{
@@ -21,12 +22,13 @@ use api_types::{
         BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary,
         BotConnectorOfferDecisionResult, BotConnectorOfferRecord, BotHomeFileContent,
         BotHomeFileEntry, BotHostEvent, BotItemStatus, BotMigrationStatusResult, BotRecord,
-        BotStatus, BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorBindingKind,
-        ConnectorOwnerKind, GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord,
-        GroupChatSendResult, GroupChatSessionEnsureResult, GroupGovernanceMode,
-        GroupMemberUsageSummary, GroupSpaceV2Record, GroupUsageSummary, MemoryTidyRunRecord,
-        UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
-        WorkspaceTopologyProject, WorkspaceTopologySnapshot,
+        BotStatus, BotWorkerCompletionWake, BotWorkerRunRecord, BotWorkerStatus,
+        BotWorktreeStrategy, ConnectorBindingKind, ConnectorOwnerKind, GroupCharterContent,
+        GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
+        GroupChatSessionEnsureResult, GroupGovernanceMode, GroupMemberUsageSummary,
+        GroupSpaceV2Record, GroupUsageSummary, MemoryTidyRunRecord, UpdateBotItemRequest,
+        WorkspaceTopologyAgent, WorkspaceTopologyHost, WorkspaceTopologyProject,
+        WorkspaceTopologySnapshot,
     },
 };
 use application::{
@@ -70,7 +72,7 @@ use db::{
         bot_v2::{
             BotConnectorBindingDb, BotDb, BotWorkerRunDb, GroupChatMessageV2Db,
             GroupChatSessionV2Db, GroupChatSessionV2Record, NewGroupChatMessageV2Row,
-            NewGroupChatSessionV2Row, ensure_bot_v2_schema,
+            NewGroupChatSessionV2Row, UpdateBotWorkerRunRow, ensure_bot_v2_schema,
         },
         conversation_usage::ConversationUsageSnapshotRecord,
         project::{CreateProject, Project},
@@ -80,6 +82,8 @@ use db::{
         workspace::{CreateWorkspace, Workspace},
     },
 };
+use delegation::{mode_limit::OrchestrationModeLimit, orchestration::OrchestrationError};
+use futures::future::join_all;
 use plugins::RemoteProfileHost;
 use serde_json::{Value, json};
 use services::{
@@ -108,6 +112,7 @@ use crate::{
         events::{BOT_V2_HOST_EVENT, HostEventBus},
         remote_profiles::FileRemoteProfileHost,
     },
+    remote_mcp_forwarder::PairedHostMcpForwarder,
 };
 
 const BOT_EVENT_CHANNEL_CAPACITY: usize = 512;
@@ -125,6 +130,10 @@ const CONNECTOR_OFFERS_KEY_PREFIX: &str = "connector_offers:";
 const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
 const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
 const SESSION_AUTO_TITLE_MAX_CHARS: usize = 48;
+const REMOTE_TOPOLOGY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const REMOTE_WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const REMOTE_WORKER_POLL_TIMEOUT: Duration = Duration::from_secs(5);
+const REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS: u32 = 6;
 
 pub const BOOTSTRAP_GREETING_PREFIX: &str = "<dimo-private-bootstrap>";
 pub const BOOTSTRAP_GREETING_SUFFIX: &str = "</dimo-private-bootstrap>";
@@ -271,6 +280,246 @@ fn pulse_rule_targets_group(rule: &api_types::pulse::PulseRuleView, group_id: &s
     })
 }
 
+fn normalize_remote_env_id(target_env_id: Option<&str>) -> Option<&str> {
+    target_env_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("local"))
+}
+
+fn map_orchestration_error_to_bot_error(env_id: &str, err: OrchestrationError) -> BotError {
+    match err {
+        OrchestrationError::NotFound(msg) => BotError::NotFound(msg),
+        OrchestrationError::Unauthorized(msg) | OrchestrationError::Forbidden(msg) => {
+            BotError::GuardRejected {
+                guard: "remote_host_auth".to_string(),
+                reason: msg,
+            }
+        }
+        OrchestrationError::BadRequest(msg) => BotError::InvalidInput(msg),
+        OrchestrationError::Unavailable(msg) => {
+            BotError::Internal(anyhow::anyhow!("remote host `{env_id}` unavailable: {msg}"))
+        }
+        other => BotError::Internal(anyhow::anyhow!(
+            "remote host `{env_id}` operation failed: {other}"
+        )),
+    }
+}
+
+fn extract_remote_history_messages(payload: &Value, limit: usize) -> Vec<String> {
+    let Some(items) = payload
+        .pointer("/history/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut messages: Vec<String> = items
+        .iter()
+        .filter_map(|item| {
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if role == "system" {
+                return None;
+            }
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some(text.to_string())
+        })
+        .collect();
+    if messages.len() > limit {
+        messages = messages.split_off(messages.len() - limit);
+    }
+    messages
+}
+
+fn extract_remote_latest_assistant_summary(payload: &Value) -> Option<String> {
+    let items = payload.pointer("/history/items").and_then(Value::as_array)?;
+    let latest = items.iter().rev().find_map(|item| {
+        let role = item
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if role != "assistant" {
+            return None;
+        }
+        item.get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    latest.map(|text| {
+        if text.chars().count() > 500 {
+            format!("{}…", short_prefix(&text, 500))
+        } else {
+            text
+        }
+    })
+}
+
+fn extract_remote_pending_request(conversation_id: &str, payload: &Value) -> Option<Value> {
+    let pending_permission = payload
+        .get("pending_requests")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|entry| {
+            let permission_id = entry
+                .get("permission_id")
+                .or_else(|| entry.get("permissionId"))
+                .or_else(|| entry.get("request_id"))
+                .or_else(|| entry.get("requestId"))
+                .or_else(|| entry.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let tool_name = entry
+                .get("tool_name")
+                .or_else(|| entry.get("toolName"))
+                .or_else(|| entry.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("permission")
+                .to_string();
+            let title = entry
+                .get("title")
+                .or_else(|| entry.get("tool_name"))
+                .or_else(|| entry.get("toolName"))
+                .and_then(Value::as_str)
+                .unwrap_or(tool_name.as_str())
+                .to_string();
+            let reason = entry
+                .get("summary")
+                .or_else(|| entry.get("reason"))
+                .or_else(|| entry.get("description"))
+                .and_then(Value::as_str)
+                .unwrap_or(title.as_str())
+                .to_string();
+            let options = entry
+                .get("options")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let created_at = entry
+                .get("created_at")
+                .or_else(|| entry.get("createdAt"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            Some(json!({
+                "permissionId": permission_id,
+                "turnId": entry.get("turn_id").or_else(|| entry.get("turnId")).cloned().unwrap_or(Value::Null),
+                "toolName": tool_name,
+                "title": title,
+                "reason": reason,
+                "details": entry.clone(),
+                "options": options,
+                "createdAt": created_at,
+            }))
+        });
+
+    let pending_question = payload
+        .get("pending_questions")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|entry| {
+            let question_id = entry
+                .get("question_id")
+                .or_else(|| entry.get("questionId"))
+                .or_else(|| entry.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let prompt = entry
+                .get("prompt")
+                .or_else(|| entry.get("question"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some(json!({
+                "questionId": question_id,
+                "prompt": prompt,
+                "options": entry.get("options").cloned().unwrap_or(Value::Null),
+                "schema": entry.get("schema").cloned().unwrap_or(Value::Null),
+                "askedAt": entry.get("asked_at").or_else(|| entry.get("askedAt")).cloned().unwrap_or(Value::Null),
+            }))
+        });
+
+    if pending_permission.is_none() && pending_question.is_none() {
+        return None;
+    }
+
+    let permission_id = pending_permission
+        .as_ref()
+        .and_then(|p| p.get("permissionId").and_then(Value::as_str))
+        .map(str::to_string);
+    let question_id = pending_question
+        .as_ref()
+        .and_then(|q| q.get("questionId").and_then(Value::as_str))
+        .map(str::to_string);
+    Some(json!({
+        "turnId": pending_permission.as_ref().and_then(|p| p.get("turnId")).cloned().unwrap_or(Value::Null),
+        "status": "blocked",
+        "conversationId": conversation_id,
+        "permissionId": permission_id,
+        "questionId": question_id,
+        "pendingPermission": pending_permission,
+        "pendingQuestion": pending_question,
+    }))
+}
+
+fn parse_remote_permission_decision(response: &Value) -> (Option<String>, Option<String>) {
+    let nested = response.get("response");
+    let option_id = response
+        .get("optionId")
+        .or_else(|| response.get("option_id"))
+        .or_else(|| nested.and_then(|v| v.get("optionId").or_else(|| v.get("option_id"))))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let raw_decision = response
+        .get("decision")
+        .or_else(|| nested.and_then(|v| v.get("decision")))
+        .or_else(|| nested.and_then(Value::as_str).map(|_| nested.unwrap()))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    let decision = match raw_decision.as_deref() {
+        Some("allow_once" | "allowonce" | "approve" | "approved" | "allow") => {
+            Some("allow_once".to_string())
+        }
+        Some("allow_always" | "allowalways" | "always") => Some("allow_always".to_string()),
+        Some("reject_once" | "rejectonce" | "reject" | "rejected" | "deny" | "denied" | "cancel" | "cancelled") => {
+            Some("reject_once".to_string())
+        }
+        Some("reject_always" | "rejectalways") => Some("reject_always".to_string()),
+        Some("escalate") => Some("escalate".to_string()),
+        _ => response
+            .get("approved")
+            .or_else(|| nested.and_then(|v| v.get("approved")))
+            .and_then(Value::as_bool)
+            .map(|approved| {
+                if approved {
+                    "allow_once".to_string()
+                } else {
+                    "reject_once".to_string()
+                }
+            }),
+    };
+
+    (decision, option_id)
+}
+
 /// Concrete `crates/server` [`WorkerExecutionAdapter`] binding Bot v2 worker
 /// orchestration to local conversations/workspaces and paired remote profiles.
 #[derive(Clone)]
@@ -279,6 +528,7 @@ pub struct ServerWorkerExecutionAdapter {
     conversations: ConversationContext,
     data_dir: PathBuf,
     local_host_label: String,
+    remote_forwarder: Arc<PairedHostMcpForwarder>,
     relay_tokens: Option<Arc<BotRelayTokenRegistry>>,
     issued_worker_tokens: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     worker_runs_by_conversation: Arc<Mutex<HashMap<Uuid, String>>>,
@@ -318,15 +568,113 @@ impl ServerWorkerExecutionAdapter {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "Local Host".to_string());
+        let remote_forwarder = Arc::new(PairedHostMcpForwarder::new(data_dir.clone()));
         Self {
             pool,
             conversations,
             data_dir,
             local_host_label,
+            remote_forwarder,
             relay_tokens,
             issued_worker_tokens: Arc::new(Mutex::new(HashMap::new())),
             worker_runs_by_conversation: Arc::new(Mutex::new(HashMap::new())),
             global_default_agent,
+        }
+    }
+
+    async fn resolve_remote_project_target(
+        &self,
+        env_id: &str,
+        requested_project: Option<&str>,
+        strategy: BotWorktreeStrategy,
+        mode_limit: OrchestrationModeLimit,
+    ) -> BotResult<(Option<String>, bool)> {
+        let trimmed = requested_project
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        if strategy == BotWorktreeStrategy::Scratch && trimmed.is_none() {
+            return Ok((None, true));
+        }
+
+        if let Some(raw) = trimmed
+            && Uuid::parse_str(raw).is_ok()
+        {
+            return Ok((Some(raw.to_string()), strategy == BotWorktreeStrategy::Scratch));
+        }
+
+        let listed = self
+            .remote_forwarder
+            .forward_tool_call_with_timeout(
+                env_id,
+                "project_list",
+                json!({}),
+                mode_limit,
+                Some(REMOTE_WORKER_POLL_TIMEOUT),
+            )
+            .await
+            .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+
+        let projects = listed
+            .get("projects")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        if let Some(needle) = trimmed {
+            let matched = projects.iter().find(|entry| {
+                let id_match = entry
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(needle));
+                let name_match = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(needle));
+                let path_match = entry
+                    .get("root_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| path.eq_ignore_ascii_case(needle));
+                id_match || name_match || path_match
+            });
+            let Some(project) = matched else {
+                return Err(BotError::NotFound(format!(
+                    "project `{needle}` was not found on remote host `{env_id}`"
+                )));
+            };
+            let project_id = project
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BotError::Internal(anyhow::anyhow!(
+                        "remote host `{env_id}` returned project `{needle}` without a valid project_id"
+                    ))
+                })?
+                .to_string();
+            return Ok((Some(project_id), strategy == BotWorktreeStrategy::Scratch));
+        }
+
+        if let Some(first_id) = projects.first().and_then(|entry| {
+            entry
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        }) {
+            return Ok((Some(first_id), false));
+        }
+
+        match strategy {
+            BotWorktreeStrategy::Root | BotWorktreeStrategy::Scratch => Ok((None, true)),
+            BotWorktreeStrategy::NewWorktree | BotWorktreeStrategy::ExistingWorktree => {
+                Err(BotError::InvalidInput(format!(
+                    "no registered project is available on remote host `{env_id}` for `{}` strategy; specify target_project_id or use scratch strategy",
+                    strategy.as_str()
+                )))
+            }
         }
     }
 
@@ -727,31 +1075,187 @@ async fn find_active_turn_id(pool: &SqlitePool, conversation_id: Uuid) -> Option
 #[async_trait]
 impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     async fn launch_worker(&self, spec: WorkerLaunchSpec) -> BotResult<WorkerLaunchHandle> {
-        if let Some(env_id) = spec
-            .target_environment_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("local"))
-        {
-            let profiles = FileRemoteProfileHost::load(&self.data_dir)
-                .list()
-                .await
-                .unwrap_or_default();
-            let matched = profiles
-                .iter()
-                .find(|profile| profile.id == env_id || profile.host_id.as_deref() == Some(env_id));
-            return match matched {
-                None => Err(BotError::NotFound(format!(
-                    "paired remote host `{env_id}` is not configured"
-                ))),
-                Some(profile) => Err(BotError::GuardRejected {
-                    guard: "remote_host_dispatch".to_string(),
-                    reason: format!(
-                        "remote worker dispatch to `{}` ({}) requires an active paired remote tunnel session",
-                        profile.name, profile.origin
-                    ),
-                }),
+        if let Some(env_id) = normalize_remote_env_id(spec.target_environment_id.as_deref()) {
+            persist_worker_completion_wake(&self.pool, &spec.worker_run_id, spec.completion_wake)
+                .await;
+
+            let profile = match self.remote_forwarder.resolve_profile_summary(env_id).await {
+                Ok(profile) => profile,
+                Err(OrchestrationError::NotFound(_)) => {
+                    let legacy_profiles = FileRemoteProfileHost::load(&self.data_dir)
+                        .list()
+                        .await
+                        .unwrap_or_default();
+                    if let Some(legacy) = legacy_profiles.iter().find(|p| {
+                        p.id.eq_ignore_ascii_case(env_id)
+                            || p.host_id
+                                .as_deref()
+                                .is_some_and(|h| h.eq_ignore_ascii_case(env_id))
+                            || p.name.eq_ignore_ascii_case(env_id)
+                    }) {
+                        return Err(BotError::GuardRejected {
+                            guard: "remote_host_auth".to_string(),
+                            reason: format!(
+                                "remote host `{}` ({}) is missing a paired access token in host-client-profiles.json",
+                                legacy.name, legacy.origin
+                            ),
+                        });
+                    }
+                    return Err(BotError::NotFound(format!(
+                        "paired remote host `{env_id}` is not configured"
+                    )));
+                }
+                Err(err) => return Err(map_orchestration_error_to_bot_error(env_id, err)),
             };
+
+            if !profile.has_credential {
+                return Err(BotError::GuardRejected {
+                    guard: "remote_host_auth".to_string(),
+                    reason: format!(
+                        "paired remote host `{}` ({}) has no stored access token; pair or reconnect the remote host first",
+                        if profile.name.trim().is_empty() {
+                            profile.environment_id.as_str()
+                        } else {
+                            profile.name.as_str()
+                        },
+                        profile.origin
+                    ),
+                });
+            }
+
+            let agent_id = self.resolve_agent_id(&spec.agent_id)?;
+            let mode_limit = OrchestrationModeLimit::full();
+            let (remote_project_id, use_scratch) = self
+                .resolve_remote_project_target(
+                    &profile.environment_id,
+                    spec.target_project_id.as_deref(),
+                    spec.worktree_strategy,
+                    mode_limit,
+                )
+                .await?;
+
+            let session_label = spec
+                .role_label
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| format!("Bot Worker ({})", spec.bot_id));
+            let branch = spec
+                .git_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("bot-worker-{}", short_prefix(&spec.worker_run_id, 8)));
+
+            let mut target_obj = serde_json::Map::new();
+            target_obj.insert("agent_id".to_string(), json!(agent_id.as_str()));
+            if let Some(model) = spec
+                .model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                target_obj.insert("model".to_string(), json!(model));
+            }
+
+            let mut args = serde_json::Map::new();
+            args.insert("title".to_string(), json!(session_label));
+            args.insert("target".to_string(), Value::Object(target_obj));
+            args.insert("message".to_string(), json!(spec.prompt));
+            args.insert("client_request_id".to_string(), json!(spec.worker_run_id));
+            if use_scratch {
+                args.insert("scratch".to_string(), json!(true));
+            } else {
+                if let Some(project_id) = remote_project_id {
+                    args.insert("project_id".to_string(), json!(project_id));
+                }
+                let workspace_strategy = match spec.worktree_strategy {
+                    BotWorktreeStrategy::NewWorktree => json!({
+                        "kind": "worktree",
+                        "branch": branch,
+                    }),
+                    BotWorktreeStrategy::ExistingWorktree => {
+                        let worktree_path = spec
+                            .worktree_path
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .ok_or_else(|| {
+                                BotError::InvalidInput(
+                                    "existing_worktree strategy requires a non-empty worktree_path"
+                                        .to_string(),
+                                )
+                            })?;
+                        json!({
+                            "kind": "existing_worktree",
+                            "worktree_path": worktree_path,
+                        })
+                    }
+                    BotWorktreeStrategy::Root | BotWorktreeStrategy::Scratch => {
+                        json!({ "kind": "root" })
+                    }
+                };
+                args.insert("workspace_strategy".to_string(), workspace_strategy);
+            }
+
+            if !spec.connector_grants.is_empty() {
+                tracing::debug!(
+                    worker_run_id = %spec.worker_run_id,
+                    target_environment_id = %profile.environment_id,
+                    grants = spec.connector_grants.len(),
+                    "remote bot worker runs on paired host; local loopback connector relay grants are not forwarded"
+                );
+            }
+
+            let remote_resp = self
+                .remote_forwarder
+                .forward_tool_call_with_timeout(
+                    &profile.environment_id,
+                    "thread_launch",
+                    Value::Object(args),
+                    mode_limit,
+                    None,
+                )
+                .await
+                .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+
+            let conversation_id = remote_resp
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BotError::Internal(anyhow::anyhow!(
+                        "remote host `{}` returned thread_launch response without conversation_id",
+                        profile.environment_id
+                    ))
+                })?
+                .to_string();
+
+            let worktree_path = remote_resp
+                .get("worktree_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| spec.worktree_path.clone());
+            let git_branch = remote_resp
+                .get("branch")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| match spec.worktree_strategy {
+                    BotWorktreeStrategy::NewWorktree => Some(branch),
+                    _ => spec.git_branch.clone(),
+                });
+
+            return Ok(WorkerLaunchHandle {
+                conversation_id,
+                delegation_run_id: None,
+                worktree_path,
+                git_branch,
+            });
         }
 
         let agent_id = self.resolve_agent_id(&spec.agent_id)?;
@@ -863,8 +1367,30 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     async fn inspect_conversation(
         &self,
         conversation_id: &str,
-        _target_env_id: Option<&str>,
+        target_env_id: Option<&str>,
     ) -> BotResult<(Vec<String>, Option<Value>)> {
+        if let Some(env_id) = normalize_remote_env_id(target_env_id) {
+            let remote = self
+                .remote_forwarder
+                .forward_tool_call_with_timeout(
+                    env_id,
+                    "thread_read",
+                    json!({
+                        "conversation_id": conversation_id,
+                        "max_chars": 16_384,
+                    }),
+                    OrchestrationModeLimit::approval_required(),
+                    Some(REMOTE_WORKER_POLL_TIMEOUT),
+                )
+                .await
+                .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+
+            let messages =
+                extract_remote_history_messages(&remote, WORKER_INSPECT_RECENT_LIMIT as usize);
+            let pending = extract_remote_pending_request(conversation_id, &remote);
+            return Ok((messages, pending));
+        }
+
         let Ok(conv_uuid) = Uuid::parse_str(conversation_id) else {
             return Ok((Vec::new(), None));
         };
@@ -1061,9 +1587,27 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     async fn steer_conversation(
         &self,
         conversation_id: &str,
-        _target_env_id: Option<&str>,
+        target_env_id: Option<&str>,
         instruction: &str,
     ) -> BotResult<()> {
+        if let Some(env_id) = normalize_remote_env_id(target_env_id) {
+            self.remote_forwarder
+                .forward_tool_call_with_timeout(
+                    env_id,
+                    "thread_send",
+                    json!({
+                        "conversation_id": conversation_id,
+                        "message": instruction,
+                        "mode": "steer",
+                    }),
+                    OrchestrationModeLimit::full(),
+                    None,
+                )
+                .await
+                .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+            return Ok(());
+        }
+
         let conv_uuid = Uuid::parse_str(conversation_id).map_err(|err| {
             BotError::InvalidInput(format!(
                 "invalid worker conversation_id `{conversation_id}`: {err}"
@@ -1136,7 +1680,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
     async fn respond_pending_request(
         &self,
         conversation_id: &str,
-        _target_env_id: Option<&str>,
+        target_env_id: Option<&str>,
         response: Value,
     ) -> BotResult<WorkerRespondOutcome> {
         if response
@@ -1151,6 +1695,119 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 .to_string();
             return Ok(WorkerRespondOutcome::EscalateToHuman {
                 reason,
+                payload: Some(response),
+            });
+        }
+
+        if let Some(env_id) = normalize_remote_env_id(target_env_id) {
+            let mode_limit = response
+                .get("_modeLimit")
+                .and_then(Value::as_str)
+                .and_then(OrchestrationModeLimit::from_header_value)
+                .unwrap_or_else(OrchestrationModeLimit::approval_required);
+
+            if let Some(permission_id) = response
+                .get("permissionId")
+                .or_else(|| response.get("permission_id"))
+                .or_else(|| response.get("requestId"))
+                .or_else(|| response.get("request_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let (decision, option_id) = parse_remote_permission_decision(&response);
+                let mut args = serde_json::Map::new();
+                args.insert("action".to_string(), json!("respond"));
+                args.insert("conversation_id".to_string(), json!(conversation_id));
+                args.insert("request_id".to_string(), json!(permission_id));
+                if let Some(decision) = decision {
+                    args.insert("decision".to_string(), json!(decision));
+                }
+                if let Some(option_id) = option_id {
+                    args.insert("option_id".to_string(), json!(option_id));
+                }
+                let remote_resp = self
+                    .remote_forwarder
+                    .forward_tool_call_with_timeout(
+                        env_id,
+                        "pending_request",
+                        Value::Object(args),
+                        mode_limit,
+                        None,
+                    )
+                    .await
+                    .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+
+                let escalated = remote_resp
+                    .get("escalated_to_user")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || remote_resp
+                        .get("resolved")
+                        .and_then(Value::as_bool)
+                        .is_some_and(|resolved| !resolved);
+                if escalated {
+                    let reason = remote_resp
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("remote pending permission requires human approval")
+                        .to_string();
+                    return Ok(WorkerRespondOutcome::EscalateToHuman {
+                        reason,
+                        payload: Some(remote_resp),
+                    });
+                }
+                return Ok(WorkerRespondOutcome::Resolved);
+            }
+
+            if let Some(question_id) = response
+                .get("questionId")
+                .or_else(|| response.get("question_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let answers = response
+                    .get("answers")
+                    .or_else(|| response.get("response"))
+                    .cloned()
+                    .unwrap_or_else(|| response.clone());
+                let remote_resp = self
+                    .remote_forwarder
+                    .forward_tool_call_with_timeout(
+                        env_id,
+                        "pending_request",
+                        json!({
+                            "action": "respond",
+                            "conversation_id": conversation_id,
+                            "request_id": question_id,
+                            "answers": answers,
+                        }),
+                        mode_limit,
+                        None,
+                    )
+                    .await
+                    .map_err(|err| map_orchestration_error_to_bot_error(env_id, err))?;
+                if remote_resp
+                    .get("escalated_to_user")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let reason = remote_resp
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("remote pending question requires human confirmation")
+                        .to_string();
+                    return Ok(WorkerRespondOutcome::EscalateToHuman {
+                        reason,
+                        payload: Some(remote_resp),
+                    });
+                }
+                return Ok(WorkerRespondOutcome::Resolved);
+            }
+
+            return Ok(WorkerRespondOutcome::EscalateToHuman {
+                reason: "pending remote worker request requires human confirmation".to_string(),
                 payload: Some(response),
             });
         }
@@ -1214,12 +1871,49 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         &self,
         conversation_id: Option<&str>,
         _delegation_run_id: Option<&str>,
-        _target_env_id: Option<&str>,
+        target_env_id: Option<&str>,
         reason: Option<&str>,
     ) -> BotResult<()> {
         let Some(raw_conv_id) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(());
         };
+
+        if let Some(env_id) = normalize_remote_env_id(target_env_id) {
+            let mut args = serde_json::Map::new();
+            args.insert("conversation_id".to_string(), json!(raw_conv_id));
+            if let Some(reason_text) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+                args.insert("reason".to_string(), json!(reason_text));
+            }
+            if let Err(err) = self
+                .remote_forwarder
+                .forward_tool_call_with_timeout(
+                    env_id,
+                    "thread_interrupt",
+                    Value::Object(args),
+                    OrchestrationModeLimit::full(),
+                    Some(REMOTE_WORKER_POLL_TIMEOUT),
+                )
+                .await
+            {
+                let lower = err.to_string().to_ascii_lowercase();
+                let benign_no_active_turn = lower.contains("no active turn")
+                    || lower.contains("not found")
+                    || lower.contains("already completed")
+                    || lower.contains("already cancelled");
+                if benign_no_active_turn {
+                    tracing::debug!(
+                        target_environment_id = %env_id,
+                        conversation_id = %raw_conv_id,
+                        error = %err,
+                        "remote worker thread_interrupt reported no active turn to interrupt"
+                    );
+                } else {
+                    return Err(map_orchestration_error_to_bot_error(env_id, err));
+                }
+            }
+            return Ok(());
+        }
+
         let conv_uuid = Uuid::parse_str(raw_conv_id).map_err(|err| {
             BotError::InvalidInput(format!(
                 "invalid worker conversation_id `{raw_conv_id}`: {err}"
@@ -1287,23 +1981,6 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
             online: true,
         }];
 
-        if let Ok(profiles) = FileRemoteProfileHost::load(&self.data_dir).list().await {
-            for profile in profiles {
-                let env_id = profile.host_id.unwrap_or(profile.id);
-                let label = if profile.name.trim().is_empty() {
-                    profile.origin
-                } else {
-                    profile.name
-                };
-                hosts.push(WorkspaceTopologyHost {
-                    environment_id: env_id,
-                    label,
-                    is_local: false,
-                    online: true,
-                });
-            }
-        }
-
         let mut projects = Vec::new();
         if let Ok(all_projects) = Project::find_all(&self.pool).await {
             for project in all_projects {
@@ -1327,6 +2004,7 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
         }
 
         let mut agents = Vec::new();
+        let mut seen_agent_ids = HashSet::new();
         if let Ok(views) = AgentManagementApplicationService::new(self.pool.clone())
             .list()
             .await
@@ -1335,11 +2013,178 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 if !view.enabled || view.retired {
                     continue;
                 }
+                let id = view.agent_id.as_str().to_string();
+                seen_agent_ids.insert(id.to_ascii_lowercase());
                 agents.push(WorkspaceTopologyAgent {
-                    agent_id: view.agent_id.as_str().to_string(),
+                    agent_id: id,
                     display_name: view.display_name,
                     available: view.lifecycle == AgentLifecycleState::Ready,
                     default_model: None,
+                });
+            }
+        }
+
+        // Load paired remote hosts from `host-client-profiles.json` and probe reachable hosts
+        // concurrently with a tight bounded timeout to discover remote projects and agents.
+        let paired_profiles = self
+            .remote_forwarder
+            .list_paired_profiles()
+            .await
+            .unwrap_or_default();
+        let mut seen_env_ids = HashSet::new();
+        seen_env_ids.insert("local".to_string());
+
+        let probe_futures = paired_profiles.into_iter().map(|profile| {
+            let forwarder = self.remote_forwarder.clone();
+            async move {
+                if !profile.has_credential {
+                    return (profile, false, Vec::new(), Vec::new());
+                }
+                let env_id = profile.environment_id.clone();
+                let (proj_res, cap_res) = tokio::join!(
+                    forwarder.forward_tool_call_with_timeout(
+                        &env_id,
+                        "project_list",
+                        json!({}),
+                        OrchestrationModeLimit::approval_required(),
+                        Some(REMOTE_TOPOLOGY_PROBE_TIMEOUT),
+                    ),
+                    forwarder.forward_tool_call_with_timeout(
+                        &env_id,
+                        "orchestrator_capabilities",
+                        json!({}),
+                        OrchestrationModeLimit::approval_required(),
+                        Some(REMOTE_TOPOLOGY_PROBE_TIMEOUT),
+                    ),
+                );
+                let online = proj_res.is_ok() || cap_res.is_ok();
+                let remote_projects = proj_res
+                    .ok()
+                    .and_then(|val| val.get("projects").and_then(Value::as_array).cloned())
+                    .unwrap_or_default();
+                let remote_agents = cap_res
+                    .ok()
+                    .and_then(|val| val.get("agents").and_then(Value::as_array).cloned())
+                    .unwrap_or_default();
+                (profile, online, remote_projects, remote_agents)
+            }
+        });
+
+        for (profile, online, remote_projects, remote_agents) in join_all(probe_futures).await {
+            let env_id = profile.environment_id.clone();
+            if !seen_env_ids.insert(env_id.to_ascii_lowercase()) {
+                continue;
+            }
+            let label = if profile.name.trim().is_empty() {
+                profile.origin.clone()
+            } else {
+                profile.name.clone()
+            };
+            hosts.push(WorkspaceTopologyHost {
+                environment_id: env_id.clone(),
+                label,
+                is_local: false,
+                online,
+            });
+
+            for entry in remote_projects {
+                let Some(project_id) = entry
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let name = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(project_id.as_str())
+                    .to_string();
+                let root_path = entry
+                    .get("root_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let default_branch = entry
+                    .get("default_main_branch")
+                    .or_else(|| entry.get("default_branch"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                projects.push(WorkspaceTopologyProject {
+                    project_id,
+                    name,
+                    environment_id: env_id.clone(),
+                    root_path,
+                    default_branch,
+                });
+            }
+
+            for entry in remote_agents {
+                let Some(agent_id) = entry
+                    .get("agent_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let key = agent_id.to_ascii_lowercase();
+                if !seen_agent_ids.insert(key) {
+                    continue;
+                }
+                let display_name = entry
+                    .get("display_name")
+                    .or_else(|| entry.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(agent_id.as_str())
+                    .to_string();
+                let available = entry
+                    .get("available_for_launch")
+                    .or_else(|| entry.get("available"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let default_model = entry
+                    .get("default_model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                agents.push(WorkspaceTopologyAgent {
+                    agent_id,
+                    display_name,
+                    available,
+                    default_model,
+                });
+            }
+        }
+
+        // Preserve visibility of legacy `remote-profiles.json` entries (marked offline until paired).
+        if let Ok(legacy_profiles) = FileRemoteProfileHost::load(&self.data_dir).list().await {
+            for profile in legacy_profiles {
+                let env_id = profile.host_id.unwrap_or(profile.id);
+                if !seen_env_ids.insert(env_id.to_ascii_lowercase()) {
+                    continue;
+                }
+                let label = if profile.name.trim().is_empty() {
+                    profile.origin
+                } else {
+                    profile.name
+                };
+                hosts.push(WorkspaceTopologyHost {
+                    environment_id: env_id,
+                    label,
+                    is_local: false,
+                    online: false,
                 });
             }
         }
@@ -1428,6 +2273,7 @@ pub struct BotRuntime {
     pub exports_dir: PathBuf,
     pub bots_root: PathBuf,
     pub groups_root: PathBuf,
+    pub data_dir: PathBuf,
     pool: SqlitePool,
     conversations: ConversationContext,
     global_default_agent: Arc<StdRwLock<Option<AgentId>>>,
@@ -1467,6 +2313,7 @@ impl BotRuntime {
         Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
+            data_dir.to_path_buf(),
             bots_root,
             groups_root,
             legacy_spaces_root,
@@ -1503,6 +2350,7 @@ impl BotRuntime {
         Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
+            data_dir.to_path_buf(),
             bots_root,
             groups_root,
             legacy_spaces_root,
@@ -1545,9 +2393,14 @@ impl BotRuntime {
     ) -> anyhow::Result<Self> {
         let relay_tokens = Arc::new(BotRelayTokenRegistry::new());
         let global_default_agent = Arc::new(StdRwLock::new(None));
+        let data_dir = exports_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| exports_dir.clone());
         Self::from_parts_with_tokens_and_default_agent(
             pool,
             conversations,
+            data_dir,
             bots_root,
             groups_root,
             legacy_spaces_root,
@@ -1564,6 +2417,7 @@ impl BotRuntime {
     fn from_parts_with_tokens_and_default_agent(
         pool: SqlitePool,
         conversations: ConversationContext,
+        data_dir: PathBuf,
         bots_root: PathBuf,
         groups_root: PathBuf,
         legacy_spaces_root: PathBuf,
@@ -1631,6 +2485,7 @@ impl BotRuntime {
             exports_dir,
             bots_root,
             groups_root,
+            data_dir,
             pool,
             conversations,
             global_default_agent,
@@ -1783,50 +2638,71 @@ impl BotRuntime {
 
     /// Spawns the `HostEventBus` observer that bridges Worker conversation turn completion
     /// and rate-limit events back to `DefaultBotWorkerOrchestrator`, parent `BotItem`s,
-    /// Coordinator wake-ups, and outbound IM reply delivery.
+    /// Coordinator wake-ups, and outbound IM reply delivery, while also polling active
+    /// remote Host workers for status transitions and completion settlement.
     pub fn spawn_worker_event_bridge(&self, events: Arc<HostEventBus>) -> JoinHandle<()> {
         let mut rx = events.subscribe();
         let events_for_task = Arc::clone(&events);
         let runtime = self.clone();
+        let remote_forwarder = PairedHostMcpForwarder::new(runtime.data_dir.clone());
         tokio::spawn(async move {
+            let mut consecutive_remote_errors: HashMap<String, u32> = HashMap::new();
+            let mut remote_poll = tokio::time::interval_at(
+                tokio::time::Instant::now() + REMOTE_WORKER_POLL_INTERVAL,
+                REMOTE_WORKER_POLL_INTERVAL,
+            );
+            remote_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
             loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        if event.channel == "conversation-after-turn" {
-                            if let Ok(after_turn) =
-                                serde_json::from_value::<AfterTurnEvent>(event.payload)
-                            {
-                                let conv_id = after_turn.conversation_id;
-                                let turn_id = after_turn.turn_id;
-                                runtime.handle_group_round_after_turn_event(&after_turn).await;
-                                handle_worker_after_turn_event(&runtime, after_turn).await;
-                                deliver_pending_im_reply_for_turn(&runtime, conv_id, turn_id).await;
-                                emit_bot_changed_for_coordinator_conversation(
-                                    &runtime.pool,
-                                    &events_for_task,
-                                    conv_id,
-                                )
-                                .await;
+                tokio::select! {
+                    recv_res = rx.recv() => {
+                        match recv_res {
+                            Ok(event) => {
+                                if event.channel == "conversation-after-turn" {
+                                    if let Ok(after_turn) =
+                                        serde_json::from_value::<AfterTurnEvent>(event.payload)
+                                    {
+                                        let conv_id = after_turn.conversation_id;
+                                        let turn_id = after_turn.turn_id;
+                                        runtime.handle_group_round_after_turn_event(&after_turn).await;
+                                        handle_worker_after_turn_event(&runtime, after_turn).await;
+                                        deliver_pending_im_reply_for_turn(&runtime, conv_id, turn_id).await;
+                                        emit_bot_changed_for_coordinator_conversation(
+                                            &runtime.pool,
+                                            &events_for_task,
+                                            conv_id,
+                                        )
+                                        .await;
+                                    }
+                                } else if let Some(channel_conv_id) =
+                                    event.channel.strip_prefix("conversation-rate-limit:")
+                                {
+                                    handle_worker_rate_limit_event(
+                                        &runtime.pool,
+                                        &runtime.workers,
+                                        channel_conv_id,
+                                        &event.payload,
+                                    )
+                                    .await;
+                                }
                             }
-                        } else if let Some(channel_conv_id) =
-                            event.channel.strip_prefix("conversation-rate-limit:")
-                        {
-                            handle_worker_rate_limit_event(
-                                &runtime.pool,
-                                &runtime.workers,
-                                channel_conv_id,
-                                &event.payload,
-                            )
-                            .await;
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::debug!(
+                                    skipped,
+                                    "bot v2 worker event bridge lagged; continuing with latest events"
+                                );
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::debug!(
-                            skipped,
-                            "bot v2 worker event bridge lagged; continuing with latest events"
-                        );
+                    _ = remote_poll.tick() => {
+                        reconcile_active_remote_workers(
+                            &runtime,
+                            &remote_forwarder,
+                            &mut consecutive_remote_errors,
+                        )
+                        .await;
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         })
@@ -5479,49 +6355,70 @@ fn build_worker_settlement_wake_prompt(
     )
 }
 
-async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEvent) {
+async fn settle_worker_run(
+    runtime: &BotRuntime,
+    worker: &BotWorkerRunRecord,
+    succeeded: bool,
+    was_cancelled: bool,
+    summary_or_err: Option<String>,
+) {
     let pool = &runtime.pool;
     let workers = &runtime.workers;
     let items = &runtime.items;
-    let conv_id_str = event.conversation_id.to_string();
-    let Ok(Some(worker)) = BotWorkerRunDb::get_by_conversation_id(pool, &conv_id_str).await else {
-        return;
-    };
-    if worker.status.is_terminal() {
-        return;
-    }
-
-    let normalized_status = event.status.trim().to_ascii_lowercase();
-    let succeeded = match normalized_status.as_str() {
-        "completed" | "done" => true,
-        "failed" | "error" | "cancelled" | "canceled" => false,
-        _ => return,
-    };
-    let was_cancelled = matches!(normalized_status.as_str(), "cancelled" | "canceled");
-
-    let summary_or_err = if succeeded {
-        extract_latest_conversation_summary(pool, event.conversation_id)
-            .await
-            .or_else(|| event.stop_reason.clone())
-    } else {
-        event
-            .error_message
-            .clone()
-            .or_else(|| event.stop_reason.clone())
-            .or_else(|| Some(format!("worker turn ended with status `{}`", event.status)))
-    };
 
     // Immediately revoke ephemeral worker relay tokens once the worker reaches a terminal turn.
     runtime.relay_tokens.revoke_by_worker_run_id(&worker.id);
-    unregister_bot_session(event.conversation_id);
+    if normalize_remote_env_id(worker.target_environment_id.as_deref()).is_none()
+        && let Some(raw_cid) = worker.conversation_id.as_deref()
+        && let Ok(conv_uuid) = Uuid::parse_str(raw_cid)
+    {
+        unregister_bot_session(conv_uuid);
+    }
 
-    if let Err(error) = workers
+    if was_cancelled {
+        let cleaned_reason = summary_or_err
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match BotWorkerRunDb::update_status(
+            pool,
+            &worker.id,
+            UpdateBotWorkerRunRow {
+                status: BotWorkerStatus::Cancelled,
+                progress_phase: Some(Some("cancelled".into())),
+                error_message: Some(cleaned_reason),
+                ..Default::default()
+            },
+        )
+        .await
+        {
+            Ok(updated) => {
+                let _ = runtime.event_tx.send(BotHostEvent::BotWorkerUpdated {
+                    bot_id: updated.bot_id,
+                    item_id: updated.item_id,
+                    worker_run_id: updated.id,
+                    status: updated.status,
+                    progress_phase: updated.progress_phase,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    worker_run_id = %worker.id,
+                    conversation_id = ?worker.conversation_id,
+                    %error,
+                    "failed to record bot worker cancellation"
+                );
+                return;
+            }
+        }
+    } else if let Err(error) = workers
         .handle_worker_completion(&worker.id, succeeded, summary_or_err.as_deref())
         .await
     {
         tracing::warn!(
             worker_run_id = %worker.id,
-            conversation_id = %conv_id_str,
+            conversation_id = ?worker.conversation_id,
             %error,
             "failed to record bot worker turn completion"
         );
@@ -5552,7 +6449,7 @@ async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEv
             parent_needs_you,
         ) {
             let wake_prompt = build_worker_settlement_wake_prompt(
-                &worker,
+                worker,
                 succeeded,
                 summary_or_err.as_deref(),
                 &all_workers,
@@ -5568,6 +6465,359 @@ async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEv
                     %error,
                     "failed to wake bot coordinator after worker settlement"
                 );
+            }
+        }
+    }
+}
+
+async fn handle_worker_after_turn_event(runtime: &BotRuntime, event: AfterTurnEvent) {
+    let pool = &runtime.pool;
+    let conv_id_str = event.conversation_id.to_string();
+    let Ok(Some(worker)) = BotWorkerRunDb::get_by_conversation_id(pool, &conv_id_str).await else {
+        return;
+    };
+    if worker.status.is_terminal() {
+        return;
+    }
+
+    let normalized_status = event.status.trim().to_ascii_lowercase();
+    let succeeded = match normalized_status.as_str() {
+        "completed" | "done" => true,
+        "failed" | "error" | "cancelled" | "canceled" => false,
+        _ => return,
+    };
+    let was_cancelled = matches!(normalized_status.as_str(), "cancelled" | "canceled");
+
+    let summary_or_err = if succeeded {
+        extract_latest_conversation_summary(pool, event.conversation_id)
+            .await
+            .or_else(|| event.stop_reason.clone())
+    } else {
+        event
+            .error_message
+            .clone()
+            .or_else(|| event.stop_reason.clone())
+            .or_else(|| Some(format!("worker turn ended with status `{}`", event.status)))
+    };
+
+    settle_worker_run(runtime, &worker, succeeded, was_cancelled, summary_or_err).await;
+}
+
+/// Polls active non-terminal remote Host workers via paired Host `/api/v1/mcp` (`thread_wait`
+/// and `thread_read`) to reconcile `waiting_for_input` / `running` transitions, backfill
+/// `worktree_path` / `git_branch`, and settle terminal runs through the exact same
+/// `settle_worker_run` path used by local workers.
+pub(crate) async fn reconcile_active_remote_workers(
+    runtime: &BotRuntime,
+    forwarder: &PairedHostMcpForwarder,
+    consecutive_errors: &mut HashMap<String, u32>,
+) {
+    let active_ids: Vec<String> = match sqlx::query_scalar(
+        "SELECT id FROM bot_worker_runs
+         WHERE status IN ('preparing', 'running', 'waiting_for_input')
+           AND target_environment_id IS NOT NULL
+           AND TRIM(target_environment_id) != ''
+           AND LOWER(TRIM(target_environment_id)) != 'local'
+           AND conversation_id IS NOT NULL
+           AND TRIM(conversation_id) != ''",
+    )
+    .fetch_all(&runtime.pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::debug!(%error, "failed to query active remote bot worker runs");
+            return;
+        }
+    };
+
+    if active_ids.is_empty() {
+        consecutive_errors.clear();
+        return;
+    }
+
+    let active_set: HashSet<&str> = active_ids.iter().map(String::as_str).collect();
+    consecutive_errors.retain(|worker_id, _| active_set.contains(worker_id.as_str()));
+
+    for worker_id in active_ids {
+        let Ok(Some(worker)) = BotWorkerRunDb::get_by_id(&runtime.pool, &worker_id).await else {
+            consecutive_errors.remove(&worker_id);
+            continue;
+        };
+        if worker.status.is_terminal() {
+            consecutive_errors.remove(&worker_id);
+            continue;
+        }
+        let Some(env_id) = normalize_remote_env_id(worker.target_environment_id.as_deref()) else {
+            continue;
+        };
+        let Some(conv_id) = worker
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let wait_result = forwarder
+            .forward_tool_call_with_timeout(
+                env_id,
+                "thread_wait",
+                json!({
+                    "conversation_ids": [conv_id],
+                    "timeout_ms": 100,
+                }),
+                OrchestrationModeLimit::approval_required(),
+                Some(REMOTE_WORKER_POLL_TIMEOUT),
+            )
+            .await;
+
+        let wait_payload = match wait_result {
+            Ok(payload) => {
+                consecutive_errors.remove(&worker.id);
+                payload
+            }
+            Err(error) => {
+                let count = consecutive_errors.entry(worker.id.clone()).or_insert(0);
+                *count += 1;
+                let attempts = *count;
+                tracing::debug!(
+                    worker_run_id = %worker.id,
+                    target_environment_id = %env_id,
+                    attempts,
+                    %error,
+                    "remote worker status poll failed"
+                );
+                if attempts >= REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS {
+                    consecutive_errors.remove(&worker.id);
+                    let err_msg = format!(
+                        "remote host `{env_id}` unreachable after {REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS} poll attempts: {error}"
+                    );
+                    settle_worker_run(runtime, &worker, false, false, Some(err_msg)).await;
+                }
+                continue;
+            }
+        };
+
+        let threads = wait_payload
+            .get("threads")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let thread = threads
+            .iter()
+            .find(|entry| {
+                entry
+                    .get("conversation_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cid| cid == conv_id)
+            })
+            .or_else(|| (threads.len() == 1).then(|| &threads[0]));
+        let Some(thread) = thread else {
+            continue;
+        };
+
+        let turn_status = thread
+            .get("turn_status")
+            .or_else(|| thread.get("status"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let has_pending_requests = thread
+            .get("pending_requests")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let has_pending_questions = thread
+            .get("pending_questions")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+
+        let is_terminal_completed = matches!(turn_status.as_str(), "completed" | "done");
+        let is_terminal_failed = matches!(turn_status.as_str(), "failed" | "error");
+        let is_terminal_cancelled = matches!(turn_status.as_str(), "cancelled" | "canceled");
+
+        if is_terminal_completed || is_terminal_failed || is_terminal_cancelled {
+            let read_payload = forwarder
+                .forward_tool_call_with_timeout(
+                    env_id,
+                    "thread_read",
+                    json!({
+                        "conversation_id": conv_id,
+                        "limit": 8,
+                    }),
+                    OrchestrationModeLimit::approval_required(),
+                    Some(REMOTE_WORKER_POLL_TIMEOUT),
+                )
+                .await
+                .ok();
+
+            let mut current_worker = worker;
+            if let Some(ref payload) = read_payload {
+                let remote_worktree = payload
+                    .get("worktree_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let remote_branch = payload
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let needs_metadata_backfill = (current_worker.worktree_path.is_none()
+                    && remote_worktree.is_some())
+                    || (current_worker.git_branch.is_none() && remote_branch.is_some());
+                if needs_metadata_backfill
+                    && let Ok(updated) = BotWorkerRunDb::update_status(
+                        &runtime.pool,
+                        &current_worker.id,
+                        UpdateBotWorkerRunRow {
+                            status: current_worker.status,
+                            worktree_path: remote_worktree.map(Some),
+                            git_branch: remote_branch.map(Some),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
+                    current_worker = updated;
+                }
+            }
+
+            let summary_or_err = if is_terminal_completed {
+                read_payload
+                    .as_ref()
+                    .and_then(extract_remote_latest_assistant_summary)
+                    .or_else(|| {
+                        thread
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+            } else if is_terminal_cancelled {
+                thread
+                    .get("error_message")
+                    .or_else(|| thread.get("error"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| Some("remote worker turn cancelled".to_string()))
+            } else {
+                thread
+                    .get("error_message")
+                    .or_else(|| thread.get("error"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        read_payload
+                            .as_ref()
+                            .and_then(extract_remote_latest_assistant_summary)
+                    })
+                    .or_else(|| {
+                        Some(format!(
+                            "remote worker turn ended with status `{turn_status}`"
+                        ))
+                    })
+            };
+
+            settle_worker_run(
+                runtime,
+                &current_worker,
+                is_terminal_completed,
+                is_terminal_cancelled,
+                summary_or_err,
+            )
+            .await;
+            continue;
+        }
+
+        if turn_status == "blocked" || has_pending_requests || has_pending_questions {
+            if worker.status != BotWorkerStatus::WaitingForInput
+                && let Err(error) = runtime
+                    .workers
+                    .mark_worker_waiting_for_input(&worker.id, Some("waiting_for_input"))
+                    .await
+            {
+                tracing::debug!(
+                    worker_run_id = %worker.id,
+                    %error,
+                    "failed to mark remote worker as waiting_for_input"
+                );
+            }
+            continue;
+        }
+
+        // Still running / queued / pending: backfill remote worktree/branch metadata if missing,
+        // and recover from `preparing` or `waiting_for_input` back to `running`.
+        let mut discovered_worktree: Option<String> = None;
+        let mut discovered_branch: Option<String> = None;
+        let needs_metadata = worker.worktree_path.is_none() || worker.git_branch.is_none();
+        if needs_metadata
+            && let Ok(read_payload) = forwarder
+                .forward_tool_call_with_timeout(
+                    env_id,
+                    "thread_read",
+                    json!({
+                        "conversation_id": conv_id,
+                        "limit": 1,
+                    }),
+                    OrchestrationModeLimit::approval_required(),
+                    Some(REMOTE_WORKER_POLL_TIMEOUT),
+                )
+                .await
+        {
+            if worker.worktree_path.is_none() {
+                discovered_worktree = read_payload
+                    .get("worktree_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if worker.git_branch.is_none() {
+                discovered_branch = read_payload
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+        }
+
+        let needs_status_recovery = worker.status != BotWorkerStatus::Running;
+        if needs_status_recovery || discovered_worktree.is_some() || discovered_branch.is_some() {
+            let phase = if turn_status.is_empty() {
+                "running".to_string()
+            } else {
+                turn_status
+            };
+            if let Ok(updated) = BotWorkerRunDb::update_status(
+                &runtime.pool,
+                &worker.id,
+                UpdateBotWorkerRunRow {
+                    status: BotWorkerStatus::Running,
+                    worktree_path: discovered_worktree.map(Some),
+                    git_branch: discovered_branch.map(Some),
+                    progress_phase: Some(Some(phase)),
+                    ..Default::default()
+                },
+            )
+            .await
+            {
+                let _ = runtime.event_tx.send(BotHostEvent::BotWorkerUpdated {
+                    bot_id: updated.bot_id,
+                    item_id: updated.item_id,
+                    worker_run_id: updated.id,
+                    status: updated.status,
+                    progress_phase: updated.progress_phase,
+                });
             }
         }
     }
@@ -5988,7 +7238,11 @@ async fn reconcile_parent_item_after_worker_settlement(
 
     let any_failed = all_workers
         .iter()
-        .any(|w| w.status == api_types::bot_v2::BotWorkerStatus::Failed);
+        .any(|w| w.status == BotWorkerStatus::Failed);
+    let all_cancelled = all_workers
+        .iter()
+        .all(|w| w.status == BotWorkerStatus::Cancelled);
+    let needs_attention = any_failed || all_cancelled;
 
     for attempt in 0..ITEM_RECONCILE_RETRY_ATTEMPTS {
         let Ok(item) = items.get_item(item_id).await else {
@@ -5997,12 +7251,17 @@ async fn reconcile_parent_item_after_worker_settlement(
         if !matches!(item.status, BotItemStatus::Working | BotItemStatus::Waiting) {
             return Some(item.status);
         }
-        let target_status = if any_failed {
+        let target_status = if needs_attention {
             BotItemStatus::NeedsYou
         } else {
             BotItemStatus::Done
         };
-        let req = if any_failed {
+        let req = if needs_attention {
+            let fallback_reason = if any_failed {
+                "worker execution failed"
+            } else {
+                "worker execution cancelled"
+            };
             UpdateBotItemRequest {
                 item_id: item.id.clone(),
                 expected_version: item.version,
@@ -6013,7 +7272,7 @@ async fn reconcile_parent_item_after_worker_settlement(
                 needs_you_reason: Some(Some(
                     last_summary_or_err
                         .clone()
-                        .unwrap_or_else(|| "worker execution failed".to_string()),
+                        .unwrap_or_else(|| fallback_reason.to_string()),
                 )),
                 needs_you_payload: None,
                 waiting_until: None,
@@ -9520,6 +10779,750 @@ pub(crate) mod test_support {
             .expect("list remaining primary msgs");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].content, "primary message");
+    }
+
+    #[derive(Clone)]
+    struct MockRemoteHostState {
+        expected_token: String,
+        project_uuid: Uuid,
+        conversation_id: Uuid,
+        turn_status: String,
+        pending_requests: Vec<Value>,
+        worktree_path: Option<String>,
+        branch: Option<String>,
+        assistant_reply: String,
+        fail_wait: bool,
+        calls: Vec<(String, Value, Option<String>)>,
+    }
+
+    async fn spawn_mock_remote_host(
+        state: Arc<AsyncMutex<MockRemoteHostState>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+
+        async fn handle_mcp(
+            State(state): State<Arc<AsyncMutex<MockRemoteHostState>>>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            let mut st = state.lock().await;
+            let expected_auth = format!("Bearer {}", st.expected_token);
+            let actual_auth = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if actual_auth != expected_auth {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "unauthorized" })),
+                );
+            }
+
+            let mode_limit = headers
+                .get("x-dimo-mode-limit")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let req_id = body.get("id").cloned().unwrap_or_else(|| json!(1));
+            let tool_name = body
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let args = body
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            st.calls.push((tool_name.clone(), args.clone(), mode_limit.clone()));
+
+            let structured = match tool_name.as_str() {
+                "project_list" => json!({
+                    "projects": [{
+                        "project_id": st.project_uuid.to_string(),
+                        "name": "backend-api",
+                        "root_path": "/srv/repos/backend-api",
+                        "default_main_branch": "main"
+                    }]
+                }),
+                "orchestrator_capabilities" => json!({
+                    "agents": [{
+                        "agent_id": "remote_gpu_agent",
+                        "display_name": "Remote GPU Agent",
+                        "available_for_launch": true,
+                        "default_model": "gpu-coder-v1"
+                    }]
+                }),
+                "thread_launch" => {
+                    let cid = st.conversation_id.to_string();
+                    json!({
+                        "conversation_id": cid,
+                        "worktree_path": st.worktree_path,
+                        "branch": st.branch
+                    })
+                }
+                "thread_read" => json!({
+                    "conversation_id": st.conversation_id.to_string(),
+                    "worktree_path": st.worktree_path,
+                    "branch": st.branch,
+                    "pending_requests": st.pending_requests,
+                    "pending_questions": [],
+                    "history": {
+                        "items": [
+                            { "id": "m1", "role": "user", "text": "Run tests on GPU host" },
+                            { "id": "m2", "role": "assistant", "text": st.assistant_reply }
+                        ]
+                    }
+                }),
+                "thread_send" => json!({
+                    "conversation_id": args.get("conversation_id").cloned().unwrap_or(Value::Null),
+                    "accepted": true,
+                    "mode": "steer"
+                }),
+                "pending_request" => {
+                    let decision = args
+                        .get("decision")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let parsed_ceiling = mode_limit
+                        .as_deref()
+                        .and_then(OrchestrationModeLimit::from_header_value)
+                        .unwrap_or_else(OrchestrationModeLimit::approval_required);
+                    if decision == "allow_always" && !parsed_ceiling.allows_auto_approval() {
+                        json!({
+                            "resolved": false,
+                            "escalated_to_user": true,
+                            "reason": "allow_always exceeds approval_required ceiling"
+                        })
+                    } else {
+                        json!({
+                            "resolved": true,
+                            "escalated_to_user": false
+                        })
+                    }
+                }
+                "thread_interrupt" => json!({
+                    "conversation_id": args.get("conversation_id").cloned().unwrap_or(Value::Null),
+                    "interrupted": true
+                }),
+                "thread_wait" => {
+                    if st.fail_wait {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "error": "remote host temporarily unavailable" })),
+                        );
+                    }
+                    json!({
+                        "threads": [{
+                            "conversation_id": st.conversation_id.to_string(),
+                            "ready": matches!(st.turn_status.as_str(), "completed" | "failed" | "cancelled" | "blocked"),
+                            "turn_status": st.turn_status,
+                            "pending_requests": st.pending_requests,
+                            "pending_questions": []
+                        }]
+                    })
+                }
+                other => {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "isError": true,
+                                "content": [{ "type": "text", "text": format!("unknown tool: {other}") }]
+                            }
+                        })),
+                    );
+                }
+            };
+
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "isError": false,
+                        "structuredContent": structured,
+                        "content": [{ "type": "text", "text": structured.to_string() }]
+                    }
+                })),
+            )
+        }
+
+        let app = Router::new()
+            .route("/api/v1/mcp", post(handle_mcp))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock remote host");
+        let addr = listener.local_addr().expect("mock local addr");
+        let origin = format!("http://{addr}");
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (origin, handle)
+    }
+
+    async fn write_paired_host_profiles(data_dir: &Path, origin: &str, secret_token: &str) {
+        let store_json = json!({
+            "active_profile_id": "prof-gpu",
+            "profiles": [
+                {
+                    "id": "prof-gpu",
+                    "origin": origin,
+                    "last_good_origin": origin,
+                    "host_id": "host-gpu-01",
+                    "name": "GPU Workstation",
+                    "access_token": secret_token,
+                    "needs_token": false
+                },
+                {
+                    "id": "prof-unauth",
+                    "origin": "http://127.0.0.1:1",
+                    "host_id": "host-no-token",
+                    "name": "Unpaired Mac",
+                    "access_token": null,
+                    "needs_token": true
+                }
+            ]
+        });
+        tokio::fs::write(
+            data_dir.join("host-client-profiles.json"),
+            serde_json::to_string_pretty(&store_json).unwrap(),
+        )
+        .await
+        .expect("write host-client-profiles.json");
+    }
+
+    #[tokio::test]
+    async fn remote_worker_topology_discovers_paired_hosts_projects_and_agents_without_leaking_tokens()
+    {
+        let secret_token = "dimo-secret-remote-token-never-leak-999";
+        let project_uuid = Uuid::new_v4();
+        let remote_state = Arc::new(AsyncMutex::new(MockRemoteHostState {
+            expected_token: secret_token.to_string(),
+            project_uuid,
+            conversation_id: Uuid::new_v4(),
+            turn_status: "running".to_string(),
+            pending_requests: Vec::new(),
+            worktree_path: Some("/srv/worktrees/backend-api-1".to_string()),
+            branch: Some("feat/remote-test".to_string()),
+            assistant_reply: "ready".to_string(),
+            fail_wait: false,
+            calls: Vec::new(),
+        }));
+        let (origin, server_handle) = spawn_mock_remote_host(remote_state).await;
+
+        let harness = build_bot_host_test_harness().await;
+        let data_dir = harness._temp.path().to_path_buf();
+        write_paired_host_profiles(&data_dir, &origin, secret_token).await;
+
+        let adapter = ServerWorkerExecutionAdapter::new(
+            harness.bots.pool.clone(),
+            harness.bots.conversations.clone(),
+            data_dir,
+        );
+        let topology = adapter.query_topology().await.expect("query_topology ok");
+
+        let serialized = serde_json::to_string(&topology).expect("serialize topology");
+        assert!(
+            !serialized.contains(secret_token),
+            "access_token must never leak into workspace topology"
+        );
+
+        let local_host = topology
+            .hosts
+            .iter()
+            .find(|h| h.environment_id == "local")
+            .expect("local host present");
+        assert!(local_host.is_local);
+        assert!(local_host.online);
+
+        let gpu_host = topology
+            .hosts
+            .iter()
+            .find(|h| h.environment_id == "host-gpu-01")
+            .expect("paired online remote host present");
+        assert!(!gpu_host.is_local);
+        assert!(gpu_host.online);
+        assert_eq!(gpu_host.label, "GPU Workstation");
+
+        let unauth_host = topology
+            .hosts
+            .iter()
+            .find(|h| h.environment_id == "host-no-token")
+            .expect("uncredentialed paired host present");
+        assert!(!unauth_host.online);
+
+        let remote_proj = topology
+            .projects
+            .iter()
+            .find(|p| p.project_id == project_uuid.to_string())
+            .expect("remote project discovered");
+        assert_eq!(remote_proj.environment_id, "host-gpu-01");
+        assert_eq!(remote_proj.name, "backend-api");
+        assert_eq!(remote_proj.default_branch.as_deref(), Some("main"));
+
+        let remote_agent = topology
+            .agents
+            .iter()
+            .find(|a| a.agent_id == "remote_gpu_agent")
+            .expect("remote-only agent discovered");
+        assert!(remote_agent.available);
+        assert_eq!(remote_agent.default_model.as_deref(), Some("gpu-coder-v1"));
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_worker_full_lifecycle_launch_inspect_steer_respond_cancel_and_guards() {
+        use api_types::bot_v2::{BotWorkerCompletionWake, BotWorktreeStrategy};
+        use bots::items::{WorkerLaunchSpec, WorkerRespondOutcome};
+
+        let secret_token = "dimo-secret-lifecycle-token-888";
+        let project_uuid = Uuid::new_v4();
+        let remote_conv_id = Uuid::new_v4();
+        let remote_state = Arc::new(AsyncMutex::new(MockRemoteHostState {
+            expected_token: secret_token.to_string(),
+            project_uuid,
+            conversation_id: remote_conv_id,
+            turn_status: "running".to_string(),
+            pending_requests: vec![json!({
+                "request_id": "perm-remote-1",
+                "title": "Run cargo test on GPU host",
+                "tool_name": "bash",
+                "reason": "Execute verification suite"
+            })],
+            worktree_path: Some("/srv/worktrees/backend-api-wt".to_string()),
+            branch: Some("feat/remote-test".to_string()),
+            assistant_reply: "Tests running on remote GPU host".to_string(),
+            fail_wait: false,
+            calls: Vec::new(),
+        }));
+        let (origin, server_handle) = spawn_mock_remote_host(remote_state.clone()).await;
+
+        let harness = build_bot_host_test_harness().await;
+        let data_dir = harness._temp.path().to_path_buf();
+        write_paired_host_profiles(&data_dir, &origin, secret_token).await;
+
+        let adapter = ServerWorkerExecutionAdapter::new(
+            harness.bots.pool.clone(),
+            harness.bots.conversations.clone(),
+            data_dir,
+        );
+
+        // 1. Launch on paired host resolving project by name ("backend-api") + NewWorktree.
+        let launched = adapter
+            .launch_worker(WorkerLaunchSpec {
+                worker_run_id: "wrk_remote_1".to_string(),
+                bot_id: "bot_test".to_string(),
+                item_id: "itm_test".to_string(),
+                prompt: "Run cargo test on GPU host".to_string(),
+                role_label: Some("GPU Runner".to_string()),
+                target_environment_id: Some("host-gpu-01".to_string()),
+                target_project_id: Some("backend-api".to_string()),
+                worktree_strategy: BotWorktreeStrategy::NewWorktree,
+                worktree_path: None,
+                git_branch: Some("feat/remote-test".to_string()),
+                agent_id: "codex".to_string(),
+                model_id: Some("gpt-5.4".to_string()),
+                connector_grants: vec![],
+                completion_wake: BotWorkerCompletionWake::SettledOnly,
+            })
+            .await
+            .expect("remote launch_worker should succeed");
+        assert_eq!(launched.conversation_id, remote_conv_id.to_string());
+        assert_eq!(
+            launched.worktree_path.as_deref(),
+            Some("/srv/worktrees/backend-api-wt")
+        );
+        assert_eq!(launched.git_branch.as_deref(), Some("feat/remote-test"));
+        assert_eq!(
+            load_worker_completion_wake(&harness.bots.pool, "wrk_remote_1").await,
+            BotWorkerCompletionWake::SettledOnly
+        );
+
+        // Verify resolved project UUID & workspace_mode were forwarded to `thread_launch`.
+        {
+            let st = remote_state.lock().await;
+            let launch_call = st
+                .calls
+                .iter()
+                .find(|(name, _, _)| name == "thread_launch")
+                .expect("thread_launch called");
+            assert_eq!(
+                launch_call.1["project_id"].as_str(),
+                Some(project_uuid.to_string().as_str())
+            );
+            assert_eq!(
+                launch_call.1.pointer("/workspace_strategy/kind").and_then(Value::as_str),
+                Some("worktree")
+            );
+            assert_eq!(
+                launch_call.1.pointer("/workspace_strategy/branch").and_then(Value::as_str),
+                Some("feat/remote-test")
+            );
+            assert_eq!(
+                launch_call.1.pointer("/target/agent_id").and_then(Value::as_str),
+                Some("codex")
+            );
+            assert_eq!(
+                launch_call.1.pointer("/target/model").and_then(Value::as_str),
+                Some("gpt-5.4")
+            );
+        }
+
+        // 2. Unpaired host fails with NotFound; uncredentialed host fails with GuardRejected.
+        let missing_err = adapter
+            .launch_worker(WorkerLaunchSpec {
+                worker_run_id: "wrk_missing".to_string(),
+                bot_id: "bot_test".to_string(),
+                item_id: "itm_test".to_string(),
+                prompt: "noop".to_string(),
+                role_label: None,
+                target_environment_id: Some("host-does-not-exist".to_string()),
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::Scratch,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: "codex".to_string(),
+                model_id: None,
+                connector_grants: vec![],
+                completion_wake: BotWorkerCompletionWake::Always,
+            })
+            .await
+            .expect_err("unknown remote host must fail");
+        assert!(matches!(missing_err, BotError::NotFound(_)));
+
+        let unauth_err = adapter
+            .launch_worker(WorkerLaunchSpec {
+                worker_run_id: "wrk_unauth".to_string(),
+                bot_id: "bot_test".to_string(),
+                item_id: "itm_test".to_string(),
+                prompt: "noop".to_string(),
+                role_label: None,
+                target_environment_id: Some("host-no-token".to_string()),
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::Scratch,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: "codex".to_string(),
+                model_id: None,
+                connector_grants: vec![],
+                completion_wake: BotWorkerCompletionWake::Always,
+            })
+            .await
+            .expect_err("uncredentialed remote host must be rejected");
+        assert!(matches!(
+            unauth_err,
+            BotError::GuardRejected { guard, .. } if guard == "remote_host_auth"
+        ));
+
+        // 3. Inspect conversation reads remote history + pending permission.
+        let (recent_turns, pending_opt) = adapter
+            .inspect_conversation(&launched.conversation_id, Some("host-gpu-01"))
+            .await
+            .expect("remote inspect_conversation ok");
+        assert_eq!(recent_turns.len(), 2);
+        assert!(recent_turns[1].contains("Tests running on remote GPU host"));
+        let pending = pending_opt.expect("pending_permission extracted");
+        assert_eq!(
+            pending
+                .pointer("/pendingPermission/permissionId")
+                .and_then(Value::as_str),
+            Some("perm-remote-1")
+        );
+
+        // 4. Steer conversation forwards `thread_send` with `mode: "steer"`.
+        adapter
+            .steer_conversation(
+                &launched.conversation_id,
+                Some("host-gpu-01"),
+                "Focus on unit tests only",
+            )
+            .await
+            .expect("remote steer_conversation ok");
+
+        // 5. Respond pending request: normal decision resolves; allow_always escalates to human.
+        let resolved = adapter
+            .respond_pending_request(
+                &launched.conversation_id,
+                Some("host-gpu-01"),
+                json!({
+                    "requestId": "perm-remote-1",
+                    "decision": "allow_once"
+                }),
+            )
+            .await
+            .expect("remote allow_once resolves");
+        assert_eq!(resolved, WorkerRespondOutcome::Resolved);
+
+        let escalated = adapter
+            .respond_pending_request(
+                &launched.conversation_id,
+                Some("host-gpu-01"),
+                json!({
+                    "requestId": "perm-remote-1",
+                    "decision": "allow_always"
+                }),
+            )
+            .await
+            .expect("remote allow_always escalates cleanly");
+        assert!(matches!(
+            escalated,
+            WorkerRespondOutcome::EscalateToHuman { .. }
+        ));
+
+        // 6. Cancel execution forwards `thread_interrupt`.
+        adapter
+            .cancel_execution(
+                Some(&launched.conversation_id),
+                None,
+                Some("host-gpu-01"),
+                Some("user cancelled"),
+            )
+            .await
+            .expect("remote cancel_execution ok");
+
+        let st = remote_state.lock().await;
+        assert!(st.calls.iter().any(|(name, _, _)| name == "thread_send"));
+        assert!(st.calls.iter().any(|(name, _, _)| name == "thread_interrupt"));
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_worker_poller_reconciles_waiting_running_completion_and_unreachable_failure() {
+        use api_types::bot_v2::{
+            BotItemPriority, BotItemSourceKind, BotWorkerCompletionWake, BotWorktreeStrategy,
+            CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest,
+        };
+        use bots::items::{BotItemService, BotWorkerOrchestrator};
+
+        let secret_token = "dimo-secret-poller-token-777";
+        let project_uuid = Uuid::new_v4();
+        let remote_conv_1 = Uuid::new_v4();
+        let remote_state = Arc::new(AsyncMutex::new(MockRemoteHostState {
+            expected_token: secret_token.to_string(),
+            project_uuid,
+            conversation_id: remote_conv_1,
+            turn_status: "running".to_string(),
+            pending_requests: Vec::new(),
+            worktree_path: None,
+            branch: None,
+            assistant_reply: "All 18 remote tests passed".to_string(),
+            fail_wait: false,
+            calls: Vec::new(),
+        }));
+        let (origin, server_handle) = spawn_mock_remote_host(remote_state.clone()).await;
+
+        let temp = TempDir::new().expect("create temp dir");
+        let data_dir = temp.path().to_path_buf();
+        write_paired_host_profiles(&data_dir, &origin, secret_token).await;
+
+        // Bootstrap HeadlessServer WITHOUT adapter override so it exercises the real
+        // `ServerWorkerExecutionAdapter` end-to-end.
+        let token = crate::issue_host_token();
+        let mut config = ServerBootstrapConfig::new(data_dir.clone()).with_token(token);
+        config.server.listen_addr = "127.0.0.1:0".parse().expect("parse addr");
+        let server = HeadlessServer::bootstrap(config)
+            .await
+            .expect("bootstrap headless server");
+        let bots = server.bots().clone();
+
+        let bot = bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Remote Ops Bot".to_string(),
+                slug: Some("remote-ops-bot".to_string()),
+                default_agent_id: Some("codex".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        let item = bots
+            .items
+            .create_item(CreateBotItemRequest {
+                bot_id: bot.id.clone(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Run remote GPU suite".to_string(),
+                summary: "Execute GPU benchmarks on remote host".to_string(),
+                status: BotItemStatus::Open,
+                priority: BotItemPriority::High,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item");
+
+        let dispatched = bots
+            .workers
+            .dispatch_worker(DispatchWorkerRequest {
+                bot_id: bot.id.clone(),
+                item_id: item.id.clone(),
+                prompt: "Execute GPU benchmarks".to_string(),
+                role_label: Some("GPU Worker".to_string()),
+                target_environment_id: Some("host-gpu-01".to_string()),
+                target_project_id: Some(project_uuid.to_string()),
+                worktree_strategy: BotWorktreeStrategy::Scratch,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: Some("codex".to_string()),
+                model_id: None,
+                connector_grants: vec![],
+                completion_wake: BotWorkerCompletionWake::Silent,
+            })
+            .await
+            .expect("dispatch remote worker");
+        assert_eq!(dispatched.status, BotWorkerStatus::Running);
+        assert_eq!(
+            dispatched.conversation_id.as_deref(),
+            Some(remote_conv_1.to_string().as_str())
+        );
+
+        let forwarder = PairedHostMcpForwarder::new(data_dir.clone());
+        let mut consecutive_errors = HashMap::new();
+        let mut event_rx = bots.event_tx.subscribe();
+
+        // Phase 1: Remote thread enters `blocked` with pending permission -> `waiting_for_input`.
+        {
+            let mut st = remote_state.lock().await;
+            st.turn_status = "blocked".to_string();
+            st.pending_requests = vec![json!({ "request_id": "perm-1", "title": "Approve" })];
+        }
+        reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
+        let w_waiting = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+        assert_eq!(w_waiting.status, BotWorkerStatus::WaitingForInput);
+
+        // Phase 2: Remote thread resumes `running` and exposes worktree/branch -> backfill + Running.
+        {
+            let mut st = remote_state.lock().await;
+            st.turn_status = "running".to_string();
+            st.pending_requests.clear();
+            st.worktree_path = Some("/srv/worktrees/gpu-run-1".to_string());
+            st.branch = Some("gpu/bench-1".to_string());
+        }
+        reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
+        let w_running = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+        assert_eq!(w_running.status, BotWorkerStatus::Running);
+        assert_eq!(
+            w_running.worktree_path.as_deref(),
+            Some("/srv/worktrees/gpu-run-1")
+        );
+        assert_eq!(w_running.git_branch.as_deref(), Some("gpu/bench-1"));
+
+        // Phase 3: Remote thread completes -> Worker Completed, parent BotItem Done, event emitted.
+        {
+            let mut st = remote_state.lock().await;
+            st.turn_status = "completed".to_string();
+        }
+        reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
+        let w_done = bots.workers.get_worker(&dispatched.id).await.expect("get worker");
+        assert_eq!(w_done.status, BotWorkerStatus::Completed);
+        assert_eq!(
+            w_done.result_summary.as_deref(),
+            Some("All 18 remote tests passed")
+        );
+        let item_done = bots.items.get_item(&item.id).await.expect("get item");
+        assert_eq!(item_done.status, BotItemStatus::Done);
+
+        let mut saw_completed_event = false;
+        while let Ok(evt) = event_rx.try_recv() {
+            if matches!(
+                evt,
+                BotHostEvent::BotWorkerUpdated {
+                    ref worker_run_id,
+                    status: BotWorkerStatus::Completed,
+                    ..
+                } if worker_run_id == &dispatched.id
+            ) {
+                saw_completed_event = true;
+            }
+        }
+        assert!(
+            saw_completed_event,
+            "expected BotHostEvent::BotWorkerUpdated(Completed) after remote settlement"
+        );
+
+        // Phase 4: Unreachable remote host settles as Failed after REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS.
+        let remote_conv_2 = Uuid::new_v4();
+        {
+            let mut st = remote_state.lock().await;
+            st.conversation_id = remote_conv_2;
+            st.turn_status = "running".to_string();
+            st.fail_wait = false;
+        }
+        let item2 = bots
+            .items
+            .create_item(CreateBotItemRequest {
+                bot_id: bot.id.clone(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Unreachable remote host test".to_string(),
+                summary: "Verify consecutive failure settlement".to_string(),
+                status: BotItemStatus::Open,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item 2");
+        let w2 = bots
+            .workers
+            .dispatch_worker(DispatchWorkerRequest {
+                bot_id: bot.id.clone(),
+                item_id: item2.id.clone(),
+                prompt: "Run job".to_string(),
+                role_label: Some("Flaky Worker".to_string()),
+                target_environment_id: Some("host-gpu-01".to_string()),
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::Scratch,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: Some("codex".to_string()),
+                model_id: None,
+                connector_grants: vec![],
+                completion_wake: BotWorkerCompletionWake::Silent,
+            })
+            .await
+            .expect("dispatch worker 2");
+
+        remote_state.lock().await.fail_wait = true;
+        for _ in 0..(REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS - 1) {
+            reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
+            let current = bots.workers.get_worker(&w2.id).await.expect("get w2");
+            assert_eq!(current.status, BotWorkerStatus::Running);
+        }
+        reconcile_active_remote_workers(&bots, &forwarder, &mut consecutive_errors).await;
+        let w2_failed = bots.workers.get_worker(&w2.id).await.expect("get w2 failed");
+        assert_eq!(w2_failed.status, BotWorkerStatus::Failed);
+        assert!(
+            w2_failed
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("unreachable")
+        );
+        let item2_after = bots.items.get_item(&item2.id).await.expect("get item 2");
+        assert_eq!(item2_after.status, BotItemStatus::NeedsYou);
+
+        server_handle.abort();
     }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, ExternalLink, GitBranch, Send, Square, X } from 'lucide-react';
+import { ArrowUpRight, ExternalLink, GitBranch, Send, Server, Square, X } from 'lucide-react';
 import type { BotWorkerRunRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -47,6 +47,10 @@ export function WorkerInspectorDrawer({
   const liveWorker = inspectQuery.data?.worker ?? worker;
   const statusMeta = WORKER_STATUS_META[liveWorker.status];
   const terminal = isTerminalWorkerStatus(liveWorker.status);
+  const remoteEnvId = liveWorker.targetEnvironmentId?.trim() || null;
+  const isRemoteHost = Boolean(
+    remoteEnvId && remoteEnvId.toLowerCase() !== 'local'
+  );
   const canHandOver =
     liveWorker.status !== 'handed_over' &&
     liveWorker.status !== 'cancelled' &&
@@ -135,6 +139,15 @@ export function WorkerInspectorDrawer({
             {liveWorker.modelId && (
               <span className="font-mono text-foreground">
                 {liveWorker.modelId}
+              </span>
+            )}
+            {isRemoteHost && remoteEnvId && (
+              <span
+                data-testid="worker-inspector-remote-host"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+              >
+                <Server className="h-3 w-3" aria-hidden="true" />
+                {remoteEnvId}
               </span>
             )}
             {liveWorker.gitBranch && (

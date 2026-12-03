@@ -521,6 +521,8 @@
       "copyLink": "复制链接",
       "copied": "已复制",
       "openInWorkspace": "在工作区打开",
+      "remoteHostBadge": "远端主机：{{host}}",
+      "remoteHostHint": "该 Worker 运行在远端主机「{{host}}」上。可在 Worker 详情中查看最近执行记录、发送引导指令或取消。",
       "turnUser": "指令",
       "turnAssistant": "回复"
     }

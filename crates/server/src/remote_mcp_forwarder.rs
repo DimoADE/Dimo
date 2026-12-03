@@ -42,6 +42,17 @@ struct StoredRemoteProfile {
     last_good_origin: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PairedHostProfileSummary {
+    pub environment_id: String,
+    pub profile_id: String,
+    pub host_id: Option<String>,
+    pub name: String,
+    pub origin: String,
+    pub has_credential: bool,
+}
+
+#[derive(Clone)]
 pub(crate) struct PairedHostMcpForwarder {
     data_dir: PathBuf,
     client: reqwest::Client,
@@ -108,67 +119,65 @@ impl PairedHostMcpForwarder {
                 ))
             })
     }
-}
 
-#[async_trait]
-impl RemoteMcpForwarder for PairedHostMcpForwarder {
-    async fn list_environments(&self) -> Result<Value, OrchestrationError> {
-        let Some(store) = self.load_store().await? else {
-            return Ok(json!({
-                "local": { "environment_id": "local" },
-                "environments": [],
-            }));
-        };
-        let active_id = store.active_profile_id.as_deref();
-        let environments: Vec<Value> = store
-            .profiles
-            .into_iter()
-            .map(|profile| {
-                let has_credential = profile
-                    .access_token
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|t| !t.is_empty());
-                let env_id = profile
-                    .host_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&profile.id)
-                    .to_string();
-                let effective_origin = profile
-                    .last_good_origin
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&profile.origin)
-                    .to_string();
-                json!({
-                    "environment_id": env_id,
-                    "profile_id": profile.id,
-                    "host_id": profile.host_id,
-                    "name": profile.name,
-                    "origin": effective_origin,
-                    "has_credential": has_credential,
-                    "needs_token": profile.needs_token.unwrap_or(!has_credential),
-                    "is_active": active_id == Some(profile.id.as_str()),
-                    "last_connected_at": profile.last_connected_at,
-                })
-            })
-            .collect();
-
-        Ok(json!({
-            "local": { "environment_id": "local" },
-            "environments": environments,
-        }))
+    fn summarize_profile(profile: &StoredRemoteProfile) -> PairedHostProfileSummary {
+        let has_credential = profile
+            .access_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|t| !t.is_empty());
+        let environment_id = profile
+            .host_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&profile.id)
+            .to_string();
+        let origin = profile
+            .last_good_origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&profile.origin)
+            .to_string();
+        PairedHostProfileSummary {
+            environment_id,
+            profile_id: profile.id.clone(),
+            host_id: profile.host_id.clone(),
+            name: profile.name.clone(),
+            origin,
+            has_credential,
+        }
     }
 
-    async fn forward_tool_call(
+    pub(crate) async fn list_paired_profiles(
+        &self,
+    ) -> Result<Vec<PairedHostProfileSummary>, OrchestrationError> {
+        let Some(store) = self.load_store().await? else {
+            return Ok(Vec::new());
+        };
+        Ok(store
+            .profiles
+            .iter()
+            .map(Self::summarize_profile)
+            .collect())
+    }
+
+    pub(crate) async fn resolve_profile_summary(
+        &self,
+        environment_id: &str,
+    ) -> Result<PairedHostProfileSummary, OrchestrationError> {
+        let profile = self.resolve_profile(environment_id).await?;
+        Ok(Self::summarize_profile(&profile))
+    }
+
+    pub(crate) async fn forward_tool_call_with_timeout(
         &self,
         environment_id: &str,
         tool_name: &str,
         mut arguments: Value,
         mode_limit: OrchestrationModeLimit,
+        timeout: Option<Duration>,
     ) -> Result<Value, OrchestrationError> {
         let profile = self.resolve_profile(environment_id).await?;
         let token = profile
@@ -208,20 +217,22 @@ impl RemoteMcpForwarder for PairedHostMcpForwarder {
             }
         });
 
-        let response = self
+        let mut request = self
             .client
             .post(&url)
             .bearer_auth(token)
             .header("x-dimo-mode-limit", mode_limit.to_header_value())
             .header("x-dimo-protocol-version", remote_protocol::PROTOCOL_VERSION)
-            .json(&rpc_body)
-            .send()
-            .await
-            .map_err(|error| {
-                OrchestrationError::Unavailable(format!(
-                    "remote environment '{environment_id}' unreachable: {error}"
-                ))
-            })?;
+            .json(&rpc_body);
+        if let Some(limit) = timeout {
+            request = request.timeout(limit);
+        }
+
+        let response = request.send().await.map_err(|error| {
+            OrchestrationError::Unavailable(format!(
+                "remote environment '{environment_id}' unreachable: {error}"
+            ))
+        })?;
 
         let status = response.status();
         let raw_body = response.text().await.unwrap_or_default();
@@ -273,6 +284,53 @@ impl RemoteMcpForwarder for PairedHostMcpForwarder {
             return Ok(parsed);
         }
         Ok(result)
+    }
+}
+
+#[async_trait]
+impl RemoteMcpForwarder for PairedHostMcpForwarder {
+    async fn list_environments(&self) -> Result<Value, OrchestrationError> {
+        let Some(store) = self.load_store().await? else {
+            return Ok(json!({
+                "local": { "environment_id": "local" },
+                "environments": [],
+            }));
+        };
+        let active_id = store.active_profile_id.as_deref();
+        let environments: Vec<Value> = store
+            .profiles
+            .into_iter()
+            .map(|profile| {
+                let summary = Self::summarize_profile(&profile);
+                json!({
+                    "environment_id": summary.environment_id,
+                    "profile_id": summary.profile_id,
+                    "host_id": summary.host_id,
+                    "name": summary.name,
+                    "origin": summary.origin,
+                    "has_credential": summary.has_credential,
+                    "needs_token": profile.needs_token.unwrap_or(!summary.has_credential),
+                    "is_active": active_id == Some(profile.id.as_str()),
+                    "last_connected_at": profile.last_connected_at,
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "local": { "environment_id": "local" },
+            "environments": environments,
+        }))
+    }
+
+    async fn forward_tool_call(
+        &self,
+        environment_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        mode_limit: OrchestrationModeLimit,
+    ) -> Result<Value, OrchestrationError> {
+        self.forward_tool_call_with_timeout(environment_id, tool_name, arguments, mode_limit, None)
+            .await
     }
 }
 
