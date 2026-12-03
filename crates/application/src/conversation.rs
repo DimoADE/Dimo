@@ -320,6 +320,16 @@ pub struct CancelConversationInputRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetConversationInputEditingRequest {
+    pub conversation_id: Uuid,
+    pub input_id: Uuid,
+    pub editing: bool,
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListConversationInputsRequest {
     pub conversation_id: Uuid,
 }
@@ -438,6 +448,15 @@ pub trait ConversationExecutionPort: Send + Sync {
     ) -> Result<ConversationInputView, ApplicationError> {
         Err(ApplicationError::capability_unavailable(
             "conversation input cancellation is not configured",
+        ))
+    }
+
+    async fn set_input_editing(
+        &self,
+        _request: SetConversationInputEditingRequest,
+    ) -> Result<ConversationInputView, ApplicationError> {
+        Err(ApplicationError::capability_unavailable(
+            "conversation input edit locking is not configured",
         ))
     }
 

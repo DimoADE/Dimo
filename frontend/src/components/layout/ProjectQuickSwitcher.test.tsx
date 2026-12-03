@@ -19,6 +19,7 @@ const showProjectFormDialog = vi.hoisted(() => vi.fn());
 const showCloneRepoDialog = vi.hoisted(() => vi.fn());
 const showConfirmDialog = vi.hoisted(() => vi.fn());
 const deleteProjectApi = vi.hoisted(() => vi.fn());
+const openSettingsSurface = vi.hoisted(() => vi.fn());
 
 const mockProjectsState = vi.hoisted(() => ({
   activeProjectId: 'proj-alpha' as string | undefined,
@@ -119,6 +120,10 @@ vi.mock('@/lib/api', () => ({
   },
 }));
 
+vi.mock('@/lib/api/settingsWindow', () => ({
+  openSettingsSurface: (...args: unknown[]) => openSettingsSurface(...args),
+}));
+
 function renderSwitcher() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -141,6 +146,7 @@ describe('ProjectQuickSwitcher', () => {
     showCloneRepoDialog.mockReset();
     showConfirmDialog.mockReset();
     deleteProjectApi.mockReset();
+    openSettingsSurface.mockReset();
     mockProjectsState.activeProjectId = 'proj-alpha';
     useWindowProjectsStore.getState().resetProjectWindowState();
   });
@@ -238,7 +244,20 @@ describe('ProjectQuickSwitcher', () => {
       id: string;
       onSelect: () => Promise<void> | void;
     }>;
-    const removeItem = menuItems.find((item) => item.id === 'remove');
+    const manageLinksIdx = menuItems.findIndex(
+      (item) => item.id === 'manage-linked-projects'
+    );
+    const removeIdx = menuItems.findIndex((item) => item.id === 'remove');
+    expect(manageLinksIdx).toBeGreaterThan(0);
+    expect(removeIdx).toBeGreaterThan(manageLinksIdx);
+
+    menuItems[manageLinksIdx]?.onSelect();
+    expect(openSettingsSurface).toHaveBeenCalledWith(
+      navigateMock,
+      '/settings/projects?projectId=proj-alpha'
+    );
+
+    const removeItem = menuItems[removeIdx];
     expect(removeItem).toBeDefined();
 
     removeItem?.onSelect();

@@ -263,12 +263,22 @@ impl ConversationSessionService {
             .ctx
             .host
             .resolve_working_dir(&workspace, &container_ref, &repos)
-            .unwrap_or(container_ref);
+            .unwrap_or_else(|| container_ref.clone());
+        let (additional_directories, _) = self
+            .resolve_session_linked_directories(
+                Some(&workspace),
+                Some(&container_ref),
+                &repos,
+                &working_dir,
+                effective_input.conversation_id,
+            )
+            .await;
         let agent_blocks = self
             .ctx
             .host
-            .build_prompt_blocks(
+            .build_prompt_blocks_with_additional_directories(
                 &working_dir,
+                &additional_directories,
                 effective_input.text.clone(),
                 &effective_input.images,
                 &effective_input.file_refs,

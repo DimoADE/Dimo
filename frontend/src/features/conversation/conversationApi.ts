@@ -820,6 +820,16 @@ export function createConversationApi(transport: BackendTransport) {
         request,
       }),
 
+    setInputEditing: (request: {
+      conversationId: string;
+      inputId: string;
+      editing: boolean;
+      leaseMs?: number | null;
+    }): Promise<ConversationInputView> =>
+      callApplicationCommand(transport, 'conversation_input_set_editing', {
+        request,
+      }),
+
     // Gap backfill: the timeline rows that changed since `afterSequence` (消灭双投影) —
     // the frontend upserts them by `row_id`, not folds raw events.
     eventsSince: (

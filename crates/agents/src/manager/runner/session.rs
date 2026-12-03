@@ -54,6 +54,14 @@ impl AgentConnectionRunner {
         let mapped = self.session_map.read().await.get(&session_id).cloned();
         match mapped_resume_action(mapped.as_deref(), &external_session_id) {
             MappedResume::Reuse(existing) => {
+                self.maybe_rebind_acp_session_for_additional_directories(
+                    conn,
+                    working_dir,
+                    session_id,
+                    &existing,
+                    companion_capabilities,
+                )
+                .await;
                 self.emit_session_bind_ready(session_id, existing.clone());
                 return Ok((existing, None));
             }
@@ -66,6 +74,10 @@ impl AgentConnectionRunner {
                         "ACP session map pointed at a different external id; restoring the conversation's stored session"
                     );
                     self.session_map.write().await.remove(&session_id);
+                    self.bound_additional_directories
+                        .write()
+                        .await
+                        .remove(&session_id);
                 }
             }
         }
@@ -89,12 +101,14 @@ impl AgentConnectionRunner {
                 )
                 .await;
             match resume_result {
-                Ok((response, raw_models)) => {
+                Ok((response, raw_models, applied_dirs)) => {
                     self.record_session_header(session_id, &external_session_id);
                     self.session_map
                         .write()
                         .await
                         .insert(session_id, external_session_id.clone());
+                    self.record_bound_additional_directories(session_id, applied_dirs)
+                        .await;
                     self.emit_session_linked(session_id, external_session_id.clone())
                         .await;
                     let (modes, config_options, vendor_config) =
@@ -167,12 +181,14 @@ impl AgentConnectionRunner {
         };
 
         match load_result {
-            Ok((response, raw_models)) => {
+            Ok((response, raw_models, applied_dirs)) => {
                 self.record_session_header(session_id, &external_session_id);
                 self.session_map
                     .write()
                     .await
                     .insert(session_id, external_session_id.clone());
+                self.record_bound_additional_directories(session_id, applied_dirs)
+                    .await;
                 self.emit_session_linked(session_id, external_session_id.clone())
                     .await;
                 let (modes, config_options, vendor_config) =
@@ -318,6 +334,100 @@ impl AgentConnectionRunner {
         Err(AgentError::AuthenticationRequired(message))
     }
 
+    /// When `additional_directories` changes on a live ACP connection whose
+    /// server advertised `additionalDirectories`, rebind the active ACP session
+    /// via `session/resume` (falling back to `session/load` with replay
+    /// suppression) so the server receives the updated directory list before
+    /// the next prompt turn. Never falls back to `session/new`.
+    pub(in crate::manager) async fn maybe_rebind_acp_session_for_additional_directories(
+        &self,
+        conn: &ConnectionTo<Agent>,
+        working_dir: &Path,
+        session_id: AgentSessionId,
+        acp_session_id: &str,
+        companion_capabilities: CompanionCapabilities,
+    ) {
+        if !self.capabilities.read().await.additional_directories {
+            return;
+        }
+        let current_dirs = self.current_additional_directories().await;
+        let bound_dirs = self
+            .bound_additional_directories
+            .read()
+            .await
+            .get(&session_id)
+            .cloned();
+        if bound_dirs
+            .as_deref()
+            .is_some_and(|bound| additional_directories_equal(bound, &current_dirs))
+        {
+            return;
+        }
+
+        let session_working_dir = self
+            .resolve_session_working_dir(working_dir, acp_session_id)
+            .await;
+        *self.pending_session_id.lock().await = Some(session_id);
+        let resume_err = match self
+            .send_resume_session_rpc(
+                conn,
+                &session_working_dir,
+                session_id,
+                acp_session_id,
+                companion_capabilities,
+            )
+            .await
+        {
+            Ok((_, _, applied_dirs)) => {
+                self.record_bound_additional_directories(session_id, applied_dirs)
+                    .await;
+                *self.pending_session_id.lock().await = None;
+                tracing::info!(
+                    session_id = %session_id.0,
+                    acp_session_id,
+                    "rebound ACP session via session/resume after additional_directories update"
+                );
+                return;
+            }
+            Err(err) => err,
+        };
+
+        self.begin_load_replay(session_id, acp_session_id).await;
+        let load_result = self
+            .send_load_session_rpc(
+                conn,
+                &session_working_dir,
+                session_id,
+                acp_session_id,
+                companion_capabilities,
+            )
+            .await;
+        self.end_load_replay(session_id, acp_session_id, load_result.is_ok())
+            .await;
+        *self.pending_session_id.lock().await = None;
+
+        match load_result {
+            Ok((_, _, applied_dirs)) => {
+                self.record_bound_additional_directories(session_id, applied_dirs)
+                    .await;
+                tracing::info!(
+                    session_id = %session_id.0,
+                    acp_session_id,
+                    "rebound ACP session via session/load after additional_directories update"
+                );
+            }
+            Err(load_err) => {
+                tracing::warn!(
+                    session_id = %session_id.0,
+                    acp_session_id,
+                    %resume_err,
+                    %load_err,
+                    "failed to rebind ACP session after additional_directories update; continuing with existing bound session"
+                );
+            }
+        }
+    }
+
     /// Fork the live ACP session for `session_id`, returning the new (forked)
     /// external session id the agent created (branched from the original's
     /// context). Requires the agent to have advertised `session/fork`.
@@ -332,9 +442,15 @@ impl AgentConnectionRunner {
         let acp_session_id = self
             .ensure_acp_session(conn, working_dir, session_id, companion_capabilities)
             .await?;
+        let additional_directories = if self.capabilities.read().await.additional_directories {
+            self.current_additional_directories().await
+        } else {
+            Vec::new()
+        };
         let request = AcpForkSessionRequest {
             session_id: acp_session_id,
             cwd: working_dir.to_path_buf(),
+            additional_directories,
             meta: crate::session_meta::session_request_meta(fork_point.as_ref())
                 .map(serde_json::Value::Object),
         };
@@ -355,7 +471,7 @@ impl AgentConnectionRunner {
         let response = self
             .send_new_session_rpc(conn, working_dir, session_id, companion_capabilities)
             .await;
-        let (response, raw_models) = match response {
+        let (response, raw_models, applied_dirs) = match response {
             Ok(response) => response,
             Err(error) => {
                 *self.pending_session_id.lock().await = None;
@@ -374,6 +490,8 @@ impl AgentConnectionRunner {
             .write()
             .await
             .insert(session_id, acp_session_id.clone());
+        self.record_bound_additional_directories(session_id, applied_dirs)
+            .await;
         self.emit_session_linked(session_id, acp_session_id.clone())
             .await;
         let (modes, config_options, vendor_config) =
@@ -418,6 +536,10 @@ impl AgentConnectionRunner {
                 .await
         {
             self.session_map.write().await.remove(&session_id);
+            self.bound_additional_directories
+                .write()
+                .await
+                .remove(&session_id);
             *self.pending_session_id.lock().await = None;
             self.emit_connection_status(
                 AgentConnectionStatus::Failed,
@@ -436,7 +558,7 @@ impl AgentConnectionRunner {
         working_dir: &Path,
         session_id: AgentSessionId,
         companion_capabilities: CompanionCapabilities,
-    ) -> Result<(NewSessionResponse, Option<serde_json::Value>), acp::Error> {
+    ) -> Result<(NewSessionResponse, Option<serde_json::Value>, Vec<PathBuf>), acp::Error> {
         let mut last_contention = None;
         for attempt in 0..=SESSION_CONTENTION_RETRIES {
             if attempt > 0 {
@@ -459,10 +581,10 @@ impl AgentConnectionRunner {
                 );
                 tokio::time::sleep(SESSION_CONTENTION_BACKOFF).await;
             }
+            let current_dirs = self.current_additional_directories().await;
             let mut request = NewSessionRequest::new(working_dir.to_path_buf());
             if self.capabilities.read().await.additional_directories {
-                request =
-                    request.additional_directories(self.snapshot.additional_directories.clone());
+                request = request.additional_directories(current_dirs.clone());
             }
             request.mcp_servers = self
                 .session_mcp_servers_with_companion(working_dir, session_id, companion_capabilities)
@@ -473,7 +595,7 @@ impl AgentConnectionRunner {
                 .await
                 .and_then(deserialize_raw_session_response::<NewSessionResponse>)
             {
-                Ok(response) => return Ok(response),
+                Ok((response, raw_models)) => return Ok((response, raw_models, current_dirs)),
                 Err(error) if is_session_contention_error(&error.to_string()) => {
                     last_contention = Some(error);
                 }
@@ -490,7 +612,7 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         external_session_id: &str,
         companion_capabilities: CompanionCapabilities,
-    ) -> Result<(ResumeSessionResponse, Option<serde_json::Value>), acp::Error> {
+    ) -> Result<(ResumeSessionResponse, Option<serde_json::Value>, Vec<PathBuf>), acp::Error> {
         let mut last_contention = None;
         for attempt in 0..=SESSION_CONTENTION_RETRIES {
             if attempt > 0 {
@@ -513,13 +635,13 @@ impl AgentConnectionRunner {
                 );
                 tokio::time::sleep(SESSION_CONTENTION_BACKOFF).await;
             }
+            let current_dirs = self.current_additional_directories().await;
             let mut request = ResumeSessionRequest::new(
                 SessionId::new(external_session_id.to_string()),
                 working_dir.to_path_buf(),
             );
             if self.capabilities.read().await.additional_directories {
-                request =
-                    request.additional_directories(self.snapshot.additional_directories.clone());
+                request = request.additional_directories(current_dirs.clone());
             }
             request = request.mcp_servers(
                 self.session_mcp_servers_with_companion(
@@ -535,7 +657,7 @@ impl AgentConnectionRunner {
                 .await
                 .and_then(deserialize_raw_session_response::<ResumeSessionResponse>)
             {
-                Ok(response) => return Ok(response),
+                Ok((response, raw_models)) => return Ok((response, raw_models, current_dirs)),
                 Err(error) if is_session_contention_error(&error.to_string()) => {
                     last_contention = Some(error);
                 }
@@ -552,7 +674,7 @@ impl AgentConnectionRunner {
         session_id: AgentSessionId,
         external_session_id: &str,
         companion_capabilities: CompanionCapabilities,
-    ) -> Result<(LoadSessionResponse, Option<serde_json::Value>), acp::Error> {
+    ) -> Result<(LoadSessionResponse, Option<serde_json::Value>, Vec<PathBuf>), acp::Error> {
         let mut last_contention = None;
         for attempt in 0..=SESSION_CONTENTION_RETRIES {
             if attempt > 0 {
@@ -575,13 +697,13 @@ impl AgentConnectionRunner {
                 );
                 tokio::time::sleep(SESSION_CONTENTION_BACKOFF).await;
             }
+            let current_dirs = self.current_additional_directories().await;
             let mut request = LoadSessionRequest::new(
                 SessionId::new(external_session_id.to_string()),
                 working_dir.to_path_buf(),
             );
             if self.capabilities.read().await.additional_directories {
-                request =
-                    request.additional_directories(self.snapshot.additional_directories.clone());
+                request = request.additional_directories(current_dirs.clone());
             }
             request = request.mcp_servers(
                 self.session_mcp_servers_with_companion(
@@ -597,7 +719,7 @@ impl AgentConnectionRunner {
                 .await
                 .and_then(deserialize_raw_session_response::<LoadSessionResponse>)
             {
-                Ok(response) => return Ok(response),
+                Ok((response, raw_models)) => return Ok((response, raw_models, current_dirs)),
                 Err(error) if is_session_contention_error(&error.to_string()) => {
                     last_contention = Some(error);
                 }

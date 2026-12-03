@@ -710,6 +710,7 @@ impl ConversationSessionService {
         )
         .await?;
         if created_new_session {
+            crate::linked_directories::clear_linked_projects_fingerprint(input.conversation_id);
             let continues_from = (!previous_acp_session_id.is_empty()
                 && previous_acp_session_id != resumed_session.acp_session_id)
                 .then(|| previous_acp_session_id.to_string());
@@ -1137,6 +1138,7 @@ mod tests {
             turn_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             runtime_states: Default::default(),
             row_projectors: Default::default(),
+            input_edit_locks: Default::default(),
             host: Arc::new(TestHost),
             event_publisher: Arc::new(crate::NoopConversationEventPublisher),
         };
@@ -1226,6 +1228,8 @@ mod tests {
                 text: "continue on claude".into(),
             }],
             smart_reminder: None,
+            linked_projects_context: None,
+            linked_projects_fingerprint: None,
         };
         let now = chrono::Utc::now();
         let resumed_snapshot = AgentSessionSnapshot {
@@ -1238,6 +1242,16 @@ mod tests {
             created_at: now,
             updated_at: now,
         };
+
+        let stale_fingerprint = "fp-before-created-new-session";
+        crate::linked_directories::commit_linked_projects_fingerprint(
+            conversation_id,
+            Some(stale_fingerprint.to_string()),
+        );
+        assert!(!crate::linked_directories::should_inject_linked_projects(
+            conversation_id,
+            stale_fingerprint
+        ));
 
         service
             .finalize_resumed_continuation(
@@ -1253,6 +1267,14 @@ mod tests {
             )
             .await
             .expect("finalize CreatedNewSession fallback");
+
+        assert!(
+            crate::linked_directories::should_inject_linked_projects(
+                conversation_id,
+                stale_fingerprint
+            ),
+            "CreatedNewSession fallback must clear stale linked_projects fingerprint"
+        );
 
         // 1. Full portable history (both Turn 1 and Turn 2) must be packed for the blank session.
         let handoff_prompt = match &prepared.agent_blocks[0] {
@@ -1335,6 +1357,8 @@ mod tests {
                 text: "continue on claude".into(),
             }],
             smart_reminder: None,
+            linked_projects_context: None,
+            linked_projects_fingerprint: None,
         };
         let now = chrono::Utc::now();
         let resumed_snapshot = AgentSessionSnapshot {

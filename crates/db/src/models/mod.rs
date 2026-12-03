@@ -29,6 +29,7 @@ pub mod image;
 pub mod merge;
 pub mod plugin_v2;
 pub mod project;
+pub mod project_link;
 pub mod project_repo;
 pub mod provider_instance;
 pub mod pulse;

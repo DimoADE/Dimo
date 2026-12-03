@@ -31,6 +31,8 @@ const input: ConversationInputView = {
   claimToken: null,
   claimDeadline: null,
   turnId: null,
+  isEditing: false,
+  blockedByEdit: false,
   createdAt: '2026-08-13T00:00:00.000Z',
   updatedAt: '2026-08-13T00:00:01.000Z',
 };

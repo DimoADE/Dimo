@@ -497,6 +497,10 @@
     "moveUp": "Move queued message up",
     "moveDown": "Move queued message down",
     "sending": "Sending",
+    "editing": "Editing",
+    "editBlocked": "Edit blocked",
+    "blockedByEdit": "Blocked",
+    "cancelEdit": "Cancel edit",
     "attachmentOnly": "Attachments only"
   },
   "usageDashboard": {

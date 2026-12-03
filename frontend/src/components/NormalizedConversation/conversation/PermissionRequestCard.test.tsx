@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ConversationPermissionView } from 'shared/types';
+import type { ConversationPermissionView, Project } from 'shared/types';
 import {
+  detectOutsideWorkspaceLinkTarget,
+  extractPermissionTargetPath,
   PermissionRequestCard,
   PermissionRequestStack,
 } from './PermissionRequestCard';
@@ -502,4 +504,525 @@ describe('PermissionRequestCard', () => {
       screen.getByRole('heading', { name: '修改配置文件' })
     ).toBeInTheDocument();
   });
+
+  it('shows outside-workspace quick-link actions and invokes linkForSession then allow_once', async () => {
+    const user = userEvent.setup();
+    const callOrder: string[] = [];
+    const onLinkAndAllow = vi.fn().mockImplementation(async () => {
+      callOrder.push('link');
+    });
+    const onRespond = vi.fn().mockImplementation(() => {
+      callOrder.push('respond');
+    });
+    const projects: Project[] = [
+      {
+        id: 'proj-backend',
+        name: 'Backend API',
+        root_path: '/workspace/backend',
+        parent_project_id: null,
+        hidden: false,
+        is_git: true,
+        default_agent_working_dir: null,
+        default_main_branch: 'main',
+        created_at: new Date('2026-01-01T00:00:00Z'),
+        updated_at: new Date('2026-01-01T00:00:00Z'),
+        is_home: false,
+      },
+    ];
+
+    render(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          details: {
+            fields: {
+              kind: 'edit',
+              locations: [{ path: '/workspace/backend/src/lib.rs' }],
+            },
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={projects}
+        canLinkPermanently
+        onLinkAndAllow={onLinkAndAllow}
+        onRespond={onRespond}
+      />
+    );
+
+    const bar = screen.getByTestId('permission-outside-workspace-bar');
+    expect(bar).toHaveTextContent('Backend API');
+
+    await user.click(screen.getByTestId('permission-link-for-session'));
+
+    await waitFor(() => {
+      expect(onLinkAndAllow).toHaveBeenCalledWith({
+        target: expect.objectContaining({
+          targetPath: '/workspace/backend/src/lib.rs',
+          linkPath: '/workspace/backend',
+          displayName: 'Backend API',
+          matchedProject: projects[0],
+        }),
+        persistToProject: false,
+      });
+      expect(onRespond).toHaveBeenCalledWith('perm-1', {
+        kind: 'selected',
+        option_id: 'allow',
+      });
+    });
+    expect(callOrder).toEqual(['link', 'respond']);
+  });
+
+  it('invokes linkPermanently with persistToProject=true then allow_once, and hides permanent button without project', async () => {
+    const user = userEvent.setup();
+    const onLinkAndAllow = vi.fn().mockResolvedValue(undefined);
+    const onRespond = vi.fn();
+
+    const { rerender } = render(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          details: {
+            blockedPath: '/external/shared/config.json',
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        canLinkPermanently
+        onLinkAndAllow={onLinkAndAllow}
+        onRespond={onRespond}
+      />
+    );
+
+    await user.click(screen.getByTestId('permission-link-permanently'));
+
+    await waitFor(() => {
+      expect(onLinkAndAllow).toHaveBeenCalledWith({
+        target: {
+          targetPath: '/external/shared/config.json',
+          matchedProject: null,
+          linkPath: '/external/shared',
+          displayName: 'shared',
+        },
+        persistToProject: true,
+      });
+      expect(onRespond).toHaveBeenCalledWith('perm-1', {
+        kind: 'selected',
+        option_id: 'allow',
+      });
+    });
+
+    rerender(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          details: {
+            blockedPath: '/external/shared/config.json',
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        canLinkPermanently={false}
+        onLinkAndAllow={onLinkAndAllow}
+        onRespond={onRespond}
+      />
+    );
+
+    expect(
+      screen.getByTestId('permission-link-for-session')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('permission-link-permanently')
+    ).not.toBeInTheDocument();
+  });
 });
+
+describe('detectOutsideWorkspaceLinkTarget', () => {
+  const makeProject = (id: string, name: string, root_path: string): Project => ({
+    id,
+    name,
+    root_path,
+    parent_project_id: null,
+    hidden: false,
+    is_git: true,
+    default_agent_working_dir: null,
+    default_main_branch: 'main',
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    updated_at: new Date('2026-01-01T00:00:00Z'),
+    is_home: false,
+  });
+
+  it('returns null for paths inside workingDir across POSIX and Windows casing/slashes', () => {
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '/workspace/dimo/src/main.ts',
+        workingDir: '/workspace/dimo',
+        projects: [],
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: 'c:\\Users\\Dev\\Dimo\\src\\app.ts',
+        workingDir: 'C:/Users/Dev/Dimo',
+        projects: [],
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '\\\\?\\C:\\Users\\Dev\\Dimo\\README.md',
+        workingDir: 'C:\\Users\\Dev\\Dimo',
+        projects: [],
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: 'README.md',
+        workingDir: '/workspace/dimo',
+        projects: [],
+      })
+    ).toBeNull();
+  });
+
+  it('matches the longest imported project root_path prefix for outside paths', () => {
+    const parent = makeProject('p-parent', 'Monorepo', '/workspace');
+    const child = makeProject('p-child', 'Backend', '/workspace/backend');
+
+    const result = detectOutsideWorkspaceLinkTarget({
+      targetPath: '/workspace/backend/crates/api/lib.rs',
+      workingDir: '/workspace/frontend',
+      projects: [parent, child],
+    });
+
+    expect(result).toEqual({
+      targetPath: '/workspace/backend/crates/api/lib.rs',
+      matchedProject: child,
+      linkPath: '/workspace/backend',
+      displayName: 'Backend',
+    });
+  });
+
+  it('does not treat sibling prefix directories as inside workingDir and falls back to parent directory', () => {
+    const posixResult = detectOutsideWorkspaceLinkTarget({
+      targetPath: '/workspace/dimo-extra/src/index.ts',
+      workingDir: '/workspace/dimo',
+      projects: [],
+    });
+    expect(posixResult).toEqual({
+      targetPath: '/workspace/dimo-extra/src/index.ts',
+      matchedProject: null,
+      linkPath: '/workspace/dimo-extra/src',
+      displayName: 'src',
+    });
+
+    const winResult = detectOutsideWorkspaceLinkTarget({
+      targetPath: 'C:\\Projects\\Other\\file.ts',
+      workingDir: 'C:\\Projects\\Dimo',
+      projects: [],
+    });
+    expect(winResult).toEqual({
+      targetPath: 'C:\\Projects\\Other\\file.ts',
+      matchedProject: null,
+      linkPath: 'C:\\Projects\\Other',
+      displayName: 'Other',
+    });
+  });
+
+  it('preserves directory targets when isDirectoryHint is true or path has a trailing slash', () => {
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '/workspace/shared-assets',
+        workingDir: '/workspace/dimo',
+        projects: [],
+        isDirectoryHint: true,
+      })
+    ).toEqual({
+      targetPath: '/workspace/shared-assets',
+      matchedProject: null,
+      linkPath: '/workspace/shared-assets',
+      displayName: 'shared-assets',
+    });
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '/workspace/shared-assets/',
+        workingDir: '/workspace/dimo',
+        projects: [],
+      })
+    ).toEqual({
+      targetPath: '/workspace/shared-assets/',
+      matchedProject: null,
+      linkPath: '/workspace/shared-assets',
+      displayName: 'shared-assets',
+    });
+  });
+
+  it('handles Windows extended UNC paths and preserves UNC share roots', () => {
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '\\\\?\\UNC\\fileserver\\teamshare\\repo\\src\\main.ts',
+        workingDir: 'C:\\Projects\\Dimo',
+        projects: [],
+      })
+    ).toEqual({
+      targetPath: '\\\\?\\UNC\\fileserver\\teamshare\\repo\\src\\main.ts',
+      matchedProject: null,
+      linkPath: '\\\\fileserver\\teamshare\\repo\\src',
+      displayName: 'src',
+    });
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '\\\\?\\UNC\\fileserver\\teamshare\\notes.md',
+        workingDir: 'C:\\Projects\\Dimo',
+        projects: [],
+      })
+    ).toEqual({
+      targetPath: '\\\\?\\UNC\\fileserver\\teamshare\\notes.md',
+      matchedProject: null,
+      linkPath: '\\\\fileserver\\teamshare',
+      displayName: 'teamshare',
+    });
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '\\\\?\\UNC\\fileserver\\teamshare\\repo\\src\\main.ts',
+        workingDir: '\\\\fileserver\\teamshare\\repo',
+        projects: [],
+      })
+    ).toBeNull();
+  });
+
+  it('refuses proposing bare filesystem or drive roots', () => {
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '/etc',
+        workingDir: '/workspace/dimo',
+        projects: [],
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: '/',
+        workingDir: '/workspace/dimo',
+        projects: [],
+        isDirectoryHint: true,
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: 'C:\\boot.ini',
+        workingDir: 'C:\\Projects\\Dimo',
+        projects: [],
+      })
+    ).toBeNull();
+
+    expect(
+      detectOutsideWorkspaceLinkTarget({
+        targetPath: 'C:\\',
+        workingDir: 'C:\\Projects\\Dimo',
+        projects: [],
+        isDirectoryHint: true,
+      })
+    ).toBeNull();
+  });
+
+  it('extracts Codex grantRoot, diff-less changes[].path, cwd, and additionalPermissions paths', () => {
+    expect(
+      extractPermissionTargetPath(
+        {
+          grantRoot: '/external/api-service',
+          changes: [{ path: '/external/api-service/src/lib.rs', kind: 'update' }],
+        },
+        null
+      )
+    ).toEqual({
+      path: '/external/api-service',
+      isDirectoryHint: true,
+    });
+
+    expect(
+      extractPermissionTargetPath(
+        {
+          changes: [{ path: '/external/api-service/src/lib.rs', kind: 'update' }],
+        },
+        null
+      )
+    ).toEqual({
+      path: '/external/api-service/src/lib.rs',
+      isDirectoryHint: false,
+    });
+
+    expect(
+      extractPermissionTargetPath(
+        {
+          cwd: '/external/tools-dir',
+          command: 'cargo check',
+        },
+        null
+      )
+    ).toEqual({
+      path: '/external/tools-dir',
+      isDirectoryHint: true,
+    });
+
+    expect(
+      extractPermissionTargetPath(
+        {
+          cwd: '/workspace/dimo',
+          additionalPermissions: {
+            writableRoots: ['/external/extra-output'],
+          },
+        },
+        null
+      )
+    ).toEqual({
+      path: '/external/extra-output',
+      isDirectoryHint: true,
+    });
+  });
+
+  it('links Codex grantRoot and cwd directories directly and guards handleLinkAndAllow against unmount or permission switch', async () => {
+    const user = userEvent.setup();
+    const onLinkAndAllow = vi.fn().mockResolvedValue(undefined);
+    const onRespond = vi.fn();
+
+    const { rerender, unmount } = render(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          permission_id: 'perm-codex-grant',
+          details: {
+            grantRoot: '/external/codex-target',
+            changes: [{ path: '/external/codex-target/Cargo.toml' }],
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        onLinkAndAllow={onLinkAndAllow}
+        onRespond={onRespond}
+      />
+    );
+
+    await user.click(screen.getByTestId('permission-link-for-session'));
+    await waitFor(() => {
+      expect(onLinkAndAllow).toHaveBeenCalledWith({
+        target: {
+          targetPath: '/external/codex-target',
+          matchedProject: null,
+          linkPath: '/external/codex-target',
+          displayName: 'codex-target',
+        },
+        persistToProject: false,
+      });
+      expect(onRespond).toHaveBeenCalledWith('perm-codex-grant', {
+        kind: 'selected',
+        option_id: 'allow',
+      });
+    });
+
+    // Diff-less Codex changes[].path without grantRoot still proposes linking parent dir.
+    onLinkAndAllow.mockClear();
+    onRespond.mockClear();
+    rerender(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          permission_id: 'perm-codex-diffless',
+          details: {
+            changes: [{ path: '/external/diffless-dir/app.ts', kind: 'update' }],
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        onLinkAndAllow={onLinkAndAllow}
+        onRespond={onRespond}
+      />
+    );
+    expect(
+      screen.getByTestId('permission-outside-workspace-bar')
+    ).toHaveTextContent('diffless-dir');
+
+    // If permission_id changes while onLinkAndAllow is in flight, do NOT call onRespond for the stale request.
+    const pendingDeferred: { resolve?: () => void } = {};
+    const pendingLink = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          pendingDeferred.resolve = resolve;
+        })
+    );
+    rerender(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          permission_id: 'perm-stale-1',
+          details: {
+            cwd: '/external/cmd-dir',
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        onLinkAndAllow={pendingLink}
+        onRespond={onRespond}
+      />
+    );
+
+    await user.click(screen.getByTestId('permission-link-for-session'));
+    expect(pendingLink).toHaveBeenCalledWith({
+      target: {
+        targetPath: '/external/cmd-dir',
+        matchedProject: null,
+        linkPath: '/external/cmd-dir',
+        displayName: 'cmd-dir',
+      },
+      persistToProject: false,
+    });
+
+    rerender(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          permission_id: 'perm-stale-2',
+          details: {
+            cwd: '/external/cmd-dir',
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        onLinkAndAllow={pendingLink}
+        onRespond={onRespond}
+      />
+    );
+
+    pendingDeferred.resolve?.();
+    await waitFor(() => {
+      expect(pendingLink).toHaveBeenCalledTimes(1);
+    });
+    expect(onRespond).not.toHaveBeenCalled();
+
+    // Unmounting while in flight also prevents calling onRespond.
+    const unmountDeferred: { resolve?: () => void } = {};
+    const unmountPendingLink = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          unmountDeferred.resolve = resolve;
+        })
+    );
+    rerender(
+      <PermissionRequestCard
+        request={fileEditRequest({
+          permission_id: 'perm-unmount',
+          details: {
+            cwd: '/external/unmount-dir',
+          },
+        })}
+        workingDir="/workspace/frontend"
+        projects={[]}
+        onLinkAndAllow={unmountPendingLink}
+        onRespond={onRespond}
+      />
+    );
+    await user.click(screen.getByTestId('permission-link-for-session'));
+    unmount();
+    unmountDeferred.resolve?.();
+    await Promise.resolve();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+});
+

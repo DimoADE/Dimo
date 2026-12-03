@@ -24,9 +24,9 @@ pub use conversation::{
     DismissConversationFeedback, ListConversationFeedbackRequest, ListConversationInputsRequest,
     ListConversationRelationsRequest, ListConversations, ListRecentConversations,
     NoopConversationSubscriptions, ReorderConversationInputRequest, RespondConversationPermission,
-    RespondConversationQuestion, SalvageConversationFeedback, SqliteConversationRepository,
-    StartConversationTurn, SteerConversationTurnRequest, SubmitConversationFeedback,
-    SubmitConversationInputRequest, UpdateConversationInputRequest,
+    RespondConversationQuestion, SalvageConversationFeedback, SetConversationInputEditingRequest,
+    SqliteConversationRepository, StartConversationTurn, SteerConversationTurnRequest,
+    SubmitConversationFeedback, SubmitConversationInputRequest, UpdateConversationInputRequest,
 };
 pub use conversation_execution::ConversationSessionExecutionPort;
 pub use conversations::{

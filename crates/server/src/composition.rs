@@ -197,6 +197,7 @@ impl HeadlessServer {
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             runtime_states: Arc::new(Mutex::new(HashMap::new())),
             row_projectors: row_projectors.clone(),
+            input_edit_locks: Default::default(),
             host: Arc::new(DefaultConversationHost::with_product_mcp_server_names({
                 let gate = plugin_control_plane.official_product_mcp_gate();
                 std::sync::Arc::new(move || gate.product_mcp_names())

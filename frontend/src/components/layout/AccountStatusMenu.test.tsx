@@ -108,6 +108,8 @@ function stubConfig(): Config {
     multi_agent_conversation_list_default_days: 7,
     multi_agent_delay_max_hours: 24,
     multi_agent_agent_defaults: {},
+    message_send_mode: 'queue',
+    collaboration_message_send_mode: null,
   };
 }
 

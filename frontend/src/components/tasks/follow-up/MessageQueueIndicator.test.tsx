@@ -125,4 +125,64 @@ describe('MessageQueueIndicator', () => {
         .getAttribute('aria-label')
     ).toBe('纠偏');
   });
+
+  it('shows edit-blocked badges on editing head and trailing queued messages and disables out-of-order controls', () => {
+    const headMsg: QueuedMessage = {
+      ...normalMsg,
+      id: 'msg-head',
+      isEditing: true,
+      blockedByEdit: true,
+    };
+    const trailingMsg: QueuedMessage = {
+      ...normalMsg,
+      id: 'msg-trailing',
+      sortKey: 2n,
+      isEditing: false,
+      blockedByEdit: true,
+      data: {
+        message: '排在后面的消息',
+        agentMessage: '排在后面的消息',
+        images: [],
+        pluginActions: [],
+      },
+    };
+    const onCancelEdit = vi.fn();
+    const onMove = vi.fn();
+    const onSteer = vi.fn();
+
+    render(
+      <MessageQueueIndicator
+        embedded
+        queuedMessages={[headMsg, trailingMsg]}
+        editingMessageId="msg-head"
+        isAttemptRunning={false}
+        canSteerQueued={true}
+        steerChannel="native"
+        onCancelEditQueuedMessage={onCancelEdit}
+        onMoveQueuedMessage={onMove}
+        onSteerQueuedMessage={onSteer}
+      />
+    );
+
+    expect(
+      screen.getByTestId('queued-edit-blocked-badge-msg-head')
+    ).toHaveTextContent('编辑阻塞');
+    expect(
+      screen.getByTestId('queued-blocked-badge-msg-trailing')
+    ).toHaveTextContent('已阻塞');
+
+    const cancelEditBtn = screen.getByTestId(
+      'cancel-edit-queued-message-msg-head'
+    );
+    fireEvent.click(cancelEditBtn);
+    expect(onCancelEdit).toHaveBeenCalledOnce();
+
+    expect(
+      screen.getByTestId('steer-queued-message-msg-trailing')
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId('delay-queued-message-msg-trailing')
+    ).toBeDisabled();
+  });
 });
+

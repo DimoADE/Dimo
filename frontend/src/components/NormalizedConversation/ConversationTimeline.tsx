@@ -12,7 +12,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
-import { QueryClientContext } from '@tanstack/react-query';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { ConversationTimelineSkeleton } from '@/components/logs/ConversationTimelineSkeleton';
 import { ConversationFindBar } from '@/components/NormalizedConversation/conversation/ConversationFindBar';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +25,7 @@ import {
   type ConversationResourceTarget,
 } from '@/components/NormalizedConversation/conversationResourceContextMenu';
 import { desktopApi } from '@/lib/api/misc';
+import { projectsApi, sessionsApi } from '@/lib/api';
 import { openInSystemBrowser } from '@/hooks/useOpenLink';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
 import { copyConversationMarkdown } from '@/lib/copyConversationMarkdown';
@@ -45,7 +46,12 @@ import type {
   TimelineRow,
 } from 'shared/types';
 import type { WorkspaceWithSession } from '@/types/attempt';
-import { PermissionRequestCard } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { CrossDirectorySandboxNotice } from '@/components/NormalizedConversation/conversation/CrossDirectorySandboxNotice';
+import {
+  PermissionRequestCard,
+  type PermissionLinkAndAllowParams,
+} from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { SESSION_EXTRA_DIRECTORIES_QUERY_KEY } from '@/components/tasks/follow-up/SessionLinkedDirectoriesPopover';
 import { SessionAsyncTaskBar } from '@/components/NormalizedConversation/conversation/SessionAsyncTaskBar';
 import { SessionGoalBar } from '@/components/NormalizedConversation/conversation/SessionGoalBar';
 import {
@@ -1001,6 +1007,28 @@ const AgentTimelineConversation = forwardRef<
     setSearchParams,
   });
 
+  const { data: allProjects = [] } = useQuery({
+    queryKey: ['projects', 'all'],
+    queryFn: () => projectsApi.getAll(),
+    enabled: !usesComposerStatusDock && pendingPermissions.length > 0,
+    staleTime: 30_000,
+  });
+  const handleLinkAndAllowPermission = useCallback(
+    async ({ target, persistToProject }: PermissionLinkAndAllowParams) => {
+      if (!sessionId) return;
+      const updated = await sessionsApi.addExtraDirectory(sessionId, {
+        targetProjectId: target.matchedProject?.id ?? null,
+        path: target.matchedProject ? null : target.linkPath,
+        persistToProject,
+      });
+      queryClient?.setQueryData(
+        [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, sessionId],
+        updated
+      );
+    },
+    [queryClient, sessionId]
+  );
+
   const lastAssistantKey = useMemo(() => {
     for (let index = timeline.length - 1; index >= 0; index -= 1) {
       const row = timeline[index];
@@ -1516,6 +1544,12 @@ const AgentTimelineConversation = forwardRef<
                       })()}
                       onReveal={scrollTailOverlayIntoView}
                     />
+                    <CrossDirectorySandboxNotice
+                      sessionId={sessionId}
+                      timeline={timeline}
+                      workingDir={workspaceRoot}
+                      onRetry={handleRetryLatestTurn}
+                    />
                     {!usesComposerStatusDock &&
                     pendingPermissions.length > 0 ? (
                       <div className="sticky bottom-0 z-10 space-y-2 pt-2">
@@ -1526,6 +1560,14 @@ const AgentTimelineConversation = forwardRef<
                             onRespond={handleRespondPermission}
                             responding={
                               respondingPermissionId === request.permission_id
+                            }
+                            workingDir={workspaceRoot}
+                            projects={allProjects}
+                            canLinkPermanently={Boolean(attempt.project_id)}
+                            onLinkAndAllow={
+                              sessionId
+                                ? handleLinkAndAllowPermission
+                                : undefined
                             }
                           />
                         ))}

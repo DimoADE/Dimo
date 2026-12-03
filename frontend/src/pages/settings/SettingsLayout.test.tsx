@@ -695,6 +695,7 @@ describe('SettingsLayout window title', () => {
         '快捷指令',
         '交互',
         '版本管理',
+        '项目与关联',
         '工作树',
       ]);
 

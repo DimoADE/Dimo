@@ -1,10 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import NiceModal, { useModal } from '@ebay/nice-modal-react';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { pickHostDirectory } from '@/lib/hostFs';
-import { AlertCircle, FolderOpen, GitBranch, Loader2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Loader2,
+  Search,
+  X,
+} from 'lucide-react';
 import type { Project } from 'shared/types';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -17,10 +29,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { toast } from '@/components/ui/toast';
 import { useProjectMutations } from '@/hooks/useProjectMutations';
 import { projectsApi, repoApi } from '@/lib/api';
 import { ConfirmDialog } from '@/components/dialogs/shared/ConfirmDialog';
+import { FolderPickerDialog } from '@/components/dialogs/shared/FolderPickerDialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { ProjectImportPreview } from '@/lib/api/projects';
 import { defineModal } from '@/lib/modals';
@@ -73,6 +88,33 @@ function getPathName(path: string): string {
   if (!normalized) return '';
   const parts = normalized.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? normalized;
+}
+
+function normalizePathForCompare(path: string | null | undefined): string {
+  let normalized = normalizeDisplayPath(path).trim().replace(/\\/g, '/');
+  if (/^\/\/\?\/unc\//i.test(normalized)) {
+    normalized = `//${normalized.slice(8)}`;
+  } else if (normalized.startsWith('//?/')) {
+    normalized = normalized.slice(4);
+  }
+  if (!normalized) return '';
+  if (/^\/+$/.test(normalized)) {
+    return '/';
+  }
+  if (/^[a-zA-Z]:\/+$/.test(normalized)) {
+    return `${normalized.slice(0, 2).toLowerCase()}/`;
+  }
+  normalized = normalized.replace(/\/+$/, '');
+  return /^[a-zA-Z]:/.test(normalized) || normalized.startsWith('//')
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+function isDuplicateLinkError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /already\s*(linked|exists?)|duplicate|unique\s*constraint/i.test(
+    message
+  );
 }
 
 function toFolderName(projectName: string): string {
@@ -174,8 +216,19 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
       useState<ProjectImportPreview | null>(null);
     const [isScanningChildren, setIsScanningChildren] = useState(false);
     const [selectedChildPaths, setSelectedChildPaths] = useState<string[]>([]);
+    const [crossLinkChildren, setCrossLinkChildren] = useState(true);
+    const [isLinkedSectionOpen, setIsLinkedSectionOpen] = useState(false);
+    const [linkedProjectSearch, setLinkedProjectSearch] = useState('');
+    const [selectedLinkedProjectIds, setSelectedLinkedProjectIds] = useState<
+      string[]
+    >([]);
+    const [linkedExternalPaths, setLinkedExternalPaths] = useState<string[]>(
+      []
+    );
 
+    const linkedPanelId = useId();
     const hasAutoOpenedFolderRef = useRef(false);
+    const isPickingExternalFolderRef = useRef(false);
     const folderName = toFolderName(projectName);
     const targetProjectPath = useMemo(() => {
       if (!parentFolderPath || !folderName) {
@@ -184,6 +237,80 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
 
       return joinLocalPath(parentFolderPath, folderName);
     }, [folderName, parentFolderPath]);
+
+    const currentTargetPath = isOpenExistingFolderMode
+      ? selectedFolderPath
+      : targetProjectPath;
+    const currentTargetPathKey = useMemo(
+      () => normalizePathForCompare(currentTargetPath),
+      [currentTargetPath]
+    );
+
+    const { data: allProjects = [], isLoading: isLoadingLinkableProjects } =
+      useQuery({
+        queryKey: ['projects', 'linkable'],
+        queryFn: () => projectsApi.getAll(),
+        enabled: modal.visible && isLinkedSectionOpen,
+      });
+
+    const linkableProjects = useMemo(() => {
+      return allProjects.filter((project) => {
+        if (project.hidden || project.is_home) {
+          return false;
+        }
+        const rootKey = normalizePathForCompare(project.root_path);
+        if (!rootKey) {
+          return false;
+        }
+        if (currentTargetPathKey && rootKey === currentTargetPathKey) {
+          return false;
+        }
+        return true;
+      });
+    }, [allProjects, currentTargetPathKey]);
+
+    const filteredLinkableProjects = useMemo(() => {
+      const query = linkedProjectSearch.trim().toLowerCase();
+      if (!query) {
+        return linkableProjects;
+      }
+      return linkableProjects.filter((project) => {
+        const nameMatch = project.name.toLowerCase().includes(query);
+        const pathMatch = normalizeDisplayPath(project.root_path)
+          .toLowerCase()
+          .includes(query);
+        return nameMatch || pathMatch;
+      });
+    }, [linkableProjects, linkedProjectSearch]);
+
+    const effectiveLinkedProjectIds = useMemo(() => {
+      if (!currentTargetPathKey) {
+        return selectedLinkedProjectIds;
+      }
+      const excludedIds = new Set(
+        allProjects
+          .filter(
+            (project) =>
+              normalizePathForCompare(project.root_path) ===
+              currentTargetPathKey
+          )
+          .map((project) => project.id)
+      );
+      return selectedLinkedProjectIds.filter((id) => !excludedIds.has(id));
+    }, [allProjects, currentTargetPathKey, selectedLinkedProjectIds]);
+
+    const effectiveLinkedExternalPaths = useMemo(() => {
+      if (!currentTargetPathKey) {
+        return linkedExternalPaths;
+      }
+      return linkedExternalPaths.filter(
+        (folderPath) =>
+          normalizePathForCompare(folderPath) !== currentTargetPathKey
+      );
+    }, [currentTargetPathKey, linkedExternalPaths]);
+
+    const totalLinkedCount =
+      effectiveLinkedProjectIds.length + effectiveLinkedExternalPaths.length;
 
     useEffect(() => {
       if (!modal.visible) {
@@ -199,13 +326,18 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
       setInitGitRepo(false);
       setImportPreview(null);
       setSelectedChildPaths([]);
+      setCrossLinkChildren(true);
+      setIsLinkedSectionOpen(false);
+      setLinkedProjectSearch('');
+      setSelectedLinkedProjectIds([]);
+      setLinkedExternalPaths([]);
       setIncludeReadme(true);
       setIncludeGitignore(true);
       setIncludeLicense(false);
       setIsPickingFolder(false);
       setIsSubmitting(false);
       setError('');
-    }, [modal.visible]);
+    }, [modal.visible, isOpenExistingFolderMode]);
 
     const applyExistingFolderPath = useCallback(async (selected: string) => {
       const normalizedSelected = normalizeDisplayPath(selected);
@@ -215,6 +347,7 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
       setProjectName(getPathName(normalizedSelected));
       setInitGitRepo(false);
       setSelectedChildPaths([]);
+      setCrossLinkChildren(true);
       setIsScanningChildren(true);
       try {
         const preview = await projectsApi.previewImport(normalizedSelected);
@@ -255,6 +388,58 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
         setIsPickingFolder(false);
       }
     }, [applyExistingFolderPath, isOpenExistingFolderMode, t]);
+
+    const handleAddExternalFolder = useCallback(async () => {
+      if (isPickingExternalFolderRef.current) {
+        return;
+      }
+      isPickingExternalFolderRef.current = true;
+      try {
+        const picked = await FolderPickerDialog.show({
+          title: t('projectForm.addExternalFolderTitle'),
+          description: t('projectForm.addExternalFolderDescription'),
+        });
+        if (!picked || typeof picked !== 'string') {
+          return;
+        }
+
+        const normalized = normalizeDisplayPath(picked).trim();
+        const pickedKey = normalizePathForCompare(normalized);
+        if (!normalized || !pickedKey) {
+          return;
+        }
+
+        if (currentTargetPathKey && pickedKey === currentTargetPathKey) {
+          toast.warning(t('projectForm.cannotLinkCurrentFolder'));
+          return;
+        }
+
+        const matchingProject = linkableProjects.find(
+          (project) => normalizePathForCompare(project.root_path) === pickedKey
+        );
+        if (matchingProject) {
+          setSelectedLinkedProjectIds((current) =>
+            current.includes(matchingProject.id)
+              ? current
+              : [...current, matchingProject.id]
+          );
+          return;
+        }
+
+        setLinkedExternalPaths((current) => {
+          if (
+            current.some(
+              (existing) => normalizePathForCompare(existing) === pickedKey
+            )
+          ) {
+            return current;
+          }
+          return [...current, normalized];
+        });
+      } finally {
+        isPickingExternalFolderRef.current = false;
+      }
+    }, [currentTargetPathKey, linkableProjects, t]);
 
     useEffect(() => {
       if (!modal.visible || hasAutoOpenedFolderRef.current) {
@@ -332,6 +517,12 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
         const project = await createProject.mutateAsync({
           name: finalProjectName,
           repositories: [],
+          ...(effectiveLinkedProjectIds.length > 0
+            ? { linkedProjectIds: effectiveLinkedProjectIds }
+            : {}),
+          ...(effectiveLinkedExternalPaths.length > 0
+            ? { linkedExternalPaths: effectiveLinkedExternalPaths }
+            : {}),
           init: {
             parentPath: parentFolderPath,
             folderName,
@@ -397,14 +588,21 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
           name: finalProjectName,
           rootPath: selectedFolderPath,
           repositories,
+          ...(effectiveLinkedProjectIds.length > 0
+            ? { linkedProjectIds: effectiveLinkedProjectIds }
+            : {}),
+          ...(effectiveLinkedExternalPaths.length > 0
+            ? { linkedExternalPaths: effectiveLinkedExternalPaths }
+            : {}),
         });
 
+        const createdChildren: Project[] = [];
         for (const childPath of selectedChildPaths) {
           const child = importPreview?.children.find(
             (entry) => entry.path === childPath
           );
           if (!child) continue;
-          await createProject.mutateAsync({
+          const createdChild = await createProject.mutateAsync({
             name: child.name,
             rootPath: child.path,
             parentProjectId: project.id,
@@ -415,6 +613,31 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
               },
             ],
           });
+          createdChildren.push(createdChild);
+        }
+
+        const uniqueChildIds = Array.from(
+          new Set(createdChildren.map((child) => child.id))
+        );
+        if (crossLinkChildren && uniqueChildIds.length >= 2) {
+          let crossLinkFailedCount = 0;
+          for (const childId of uniqueChildIds) {
+            const otherChildIds = uniqueChildIds.filter((id) => id !== childId);
+            for (const otherId of otherChildIds) {
+              try {
+                await projectsApi.addLink(childId, {
+                  target_project_id: otherId,
+                });
+              } catch (linkErr) {
+                if (!isDuplicateLinkError(linkErr)) {
+                  crossLinkFailedCount += 1;
+                }
+              }
+            }
+          }
+          if (crossLinkFailedCount > 0) {
+            toast.warning(t('projectForm.crossLinkPartialFailed'));
+          }
         }
 
         modal.resolve({ status: 'saved', project } as ProjectFormDialogResult);
@@ -611,6 +834,18 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
                             })}
                           </div>
                         </div>
+                        {selectedChildPaths.length >= 2 ? (
+                          <label className="flex items-center gap-2 text-sm text-foreground">
+                            <Checkbox
+                              checked={crossLinkChildren}
+                              onCheckedChange={(checked) =>
+                                setCrossLinkChildren(checked === true)
+                              }
+                              disabled={isBusy}
+                            />
+                            {t('projectForm.crossLinkChildren')}
+                          </label>
+                        ) : null}
                         <p className="text-xs text-muted-foreground">
                           {t('projectForm.discoveredGitReposHint')}
                         </p>
@@ -718,6 +953,177 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
                 </div>
               </>
             )}
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                aria-expanded={isLinkedSectionOpen}
+                aria-controls={linkedPanelId}
+                disabled={isBusy}
+                onClick={() => setIsLinkedSectionOpen((open) => !open)}
+                className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left text-sm text-foreground transition-colors duration-150 ease-out hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {isLinkedSectionOpen ? (
+                    <ChevronDown
+                      className="h-4 w-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ChevronRight
+                      className="h-4 w-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate font-medium">
+                    {t('projectForm.linkedSection')}
+                  </span>
+                </span>
+                {totalLinkedCount > 0 ? (
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {t('projectForm.linkedSelectedCount', {
+                      count: totalLinkedCount,
+                    })}
+                  </span>
+                ) : null}
+              </button>
+
+              {isLinkedSectionOpen ? (
+                <div
+                  id={linkedPanelId}
+                  data-testid="linked-projects-panel"
+                  className="space-y-3 rounded-lg border border-border bg-[var(--surface-dialog)] p-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <Input
+                        type="text"
+                        value={linkedProjectSearch}
+                        onChange={(e) => setLinkedProjectSearch(e.target.value)}
+                        placeholder={t('projectForm.searchExistingProjects')}
+                        aria-label={t('projectForm.searchExistingProjects')}
+                        disabled={isBusy}
+                        className="h-8 rounded-md pl-8 text-sm"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleAddExternalFolder()}
+                      disabled={isBusy}
+                      className="raised-control h-8 shrink-0 gap-1.5"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t('projectForm.addExternalFolder')}
+                    </Button>
+                  </div>
+
+                  {isLoadingLinkableProjects ? (
+                    <div className="flex flex-col gap-1.5">
+                      <Skeleton className="h-8 w-full" />
+                      <Skeleton className="h-8 w-full" />
+                    </div>
+                  ) : filteredLinkableProjects.length > 0 ? (
+                    <div
+                      data-testid="linkable-projects-list"
+                      className="max-h-36 overflow-y-auto overscroll-contain"
+                    >
+                      <div className="flex flex-col gap-1">
+                        {filteredLinkableProjects.map((item) => {
+                          const checked = effectiveLinkedProjectIds.includes(
+                            item.id
+                          );
+                          const displayPath = normalizeDisplayPath(
+                            item.root_path
+                          );
+                          return (
+                            <label
+                              key={item.id}
+                              className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors duration-150 ease-out hover:bg-muted/60 motion-reduce:transition-none"
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm font-medium text-foreground">
+                                  {item.name}
+                                </span>
+                                <span className="block truncate font-mono text-xs text-muted-foreground">
+                                  {displayPath}
+                                </span>
+                              </span>
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(value) => {
+                                  setSelectedLinkedProjectIds((current) =>
+                                    value === true
+                                      ? current.includes(item.id)
+                                        ? current
+                                        : [...current, item.id]
+                                      : current.filter((id) => id !== item.id)
+                                  );
+                                }}
+                                disabled={isBusy}
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="px-1 py-1 text-xs text-muted-foreground">
+                      {linkedProjectSearch.trim()
+                        ? t('projectForm.noMatchingProjects')
+                        : t('projectForm.noLinkableProjects')}
+                    </p>
+                  )}
+
+                  {effectiveLinkedExternalPaths.length > 0 ? (
+                    <div
+                      data-testid="linked-external-folders-list"
+                      className="flex flex-col gap-1"
+                    >
+                      {effectiveLinkedExternalPaths.map((folderPath) => (
+                        <div
+                          key={folderPath}
+                          className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-150 ease-out hover:bg-muted/60 motion-reduce:transition-none"
+                        >
+                          <Folder
+                            className="h-4 w-4 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span
+                            className="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+                            title={folderPath}
+                          >
+                            {folderPath}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            disabled={isBusy}
+                            aria-label={t('projectForm.removeExternalFolder', {
+                              path: folderPath,
+                            })}
+                            onClick={() =>
+                              setLinkedExternalPaths((current) =>
+                                current.filter((item) => item !== folderPath)
+                              )
+                            }
+                            className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
 
             {error ? (
               <Alert variant="destructive">

@@ -375,12 +375,34 @@ impl ConversationSessionService {
             .host
             .resolve_working_dir(&workspace, &container_ref, &repos)
             .unwrap_or_else(|| container_ref.clone());
-        let additional_directories = self.ctx.host.resolve_additional_directories(
-            &workspace,
-            &container_ref,
-            &repos,
-            &working_dir,
-        );
+        let (additional_directories, linked_prompt_entries) = self
+            .resolve_session_linked_directories(
+                Some(&workspace),
+                Some(&container_ref),
+                &repos,
+                &working_dir,
+                input.conversation_id,
+            )
+            .await;
+        let working_dir_is_git =
+            services::services::project_link::is_git_directory(std::path::Path::new(&working_dir));
+        let (linked_projects_context, linked_projects_fingerprint) =
+            if linked_prompt_entries.is_empty() {
+                (None, None)
+            } else {
+                let fingerprint = crate::linked_directories::linked_projects_fingerprint(
+                    &input.agent_id,
+                    &working_dir,
+                    working_dir_is_git,
+                    &linked_prompt_entries,
+                );
+                let context = crate::linked_directories::format_linked_projects_context(
+                    &working_dir,
+                    working_dir_is_git,
+                    &linked_prompt_entries,
+                );
+                (context, Some(fingerprint))
+            };
         let smart_reminder = crate::commit_reminder::pending_smart_reminder_prompt(
             &self.ctx,
             input.conversation_id,
@@ -446,7 +468,13 @@ impl ConversationSessionService {
         let agent_blocks = self
             .ctx
             .host
-            .build_prompt_blocks(&working_dir, agent_text, &input.images, &input.file_refs)
+            .build_prompt_blocks_with_additional_directories(
+                &working_dir,
+                &additional_directories,
+                agent_text,
+                &input.images,
+                &input.file_refs,
+            )
             .await?;
         let display_blocks = agent_blocks_with_display_text(&agent_blocks, &display_text);
         {
@@ -474,6 +502,8 @@ impl ConversationSessionService {
             agent_blocks,
             display_blocks,
             smart_reminder,
+            linked_projects_context,
+            linked_projects_fingerprint,
         })
     }
 }
@@ -1145,6 +1175,7 @@ mod workspace_lock_tests {
                 },
             )]))),
             row_projectors: Arc::new(Mutex::new(HashMap::new())),
+            input_edit_locks: Default::default(),
             host: Arc::new(DefaultConversationHost::default()),
             event_publisher: Arc::new(NoopConversationEventPublisher),
         };

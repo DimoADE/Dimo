@@ -22,6 +22,7 @@ pub mod notification;
 pub mod pr_description;
 pub mod pr_monitor;
 pub mod project;
+pub mod project_link;
 pub mod prompt_enhancement;
 #[cfg(feature = "qa-mode")]
 pub mod qa_repos;

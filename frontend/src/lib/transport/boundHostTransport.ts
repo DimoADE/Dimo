@@ -17,6 +17,8 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'conversation-rate-limit',
   'workspace-sessions-changed',
   'session-workspace-switched',
+  'project-links-changed',
+  'session-extra-directories-changed',
   'workspace-focus-conversation',
   'agent-management-event',
   'agent-management-snapshot-invalidated',

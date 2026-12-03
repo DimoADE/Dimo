@@ -210,7 +210,19 @@
     "createReadme": "Create README.md",
     "createGitignore": "Create .gitignore",
     "createLicense": "Create MIT LICENSE",
-    "processing": "Processing..."
+    "processing": "Processing...",
+    "linkedSection": "Linked Projects & Folders (Optional)",
+    "linkedSelectedCount": "{{count}} selected",
+    "searchExistingProjects": "Search existing projects…",
+    "noLinkableProjects": "No projects available to link",
+    "noMatchingProjects": "No matching projects",
+    "addExternalFolder": "Add external folder",
+    "addExternalFolderTitle": "Select external folder",
+    "addExternalFolderDescription": "Choose a folder on disk to link with this project",
+    "removeExternalFolder": "Remove linked folder {{path}}",
+    "cannotLinkCurrentFolder": "Cannot link the folder currently being imported",
+    "crossLinkChildren": "Link selected child projects with each other",
+    "crossLinkPartialFailed": "Projects were imported, but some child project links could not be saved. You can retry in Settings."
   },
   "scriptFixer": {
     "error": "An error occurred",

@@ -54,6 +54,10 @@ export function loadVersionControlSettings() {
   return import('@/pages/settings/VersionControlSettings');
 }
 
+export function loadProjectsSettings() {
+  return import('@/pages/settings/ProjectsSettings');
+}
+
 export function loadWorktreeSettings() {
   return import('@/pages/settings/WorktreeSettings');
 }
@@ -91,6 +95,7 @@ const SETTINGS_PATH_LOADERS: Record<string, () => Promise<unknown>> = {
   '/settings/shortcuts': loadShortcutSettings,
   '/settings/editor': loadEditorSettings,
   '/settings/version-control': loadVersionControlSettings,
+  '/settings/projects': loadProjectsSettings,
   '/settings/worktrees': loadWorktreeSettings,
   '/settings/chat-channels': loadChatChannelSettings,
   '/settings/web-service': loadWebServiceSettings,

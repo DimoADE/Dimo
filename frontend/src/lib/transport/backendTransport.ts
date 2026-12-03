@@ -199,6 +199,17 @@ export interface ApplicationCommandMap {
     };
     result: ConversationInputView;
   };
+  conversation_input_set_editing: {
+    args: {
+      request: {
+        conversationId: string;
+        inputId: string;
+        editing: boolean;
+        leaseMs?: number | null;
+      };
+    };
+    result: ConversationInputView;
+  };
   workflow_publish: {
     args: {
       request: {

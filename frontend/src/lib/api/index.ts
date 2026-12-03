@@ -17,13 +17,14 @@ export { invokeAsResult } from './base';
 
 // Projects
 export { projectsApi } from './projects';
-export type { HostCreateProject } from './projects';
+export type { CreateProjectWithLinks, HostCreateProject } from './projects';
 
 // Tasks
 export { tasksApi } from './tasks';
 
 // Sessions
 export { sessionsApi } from './sessions';
+export type { AddSessionExtraDirectoryInput } from './sessions';
 
 // Artifacts
 export { createArtifactApi } from './artifacts';

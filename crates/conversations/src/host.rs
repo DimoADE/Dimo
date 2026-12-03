@@ -77,6 +77,24 @@ impl ConversationHost for DefaultConversationHost {
         workspace_prompt_blocks(working_dir, text, images, file_refs).await
     }
 
+    async fn build_prompt_blocks_with_additional_directories(
+        &self,
+        working_dir: &str,
+        additional_directories: &[PathBuf],
+        text: String,
+        images: &[String],
+        file_refs: &[agents::ConversationFileRef],
+    ) -> Result<Vec<AgentContentBlock>, ConversationServiceError> {
+        workspace_prompt_blocks_with_additional_directories(
+            working_dir,
+            additional_directories,
+            text,
+            images,
+            file_refs,
+        )
+        .await
+    }
+
     async fn launch_settings(
         &self,
         pool: &SqlitePool,
@@ -547,16 +565,31 @@ pub async fn workspace_prompt_blocks(
     images: &[String],
     file_refs: &[agents::ConversationFileRef],
 ) -> Result<Vec<AgentContentBlock>, ConversationServiceError> {
+    workspace_prompt_blocks_with_additional_directories(working_dir, &[], text, images, file_refs)
+        .await
+}
+
+pub async fn workspace_prompt_blocks_with_additional_directories(
+    working_dir: &str,
+    additional_directories: &[PathBuf],
+    text: String,
+    images: &[String],
+    file_refs: &[agents::ConversationFileRef],
+) -> Result<Vec<AgentContentBlock>, ConversationServiceError> {
     let mut blocks = if text.trim().is_empty() {
         Vec::new()
     } else {
         vec![AgentContentBlock::Text { text }]
     };
     for file_ref in file_refs {
-        blocks.push(read_workspace_file_link(working_dir, file_ref).await?);
+        blocks.push(
+            read_workspace_file_link(working_dir, additional_directories, file_ref).await?,
+        );
     }
     for image in images {
-        blocks.push(read_workspace_image_block(working_dir, image).await?);
+        blocks.push(
+            read_workspace_image_block(working_dir, additional_directories, image).await?,
+        );
     }
     if blocks.is_empty() {
         return Err(ConversationServiceError::BadRequest(
@@ -566,11 +599,10 @@ pub async fn workspace_prompt_blocks(
     Ok(blocks)
 }
 
-async fn read_workspace_file_link(
+async fn resolve_allowed_asset_roots(
     working_dir: &str,
-    file_ref: &agents::ConversationFileRef,
-) -> Result<AgentContentBlock, ConversationServiceError> {
-    let relative = relative_agent_asset_path(&file_ref.path)?;
+    additional_directories: &[PathBuf],
+) -> Result<(PathBuf, Vec<PathBuf>), ConversationServiceError> {
     let canonical_root = tokio::fs::canonicalize(working_dir)
         .await
         .map_err(|error| {
@@ -578,18 +610,94 @@ async fn read_workspace_file_link(
                 "Workspace directory is unavailable: {error}"
             ))
         })?;
+    let mut allowed_roots = Vec::with_capacity(1 + additional_directories.len());
+    allowed_roots.push(canonical_root.clone());
+    for dir in additional_directories {
+        if let Ok(canon) = tokio::fs::canonicalize(dir).await
+            && !allowed_roots.iter().any(|existing| existing == &canon)
+        {
+            allowed_roots.push(canon);
+        }
+    }
+    Ok((canonical_root, allowed_roots))
+}
+
+async fn resolve_allowed_asset_path(
+    working_dir: &str,
+    additional_directories: &[PathBuf],
+    raw_path: &str,
+    not_found_label: &str,
+) -> Result<(PathBuf, Option<PathBuf>), ConversationServiceError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(ConversationServiceError::BadRequest(
+            "File path cannot be empty".to_string(),
+        ));
+    }
+    let (canonical_root, allowed_roots) =
+        resolve_allowed_asset_roots(working_dir, additional_directories).await?;
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        let normalized = utils::path::normalize_windows_extended_path_prefix(candidate);
+        let file_path = match tokio::fs::canonicalize(&normalized).await {
+            Ok(path) => path,
+            Err(_) => {
+                let mut lexical_roots = allowed_roots.clone();
+                lexical_roots.push(PathBuf::from(working_dir));
+                lexical_roots.extend(additional_directories.iter().cloned());
+                let has_parent_dir = normalized
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir));
+                if has_parent_dir
+                    || !crate::linked_directories::path_is_within_allowed_roots(
+                        &normalized,
+                        &lexical_roots,
+                    )
+                {
+                    return Err(ConversationServiceError::BadRequest(format!(
+                        "File path must stay inside the workspace or linked projects: {raw_path}"
+                    )));
+                }
+                return Err(ConversationServiceError::NotFound(format!(
+                    "{not_found_label}: {raw_path}"
+                )));
+            }
+        };
+        if !crate::linked_directories::path_is_within_allowed_roots(&file_path, &allowed_roots) {
+            return Err(ConversationServiceError::BadRequest(format!(
+                "File path must stay inside the workspace or linked projects: {raw_path}"
+            )));
+        }
+        return Ok((file_path, None));
+    }
+
+    let relative = relative_agent_asset_path(trimmed)?;
     let requested_path = canonical_root.join(&relative);
     let file_path = tokio::fs::canonicalize(&requested_path)
         .await
         .map_err(|_| {
-            ConversationServiceError::NotFound(format!("File not found: {}", file_ref.path))
+            ConversationServiceError::NotFound(format!("{not_found_label}: {raw_path}"))
         })?;
-    if !file_path.starts_with(&canonical_root) {
+    if !crate::linked_directories::path_is_within_allowed_roots(&file_path, &allowed_roots) {
         return Err(ConversationServiceError::BadRequest(format!(
-            "File path must stay inside the workspace: {}",
-            file_ref.path
+            "File path must stay inside the workspace or linked projects: {raw_path}"
         )));
     }
+    Ok((file_path, Some(relative)))
+}
+
+async fn read_workspace_file_link(
+    working_dir: &str,
+    additional_directories: &[PathBuf],
+    file_ref: &agents::ConversationFileRef,
+) -> Result<AgentContentBlock, ConversationServiceError> {
+    let (file_path, relative) = resolve_allowed_asset_path(
+        working_dir,
+        additional_directories,
+        &file_ref.path,
+        "File not found",
+    )
+    .await?;
     // File-tree drops can be files or directories. Rejecting directories
     // left the durable input queued after Turn end because dispatch failed.
     if !file_path.is_file() && !file_path.is_dir() {
@@ -600,6 +708,8 @@ async fn read_workspace_file_link(
     }
     let uri = file_uri_for_path(&file_path);
     let name = relative
+        .as_deref()
+        .unwrap_or(&file_path)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(file_ref.path.as_str())
@@ -614,27 +724,16 @@ async fn read_workspace_file_link(
 
 async fn read_workspace_image_block(
     working_dir: &str,
+    additional_directories: &[PathBuf],
     relative_path: &str,
 ) -> Result<AgentContentBlock, ConversationServiceError> {
-    let relative = relative_agent_asset_path(relative_path)?;
-    let canonical_root = tokio::fs::canonicalize(working_dir)
-        .await
-        .map_err(|error| {
-            ConversationServiceError::NotFound(format!(
-                "Workspace directory is unavailable: {error}"
-            ))
-        })?;
-    let requested_path = canonical_root.join(&relative);
-    let file_path = tokio::fs::canonicalize(&requested_path)
-        .await
-        .map_err(|_| {
-            ConversationServiceError::NotFound(format!("Image not found: {relative_path}"))
-        })?;
-    if !file_path.starts_with(&canonical_root) {
-        return Err(ConversationServiceError::BadRequest(format!(
-            "Image path must stay inside the workspace: {relative_path}"
-        )));
-    }
+    let (file_path, relative) = resolve_allowed_asset_path(
+        working_dir,
+        additional_directories,
+        relative_path,
+        "Image not found",
+    )
+    .await?;
     if !file_path.is_file() {
         return Err(ConversationServiceError::NotFound(format!(
             "Image not found: {relative_path}"
@@ -642,6 +741,8 @@ async fn read_workspace_image_block(
     }
     if !is_image_agent_asset(&file_path) {
         let name = relative
+            .as_deref()
+            .unwrap_or(&file_path)
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(relative_path)
@@ -654,17 +755,24 @@ async fn read_workspace_image_block(
     let bytes = tokio::fs::read(&file_path).await.map_err(|error| {
         ConversationServiceError::Internal(format!("Failed to read image {relative_path}: {error}"))
     })?;
+    let uri = match relative {
+        Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+        None => utils::path::normalize_windows_extended_path_prefix(file_path.clone())
+            .to_string_lossy()
+            .replace('\\', "/"),
+    };
     Ok(AgentContentBlock::Image {
         data: BASE64.encode(bytes),
         mime_type: mime_type_for_agent_asset(&file_path).to_string(),
-        uri: Some(relative.to_string_lossy().replace('\\', "/")),
+        uri: Some(uri),
     })
 }
 
 fn file_uri_for_path(file_path: &Path) -> String {
-    url::Url::from_file_path(file_path)
+    let normalized = utils::path::normalize_windows_extended_path_prefix(file_path);
+    url::Url::from_file_path(&normalized)
         .map(|url| url.to_string())
-        .unwrap_or_else(|_| format!("file://{}", file_path.display()))
+        .unwrap_or_else(|_| format!("file://{}", normalized.display()))
 }
 
 fn is_image_agent_asset(path: &Path) -> bool {
@@ -679,11 +787,6 @@ fn is_image_agent_asset(path: &Path) -> bool {
 
 fn relative_agent_asset_path(path: &str) -> Result<PathBuf, ConversationServiceError> {
     let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        return Err(ConversationServiceError::BadRequest(format!(
-            "Image path must be workspace-relative: {path}"
-        )));
-    }
     let mut relative = PathBuf::new();
     for component in candidate.components() {
         match component {
@@ -691,14 +794,14 @@ fn relative_agent_asset_path(path: &str) -> Result<PathBuf, ConversationServiceE
             Component::CurDir => {}
             _ => {
                 return Err(ConversationServiceError::BadRequest(format!(
-                    "Image path must stay inside the workspace: {path}"
+                    "File path must stay inside the workspace or linked projects: {path}"
                 )));
             }
         }
     }
     if relative.as_os_str().is_empty() {
         return Err(ConversationServiceError::BadRequest(
-            "Image path cannot be empty".to_string(),
+            "File path cannot be empty".to_string(),
         ));
     }
     Ok(relative)
@@ -955,166 +1058,9 @@ pub(crate) fn parse_management_authentication(value: &str) -> AgentAuthenticatio
     }
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::symlink;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn prompt_blocks_reject_a_symlink_that_escapes_the_workspace() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let outside = tempfile::tempdir().expect("outside");
-        let secret = outside.path().join("secret.png");
-        std::fs::write(&secret, b"not for the workspace").expect("secret");
-        symlink(&secret, workspace.path().join("linked.png")).expect("symlink");
-
-        let error = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                String::new(),
-                &["linked.png".to_string()],
-                &[],
-            )
-            .await
-            .expect_err("symlink escape must fail");
-
-        assert!(matches!(error, ConversationServiceError::BadRequest(_)));
-    }
-
-    #[tokio::test]
-    async fn prompt_blocks_emit_resource_links_for_existing_files() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        std::fs::write(workspace.path().join("notes.md"), b"hello").expect("write");
-
-        let blocks = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                "see this".to_string(),
-                &[],
-                &[agents::ConversationFileRef {
-                    path: "notes.md".to_string(),
-                    start_line: Some(1),
-                    end_line: Some(2),
-                }],
-            )
-            .await
-            .expect("blocks");
-
-        assert!(matches!(
-            &blocks[0],
-            AgentContentBlock::Text { text } if text == "see this"
-        ));
-        assert!(matches!(
-            &blocks[1],
-            AgentContentBlock::Resource { title, uri }
-                if title.as_deref() == Some("notes.md:1-2") && uri.starts_with("file:")
-        ));
-    }
-
-    #[tokio::test]
-    async fn prompt_blocks_emit_resource_links_for_directories() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        std::fs::create_dir(workspace.path().join("src")).expect("dir");
-
-        let blocks = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                "see this".to_string(),
-                &[],
-                &[agents::ConversationFileRef {
-                    path: "src".to_string(),
-                    start_line: None,
-                    end_line: None,
-                }],
-            )
-            .await
-            .expect("blocks");
-
-        assert!(matches!(
-            &blocks[1],
-            AgentContentBlock::Resource { title, uri }
-                if title.as_deref() == Some("src") && uri.starts_with("file:")
-        ));
-    }
-
-    #[tokio::test]
-    async fn prompt_blocks_reject_missing_file_refs() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let error = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                "see this".to_string(),
-                &[],
-                &[agents::ConversationFileRef {
-                    path: "missing.md".to_string(),
-                    start_line: None,
-                    end_line: None,
-                }],
-            )
-            .await
-            .expect_err("missing file must fail");
-        assert!(matches!(error, ConversationServiceError::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn prompt_blocks_emit_resource_links_for_videos() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        std::fs::write(workspace.path().join("clip.mp4"), b"fake-mp4").expect("write");
-
-        let blocks = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                "watch this".to_string(),
-                &["clip.mp4".to_string()],
-                &[],
-            )
-            .await
-            .expect("blocks");
-
-        assert!(matches!(
-            &blocks[0],
-            AgentContentBlock::Text { text } if text == "watch this"
-        ));
-        assert!(matches!(
-            &blocks[1],
-            AgentContentBlock::Resource { title, uri }
-                if title.as_deref() == Some("clip.mp4") && uri.starts_with("file:")
-        ));
-    }
-
-    #[tokio::test]
-    async fn prompt_blocks_emit_resource_links_for_documents() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        std::fs::write(workspace.path().join("notes.md"), b"# hi").expect("write");
-        std::fs::write(workspace.path().join("report.pdf"), b"%PDF").expect("write");
-
-        let blocks = DefaultConversationHost::default()
-            .build_prompt_blocks(
-                workspace.path().to_str().expect("utf8 path"),
-                "read these".to_string(),
-                &["notes.md".to_string(), "report.pdf".to_string()],
-                &[],
-            )
-            .await
-            .expect("blocks");
-
-        assert!(matches!(
-            &blocks[0],
-            AgentContentBlock::Text { text } if text == "read these"
-        ));
-        assert!(matches!(
-            &blocks[1],
-            AgentContentBlock::Resource { title, uri }
-                if title.as_deref() == Some("notes.md") && uri.starts_with("file:")
-        ));
-        assert!(matches!(
-            &blocks[2],
-            AgentContentBlock::Resource { title, uri }
-                if title.as_deref() == Some("report.pdf") && uri.starts_with("file:")
-        ));
-    }
-}
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod working_dir_tests {

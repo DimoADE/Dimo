@@ -1122,6 +1122,7 @@ impl ConversationSessionService {
         agents::terminal::agent_terminal_registry()
             .release_all_for_session(session_id)
             .await;
+        crate::linked_directories::clear_linked_projects_fingerprint(conversation_id);
         self.update_runtime_state(conversation_id, |state| {
             state.connection_id = None;
             state.active_prompt_id = None;
@@ -1134,6 +1135,8 @@ impl ConversationSessionService {
 
     pub(super) async fn forget_conversation_runtime(&self, conversation_id: Uuid) {
         super::clear_pending_workspace_switch(conversation_id);
+        crate::linked_directories::clear_linked_projects_fingerprint(conversation_id);
+        self.ctx.input_edit_locks.clear_conversation(conversation_id);
         self.prune_turn_lock(conversation_id).await;
         self.ctx
             .runtime_states

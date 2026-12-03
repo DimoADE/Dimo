@@ -222,4 +222,81 @@ describe('useSessionComposerSubmitActions', () => {
       'StateConflict: queued input was already claimed'
     );
   });
+
+  it('steers directly when messageSendMode is insert while a turn is running', () => {
+    const onSteerFollowUp = vi.fn();
+    const queueMessage = vi.fn().mockResolvedValue(undefined);
+    const onSubmitFollowUp = vi.fn();
+
+    const { result } = renderHook(() =>
+      useSessionComposerSubmitActions({
+        localMessage: 'insert now',
+        conflictResolutionInstructions: null,
+        reviewMarkdown: '',
+        attachedImagePaths: [],
+        effectiveExecutorProfile: profile,
+        isAttemptRunning: true,
+        isQueued: false,
+        isEditingQueued: false,
+        messageSendMode: 'insert',
+        clearStopping: vi.fn(),
+        cancelDebouncedSave: vi.fn(),
+        saveToScratch: vi.fn(),
+        queueMessage,
+        onAfterQueueCleanup: vi.fn(),
+        onSubmitFollowUp,
+        onSteerFollowUp,
+      })
+    );
+
+    act(() => {
+      result.current.handleComposerSubmit('insert now');
+    });
+
+    expect(onSteerFollowUp).toHaveBeenCalledWith('insert now');
+    expect(queueMessage).not.toHaveBeenCalled();
+    expect(onSubmitFollowUp).not.toHaveBeenCalled();
+  });
+
+  it('still updates the edited queued message instead of steering even in insert mode', async () => {
+    const onSteerFollowUp = vi.fn();
+    const queueMessage = vi.fn().mockResolvedValue(undefined);
+
+    const { result } = renderHook(() =>
+      useSessionComposerSubmitActions({
+        localMessage: 'edited queued item',
+        conflictResolutionInstructions: null,
+        reviewMarkdown: '',
+        attachedImagePaths: [],
+        effectiveExecutorProfile: profile,
+        isAttemptRunning: true,
+        isQueued: true,
+        isEditingQueued: true,
+        messageSendMode: 'insert',
+        clearStopping: vi.fn(),
+        cancelDebouncedSave: vi.fn(),
+        saveToScratch: vi.fn(),
+        queueMessage,
+        onAfterQueueCleanup: vi.fn(),
+        onSubmitFollowUp: vi.fn(),
+        onSteerFollowUp,
+      })
+    );
+
+    act(() => {
+      result.current.handleComposerSubmit('edited queued item');
+    });
+
+    expect(onSteerFollowUp).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(queueMessage).toHaveBeenCalledWith(
+        'edited queued item',
+        profile,
+        [],
+        [],
+        'edited queued item'
+      )
+    );
+  });
 });
+

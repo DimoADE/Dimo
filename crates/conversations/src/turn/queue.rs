@@ -163,6 +163,20 @@ impl ConversationSessionService {
                 "released expired conversation input claims before dispatch"
             );
         }
+        if let Some(head_input_id) = {
+            let mut conn = pool.acquire().await?;
+            db::models::conversation_input::ConversationInputRecord::first_queued_id_on_connection(
+                &mut conn,
+                conversation_id,
+            )
+            .await?
+        } && self
+            .ctx
+            .input_edit_locks
+            .is_locked(conversation_id, head_input_id)
+        {
+            return Ok(None);
+        }
         let Some(claim) = inputs
             .claim_next(conversation_id, chrono::Duration::seconds(30))
             .await?
@@ -247,6 +261,133 @@ impl ConversationSessionService {
                 Err(error)
             }
         }
+    }
+
+    pub fn unlock_input_edit(&self, conversation_id: Uuid, input_id: Uuid) -> bool {
+        self.ctx.input_edit_locks.unlock(conversation_id, input_id)
+    }
+
+    /// Acquires or releases an edit hold on a queued input.
+    ///
+    /// Acquiring takes the per-conversation turn lock so it cannot race with
+    /// `dispatch_one_queued_input` claiming the same row. Releasing triggers
+    /// immediate queue dispatch if the conversation is now idle.
+    pub async fn set_input_editing(
+        &self,
+        conversation_id: Uuid,
+        input_id: Uuid,
+        editing: bool,
+        lease_ms: Option<u64>,
+    ) -> Result<crate::ConversationInputView, ConversationServiceError> {
+        let pool = &self.ctx.deployment.db().pool;
+        let inputs = ConversationInputControl::with_publisher(
+            pool.clone(),
+            self.ctx.event_publisher.clone(),
+        );
+        if editing {
+            let turn_lock = self.turn_lock(conversation_id).await;
+            let _turn_guard = turn_lock.lock().await;
+            let current = inputs.find(conversation_id, input_id).await?;
+            if !matches!(
+                current.status,
+                ConversationInputStatus::Queued | ConversationInputStatus::Scheduled
+            ) {
+                return Err(ConversationServiceError::Conflict(format!(
+                    "Conversation input {input_id} is no longer queued"
+                )));
+            }
+            let lease = lease_ms
+                .map(std::time::Duration::from_millis)
+                .unwrap_or(crate::DEFAULT_INPUT_EDIT_LEASE);
+            let expires_at = self
+                .ctx
+                .input_edit_locks
+                .lock(conversation_id, input_id, lease);
+            let wakeup_ctx = self.ctx.clone();
+            tokio::spawn(async move {
+                let now = std::time::Instant::now();
+                let wait = expires_at
+                    .saturating_duration_since(now)
+                    .saturating_add(std::time::Duration::from_millis(50));
+                tokio::time::sleep(wait).await;
+                if !wakeup_ctx
+                    .input_edit_locks
+                    .is_locked(conversation_id, input_id)
+                    && let Err(error) = ConversationSessionService::new(wakeup_ctx)
+                        .dispatch_next_queued_input(conversation_id)
+                        .await
+                {
+                    tracing::warn!(
+                        %conversation_id,
+                        %input_id,
+                        %error,
+                        "failed to resume queued dispatch after edit lock expiry"
+                    );
+                }
+            });
+            drop(_turn_guard);
+        } else {
+            self.ctx.input_edit_locks.unlock(conversation_id, input_id);
+            if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
+                tracing::warn!(
+                    %conversation_id,
+                    %input_id,
+                    %error,
+                    "failed to dispatch queued conversation input after edit ended"
+                );
+            }
+        }
+        let mut list = inputs.list(conversation_id).await?;
+        self.annotate_inputs_with_edit_state(conversation_id, &mut list)
+            .await?;
+        if let Some(view) = list.into_iter().find(|item| item.id == input_id) {
+            return Ok(view);
+        }
+        let mut view = inputs.find(conversation_id, input_id).await?;
+        self.annotate_inputs_with_edit_state(conversation_id, std::slice::from_mut(&mut view))
+            .await?;
+        Ok(view)
+    }
+
+    pub async fn annotate_inputs_with_edit_state(
+        &self,
+        conversation_id: Uuid,
+        views: &mut [crate::ConversationInputView],
+    ) -> Result<(), ConversationServiceError> {
+        let locked_ids = self.ctx.input_edit_locks.locked_input_ids(conversation_id);
+        if locked_ids.is_empty() {
+            return Ok(());
+        }
+        let pool = &self.ctx.deployment.db().pool;
+        let has_in_flight_turn = if let Some(conversation) =
+            ConversationRecord::find_by_id(pool, conversation_id).await?
+            && let Some(active_turn_id) = conversation.active_turn_id
+            && let Some(active_turn) =
+                ConversationTurnRecord::find_by_id(pool, active_turn_id).await?
+        {
+            is_in_flight_turn_status(&active_turn.status)
+        } else {
+            false
+        };
+
+        let mut checked_head_queued = false;
+        let mut head_blocked_by_edit = false;
+        for view in views.iter_mut() {
+            let is_editing = locked_ids.contains(&view.id);
+            view.is_editing = is_editing;
+            if view.status == ConversationInputStatus::Queued {
+                if !checked_head_queued {
+                    checked_head_queued = true;
+                    if !has_in_flight_turn && is_editing {
+                        head_blocked_by_edit = true;
+                    }
+                }
+                view.blocked_by_edit = head_blocked_by_edit;
+            } else {
+                view.blocked_by_edit = false;
+            }
+        }
+        Ok(())
     }
 
     /// Resume durable queues after host event persistence is online. Each

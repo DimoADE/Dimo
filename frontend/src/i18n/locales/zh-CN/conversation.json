@@ -305,7 +305,11 @@
     "copy": "复制",
     "copied": "已复制",
     "prevRequest": "上一条权限请求",
-    "nextRequest": "下一条权限请求"
+    "nextRequest": "下一条权限请求",
+    "linkForSession": "本会话关联此目录",
+    "linkPermanently": "永久关联到当前项目",
+    "outsideWorkspaceProject": "目标位于当前工作区之外 · 属于项目 {{name}}",
+    "outsideWorkspacePath": "目标位于当前工作区之外 · {{path}}"
   },
   "messageTurnView": {
     "streamingOutput": "AI 正在输出...",
@@ -789,5 +793,30 @@
     "editPrompt": "编辑继续指令",
     "savePrompt": "保存",
     "promptPlaceholder": "请接着刚才的进度继续。"
+  },
+  "linkedDirs": {
+    "title": "关联目录",
+    "titleWithCount": "关联目录（{{count}}）",
+    "fromProject": "来自项目关联",
+    "sessionOnly": "仅本次会话",
+    "manage": "管理",
+    "empty": "当前会话未关联额外目录",
+    "acpUnsupported": "当前 Agent 不支持自动目录放行，修改外部文件时仍需审批。",
+    "linkProject": "关联已有项目",
+    "chooseFolder": "选择文件夹",
+    "chooseFolderTitle": "选择要关联到本会话的文件夹",
+    "searchPlaceholder": "搜索已有项目…",
+    "noAvailableProjects": "暂无可关联的其他项目",
+    "back": "返回",
+    "pathMissing": "路径不存在",
+    "removeDirectory": "移除 {{name}}"
+  },
+  "sandboxBlocked": {
+    "message": "沙箱阻止了访问工作区外目录「{{name}}」。",
+    "linkToSession": "将 {{name}} 关联到本会话",
+    "linkAndRetry": "将 {{name}} 关联到本会话并重试",
+    "linkedCanRetry": "已将「{{name}}」关联到本会话，现在可以重试。",
+    "linkedAndRetrying": "已将「{{name}}」关联到本会话，正在重试…",
+    "dismiss": "关闭提示"
   }
 }

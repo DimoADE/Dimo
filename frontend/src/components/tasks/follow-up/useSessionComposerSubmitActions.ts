@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import type { ExecutorProfileId } from 'shared/types';
+import type { ExecutorProfileId, MessageSendMode } from 'shared/types';
 import {
   buildQueuedFollowUp,
   getSubmitShortcutAction,
@@ -29,6 +29,7 @@ export function useSessionComposerSubmitActions({
   isAttemptRunning,
   isQueued,
   isEditingQueued = false,
+  messageSendMode = 'queue',
   canSendFollowUp = true,
   clearStopping,
   cancelDebouncedSave,
@@ -36,6 +37,7 @@ export function useSessionComposerSubmitActions({
   queueMessage,
   onAfterQueueCleanup,
   onSubmitFollowUp,
+  onSteerFollowUp,
   onQueueError,
   onRestoreFailedQueueDraft,
 }: {
@@ -47,6 +49,7 @@ export function useSessionComposerSubmitActions({
   isAttemptRunning: boolean;
   isQueued: boolean;
   isEditingQueued?: boolean;
+  messageSendMode?: MessageSendMode;
   canSendFollowUp?: boolean;
   clearStopping: () => void;
   cancelDebouncedSave: () => void;
@@ -64,6 +67,7 @@ export function useSessionComposerSubmitActions({
   ) => Promise<void> | void;
   onAfterQueueCleanup: () => void | Promise<void>;
   onSubmitFollowUp: (message: string) => void;
+  onSteerFollowUp?: (message: string) => Promise<void> | void;
   onQueueError?: (errorMessage: string | null) => void;
   onRestoreFailedQueueDraft?: (
     draftMessage: string,
@@ -127,8 +131,30 @@ export function useSessionComposerSubmitActions({
 
   const handleComposerSubmit = useCallback(
     (submittedMessage: string): boolean => {
-      const action = getSubmitShortcutAction({ isAttemptRunning, isQueued });
-      if (isEditingQueued || action === 'queue') {
+      const action = getSubmitShortcutAction({
+        isAttemptRunning,
+        isQueued,
+        isEditingQueued,
+        messageSendMode,
+      });
+      if (action === 'steer') {
+        const queuedFollowUp = buildQueuedFollowUp({
+          message: submittedMessage,
+          conflictMarkdown: conflictResolutionInstructions,
+          reviewMarkdown,
+          images: attachedImagePaths,
+          executorProfile: effectiveExecutorProfile,
+        });
+        if (!queuedFollowUp) return false;
+        if (onSteerFollowUp) {
+          void onSteerFollowUp(submittedMessage);
+        } else {
+          void handleQueueMessage(submittedMessage);
+        }
+        queueMicrotask(() => cancelDebouncedSave());
+        return true;
+      }
+      if (action === 'queue') {
         const queuedFollowUp = buildQueuedFollowUp({
           message: submittedMessage,
           conflictMarkdown: conflictResolutionInstructions,
@@ -159,6 +185,8 @@ export function useSessionComposerSubmitActions({
       isAttemptRunning,
       isEditingQueued,
       isQueued,
+      messageSendMode,
+      onSteerFollowUp,
       onSubmitFollowUp,
       reviewMarkdown,
     ]

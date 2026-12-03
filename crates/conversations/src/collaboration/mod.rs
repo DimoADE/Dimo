@@ -181,13 +181,37 @@ pub trait TurnInterruptor: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// Publisher, idle-start and turn-stop hooks for one host process. Tests omit
-/// them.
+/// Request passed to `TurnSteerer` when collaboration send mode is configured
+/// to insert/steer into an active turn instead of queueing.
+#[derive(Debug, Clone)]
+pub struct CollaborationSteerRequest {
+    pub conversation_id: Uuid,
+    pub operation_id: Uuid,
+    pub expected_turn_id: Uuid,
+    pub text: String,
+    pub display_text: Option<String>,
+    pub principal: serde_json::Value,
+    pub promoted_input_id: Option<Uuid>,
+    pub promoted_input_expected_revision: Option<u64>,
+}
+
+/// Steers an active collaboration member turn when the configured collaboration
+/// send mode is `insert`.
+#[async_trait]
+pub trait TurnSteerer: Send + Sync {
+    async fn should_insert_user_messages(&self) -> bool;
+
+    async fn steer_turn(&self, request: CollaborationSteerRequest) -> Result<Option<Uuid>, String>;
+}
+
+/// Publisher, idle-start, turn-steer and turn-stop hooks for one host process.
+/// Tests omit them.
 #[derive(Clone, Default)]
 pub struct DeliveryContext {
     pub publisher: Option<Arc<dyn crate::ConversationEventPublisher>>,
     pub dispatcher: Option<Arc<dyn IdleTurnDispatcher>>,
     pub interruptor: Option<Arc<dyn TurnInterruptor>>,
+    pub steerer: Option<Arc<dyn TurnSteerer>>,
     pub space_changed: Option<Arc<dyn Fn(CollaborationSpaceChangedEvent) + Send + Sync>>,
 }
 

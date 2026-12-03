@@ -112,6 +112,8 @@ async fn insert_dead_test_connection(
             child_pid: Arc::new(std::sync::Mutex::new(None)),
             process_job: Arc::new(std::sync::Mutex::new(None)),
             status: Arc::new(std::sync::Mutex::new(AgentConnectionStatus::Ready)),
+            additional_directories: Arc::new(RwLock::new(Vec::new())),
+            bound_additional_directories: Arc::new(RwLock::new(HashMap::new())),
             task,
         },
     );

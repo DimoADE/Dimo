@@ -80,6 +80,7 @@ impl ConversationSessionService {
             .bind(conversation_id).bind(&key).execute(pool).await?;
         let _ = sqlx::query("UPDATE conversation_agent_bindings SET continuation_key = ?, is_resume_head = 1 WHERE id = (SELECT active_agent_binding_id FROM sessions WHERE id = ?)")
             .bind(&key).bind(conversation_id).execute(pool).await?;
+        crate::linked_directories::clear_linked_projects_fingerprint(conversation_id);
         let controls = self
             .ctx
             .agent_runtime
@@ -1008,12 +1009,15 @@ impl ConversationSessionService {
                     .resolve_working_dir(&workspace, &container_ref, &repos)
             })
             .unwrap_or_else(|| container_ref.clone());
-        let additional_directories = self.ctx.host.resolve_additional_directories(
-            &workspace,
-            &container_ref,
-            &repos,
-            &working_dir,
-        );
+        let (additional_directories, _) = self
+            .resolve_session_linked_directories(
+                Some(&workspace),
+                Some(&container_ref),
+                &repos,
+                &working_dir,
+                conversation_id,
+            )
+            .await;
         if active_binding_any_agent.as_ref().is_some_and(|binding| {
             binding.resume_allowed
                 && !binding.working_dir.trim().is_empty()

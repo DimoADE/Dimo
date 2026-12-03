@@ -1442,6 +1442,13 @@ impl AgentRuntime {
                 .session_connection_is_reusable(&existing_session, &input)
                 .await
             {
+                let _ = self
+                    .connection_manager
+                    .set_additional_directories(
+                        existing_session.connection_id,
+                        input.additional_directories,
+                    )
+                    .await;
                 return Ok(existing_session);
             }
             // A Ready-looking leftover from cancel-without-ack is dirty: its
@@ -1742,6 +1749,11 @@ impl AgentRuntime {
                 connection.launch.env.clone(),
             )
         };
+        let existing_additional_directories = self
+            .connection_manager
+            .additional_directories(connection_id)
+            .await
+            .unwrap_or_default();
         if !self.state.read().await.sessions.contains_key(&session_id) {
             self.new_session_with_id(connection_id, session_id, String::new())
                 .await?;
@@ -1751,7 +1763,7 @@ impl AgentRuntime {
             launch_lock,
             workspace_id,
             working_dir,
-            additional_directories: Vec::new(),
+            additional_directories: existing_additional_directories,
             session_id,
             acp_session_id: String::new(),
             auto_approve_mode,
@@ -2987,6 +2999,51 @@ impl AgentRuntime {
                 .set_auto_approve_mode(connection_id, next_mode)
                 .await;
         }
+    }
+
+    /// Dynamically updates `additional_directories` on a live connection without
+    /// interrupting any in-flight turn. Takes effect on the next prompt turn
+    /// (native engines) or triggers an ACP `session/resume` / `session/load`
+    /// rebind when the server advertises `additionalDirectories`.
+    pub async fn update_connection_additional_directories(
+        &self,
+        connection_id: AgentConnectionId,
+        additional_directories: Vec<PathBuf>,
+    ) -> AgentResult<()> {
+        self.connection_manager
+            .set_additional_directories(connection_id, additional_directories)
+            .await
+    }
+
+    /// Dynamically updates `additional_directories` on the live connection
+    /// bound to `session_id`.
+    pub async fn update_session_additional_directories(
+        &self,
+        session_id: AgentSessionId,
+        additional_directories: Vec<PathBuf>,
+    ) -> AgentResult<()> {
+        let connection_id = self
+            .live_connection_id(session_id)
+            .await
+            .ok_or_else(|| AgentError::SessionNotFound(session_id.to_string()))?;
+        self.connection_manager
+            .set_additional_directories(connection_id, additional_directories)
+            .await
+    }
+
+    /// Returns the live `additional_directories` currently applied to
+    /// `session_id`'s connection.
+    pub async fn session_additional_directories(
+        &self,
+        session_id: AgentSessionId,
+    ) -> AgentResult<Vec<PathBuf>> {
+        let connection_id = self
+            .live_connection_id(session_id)
+            .await
+            .ok_or_else(|| AgentError::SessionNotFound(session_id.to_string()))?;
+        self.connection_manager
+            .additional_directories(connection_id)
+            .await
     }
 
     pub async fn respond_elicitation(

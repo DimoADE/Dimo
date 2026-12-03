@@ -815,7 +815,16 @@ link_open_behavior: LinkOpenBehavior,
  * Host collaboration space. Default on. Only new sessions pick up
  * the MCP tools and skill.
  */
-multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, mcp_exposure_mode: McpExposureMode, };
+multi_agent_enabled: boolean, multi_agent_depth_limit: number, multi_agent_completed_cache_max_mb: number, multi_agent_conversation_list_default_days: number, multi_agent_delay_max_hours: number, multi_agent_agent_defaults: { [key in string]?: MultiAgentAgentDefault }, mcp_exposure_mode: McpExposureMode,
+/**
+ * How newly submitted messages behave while a normal conversation turn is running.
+ */
+message_send_mode: MessageSendMode,
+/**
+ * Optional override for collaboration spaces (Bot DMs and group chats).
+ * When `None`, follows `message_send_mode`.
+ */
+collaboration_message_send_mode: MessageSendMode | null, };
 
 export type NotificationConfig = { sound_enabled: boolean, push_enabled: boolean, sound_file: SoundFile, notify_when: NotificationWhen, };
 
@@ -2236,7 +2245,7 @@ providerInstanceId?: string, };
 
 export type ConversationInputStatus = "queued" | "scheduled" | "claimed" | "dispatched" | "cancelled";
 
-export type ConversationInputView = { id: string, conversationId: string, operationId: string, revision: bigint, sortKey: bigint, status: ConversationInputStatus, payload: ConversationInputPayload, principal: JsonValue, claimToken: string | null, claimDeadline: string | null, turnId: string | null, createdAt: string, updatedAt: string, deliverAt?: string | null, };
+export type ConversationInputView = { id: string, conversationId: string, operationId: string, revision: bigint, sortKey: bigint, status: ConversationInputStatus, payload: ConversationInputPayload, principal: JsonValue, claimToken: string | null, claimDeadline: string | null, turnId: string | null, createdAt: string, updatedAt: string, deliverAt?: string | null, isEditing: boolean, blockedByEdit: boolean, };
 
 export type ConversationInputSubmission = { input: ConversationInputView, turn: ConversationTurnSnapshot | null, };
 
@@ -2579,3 +2588,25 @@ export type MusePluginView = { id: string, name: string, version: string | null,
 export type ContextUsageCategory = { name: string, tokens: bigint, deferred?: boolean, };
 
 export type McpExposureMode = "auto" | "full" | "deferred_proxy";
+
+export type MessageSendMode = "queue" | "insert";
+
+export type LinkedDirectoryAccessMode = "read_write" | "read_only";
+
+export type ProjectLinkInput = { target_project_id: string | null, external_path: string | null, label: string | null, access_mode: LinkedDirectoryAccessMode | null, };
+
+export type ProjectLinkValidationViolation = { index: number | null, field: string, code: string, message: string, };
+
+export type ProjectLinkView = { id: string, project_id: string, target_project_id: string | null, resolved_path: string, display_name: string, is_git: boolean, path_exists: boolean, access_mode: LinkedDirectoryAccessMode, sort_order: bigint, };
+
+export type ProjectLinksChanged = { project_id: string, };
+
+export type SessionDirectorySource = "project_link" | "session_override";
+
+export type SessionExtraDirectoriesChanged = { session_id: string, effective_count: number, };
+
+export type SessionExtraDirectoryView = { id: string, session_id: string, target_project_id: string | null, path: string, display_name: string, is_git: boolean, path_exists: boolean, access_mode: LinkedDirectoryAccessMode,
+/**
+ * `project_link` comes from the project's persistent links; `session_override` comes from a session-scoped mount.
+ */
+source: SessionDirectorySource, };

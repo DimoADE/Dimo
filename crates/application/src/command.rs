@@ -17,9 +17,10 @@ use crate::{
     NoopConversationSubscriptions, PauseWorkflowRequest, PauseWorkflowStepRequest, Principal,
     PublishWorkflowRequest, ReorderConversationInputRequest, RespondConversationPermission,
     RespondConversationQuestion, ResumePausedWorkflowRequest, ResumeWorkflowRequest,
-    SalvageConversationFeedback, StartConversationTurn, StartWorkflowRequest,
-    SteerConversationTurnRequest, SubmitConversationFeedback, SubmitConversationInputRequest,
-    SubmitWorkflowStepInputRequest, UpdateConversationInputRequest, ValidateWorkflowRequest,
+    SalvageConversationFeedback, SetConversationInputEditingRequest, StartConversationTurn,
+    StartWorkflowRequest, SteerConversationTurnRequest, SubmitConversationFeedback,
+    SubmitConversationInputRequest, SubmitWorkflowStepInputRequest, UpdateConversationInputRequest,
+    ValidateWorkflowRequest,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +67,7 @@ pub enum RegisteredCommand {
     ConversationInputUpdate,
     ConversationInputReorder,
     ConversationInputCancel,
+    ConversationInputSetEditing,
     ConversationRespondPermission,
     ConversationRespondQuestion,
     ConversationCancelTurn,
@@ -126,6 +128,7 @@ impl RegisteredCommand {
             Self::ConversationInputUpdate => "conversation_input_update",
             Self::ConversationInputReorder => "conversation_input_reorder",
             Self::ConversationInputCancel => "conversation_input_cancel",
+            Self::ConversationInputSetEditing => "conversation_input_set_editing",
             Self::ConversationRespondPermission => "conversation_respond_permission",
             Self::ConversationRespondQuestion => "conversation_respond_question",
             Self::ConversationCancelTurn => "conversation_cancel_turn",
@@ -186,6 +189,7 @@ impl RegisteredCommand {
             RegisteredCommand::ConversationInputUpdate,
             RegisteredCommand::ConversationInputReorder,
             RegisteredCommand::ConversationInputCancel,
+            RegisteredCommand::ConversationInputSetEditing,
             RegisteredCommand::ConversationRespondPermission,
             RegisteredCommand::ConversationRespondQuestion,
             RegisteredCommand::ConversationCancelTurn,
@@ -254,7 +258,8 @@ impl RegisteredCommand {
             | Self::ConversationInputSubmit
             | Self::ConversationInputUpdate
             | Self::ConversationInputReorder
-            | Self::ConversationInputCancel => "conversation.write",
+            | Self::ConversationInputCancel
+            | Self::ConversationInputSetEditing => "conversation.write",
             Self::ConversationSteer => "conversation.steer",
             Self::ConversationRespondPermission => "conversation.permission",
             Self::ConversationRespondQuestion => "conversation.question",
@@ -347,6 +352,7 @@ impl FromStr for RegisteredCommand {
             "conversation_input_update" => Ok(Self::ConversationInputUpdate),
             "conversation_input_reorder" => Ok(Self::ConversationInputReorder),
             "conversation_input_cancel" => Ok(Self::ConversationInputCancel),
+            "conversation_input_set_editing" => Ok(Self::ConversationInputSetEditing),
             "conversation_respond_permission" => Ok(Self::ConversationRespondPermission),
             "conversation_respond_question" => Ok(Self::ConversationRespondQuestion),
             "conversation_cancel_turn" => Ok(Self::ConversationCancelTurn),
@@ -541,6 +547,11 @@ struct ConversationInputReorderArgs {
 #[derive(Deserialize)]
 struct ConversationInputCancelArgs {
     request: CancelConversationInputRequest,
+}
+
+#[derive(Deserialize)]
+struct ConversationInputSetEditingArgs {
+    request: SetConversationInputEditingRequest,
 }
 
 #[derive(Deserialize)]
@@ -1253,6 +1264,23 @@ where
                 let result = self
                     .core
                     .cancel_conversation_input(principal, operation_id.as_uuid(), args.request)
+                    .await
+                    .map_err(|error| with_operation_id(error, operation_id))?;
+                serialize_result(command, operation_id, result)?
+            }
+            RegisteredCommand::ConversationInputSetEditing => {
+                let args = serde_json::from_value::<ConversationInputSetEditingArgs>(args)
+                    .map_err(|error| {
+                        ErrorEnvelope::new(
+                            ErrorCode::BadRequest,
+                            format!("invalid arguments for {}: {error}", command.as_str()),
+                            false,
+                            operation_id,
+                        )
+                    })?;
+                let result = self
+                    .core
+                    .set_conversation_input_editing(principal, args.request)
                     .await
                     .map_err(|error| with_operation_id(error, operation_id))?;
                 serialize_result(command, operation_id, result)?

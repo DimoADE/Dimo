@@ -261,7 +261,8 @@
     "createProjectDesc": "初始化一个新的本地项目目录",
     "cloneRepoDesc": "从 Git 远端地址克隆仓库并打开",
     "dropFolderHint": "支持将本地项目文件夹直接拖入窗口打开",
-    "enterGlobalProject": "进入全局临时空间（无需绑定代码目录）"
+    "enterGlobalProject": "进入全局临时空间（无需绑定代码目录）",
+    "manageLinkedProjects": "管理关联项目…"
   },
   "canvasSessionList": {
     "hide": "隐藏会话列表",

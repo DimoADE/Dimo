@@ -129,6 +129,26 @@ impl McpExposureMode {
     }
 }
 
+/// Controls how a newly submitted message is handled while the target
+/// conversation already has an active running turn.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum MessageSendMode {
+    #[default]
+    Queue,
+    Insert,
+}
+
+impl MessageSendMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Insert => "insert",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct Config {
     pub config_version: String,
@@ -225,6 +245,13 @@ pub struct Config {
     pub multi_agent_agent_defaults: std::collections::BTreeMap<String, MultiAgentAgentDefault>,
     #[serde(default)]
     pub mcp_exposure_mode: McpExposureMode,
+    /// How newly submitted messages behave while a normal conversation turn is running.
+    #[serde(default)]
+    pub message_send_mode: MessageSendMode,
+    /// Optional override for collaboration spaces (Bot DMs and group chats).
+    /// When `None`, follows `message_send_mode`.
+    #[serde(default)]
+    pub collaboration_message_send_mode: Option<MessageSendMode>,
 }
 
 impl Config {
@@ -276,7 +303,14 @@ impl Config {
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
             mcp_exposure_mode: McpExposureMode::default(),
+            message_send_mode: MessageSendMode::default(),
+            collaboration_message_send_mode: None,
         }
+    }
+
+    pub fn effective_collaboration_message_send_mode(&self) -> MessageSendMode {
+        self.collaboration_message_send_mode
+            .unwrap_or(self.message_send_mode)
     }
 
     pub fn clamp_multi_agent(&mut self) {
@@ -372,6 +406,8 @@ impl Default for Config {
             multi_agent_delay_max_hours: default_multi_agent_delay_max_hours(),
             multi_agent_agent_defaults: std::collections::BTreeMap::new(),
             mcp_exposure_mode: McpExposureMode::default(),
+            message_send_mode: MessageSendMode::default(),
+            collaboration_message_send_mode: None,
         }
     }
 }
@@ -562,6 +598,44 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&super::McpExposureMode::Full).expect("serialize full"),
             "\"full\""
+        );
+    }
+
+    #[test]
+    fn message_send_mode_defaults_to_queue_and_collaboration_inherits_until_overridden() {
+        let mut config = Config::default();
+        assert_eq!(config.message_send_mode, super::MessageSendMode::Queue);
+        assert_eq!(config.collaboration_message_send_mode, None);
+        assert_eq!(
+            config.effective_collaboration_message_send_mode(),
+            super::MessageSendMode::Queue
+        );
+
+        // Changing main mode propagates to collaboration when no explicit override exists.
+        config.message_send_mode = super::MessageSendMode::Insert;
+        assert_eq!(
+            config.effective_collaboration_message_send_mode(),
+            super::MessageSendMode::Insert
+        );
+
+        // Setting an explicit collaboration override decouples it from main mode.
+        config.collaboration_message_send_mode = Some(super::MessageSendMode::Queue);
+        assert_eq!(
+            config.effective_collaboration_message_send_mode(),
+            super::MessageSendMode::Queue
+        );
+
+        // Older v9 configs without the new keys deserialize cleanly with defaults.
+        let mut saved = serde_json::to_value(Config::default()).expect("serialize");
+        let obj = saved.as_object_mut().expect("object");
+        obj.remove("message_send_mode");
+        obj.remove("collaboration_message_send_mode");
+        let loaded: Config = serde_json::from_value(saved).expect("load");
+        assert_eq!(loaded.message_send_mode, super::MessageSendMode::Queue);
+        assert_eq!(loaded.collaboration_message_send_mode, None);
+        assert_eq!(
+            serde_json::to_string(&super::MessageSendMode::Insert).expect("serialize insert"),
+            "\"insert\""
         );
     }
 }

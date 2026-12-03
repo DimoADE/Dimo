@@ -45,6 +45,7 @@ async fn idle_send_dispatches_only_through_the_dispatcher() {
             publisher: None,
             dispatcher: Some(Arc::new(RecordingDispatcher { turn_id })),
             interruptor: None,
+            steerer: None,
             space_changed: None,
         },
     )
@@ -5165,3 +5166,139 @@ async fn supervisor_provision_activity_streams_live_and_persists_on_finalize() {
         json!("space-dev-team")
     );
 }
+
+struct RecordingSteerer {
+    insert_enabled: bool,
+    steered_turn_id: Uuid,
+    requests: Arc<tokio::sync::Mutex<Vec<CollaborationSteerRequest>>>,
+}
+
+#[async_trait]
+impl TurnSteerer for RecordingSteerer {
+    async fn should_insert_user_messages(&self) -> bool {
+        self.insert_enabled
+    }
+
+    async fn steer_turn(&self, request: CollaborationSteerRequest) -> Result<Option<Uuid>, String> {
+        self.requests.lock().await.push(request);
+        Ok(Some(self.steered_turn_id))
+    }
+}
+
+#[tokio::test]
+async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_but_queues_bot_messages() {
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let bot_a = Uuid::new_v4();
+    let bot_b = Uuid::new_v4();
+    create_session(&pool, bot_a, workspace, Some("BotA")).await;
+    create_session(&pool, bot_b, workspace, Some("BotB")).await;
+    let space = space_of(&pool, bot_a).await;
+    add_space_member(&pool, bot_a, &space, bot_b, "BotB", Uuid::new_v4())
+        .await
+        .unwrap();
+
+    mark_running(&pool, bot_a).await;
+    mark_running(&pool, bot_b).await;
+
+    let steered_turn_id = Uuid::new_v4();
+    let insert_requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let insert_ctx = DeliveryContext {
+        publisher: None,
+        dispatcher: None,
+        interruptor: None,
+        steerer: Some(Arc::new(RecordingSteerer {
+            insert_enabled: true,
+            steered_turn_id,
+            requests: insert_requests.clone(),
+        })),
+        space_changed: None,
+    };
+
+    // 1. User direct message to busy BotA in insert mode steers immediately.
+    let (dm_receipt, _dm_workspace) = send_user_text_to_conversation(
+        &pool,
+        bot_a,
+        Uuid::new_v4(),
+        "urgent DM follow-up",
+        &insert_ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dm_receipt.delivered, "dispatched");
+    assert_eq!(dm_receipt.turn_id, Some(steered_turn_id));
+    assert_eq!(insert_requests.lock().await.len(), 1);
+    assert_eq!(insert_requests.lock().await[0].conversation_id, bot_a);
+    assert!(insert_requests.lock().await[0].promoted_input_id.is_some());
+
+    // 2. User group message @BotB in insert mode steers busy BotB immediately.
+    let group_posted = post_to_space_with(
+        &pool,
+        PostToSpace {
+            caller_id: None,
+            space_id: space.clone(),
+            content: "urgent group follow-up".to_string(),
+            summary: None,
+            to: vec!["BotB".to_string()],
+            in_reply_to: None,
+            operation_id: Uuid::new_v4(),
+        },
+        &insert_ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(group_posted.receipts.len(), 1);
+    assert_eq!(group_posted.receipts[0].delivered, "dispatched");
+    assert_eq!(insert_requests.lock().await.len(), 2);
+    assert_eq!(insert_requests.lock().await[1].conversation_id, bot_b);
+
+    // 3. Bot-to-Bot group message stays queued even when user insert mode is enabled.
+    let bot_posted = post_to_space_with(
+        &pool,
+        PostToSpace {
+            caller_id: Some(bot_a),
+            space_id: space.clone(),
+            content: "bot-to-bot status update".to_string(),
+            summary: None,
+            to: vec!["BotB".to_string()],
+            in_reply_to: None,
+            operation_id: Uuid::new_v4(),
+        },
+        &insert_ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bot_posted.receipts.len(), 1);
+    assert_eq!(bot_posted.receipts[0].delivered, "queued");
+    assert_eq!(
+        insert_requests.lock().await.len(),
+        2,
+        "bot-to-bot message must not invoke user insert steerer"
+    );
+
+    // 4. When collaboration send mode is Queue (insert_enabled = false), user DM stays queued.
+    let queue_requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let queue_ctx = DeliveryContext {
+        publisher: None,
+        dispatcher: None,
+        interruptor: None,
+        steerer: Some(Arc::new(RecordingSteerer {
+            insert_enabled: false,
+            steered_turn_id,
+            requests: queue_requests.clone(),
+        })),
+        space_changed: None,
+    };
+    let (queued_dm, _) = send_user_text_to_conversation(
+        &pool,
+        bot_a,
+        Uuid::new_v4(),
+        "normal queued DM",
+        &queue_ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued_dm.delivered, "queued");
+    assert!(queue_requests.lock().await.is_empty());
+}
+

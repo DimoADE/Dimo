@@ -113,6 +113,10 @@ use db::models::{
     chat_channel_message_log::ChatChannelMessageLog,
     conversation::DbConversationSummary,
     execution_process::ExecutionProcessRunReason,
+    project_link::{
+        LinkedDirectoryAccessMode, ProjectLinkInput, ProjectLinkView, SessionDirectorySource,
+        SessionExtraDirectoryView,
+    },
     scratch::{CreateScratch, DraftFollowUpData, Scratch, ScratchUpdateOutcome, UpdateScratch},
     session::{CreateSession, Session, SessionStatus},
     task::{CreateTask, Task, TaskRelationships, TaskStatus, TaskWithAttemptStatus, UpdateTask},
@@ -134,16 +138,21 @@ use remote_protocol::{
     ReachabilityOrigin, RemoteEvent, ServerCapabilities, SubscriptionBootstrap, SubscriptionId,
     SubscriptionRequest, SubscriptionResource, SubscriptionSnapshot,
 };
-use server::dto::{
-    AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
-    ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
-    SessionCollaborationMemberRef, SessionCollaborationRef, SessionContinuityMode, SessionSummary,
+use server::{
+    ProjectLinksChanged, SessionExtraDirectoriesChanged,
+    dto::{
+        AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
+        ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
+        SessionCollaborationMemberRef, SessionCollaborationRef, SessionContinuityMode,
+        SessionSummary,
+    },
 };
 use services::services::{
     config::{
-        CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode, MultiAgentAgentDefault,
-        NotificationConfig, NotificationWhen,
+        CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode, MessageSendMode,
+        MultiAgentAgentDefault, NotificationConfig, NotificationWhen,
     },
+    project_link::ProjectLinkValidationViolation,
     usage::{
         ProjectUsageAgentUsage, ProjectUsageDailyUsage, ProjectUsageFolderUsage,
         ProjectUsageModelUsage, ProjectUsageProviderStatus, ProjectUsageSessionSummary,
@@ -605,6 +614,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<LinkOpenBehavior>(&mut decls);
     insert_declaration::<CommitReminderMode>(&mut decls);
     insert_declaration::<McpExposureMode>(&mut decls);
+    insert_declaration::<MessageSendMode>(&mut decls);
     insert_declaration::<DraftFollowUpData>(&mut decls);
     insert_declaration::<Scratch>(&mut decls);
     insert_declaration::<CreateScratch>(&mut decls);
@@ -798,6 +808,14 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<ProjectUsageWeeklyComparison>(&mut decls);
     insert_declaration::<ProjectUsageProviderStatus>(&mut decls);
     insert_declaration::<ProjectUsageStatistics>(&mut decls);
+    insert_declaration::<LinkedDirectoryAccessMode>(&mut decls);
+    insert_declaration::<SessionDirectorySource>(&mut decls);
+    insert_declaration::<ProjectLinkView>(&mut decls);
+    insert_declaration::<ProjectLinkInput>(&mut decls);
+    insert_declaration::<SessionExtraDirectoryView>(&mut decls);
+    insert_declaration::<ProjectLinkValidationViolation>(&mut decls);
+    insert_declaration::<ProjectLinksChanged>(&mut decls);
+    insert_declaration::<SessionExtraDirectoriesChanged>(&mut decls);
     insert_declaration::<AgentListedSession>(&mut decls);
     insert_declaration::<AgentSessionListPage>(&mut decls);
     insert_declaration::<AgentSessionMode>(&mut decls);

@@ -258,6 +258,11 @@ pub(crate) async fn deliver_text(
         }
         None => ConversationInputControl::new(pool.clone()),
     };
+    let is_user_sender = collaboration_origin
+        .as_ref()
+        .is_some_and(|origin| origin.sender_kind == "user")
+        || principal.get("kind").and_then(|value| value.as_str())
+            == Some("collaboration_direct_user");
     let submitted = match inputs
         .submit(SubmitConversationInput {
             conversation_id,
@@ -269,7 +274,7 @@ pub(crate) async fn deliver_text(
                 workspace_id: target.workspace_id,
                 executor_profile_id: None,
                 text: text.to_string(),
-                display_text,
+                display_text: display_text.clone(),
                 images: Vec::new(),
                 mode_override: None,
                 config_overrides: Vec::new(),
@@ -279,7 +284,7 @@ pub(crate) async fn deliver_text(
                 collaboration_origin,
                 provider_instance_id: None,
             },
-            principal,
+            principal: principal.clone(),
         })
         .await
     {
@@ -293,7 +298,38 @@ pub(crate) async fn deliver_text(
         }
     };
     let busy = active_turn_id(pool, conversation_id).await?;
-    let (mut delivered, mut turn_id) = receipt_delivery(conversation_id, busy, delivery).await;
+    let (mut delivered, mut turn_id) = if let (Some(active), true, Some(steerer)) =
+        (busy, is_user_sender, delivery.steerer.as_ref())
+        && steerer.should_insert_user_messages().await
+    {
+        match steerer
+            .steer_turn(CollaborationSteerRequest {
+                conversation_id,
+                operation_id: Uuid::new_v5(&operation_id, b"collaboration-insert-steer"),
+                expected_turn_id: active,
+                text: text.to_string(),
+                display_text,
+                principal,
+                promoted_input_id: Some(submitted.id),
+                promoted_input_expected_revision: Some(submitted.revision),
+            })
+            .await
+        {
+            Ok(steered_turn_id) => ("dispatched".to_string(), steered_turn_id.or(Some(active))),
+            Err(error) => {
+                tracing::warn!(
+                    %conversation_id,
+                    %active,
+                    %error,
+                    "collaboration insert steer failed; falling back to queue/idle dispatch"
+                );
+                let current_busy = active_turn_id(pool, conversation_id).await?;
+                receipt_delivery(conversation_id, current_busy, delivery).await
+            }
+        }
+    } else {
+        receipt_delivery(conversation_id, busy, delivery).await
+    };
     if delivered == "queued"
         && let Ok(current_input) = inputs.find(conversation_id, submitted.id).await
         && current_input.status == crate::ConversationInputStatus::Dispatched

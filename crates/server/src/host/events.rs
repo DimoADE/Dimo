@@ -12,8 +12,9 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use remote_protocol::{
     EventDurability, SubscriptionBootstrap, SubscriptionId, SubscriptionSnapshot,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{sync::broadcast, task::JoinHandle};
+use ts_rs::TS;
 use uuid::Uuid;
 
 pub(crate) const BUS_CAPACITY: usize = 2_048;
@@ -58,6 +59,19 @@ pub const COLLABORATION_SPACE_CHANGED_EVENT: &str = "dimo://collaboration-space-
 /// Three-state delivery receipts of a space message changed.
 pub const COLLABORATION_RECEIPTS_CHANGED_EVENT: &str = "dimo://collaboration-receipts-changed";
 pub const LOCAL_APP_DATA_CLEARED_EVENT: &str = "dimo://local-app-data-cleared";
+pub const PROJECT_LINKS_CHANGED_EVENT: &str = "project-links-changed";
+pub const SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT: &str = "session-extra-directories-changed";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectLinksChanged {
+    pub project_id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionExtraDirectoriesChanged {
+    pub session_id: Uuid,
+    pub effective_count: usize,
+}
 
 /// Catalog of Host push channels. Prefix match is longest-first.
 pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
@@ -78,6 +92,16 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     },
     HostEventChannel {
         prefix: "session-workspace-switched",
+        durability: EventDurability::Invalidation,
+        required_scope: "conversation.read",
+    },
+    HostEventChannel {
+        prefix: PROJECT_LINKS_CHANGED_EVENT,
+        durability: EventDurability::Invalidation,
+        required_scope: "application.call",
+    },
+    HostEventChannel {
+        prefix: SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
         durability: EventDurability::Invalidation,
         required_scope: "conversation.read",
     },

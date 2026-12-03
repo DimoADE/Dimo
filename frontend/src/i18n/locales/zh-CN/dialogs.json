@@ -210,7 +210,19 @@
     "createReadme": "创建 README.md",
     "createGitignore": "创建 .gitignore",
     "createLicense": "创建 MIT LICENSE",
-    "processing": "处理中..."
+    "processing": "处理中...",
+    "linkedSection": "关联项目与目录（可选）",
+    "linkedSelectedCount": "已选 {{count}} 项",
+    "searchExistingProjects": "搜索已有项目…",
+    "noLinkableProjects": "暂无可关联项目",
+    "noMatchingProjects": "没有匹配的项目",
+    "addExternalFolder": "添加外部文件夹",
+    "addExternalFolderTitle": "选择外部文件夹",
+    "addExternalFolderDescription": "选择一个磁盘目录与当前项目关联",
+    "removeExternalFolder": "移除关联目录 {{path}}",
+    "cannotLinkCurrentFolder": "不能关联当前正在导入的目录",
+    "crossLinkChildren": "为选中的子项目互相建立关联",
+    "crossLinkPartialFailed": "项目已导入，但部分子项目互相关联失败，可在设置中重试。"
   },
   "scriptFixer": {
     "error": "发生错误",

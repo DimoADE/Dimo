@@ -497,6 +497,10 @@
     "moveUp": "上移队列消息",
     "moveDown": "下移队列消息",
     "sending": "正在发送",
+    "editing": "编辑中",
+    "editBlocked": "编辑阻塞",
+    "blockedByEdit": "已阻塞",
+    "cancelEdit": "取消编辑",
     "attachmentOnly": "仅附件"
   },
   "usageDashboard": {

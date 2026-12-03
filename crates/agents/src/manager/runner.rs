@@ -13,6 +13,7 @@ pub(in crate::manager) mod interactions;
 pub(in crate::manager) mod jsonl;
 pub(in crate::manager) mod native;
 pub(in crate::manager) mod native_controls;
+pub(in crate::manager) mod native_event_helpers;
 pub(in crate::manager) mod native_events;
 pub(in crate::manager) mod probe;
 pub(in crate::manager) mod process;
@@ -90,6 +91,14 @@ pub(in crate::manager) struct AgentConnectionRunner {
     pub(in crate::manager) connection_wants_prompt_suggestions: Arc<AtomicBool>,
     pub(in crate::manager) session_wants_prompt_suggestions:
         Arc<RwLock<HashMap<AgentSessionId, bool>>>,
+    /// Live mutable list of extra directories permitted for this connection.
+    /// Updated dynamically on linked-project or session extra-directory changes
+    /// so every subsequent turn and ACP rebind uses the latest directory set.
+    pub(in crate::manager) additional_directories: Arc<RwLock<Vec<PathBuf>>>,
+    /// Snapshot of `additional_directories` last applied when binding each ACP
+    /// session via `session/new`, `session/resume`, or `session/load`.
+    pub(in crate::manager) bound_additional_directories:
+        Arc<RwLock<HashMap<AgentSessionId, Vec<PathBuf>>>>,
 }
 
 /// Non-standard wire surface an ACP agent requires for its vendor-advertised
@@ -214,8 +223,37 @@ pub(in crate::manager) enum RunPromptOutcome {
 pub(in crate::manager) struct AcpForkSessionRequest {
     pub(in crate::manager) session_id: String,
     pub(in crate::manager) cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::manager) additional_directories: Vec<PathBuf>,
     #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub(in crate::manager) meta: Option<serde_json::Value>,
+}
+
+pub(in crate::manager) fn normalize_additional_directories(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut normalized = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if !normalized.iter().any(|existing| existing == dir) {
+            normalized.push(dir.clone());
+        }
+    }
+    normalized
+}
+
+pub(in crate::manager) fn additional_directories_equal(a: &[PathBuf], b: &[PathBuf]) -> bool {
+    let mut left: Vec<String> = normalize_additional_directories(a)
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut right: Vec<String> = normalize_additional_directories(b)
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    right.sort();
+    left == right
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
@@ -287,6 +325,9 @@ impl AgentConnectionRunner {
         delegation_injector: Option<Arc<dyn DelegationInjector>>,
     ) -> Self {
         let auto_approve_mode = Arc::new(Mutex::new(snapshot.auto_approve_mode));
+        let additional_directories = Arc::new(RwLock::new(normalize_additional_directories(
+            &snapshot.additional_directories,
+        )));
         Self {
             snapshot,
             event_tx,
@@ -325,7 +366,24 @@ impl AgentConnectionRunner {
             handshake_completed: Arc::new(AtomicBool::new(false)),
             connection_wants_prompt_suggestions: Arc::new(AtomicBool::new(false)),
             session_wants_prompt_suggestions: Arc::new(RwLock::new(HashMap::new())),
+            additional_directories,
+            bound_additional_directories: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub(in crate::manager) async fn current_additional_directories(&self) -> Vec<PathBuf> {
+        self.additional_directories.read().await.clone()
+    }
+
+    pub(in crate::manager) async fn record_bound_additional_directories(
+        &self,
+        session_id: AgentSessionId,
+        dirs: Vec<PathBuf>,
+    ) {
+        self.bound_additional_directories
+            .write()
+            .await
+            .insert(session_id, normalize_additional_directories(&dirs));
     }
 
     pub(in crate::manager) fn allocate_permission_revision(&self) -> u64 {
@@ -624,6 +682,10 @@ impl AgentConnectionRunner {
 
     pub(in crate::manager) async fn cleanup_discarded_session(&self, session_id: AgentSessionId) {
         let acp_session_id = self.session_map.write().await.remove(&session_id);
+        self.bound_additional_directories
+            .write()
+            .await
+            .remove(&session_id);
         self.session_controls.write().await.remove(&session_id);
         self.preferred_controls.write().await.remove(&session_id);
         self.session_wants_prompt_suggestions

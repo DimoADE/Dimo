@@ -1299,6 +1299,7 @@ mod tests {
                 turn_id: Uuid::new_v4(),
             })),
             interruptor: None,
+            steerer: None,
             space_changed: None,
         };
 

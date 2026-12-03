@@ -1313,3 +1313,87 @@ async fn terminal_turn_cancelled_and_failed_settle_pending_permission_rows() {
         Some("responded")
     );
 }
+
+#[tokio::test]
+async fn cross_directory_sandbox_blocked_preserves_tool_meta_without_spurious_notice() {
+    let pool = setup_pool().await;
+    let (conversation_id, turn_id) = seed_turn(&pool).await;
+
+    let blocked = agents::CrossDirectorySandboxBlocked {
+        target_path: "/other-repo/src/lib.rs".to_string(),
+        reason: "Read-only file system".to_string(),
+        tool_name: Some("commandExecution".to_string()),
+        tool_call_id: Some("tool-sandbox-1".to_string()),
+    };
+
+    append_event(
+        &pool,
+        conversation_id,
+        Some(turn_id),
+        "acp",
+        ConversationEvent::ToolCallUpsert {
+            tool_call: ConversationToolCallPatch {
+                tool_call_id: "tool-sandbox-1".to_string(),
+                title: Some("commandExecution".to_string()),
+                kind: Some("execute".to_string()),
+                status: Some("failed".to_string()),
+                raw_input: None,
+                raw_output: Some(serde_json::json!("Read-only file system")),
+                raw_output_append: None,
+                content: None,
+                locations: None,
+                metadata: Some(serde_json::json!({
+                    "crossDirectorySandboxBlocked": serde_json::to_value(&blocked).unwrap()
+                })),
+                images: Vec::new(),
+            },
+        },
+        None,
+    )
+    .await;
+
+    append_event(
+        &pool,
+        conversation_id,
+        Some(turn_id),
+        "acp",
+        ConversationEvent::RawDiagnosticRecorded {
+            label: agents::CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND.to_string(),
+            payload: Some(agents::cross_directory_sandbox_blocked_diagnostic(&blocked)),
+        },
+        None,
+    )
+    .await;
+
+    let timeline = ConversationProjector::project(&pool, conversation_id)
+        .await
+        .expect("project timeline");
+
+    let blocked_meta = timeline.rows.iter().find_map(|row| match &row.row {
+        ConversationTimelineRow::MessageTurn { turn, .. } => turn.blocks.iter().find_map(|b| {
+            match b {
+                ContentBlock::ToolUse {
+                    tool_use_id: Some(id),
+                    meta: Some(meta),
+                    ..
+                } if id == "tool-sandbox-1" => meta.get("crossDirectorySandboxBlocked").cloned(),
+                _ => None,
+            }
+        }),
+        _ => None,
+    });
+    let blocked_meta = blocked_meta.expect("crossDirectorySandboxBlocked must be on ToolUse meta");
+    assert_eq!(blocked_meta["targetPath"], "/other-repo/src/lib.rs");
+    assert_eq!(blocked_meta["reason"], "Read-only file system");
+    assert_eq!(blocked_meta["toolName"], "commandExecution");
+    assert_eq!(blocked_meta["toolCallId"], "tool-sandbox-1");
+
+    let has_spurious_notice = timeline.rows.iter().any(|row| {
+        matches!(row.row, ConversationTimelineRow::SessionNotice { .. })
+    });
+    assert!(
+        !has_spurious_notice,
+        "CrossDirectorySandboxBlocked raw diagnostic must not produce an unrecognized SessionNotice row"
+    );
+}
+

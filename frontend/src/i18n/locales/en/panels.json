@@ -261,7 +261,8 @@
     "createProjectDesc": "Initialize a new local project folder",
     "cloneRepoDesc": "Clone from a remote Git repository URL",
     "dropFolderHint": "Drag and drop a local folder anywhere in this window to open",
-    "enterGlobalProject": "Enter global scratch space (without binding a folder)"
+    "enterGlobalProject": "Enter global scratch space (without binding a folder)",
+    "manageLinkedProjects": "Manage linked projects…"
   },
   "canvasSessionList": {
     "hide": "Hide session list",

@@ -133,6 +133,7 @@ export type ExecuteComposerSteerArgs = {
     meta?: ComposerSteerAfterSuccessMeta
   ) => Promise<void> | void;
   onRestoreDraft: (draft: string) => void;
+  onTurnEnded?: () => Promise<void> | void;
   onError: (message: string | null) => void;
   onToastError: (message: string) => void;
   messages: {
@@ -156,6 +157,7 @@ export async function executeComposerSteer({
   submitFeedback,
   onAfterSuccess,
   onRestoreDraft,
+  onTurnEnded,
   onError,
   onToastError,
   messages,
@@ -209,11 +211,16 @@ export async function executeComposerSteer({
         return;
       }
       if (receipt.code === 'no_running_turn') {
+        if (onTurnEnded) {
+          await onTurnEnded();
+          return;
+        }
         onRestoreDraft(previousDraft);
         onToastError(messages.turnEnded);
         onError(messages.turnEnded);
         return;
       }
+      onRestoreDraft(previousDraft);
       onError(
         receipt.status === 'unknown'
           ? [messages.unknown, receipt.message].filter(Boolean).join(' ')
@@ -230,6 +237,10 @@ export async function executeComposerSteer({
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/no active turn/i.test(message)) {
+      if (onTurnEnded) {
+        await onTurnEnded();
+        return;
+      }
       onRestoreDraft(previousDraft);
       onToastError(messages.turnEnded);
       onError(messages.turnEnded);

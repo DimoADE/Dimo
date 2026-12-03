@@ -305,7 +305,11 @@
     "copy": "Copy",
     "copied": "Copied",
     "prevRequest": "Previous permission request",
-    "nextRequest": "Next permission request"
+    "nextRequest": "Next permission request",
+    "linkForSession": "Link for Session",
+    "linkPermanently": "Link to Project",
+    "outsideWorkspaceProject": "Outside current workspace · Project {{name}}",
+    "outsideWorkspacePath": "Outside current workspace · {{path}}"
   },
   "messageTurnView": {
     "streamingOutput": "AI is responding...",
@@ -789,5 +793,30 @@
     "editPrompt": "Edit continuation prompt",
     "savePrompt": "Save",
     "promptPlaceholder": "Continue where you left off."
+  },
+  "linkedDirs": {
+    "title": "Linked Folders",
+    "titleWithCount": "Linked Folders ({{count}})",
+    "fromProject": "From Project",
+    "sessionOnly": "This Session Only",
+    "manage": "Manage",
+    "empty": "No extra folders linked for this session",
+    "acpUnsupported": "This agent does not support automatic extra-folder access and may still prompt for approval.",
+    "linkProject": "Link Project",
+    "chooseFolder": "Add Folder",
+    "chooseFolderTitle": "Select folder to link to this session",
+    "searchPlaceholder": "Search projects…",
+    "noAvailableProjects": "No other projects available to link",
+    "back": "Back",
+    "pathMissing": "Path Missing",
+    "removeDirectory": "Remove {{name}}"
+  },
+  "sandboxBlocked": {
+    "message": "Sandbox blocked access to \"{{name}}\" outside this workspace.",
+    "linkToSession": "Link {{name}} to Session",
+    "linkAndRetry": "Link {{name}} & Retry",
+    "linkedCanRetry": "Linked \"{{name}}\" to this session. You can retry now.",
+    "linkedAndRetrying": "Linked \"{{name}}\" to this session and retrying…",
+    "dismiss": "Dismiss notice"
   }
 }

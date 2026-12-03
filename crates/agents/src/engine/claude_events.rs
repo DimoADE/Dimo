@@ -278,6 +278,8 @@ pub(super) fn normalize_sidecar_event(
             tool_name: str_or(event, "toolName", "unknown"),
             input: event.get("input").cloned().unwrap_or_else(|| json!({})),
             decision_reason: str_opt(event, "decisionReason"),
+            blocked_path: str_opt(event, "blockedPath")
+                .or_else(|| str_opt(event, "blocked_path")),
             options: default_claude_permission_options(),
         }),
         "permission_resolved" => Some(EngineEvent::PermissionResolved {
@@ -1256,5 +1258,71 @@ mod tests {
             }
             other => panic!("expected UsageUpdated, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn normalize_sidecar_event_preserves_blocked_path_for_bash_permission_and_details() {
+        let rl = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let cache = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let payload = serde_json::json!({
+            "kind": "permission_requested",
+            "permissionId": "perm-bash-1",
+            "sessionId": "claude-sess-1",
+            "promptId": "prompt-1",
+            "toolName": "Bash",
+            "input": { "command": "cat /Users/dev/other-repo/README.md" },
+            "decisionReason": "Path is outside allowed working directories",
+            "blockedPath": "/Users/dev/other-repo/README.md"
+        });
+        let event = super::normalize_sidecar_event(&payload, &rl, &cache, true)
+            .expect("permission_requested should normalize");
+        match event {
+            crate::engine::EngineEvent::PermissionRequested {
+                permission_id,
+                tool_name,
+                input,
+                decision_reason,
+                blocked_path,
+                ..
+            } => {
+                assert_eq!(permission_id, "perm-bash-1");
+                assert_eq!(tool_name, "Bash");
+                assert!(input.get("file_path").is_none());
+                assert_eq!(
+                    blocked_path.as_deref(),
+                    Some("/Users/dev/other-repo/README.md")
+                );
+
+                let driver = crate::engine::ClaudeNativeDriver::new();
+                let details = crate::manager::build_permission_details(
+                    &driver,
+                    &permission_id,
+                    &tool_name,
+                    &input,
+                    decision_reason.as_deref(),
+                    blocked_path.as_deref(),
+                );
+                assert_eq!(details["blockedPath"], "/Users/dev/other-repo/README.md");
+            }
+            other => panic!("expected PermissionRequested, got {other:?}"),
+        }
+
+        // Also verify snake_case `blocked_path` fallback
+        let snake_payload = serde_json::json!({
+            "kind": "permission_requested",
+            "permissionId": "perm-grep-1",
+            "toolName": "Grep",
+            "input": { "pattern": "TODO" },
+            "blocked_path": "/Users/dev/other-repo"
+        });
+        let snake_event = super::normalize_sidecar_event(&snake_payload, &rl, &cache, true)
+            .expect("snake_case permission_requested should normalize");
+        assert!(matches!(
+            snake_event,
+            crate::engine::EngineEvent::PermissionRequested {
+                blocked_path: Some(ref p),
+                ..
+            } if p == "/Users/dev/other-repo"
+        ));
     }
 }

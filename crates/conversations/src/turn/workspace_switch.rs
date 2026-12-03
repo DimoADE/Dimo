@@ -767,6 +767,7 @@ mod tests {
             turn_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             runtime_states: Default::default(),
             row_projectors: Default::default(),
+            input_edit_locks: Default::default(),
             host: Arc::new(TestHost),
             event_publisher: publisher.clone(),
         };
@@ -880,8 +881,10 @@ mod tests {
         assert_eq!(queued.len(), 1);
         let payload: ConversationInputPayload =
             serde_json::from_str(&queued[0].payload_json).expect("parse queued input payload");
+        let principal: serde_json::Value = serde_json::from_str(&queued[0].principal_json)
+            .expect("parse queued input principal");
         assert_eq!(
-            payload.origin.as_deref(),
+            principal["origin"].as_str(),
             Some(WORKSPACE_SWITCH_CONTINUATION_ORIGIN)
         );
         assert!(

@@ -261,6 +261,14 @@ impl AgentConnectionRunner {
                             continue;
                         }
                     };
+                    self.maybe_rebind_acp_session_for_additional_directories(
+                        &conn,
+                        &working_dir,
+                        session_id,
+                        &acp_session_id,
+                        companion_capabilities,
+                    )
+                    .await;
                     match self
                         .run_prompt(
                             &conn,

@@ -175,6 +175,7 @@ impl SteeringFixture {
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             runtime_states: Default::default(),
             row_projectors: Default::default(),
+            input_edit_locks: Default::default(),
             host: Arc::new(SteeringFixtureHost {
                 steering_env: steering_env.map(str::to_string),
             }),
@@ -895,3 +896,277 @@ async fn lazy_bind_after_idle_close_persists_connecting_status_for_conversation(
         .await
         .expect("cleanup second turn");
 }
+
+#[tokio::test]
+async fn editing_head_queued_input_blocks_dispatch_and_trailing_items_until_edit_finishes() {
+    let fx = SteeringFixture::new(None).await;
+
+    let (first_turn, _) = fx
+        .service
+        .start_turn(fx.start_input("turn 1"))
+        .await
+        .expect("start turn 1");
+    assert_eq!(first_turn.status, "running");
+
+    // Enqueue two messages behind the active turn.
+    let msg1 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("queued msg 1"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 1");
+    let msg2 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("queued msg 2"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 2");
+
+    // Start editing the head queued message while turn 1 is still running.
+    let locked = fx
+        .service
+        .set_input_editing(fx.conversation, msg1.id, true, None)
+        .await
+        .expect("lock msg 1 for editing");
+    assert!(locked.is_editing);
+    assert!(
+        !locked.blocked_by_edit,
+        "not blocked yet while turn 1 is still running"
+    );
+
+    // End turn 1 and trigger queue dispatch: neither msg1 nor msg2 may dispatch.
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("end turn 1");
+    let dispatched = fx
+        .service
+        .dispatch_next_queued_input(fx.conversation)
+        .await
+        .expect("dispatch while head is being edited");
+    assert!(
+        dispatched.is_none(),
+        "queue must not dispatch msg1 or jump ahead to msg2 while msg1 is being edited"
+    );
+
+    // Both msg1 (editing head) and msg2 (trailing) must remain queued and report blocked_by_edit.
+    let mut listed = fx.inputs.list(fx.conversation).await.expect("list inputs");
+    fx.service
+        .annotate_inputs_with_edit_state(fx.conversation, &mut listed)
+        .await
+        .expect("annotate edit state");
+    let view1 = listed.iter().find(|i| i.id == msg1.id).expect("msg1");
+    let view2 = listed.iter().find(|i| i.id == msg2.id).expect("msg2");
+    assert_eq!(view1.status, ConversationInputStatus::Queued);
+    assert!(view1.is_editing);
+    assert!(view1.blocked_by_edit);
+    assert_eq!(view2.status, ConversationInputStatus::Queued);
+    assert!(!view2.is_editing);
+    assert!(view2.blocked_by_edit);
+
+    // Finish editing msg1 (update payload + release edit lock) -> msg1 dispatches now.
+    let updated = fx
+        .inputs
+        .update(conversations::UpdateConversationInput {
+            conversation_id: fx.conversation,
+            input_id: msg1.id,
+            operation_id: Uuid::new_v4(),
+            expected_revision: msg1.revision,
+            payload: fx.queue_payload("queued msg 1 edited"),
+            delay_seconds: None,
+        })
+        .await
+        .expect("update msg1");
+    fx.service.unlock_input_edit(fx.conversation, msg1.id);
+    let dispatched_turn = fx
+        .service
+        .dispatch_next_queued_input(fx.conversation)
+        .await
+        .expect("dispatch after edit finished")
+        .expect("msg1 must dispatch once edit finishes");
+    assert_ne!(dispatched_turn.turn_id, first_turn.turn_id);
+
+    let after_msg1 = fx
+        .inputs
+        .find(fx.conversation, updated.id)
+        .await
+        .expect("find msg1");
+    let after_msg2 = fx
+        .inputs
+        .find(fx.conversation, msg2.id)
+        .await
+        .expect("find msg2");
+    assert_eq!(after_msg1.status, ConversationInputStatus::Dispatched);
+    assert_eq!(after_msg1.payload.text, "queued msg 1 edited");
+    assert_eq!(
+        after_msg2.status,
+        ConversationInputStatus::Queued,
+        "msg2 must wait for msg1's turn to finish"
+    );
+
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("cleanup msg1 turn");
+}
+
+#[tokio::test]
+async fn cancelling_edit_or_deleting_blocked_head_resumes_queue_dispatch() {
+    let fx = SteeringFixture::new(None).await;
+
+    let (first_turn, _) = fx
+        .service
+        .start_turn(fx.start_input("turn 1"))
+        .await
+        .expect("start turn 1");
+
+    let msg1 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("msg 1"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 1");
+    let msg2 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("msg 2"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 2");
+
+    // Lock msg1, finish turn 1, verify blocked.
+    fx.service
+        .set_input_editing(fx.conversation, msg1.id, true, None)
+        .await
+        .expect("lock msg 1");
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("end turn 1");
+    assert!(
+        fx.service
+            .dispatch_next_queued_input(fx.conversation)
+            .await
+            .expect("dispatch blocked")
+            .is_none()
+    );
+
+    // Cancel edit lock via set_input_editing(false): msg1 should immediately dispatch.
+    let unlocked = fx
+        .service
+        .set_input_editing(fx.conversation, msg1.id, false, None)
+        .await
+        .expect("unlock msg 1");
+    assert!(!unlocked.is_editing);
+    assert!(!unlocked.blocked_by_edit);
+
+    let msg1_after = fx
+        .inputs
+        .find(fx.conversation, msg1.id)
+        .await
+        .expect("find msg1");
+    assert_eq!(msg1_after.status, ConversationInputStatus::Dispatched);
+    assert_ne!(msg1_after.turn_id, Some(first_turn.turn_id));
+
+    // Trying to lock an already-dispatched input must fail with Conflict.
+    let conflict = fx
+        .service
+        .set_input_editing(fx.conversation, msg1.id, true, None)
+        .await
+        .expect_err("dispatched input cannot be locked for editing");
+    assert!(matches!(conflict, ConversationServiceError::Conflict(_)));
+
+    // Now lock msg2 (currently head while msg1's turn is running), end msg1's turn, then delete msg2.
+    fx.service
+        .set_input_editing(fx.conversation, msg2.id, true, None)
+        .await
+        .expect("lock msg 2");
+    let msg3 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("msg 3"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 3");
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("end msg1 turn");
+    // Give the background runtime event pump time to run after msg1 ends;
+    // neither msg2 (editing) nor msg3 (trailing) may dispatch.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        fx.service
+            .dispatch_next_queued_input(fx.conversation)
+            .await
+            .expect("dispatch blocked by msg2")
+            .is_none()
+    );
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, msg2.id)
+            .await
+            .expect("find msg2")
+            .status,
+        ConversationInputStatus::Queued
+    );
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, msg3.id)
+            .await
+            .expect("find msg3")
+            .status,
+        ConversationInputStatus::Queued
+    );
+
+    // Deleting msg2 releases the lock and allows msg3 to dispatch.
+    let cancelled_msg2 = fx
+        .inputs
+        .cancel(conversations::CancelConversationInput {
+            conversation_id: fx.conversation,
+            input_id: msg2.id,
+            operation_id: Uuid::new_v4(),
+            expected_revision: msg2.revision,
+        })
+        .await
+        .expect("cancel msg2");
+    assert_eq!(cancelled_msg2.status, ConversationInputStatus::Cancelled);
+    fx.service.unlock_input_edit(fx.conversation, msg2.id);
+    let msg3_turn = fx
+        .service
+        .dispatch_next_queued_input(fx.conversation)
+        .await
+        .expect("dispatch msg3")
+        .expect("msg3 should dispatch after msg2 deleted");
+    let msg3_after = fx
+        .inputs
+        .find(fx.conversation, msg3.id)
+        .await
+        .expect("find msg3");
+    assert_eq!(msg3_after.status, ConversationInputStatus::Dispatched);
+    assert_eq!(msg3_after.turn_id, Some(msg3_turn.turn_id));
+
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("cleanup msg3 turn");
+}
+

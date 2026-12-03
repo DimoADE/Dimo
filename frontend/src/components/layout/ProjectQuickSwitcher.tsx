@@ -43,6 +43,7 @@ import { useProject } from '@/contexts/ProjectContext';
 import { useProjects } from '@/hooks/useProjects';
 import { useProjectSwitcher } from '@/hooks/useProjectSwitcher';
 import { projectsApi } from '@/lib/api';
+import { openSettingsSurface } from '@/lib/api/settingsWindow';
 import { importedProjectName } from '@/lib/importedProject';
 import { initProjectGitWithPrompt } from '@/lib/initProjectGit';
 import { normalizeProjectRoute, paths } from '@/lib/paths';
@@ -513,6 +514,17 @@ export function ProjectQuickSwitcher() {
                 : []),
               ...(!node.is_home
                 ? [
+                    {
+                      id: 'manage-linked-projects',
+                      label: t('projectSwitcher.manageLinkedProjects'),
+                      onSelect: () => {
+                        setOpen(false);
+                        openSettingsSurface(
+                          navigate,
+                          `/settings/projects?projectId=${encodeURIComponent(node.id)}`
+                        );
+                      },
+                    },
                     {
                       id: 'remove',
                       label: t('projectRail.removeAction'),

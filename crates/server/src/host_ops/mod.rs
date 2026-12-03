@@ -1,6 +1,7 @@
 mod file_listing;
 mod file_move;
 mod file_search;
+mod project_links;
 mod workspace_creation;
 
 use std::{
@@ -55,6 +56,10 @@ impl ServerApplicationDomains {
             DomainCommand::ProjectSetParent => self.set_project_parent(args).await,
             DomainCommand::ProjectInitGit => self.init_project_git(args).await,
             DomainCommand::ProjectGitChildren => self.get_project_git_children(args).await,
+            DomainCommand::ProjectLinksList => self.get_project_links(args).await,
+            DomainCommand::ProjectLinkAdd => self.add_project_link(args).await,
+            DomainCommand::ProjectLinkRemove => self.remove_project_link(args).await,
+            DomainCommand::ProjectLinksBatchSet => self.set_project_links(args).await,
             DomainCommand::RepoList => {
                 serialize(Repo::list_all(&self.pool).await.map_err(internal_error)?)
             }
@@ -449,6 +454,15 @@ impl ServerApplicationDomains {
                 serialize(self.require_session(args.session_id).await?)
             }
             DomainCommand::SessionDelete => self.delete_session(args).await,
+            DomainCommand::SessionExtraDirectoriesList => {
+                self.get_session_extra_directories(args).await
+            }
+            DomainCommand::SessionExtraDirectoryAdd => {
+                self.add_session_extra_directory(args).await
+            }
+            DomainCommand::SessionExtraDirectoryRemove => {
+                self.remove_session_extra_directory(args).await
+            }
             DomainCommand::FileTree => self.file_tree(args).await,
             DomainCommand::FileRead => {
                 let args: PathArgs = parse(args)?;
@@ -751,9 +765,16 @@ impl ServerApplicationDomains {
 
     async fn create_project(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: PayloadArgs<HostCreateProject> = parse(args)?;
+        let linked_project_ids = args.payload.linked_project_ids;
+        let linked_external_paths = args.payload.linked_external_paths;
         if let Some(init) = args.payload.init {
             return self
-                .create_project_from_new_folder(args.payload.name, init)
+                .create_project_from_new_folder(
+                    args.payload.name,
+                    init,
+                    linked_project_ids,
+                    linked_external_paths,
+                )
                 .await;
         }
         if args.payload.repositories.is_empty()
@@ -763,28 +784,32 @@ impl ServerApplicationDomains {
                 "root_path or repositories are required unless init is provided",
             ));
         }
-        serialize(
-            self.deployment
-                .project()
-                .create_project(
-                    &self.pool,
-                    self.deployment.repo(),
-                    CreateProject {
-                        name: args.payload.name,
-                        root_path: args.payload.root_path.unwrap_or_default(),
-                        parent_project_id: args.payload.parent_project_id,
-                        repositories: args.payload.repositories,
-                    },
-                )
-                .await
-                .map_err(|error| ApplicationError::bad_request(error.to_string()))?,
-        )
+        let project = self
+            .deployment
+            .project()
+            .create_project(
+                &self.pool,
+                self.deployment.repo(),
+                CreateProject {
+                    name: args.payload.name,
+                    root_path: args.payload.root_path.unwrap_or_default(),
+                    parent_project_id: args.payload.parent_project_id,
+                    repositories: args.payload.repositories,
+                },
+            )
+            .await
+            .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
+        self.apply_initial_project_links(project.id, linked_project_ids, linked_external_paths)
+            .await?;
+        serialize(project)
     }
 
     async fn create_project_from_new_folder(
         &self,
         name: String,
         init: HostCreateProjectInit,
+        linked_project_ids: Option<Vec<Uuid>>,
+        linked_external_paths: Option<Vec<String>>,
     ) -> Result<Value, ApplicationError> {
         let parent = PathBuf::from(&init.parent_path);
         let repo_path = parent.join(&init.folder_name);
@@ -823,7 +848,15 @@ impl ServerApplicationDomains {
             )
             .await
         {
-            Ok(project) => serialize(project),
+            Ok(project) => {
+                self.apply_initial_project_links(
+                    project.id,
+                    linked_project_ids,
+                    linked_external_paths,
+                )
+                .await?;
+                serialize(project)
+            }
             Err(error) => {
                 self.rollback_initialized_repo(&repo, created_directory)
                     .await;
@@ -2767,12 +2800,16 @@ struct HostCreateProject {
     name: String,
     #[serde(default)]
     repositories: Vec<CreateProjectRepo>,
-    #[serde(default)]
+    #[serde(default, alias = "root_path")]
     root_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "parent_project_id")]
     parent_project_id: Option<Uuid>,
     #[serde(default)]
     init: Option<HostCreateProjectInit>,
+    #[serde(default, alias = "linked_project_ids")]
+    linked_project_ids: Option<Vec<Uuid>>,
+    #[serde(default, alias = "linked_external_paths")]
+    linked_external_paths: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -3204,6 +3241,43 @@ mod tests {
         .expect("existing project payload");
         assert_eq!(parsed.payload.repositories.len(), 1);
         assert!(parsed.payload.init.is_none());
+        assert!(parsed.payload.linked_project_ids.is_none());
+        assert!(parsed.payload.linked_external_paths.is_none());
+    }
+
+    #[test]
+    fn create_project_accepts_optional_linked_projects_and_paths() {
+        let peer_id = Uuid::new_v4();
+        let camel: PayloadArgs<HostCreateProject> = parse(json!({
+            "payload": {
+                "name": "Frontend",
+                "rootPath": "/tmp/frontend",
+                "linkedProjectIds": [peer_id],
+                "linkedExternalPaths": ["/tmp/shared-lib"]
+            }
+        }))
+        .expect("camelCase linked create payload");
+        assert_eq!(camel.payload.linked_project_ids, Some(vec![peer_id]));
+        assert_eq!(
+            camel.payload.linked_external_paths,
+            Some(vec!["/tmp/shared-lib".to_string()])
+        );
+
+        let snake: PayloadArgs<HostCreateProject> = parse(json!({
+            "payload": {
+                "name": "Frontend",
+                "root_path": "/tmp/frontend",
+                "linked_project_ids": [peer_id],
+                "linked_external_paths": ["/tmp/shared-lib"]
+            }
+        }))
+        .expect("snake_case linked create payload");
+        assert_eq!(snake.payload.root_path.as_deref(), Some("/tmp/frontend"));
+        assert_eq!(snake.payload.linked_project_ids, Some(vec![peer_id]));
+        assert_eq!(
+            snake.payload.linked_external_paths,
+            Some(vec!["/tmp/shared-lib".to_string()])
+        );
     }
 
     #[test]

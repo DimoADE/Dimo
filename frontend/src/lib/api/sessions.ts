@@ -1,7 +1,21 @@
-import type { ResetProcessRequest, Session, Workspace } from 'shared/types';
+import type {
+  LinkedDirectoryAccessMode,
+  ResetProcessRequest,
+  Session,
+  SessionExtraDirectoryView,
+  Workspace,
+} from 'shared/types';
 
 import { backendCall } from './base';
 import type { SessionStatus, SessionSummary } from './base';
+
+export type AddSessionExtraDirectoryInput = {
+  targetProjectId?: string | null;
+  path?: string | null;
+  label?: string | null;
+  accessMode?: LinkedDirectoryAccessMode | null;
+  persistToProject?: boolean;
+};
 
 // Sessions API
 export const sessionsApi = {
@@ -161,5 +175,44 @@ export const sessionsApi = {
       forceWhenDirty: data.force_when_dirty ?? null,
       performGitReset: data.perform_git_reset ?? null,
     });
+  },
+
+  listExtraDirectories: async (
+    sessionId: string
+  ): Promise<SessionExtraDirectoryView[]> => {
+    return backendCall<SessionExtraDirectoryView[]>(
+      'get_session_extra_directories',
+      { sessionId }
+    );
+  },
+
+  addExtraDirectory: async (
+    sessionId: string,
+    input: AddSessionExtraDirectoryInput
+  ): Promise<SessionExtraDirectoryView[]> => {
+    return backendCall<SessionExtraDirectoryView[]>(
+      'add_session_extra_directory',
+      {
+        sessionId,
+        targetProjectId: input.targetProjectId ?? null,
+        path: input.path ?? null,
+        label: input.label ?? null,
+        accessMode: input.accessMode ?? null,
+        persistToProject: input.persistToProject ?? false,
+      }
+    );
+  },
+
+  removeExtraDirectory: async (
+    sessionId: string,
+    entryId: string
+  ): Promise<SessionExtraDirectoryView[]> => {
+    return backendCall<SessionExtraDirectoryView[]>(
+      'remove_session_extra_directory',
+      {
+        sessionId,
+        entryId,
+      }
+    );
   },
 };
