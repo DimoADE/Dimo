@@ -1,9 +1,10 @@
 //! Concrete SQLite + filesystem implementation of [`GroupSpaceV2Service`].
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use api_types::bot_v2::{
-    BotHostEvent, BotItemRecord, BotItemStatus, BotStatus, GroupMemberRole,
+    BotHostEvent, BotItemRecord, BotItemStatus, BotStatus, GroupGovernanceMode, GroupMemberRole,
     GroupMembershipV2Record, GroupSpaceV2Record,
 };
 use async_trait::async_trait;
@@ -106,6 +107,7 @@ impl DefaultGroupSpaceV2Service {
     async fn validate_and_dedup_members(
         &self,
         members: Vec<GroupMemberAssignment>,
+        existing_member_ids: Option<&std::collections::HashSet<String>>,
     ) -> BotResult<Vec<GroupMemberAssignment>> {
         let mut deduped: Vec<GroupMemberAssignment> = Vec::with_capacity(members.len());
         for assignment in members {
@@ -115,8 +117,14 @@ impl DefaultGroupSpaceV2Service {
                     "member bot_id cannot be empty".to_string(),
                 ));
             }
-            if BotDb::get_by_id(&self.pool, bot_id).await?.is_none() {
-                return Err(BotError::NotFound(format!("bot `{bot_id}`")));
+            let bot = BotDb::get_by_id(&self.pool, bot_id)
+                .await?
+                .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
+            let already_member = existing_member_ids.is_some_and(|set| set.contains(bot_id));
+            if bot.status == BotStatus::Archived && !already_member {
+                return Err(BotError::InvalidInput(format!(
+                    "bot `{bot_id}` is archived and cannot be added to a group"
+                )));
             }
             if let Some(existing) = deduped.iter_mut().find(|entry| entry.bot_id == bot_id) {
                 existing.role = assignment.role;
@@ -184,7 +192,7 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
             )));
         }
 
-        let members = self.validate_and_dedup_members(input.members).await?;
+        let members = self.validate_and_dedup_members(input.members, None).await?;
         let group_id = Uuid::new_v4().to_string();
 
         let initial_manifest = GroupManifest {
@@ -279,12 +287,23 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
             None => None,
         };
 
-        let _existing = GroupSpaceV2Db::get_by_id(&self.pool, group_id)
+        let existing = GroupSpaceV2Db::get_by_id(&self.pool, group_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("group_space_v2 `{group_id}`")))?;
 
         let desired_members = match input.members {
-            Some(members) => Some(self.validate_and_dedup_members(members).await?),
+            Some(members) => {
+                let existing_member_ids: HashSet<String> =
+                    GroupMembershipV2Db::list_by_group(&self.pool, &existing.id)
+                        .await?
+                        .into_iter()
+                        .map(|m| m.bot_id)
+                        .collect();
+                Some(
+                    self.validate_and_dedup_members(members, Some(&existing_member_ids))
+                        .await?,
+                )
+            }
             None => None,
         };
 
@@ -372,8 +391,19 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
         let group = GroupSpaceV2Db::get_by_id(&self.pool, group_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("group_space_v2 `{group_id}`")))?;
-        if BotDb::get_by_id(&self.pool, bot_id).await?.is_none() {
-            return Err(BotError::NotFound(format!("bot `{bot_id}`")));
+        let bot = BotDb::get_by_id(&self.pool, bot_id)
+            .await?
+            .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
+        if bot.status == BotStatus::Archived {
+            let already_member = GroupMembershipV2Db::list_by_group(&self.pool, &group.id)
+                .await?
+                .iter()
+                .any(|m| m.bot_id == bot_id);
+            if !already_member {
+                return Err(BotError::InvalidInput(format!(
+                    "bot `{bot_id}` is archived and cannot be added to a group"
+                )));
+            }
         }
 
         let record = GroupMembershipV2Db::upsert(
@@ -402,7 +432,40 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
 
         let removed = GroupMembershipV2Db::delete(&self.pool, &group.id, bot_id).await?;
         if removed {
-            let memberships = GroupMembershipV2Db::list_by_group(&self.pool, &group.id).await?;
+            let mut memberships = GroupMembershipV2Db::list_by_group(&self.pool, &group.id).await?;
+            let needs_primary = matches!(
+                group.governance_mode,
+                GroupGovernanceMode::LeadCoordinated | GroupGovernanceMode::SupervisorLed
+            ) && !memberships.is_empty()
+                && !memberships
+                    .iter()
+                    .any(|m| matches!(m.role, GroupMemberRole::Lead | GroupMemberRole::Supervisor));
+            if needs_primary {
+                let promoted_role = match group.governance_mode {
+                    GroupGovernanceMode::SupervisorLed => GroupMemberRole::Supervisor,
+                    _ => GroupMemberRole::Lead,
+                };
+                let mut candidate_bot_id = memberships[0].bot_id.clone();
+                for member in &memberships {
+                    if let Some(bot) = BotDb::get_by_id(&self.pool, &member.bot_id).await?
+                        && bot.status == BotStatus::Active
+                    {
+                        candidate_bot_id = member.bot_id.clone();
+                        break;
+                    }
+                }
+                GroupMembershipV2Db::upsert(
+                    &self.pool,
+                    UpsertGroupMembershipV2Row {
+                        id: Uuid::new_v4().to_string(),
+                        group_id: group.id.clone(),
+                        bot_id: candidate_bot_id,
+                        role: promoted_role,
+                    },
+                )
+                .await?;
+                memberships = GroupMembershipV2Db::list_by_group(&self.pool, &group.id).await?;
+            }
             let manifest = Self::build_manifest(&group, &memberships);
             sync_group_manifest(&self.groups_root, Path::new(&group.home_path), &manifest)?;
             self.emit_group_changed(&group.id);

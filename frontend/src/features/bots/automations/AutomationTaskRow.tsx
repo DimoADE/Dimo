@@ -13,6 +13,11 @@ import { cn } from '@/lib/utils';
 
 import { formatLocaleDateTime } from '../api';
 import {
+  getBotAvatar,
+  useBotAvatarVersion,
+} from '../api/botAvatarStore';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
   buildCronFromEditableSchedule,
   buildIntervalSecondsFromEditableSchedule,
   formatHumanInterval,
@@ -47,11 +52,18 @@ const WEEKDAY_KEYS = [
   'automations.weekdays.sat',
 ] as const;
 
+export interface AutomationTaskOwner {
+  botId: string;
+  name: string;
+}
+
 export interface AutomationTaskRowModel {
   id: string;
   title: string;
   /** Optional concise description for built-in or user-authored tasks. */
   description?: string | null;
+  /** Optional responsible bot (used by Group automations). */
+  owner?: AutomationTaskOwner | null;
   triggerKind: 'schedule' | 'event';
   enabled: boolean;
   /** Standard 5-field cron expression (for schedule tasks). */
@@ -73,10 +85,15 @@ export interface AutomationTaskRowModel {
 export interface AutomationTaskRowProps {
   task: AutomationTaskRowModel;
   isUpdating: boolean;
+  /** Optional selectable responsible bots for inline editing (Group automations). */
+  ownerOptions?: ReadonlyArray<AutomationTaskOwner>;
   onToggleEnabled: (nextEnabled: boolean) => void;
-  onSaveSchedule?: (nextCron: string) => void;
-  onSaveInterval?: (everySeconds: number) => void;
-  onSaveEventSource?: (nextSource: EventSourceKind) => void;
+  onSaveSchedule?: (nextCron: string, nextOwnerBotId?: string) => void;
+  onSaveInterval?: (everySeconds: number, nextOwnerBotId?: string) => void;
+  onSaveEventSource?: (
+    nextSource: EventSourceKind,
+    nextOwnerBotId?: string
+  ) => void;
   onDelete?: () => void;
 }
 
@@ -255,6 +272,7 @@ function parseTaskEditableSchedule(
 export function AutomationTaskRow({
   task,
   isUpdating,
+  ownerOptions,
   onToggleEnabled,
   onSaveSchedule,
   onSaveInterval,
@@ -262,12 +280,16 @@ export function AutomationTaskRow({
   onDelete,
 }: AutomationTaskRowProps) {
   const { t, i18n } = useTranslation('bots');
+  const avatarVersion = useBotAvatarVersion();
   const [editing, setEditing] = useState(false);
   const [draftSchedule, setDraftSchedule] = useState<EditableSchedule>(() =>
     parseTaskEditableSchedule(task)
   );
   const [draftSource, setDraftSource] = useState<EventSourceKind>(
     task.eventSource ?? 'webhook_standard'
+  );
+  const [draftOwnerBotId, setDraftOwnerBotId] = useState<string>(
+    task.owner?.botId ?? ownerOptions?.[0]?.botId ?? ''
   );
 
   useEffect(() => {
@@ -279,8 +301,31 @@ export function AutomationTaskRow({
         })
       );
       setDraftSource(task.eventSource ?? 'webhook_standard');
+      setDraftOwnerBotId(task.owner?.botId ?? ownerOptions?.[0]?.botId ?? '');
     }
-  }, [editing, task.eventSource, task.intervalSeconds, task.scheduleCron]);
+  }, [
+    editing,
+    ownerOptions,
+    task.eventSource,
+    task.intervalSeconds,
+    task.owner?.botId,
+    task.scheduleCron,
+  ]);
+
+  const ownerSelectOptions = useMemo<AstryxSelectOption[]>(() => {
+    if (!ownerOptions || ownerOptions.length === 0) return [];
+    const options = ownerOptions.map((member) => ({
+      value: member.botId,
+      label: member.name,
+    }));
+    if (
+      task.owner &&
+      !ownerOptions.some((member) => member.botId === task.owner?.botId)
+    ) {
+      options.push({ value: task.owner.botId, label: task.owner.name });
+    }
+    return options;
+  }, [ownerOptions, task.owner]);
 
   const triggerLabel =
     task.triggerKind === 'schedule'
@@ -306,6 +351,10 @@ export function AutomationTaskRow({
         : 'bg-muted-foreground/50';
 
   const handleSave = () => {
+    const nextOwner =
+      ownerSelectOptions.length > 0 && draftOwnerBotId
+        ? draftOwnerBotId
+        : undefined;
     const isIntervalSchedule =
       task.triggerKind === 'schedule' &&
       !task.scheduleCron &&
@@ -314,14 +363,14 @@ export function AutomationTaskRow({
       const nextSeconds =
         buildIntervalSecondsFromEditableSchedule(draftSchedule);
       if (nextSeconds !== null) {
-        onSaveInterval(nextSeconds);
+        onSaveInterval(nextSeconds, nextOwner);
       } else if (onSaveSchedule) {
-        onSaveSchedule(buildCronFromEditableSchedule(draftSchedule));
+        onSaveSchedule(buildCronFromEditableSchedule(draftSchedule), nextOwner);
       }
     } else if (task.triggerKind === 'schedule' && onSaveSchedule) {
-      onSaveSchedule(buildCronFromEditableSchedule(draftSchedule));
+      onSaveSchedule(buildCronFromEditableSchedule(draftSchedule), nextOwner);
     } else if (task.triggerKind === 'event' && onSaveEventSource) {
-      onSaveEventSource(draftSource);
+      onSaveEventSource(draftSource, nextOwner);
     }
     setEditing(false);
   };
@@ -370,6 +419,46 @@ export function AutomationTaskRow({
                   <span className="tabular-nums">{triggerLabel}</span>
                 </span>
               ))}
+
+            {!editing && task.owner ? (
+              task.canEditTrigger && ownerSelectOptions.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid={`automation-owner-${task.id}`}
+                  onClick={() => setEditing(true)}
+                  title={`${t('automations.ownerLabel')}: ${task.owner.name}`}
+                  className="inline-flex max-w-[180px] items-center gap-1.5 rounded-md bg-[var(--surface-control)] px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)]"
+                >
+                  <MemberBotAvatar
+                    config={getBotAvatar(
+                      task.owner.botId,
+                      task.owner.name,
+                      avatarVersion
+                    )}
+                    animated={false}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="truncate">{task.owner.name}</span>
+                </button>
+              ) : (
+                <span
+                  data-testid={`automation-owner-${task.id}`}
+                  title={`${t('automations.ownerLabel')}: ${task.owner.name}`}
+                  className="inline-flex max-w-[180px] items-center gap-1.5 rounded-md bg-[var(--surface-control)] px-2 py-0.5 text-xs text-foreground"
+                >
+                  <MemberBotAvatar
+                    config={getBotAvatar(
+                      task.owner.botId,
+                      task.owner.name,
+                      avatarVersion
+                    )}
+                    animated={false}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="truncate">{task.owner.name}</span>
+                </span>
+              )
+            ) : null}
           </div>
 
           {task.description ? (
@@ -432,25 +521,39 @@ export function AutomationTaskRow({
           data-testid={`automation-trigger-editor-${task.id}`}
           className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[var(--surface-panel-subtle)] px-2.5 py-2"
         >
-          {task.triggerKind === 'schedule' ? (
-            <ScheduleEditorFields
-              idPrefix={`sched-${task.id}`}
-              value={draftSchedule}
-              onChange={setDraftSchedule}
-            />
-          ) : (
-            <AstryxSelect
-              size="compact"
-              ariaLabel={t('automations.eventSourceAria')}
-              className="w-auto min-w-[130px]"
-              value={draftSource}
-              options={EVENT_SOURCE_OPTIONS.map((option) => ({
-                value: option.value,
-                label: t(option.labelKey as never),
-              }))}
-              onChange={(next) => setDraftSource(next as EventSourceKind)}
-            />
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {task.triggerKind === 'schedule' ? (
+              <ScheduleEditorFields
+                idPrefix={`sched-${task.id}`}
+                value={draftSchedule}
+                onChange={setDraftSchedule}
+              />
+            ) : (
+              <AstryxSelect
+                size="compact"
+                ariaLabel={t('automations.eventSourceAria')}
+                className="w-auto min-w-[130px]"
+                value={draftSource}
+                options={EVENT_SOURCE_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: t(option.labelKey as never),
+                }))}
+                onChange={(next) => setDraftSource(next as EventSourceKind)}
+              />
+            )}
+
+            {ownerSelectOptions.length > 0 ? (
+              <AstryxSelect
+                id={`owner-${task.id}`}
+                size="compact"
+                ariaLabel={t('automations.ownerAria')}
+                className="w-auto min-w-[130px]"
+                value={draftOwnerBotId}
+                options={ownerSelectOptions}
+                onChange={setDraftOwnerBotId}
+              />
+            ) : null}
+          </div>
 
           <div className="flex items-center gap-1.5">
             <Button

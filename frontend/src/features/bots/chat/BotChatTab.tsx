@@ -17,15 +17,15 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
-  FileText,
   History,
+  MessageSquare,
   MessageSquarePlus,
   PauseCircle,
   Play,
   Plug,
   RotateCcw,
+  Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   AgentElicitationResponse,
@@ -38,6 +38,7 @@ import type {
   ConversationQuestionRequest,
   DbConversationDetail,
 } from 'shared/types';
+import { AgentIcon } from '@/components/agents/AgentIcon';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
@@ -48,11 +49,11 @@ import {
 import { ConversationMessageNav } from '@/components/NormalizedConversation/thread/ConversationMessageNav';
 import type { ConversationMessageNavEntry } from '@/components/NormalizedConversation/thread/messageNavEntries';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
-import { ComposerContextUsageRing } from '@/components/tasks/follow-up/ComposerContextUsageRing';
 import { useComposerContextUsage } from '@/components/tasks/follow-up/composerContextUsage';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
+import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
   isCollabThreadLogAtBottom,
   scrollCollabThreadLogToBottom,
@@ -67,15 +68,17 @@ import { memberMessageClusters } from '@/features/collaboration/messageCluster';
 import type { MessageDeliveryTickStatus } from '@/features/collaboration/SpaceMessageBody';
 import '@/features/collaboration/collaboration.css';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
+import { sessionsApi } from '@/lib/api/sessions';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 import {
   botV2Keys,
-  formatLocaleDateTime,
+  formatCompactRelativeTime,
   translateConnectorKind,
   useBotChatSessionsQuery,
   useBotItemsQuery,
   useBotV2Api,
+  useDeleteBotChatSessionMutation,
   useNewBotChatSessionMutation,
   useResolveNeedsYouMutation,
   useSwitchBotChatSessionMutation,
@@ -93,14 +96,18 @@ import {
   type AcceptConnectorOfferInput,
   type PersistedConnectorOffer,
 } from '../api/botV2Api';
-import { copyText } from '../lib/botUiUtils';
+import { copyText, sessionStatusTone } from '../lib/botUiUtils';
 import {
   BotChatMessageRow,
   parseDimoConversationLinks,
   type ParsedMessageSegment,
 } from './BotChatMessageRow';
 import { BotTaskPlanCard } from './BotTaskPlanCard';
-import { BotV2SessionSettings } from './BotV2SessionSettings';
+import {
+  BotV2SessionSettings,
+  useBotV2SessionControls,
+} from './BotV2SessionSettings';
+import { CollaborationComposerContextFooter } from './CollaborationComposerContextFooter';
 import {
   CollaborationV2Composer,
   type ComposerSendAttachments,
@@ -147,10 +154,8 @@ export interface BotChatTabProps {
     binding: BotConnectorBindingRecord
   ) => void;
   onOfferDismissed?: (offerId: string) => void;
-  /** Optional quick-action callbacks shown in the cold empty state. */
-  onOpenFiles?: () => void;
+  /** Optional callback to open the bot's Connectors section from inline offers. */
   onOpenConnectors?: () => void;
-  onOpenAutomations?: () => void;
   /** Optional slot for embedding Dimo's unified Coordinator ConversationTimeline. */
   renderCoordinatorTimeline?: (bot: BotRecord) => ReactNode;
   /** Whether this tab is currently visible in the host layout (defaults to true). */
@@ -547,13 +552,11 @@ export function BotChatTab({
   onSendMessage,
   onOfferAccepted,
   onOfferDismissed,
-  onOpenFiles,
   onOpenConnectors,
-  onOpenAutomations,
   renderCoordinatorTimeline,
   isVisible = true,
 }: BotChatTabProps) {
-  const { t, i18n } = useTranslation(['bots', 'panels']);
+  const { t } = useTranslation(['bots', 'panels']);
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   const panelActions = useOptionalPanelActionsContext();
@@ -562,6 +565,7 @@ export function BotChatTab({
   const updateBotMutation = useUpdateBotMutation();
   const newSessionMutation = useNewBotChatSessionMutation();
   const switchSessionMutation = useSwitchBotChatSessionMutation();
+  const deleteSessionMutation = useDeleteBotChatSessionMutation();
   const reactionScopeKey = `bot:${bot.id}`;
   const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
 
@@ -693,6 +697,34 @@ export function BotChatTab({
     onSendMessage ?? (useLiveChat ? liveChat.sendMessage : undefined);
   const isWorking = useLiveChat && liveChat.isWorking;
   const lastMessage = resolvedMessages[resolvedMessages.length - 1] ?? null;
+  const lastMarkedViewedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const convId = liveChat.conversationId?.trim();
+    if (!isVisible || !useLiveChat || !convId || isWorking) return;
+    if (resolvedMessages.length === 0) return;
+    const viewedKey = `${convId}:${lastMessage?.id ?? resolvedMessages.length}`;
+    if (lastMarkedViewedKeyRef.current === viewedKey) return;
+    lastMarkedViewedKeyRef.current = viewedKey;
+    void sessionsApi
+      .markViewed(convId)
+      .then(() => {
+        void queryClient.invalidateQueries({
+          queryKey: botV2Keys.chatSessions(bot.id),
+        });
+      })
+      .catch(() => undefined);
+  }, [
+    bot.id,
+    isVisible,
+    isWorking,
+    lastMessage?.id,
+    liveChat.conversationId,
+    queryClient,
+    resolvedMessages.length,
+    useLiveChat,
+  ]);
+
   const showWorkingBubble =
     isWorking &&
     (Boolean(liveChat.activeToolName) ||
@@ -1223,7 +1255,9 @@ export function BotChatTab({
   }, [bot.id, t, updateBotMutation]);
 
   const isSessionActionPending =
-    newSessionMutation.isPending || switchSessionMutation.isPending;
+    newSessionMutation.isPending ||
+    switchSessionMutation.isPending ||
+    deleteSessionMutation.isPending;
 
   const handleQuickNewSession = useCallback(async () => {
     if (isSessionActionPending) return;
@@ -1257,6 +1291,26 @@ export function BotChatTab({
       }
     },
     [bot.id, isSessionActionPending, switchSessionMutation, t]
+  );
+
+  const handleQuickDeleteSession = useCallback(
+    async (conversationId: string) => {
+      if (isSessionActionPending) return;
+      setSessionActionError(null);
+      try {
+        await deleteSessionMutation.mutateAsync({
+          botId: bot.id,
+          conversationId,
+        });
+      } catch (error) {
+        setSessionActionError(
+          error instanceof Error
+            ? error.message
+            : t('capsule.detailsSessionError')
+        );
+      }
+    },
+    [bot.id, deleteSessionMutation, isSessionActionPending, t]
   );
 
   const openingSessionRef = useRef(false);
@@ -1367,17 +1421,11 @@ export function BotChatTab({
   }, []);
 
   const composerDisabled = sending || !effectiveSend || isArchived;
-
-  const onboardingAgentModelLabel = bot.defaultAgentId
-    ? bot.defaultModel
-      ? t('shell.agentModelMeta', {
-          agent: bot.defaultAgentId,
-          model: bot.defaultModel,
-        })
-      : t('shell.agentDefaultModel', {
-          agent: bot.defaultAgentId,
-        })
-    : bot.defaultModel || null;
+  const botSessionControls = useBotV2SessionControls({
+    bot,
+    conversationId: liveChat.conversationId,
+    disabled: composerDisabled,
+  });
 
   const onboardingSummary = bot.isSupervisor
     ? t('chat.onboarding.supervisorSummary', {
@@ -1400,10 +1448,6 @@ export function BotChatTab({
       defaultValue: 'Review your instructions and suggest how we should work together',
     }),
   ];
-
-  const hasOnboardingQuickActions = Boolean(
-    onOpenFiles || onOpenConnectors || onOpenAutomations
-  );
 
   const showTopBanners =
     !renderCoordinatorTimeline &&
@@ -1429,17 +1473,15 @@ export function BotChatTab({
                 data-testid="bot-chat-new-session-btn"
                 disabled={isSessionActionPending}
                 onClick={() => void handleQuickNewSession()}
+                aria-label={t('chat.sessionSwitcher.newChat', {
+                  defaultValue: 'New chat',
+                })}
                 title={t('chat.sessionSwitcher.newChat', {
                   defaultValue: 'New chat',
                 })}
-                className="pointer-events-auto raised-control inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50"
+                className="pointer-events-auto raised-control inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="bot-chat-session-new-label">
-                  {t('chat.sessionSwitcher.newChat', {
-                    defaultValue: 'New chat',
-                  })}
-                </span>
               </button>
               <button
                 type="button"
@@ -1496,7 +1538,10 @@ export function BotChatTab({
                         {sessionActionError}
                       </p>
                     ) : null}
-                    <div className="max-h-56 space-y-0.5 overflow-y-auto pt-1">
+                    <div
+                      className="bot-chat-session-history-list pt-1"
+                      data-testid="bot-chat-session-history-list"
+                    >
                       {chatSessionsQuery.isLoading ? (
                         <p className="px-2 py-2 text-xs text-muted-foreground">
                           {t('common.loading', { defaultValue: 'Loading…' })}
@@ -1514,37 +1559,98 @@ export function BotChatTab({
                                 liveChat.conversationId);
                           const sessionLabel =
                             session.name?.trim() ||
-                            formatLocaleDateTime(
-                              session.updatedAt || session.createdAt,
-                              i18n.language
-                            ) ||
-                            session.conversationId.slice(0, 8);
+                            t('capsule.detailsSessionFallbackName');
+                          const sessionAge = formatCompactRelativeTime(
+                            session.updatedAt || session.createdAt,
+                            t
+                          );
+                          const resolvedAgentId =
+                            session.agentId?.trim() ||
+                            bot.defaultAgentId?.trim() ||
+                            null;
+                          const sessionTone = sessionStatusTone(session.status);
+                          const sessionStatusTitle = t(
+                            `sidebar.sessionStatus.${sessionTone}`
+                          );
                           return (
-                            <button
+                            <div
                               key={session.conversationId}
-                              type="button"
-                              role="menuitem"
-                              data-testid={`bot-chat-session-option-${session.conversationId}`}
-                              disabled={isSessionActionPending || isCurrent}
-                              onClick={() =>
-                                void handleQuickSwitchSession(
-                                  session.conversationId
-                                )
-                              }
                               className={cn(
-                                'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors',
-                                isCurrent
-                                  ? 'bg-[var(--surface-panel-subtle)] font-medium text-foreground'
-                                  : 'text-foreground hover:bg-[var(--surface-control-hover)]'
+                                'workspace-session-row group/session relative min-w-0',
+                                isCurrent && 'is-selected'
                               )}
                             >
-                              <span className="truncate">{sessionLabel}</span>
-                              {isCurrent ? (
-                                <span className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-muted-foreground">
-                                  {t('capsule.detailsCurrentSession')}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                data-testid={`bot-chat-session-option-${session.conversationId}`}
+                                aria-current={isCurrent ? 'true' : undefined}
+                                disabled={isSessionActionPending || isCurrent}
+                                onClick={() =>
+                                  void handleQuickSwitchSession(
+                                    session.conversationId
+                                  )
+                                }
+                                className="workspace-session-row-main flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                              >
+                                <span
+                                  className="collaboration-nested-session-icon"
+                                  title={sessionStatusTitle}
+                                >
+                                  {resolvedAgentId ? (
+                                    <AgentIcon
+                                      agent={resolvedAgentId}
+                                      className="h-3.5 w-3.5 shrink-0 opacity-80"
+                                    />
+                                  ) : (
+                                    <MessageSquare
+                                      className="h-3 w-3 shrink-0 opacity-60"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <CollaborationStatusDot
+                                    tone={sessionTone}
+                                    title={sessionStatusTitle}
+                                    data-testid={`bot-chat-session-status-${session.conversationId}`}
+                                  />
                                 </span>
+                                <span className="workspace-session-title min-w-0 flex-1 truncate text-xs">
+                                  {sessionLabel}
+                                </span>
+                                {sessionAge ? (
+                                  <span
+                                    className={cn(
+                                      'workspace-session-age shrink-0 text-2xs text-muted-foreground transition-opacity',
+                                      !session.isPrimary &&
+                                        'group-hover/session:opacity-0 group-focus-within/session:opacity-0'
+                                    )}
+                                  >
+                                    {sessionAge}
+                                  </span>
+                                ) : null}
+                              </button>
+                              {!session.isPrimary ? (
+                                <button
+                                  type="button"
+                                  disabled={isSessionActionPending}
+                                  data-testid={`bot-chat-session-delete-${session.conversationId}`}
+                                  aria-label={t('sidebar.deleteSession')}
+                                  title={t('sidebar.deleteSession')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleQuickDeleteSession(
+                                      session.conversationId
+                                    );
+                                  }}
+                                  className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.12)] hover:text-[hsl(var(--destructive))] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40 group-hover/session:opacity-100"
+                                >
+                                  <Trash2
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                </button>
                               ) : null}
-                            </button>
+                            </div>
                           );
                         })
                       )}
@@ -1771,19 +1877,9 @@ export function BotChatTab({
                   </div>
 
                   <div className="flex flex-col items-center gap-2">
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <h2 className="text-base font-semibold tracking-tight text-foreground">
-                        {bot.name}
-                      </h2>
-                      {onboardingAgentModelLabel ? (
-                        <span
-                          className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-0.5 text-xs font-medium text-muted-foreground"
-                          data-testid="bot-chat-empty-agent-pill"
-                        >
-                          {onboardingAgentModelLabel}
-                        </span>
-                      ) : null}
-                    </div>
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
+                      {bot.name}
+                    </h2>
                     <p
                       className="max-w-sm text-xs leading-relaxed text-muted-foreground"
                       data-testid="bot-chat-empty-summary"
@@ -1811,62 +1907,6 @@ export function BotChatTab({
                       </button>
                     ))}
                   </div>
-
-                  {hasOnboardingQuickActions ? (
-                    <div
-                      className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 pt-1 text-xs text-muted-foreground"
-                      data-testid="bot-chat-empty-quick-actions"
-                    >
-                      {onOpenFiles ? (
-                        <button
-                          type="button"
-                          onClick={onOpenFiles}
-                          data-testid="bot-chat-onboarding-open-files"
-                          className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                        >
-                          <FileText
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {t('chat.onboarding.editSoul', {
-                              defaultValue: 'Edit SOUL.md',
-                            })}
-                          </span>
-                        </button>
-                      ) : null}
-                      {onOpenConnectors ? (
-                        <button
-                          type="button"
-                          onClick={onOpenConnectors}
-                          data-testid="bot-chat-onboarding-open-connectors"
-                          className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                        >
-                          <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {t('chat.onboarding.bindConnectors', {
-                              defaultValue: 'Bind connectors',
-                            })}
-                          </span>
-                        </button>
-                      ) : null}
-                      {onOpenAutomations ? (
-                        <button
-                          type="button"
-                          onClick={onOpenAutomations}
-                          data-testid="bot-chat-onboarding-open-automations"
-                          className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                        >
-                          <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {t('chat.onboarding.configureAutomations', {
-                              defaultValue: 'Configure automations',
-                            })}
-                          </span>
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </div>
               </div>
             ) : (
@@ -2121,20 +2161,19 @@ export function BotChatTab({
                 bot={bot}
                 conversationId={liveChat.conversationId}
                 disabled={composerDisabled}
+                controls={botSessionControls}
               />
             }
             footer={
-              botContextUsage ? (
-                <div
-                  className="composer-cockpit-footer"
-                  data-testid="bot-chat-context-footer"
-                >
-                  <div className="composer-cockpit-footer-left" />
-                  <div className="composer-cockpit-footer-right">
-                    <ComposerContextUsageRing summary={botContextUsage} />
-                  </div>
-                </div>
-              ) : undefined
+              <CollaborationComposerContextFooter
+                directoryName={bot.name}
+                homePath={bot.homePath}
+                contextUsage={botContextUsage}
+                showPermission
+                sessionControls={botSessionControls}
+                disabled={composerDisabled}
+                testId="bot-chat-context-footer"
+              />
             }
             onSend={handleSend}
             onStop={useLiveChat ? liveChat.cancelTurn : undefined}

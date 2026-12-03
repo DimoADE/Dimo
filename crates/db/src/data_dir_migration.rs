@@ -133,6 +133,7 @@ const MANAGED_PATH_TARGETS: &[(&str, &str)] = &[
     ("agent_setting", "runtime_acp_path"),
     ("workflow_definition_versions", "source_path"),
     ("artifact_revisions", "tool_executable_path"),
+    ("bots", "home_path"),
 ];
 
 async fn table_columns(conn: &mut SqliteConnection, table: &str) -> Result<Vec<String>, Error> {
@@ -313,7 +314,7 @@ fn infer_old_data_dir_from_plugin_source_path(
     None
 }
 
-const DATA_DIR_RECONCILIATION_SCHEMA_VERSION: i64 = 1;
+const DATA_DIR_RECONCILIATION_SCHEMA_VERSION: i64 = 2;
 
 fn normalized_data_dir_key(dir: &Path) -> String {
     let normalized = utils::path::normalize_windows_extended_path_prefix(dir);
@@ -1008,4 +1009,78 @@ mod tests {
 
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn remap_sqlite_data_dir_paths_rewrites_managed_bot_home_and_preserves_legacy_home() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let old_dir = temp.path().join("old_data");
+        let new_dir = temp.path().join("new_data");
+        std::fs::create_dir_all(&new_dir).expect("mkdir new_data");
+
+        let db_path = new_dir.join("db.sqlite");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&db_path)
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("open sqlite");
+
+        sqlx::query("CREATE TABLE bots (id TEXT PRIMARY KEY, home_path TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let managed_bot_home = old_dir
+            .join("bots")
+            .join("550e8400-e29b-41d4-a716-446655440000");
+        let legacy_bot_home = temp
+            .path()
+            .join("user_home")
+            .join(".dimo")
+            .join("bots")
+            .join("legacy-slug");
+
+        sqlx::query("INSERT INTO bots (id, home_path) VALUES ('b-managed', ?1), ('b-legacy', ?2)")
+            .bind(managed_bot_home.to_string_lossy().as_ref())
+            .bind(legacy_bot_home.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        remap_sqlite_file_data_dir_paths(&db_path, &old_dir, &new_dir)
+            .await
+            .expect("remap bots.home_path");
+
+        let check_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&db_path))
+            .await
+            .expect("reopen sqlite");
+
+        let remapped_managed: String =
+            sqlx::query_scalar("SELECT home_path FROM bots WHERE id = 'b-managed'")
+                .fetch_one(&check_pool)
+                .await
+                .unwrap();
+        let preserved_legacy: String =
+            sqlx::query_scalar("SELECT home_path FROM bots WHERE id = 'b-legacy'")
+                .fetch_one(&check_pool)
+                .await
+                .unwrap();
+
+        assert_eq!(
+            Path::new(&remapped_managed),
+            new_dir
+                .join("bots")
+                .join("550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(Path::new(&preserved_legacy), legacy_bot_home);
+
+        check_pool.close().await;
+    }
 }
+

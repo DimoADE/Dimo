@@ -14,16 +14,19 @@ import {
   AlertCircle,
   Archive,
   ArrowUpRight,
-  AtSign,
   Check,
   ChevronDown,
   FileText,
+  History,
   Image as ImageIcon,
   Loader2,
+  MessageSquare,
+  MessageSquarePlus,
   PauseCircle,
   Play,
   RotateCcw,
   Sparkles,
+  Trash2,
   UserPlus,
 } from 'lucide-react';
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
@@ -59,8 +62,14 @@ import {
   useBotMessageReactions,
   useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
-import { formatLocaleDateTime } from '@/features/bots/api/botFormatters';
+import {
+  formatCompactRelativeTime,
+  formatLocaleDateTime,
+} from '@/features/bots/api/botFormatters';
+import { CollaborationComposerContextFooter } from '@/features/bots/chat/CollaborationComposerContextFooter';
 import { CollaborationV2Composer } from '@/features/bots/chat/CollaborationV2Composer';
+import { sessionStatusTone } from '@/features/bots/lib/botUiUtils';
+import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
   isCollabThreadLogAtBottom,
   scrollCollabThreadLogToBottom,
@@ -91,12 +100,17 @@ import { useConversationTimeline } from '@/features/conversation/useConversation
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
 import { isDirectBrowserDisplayUrl } from '@/lib/hostAsset';
 import { useBackendTransport } from '@/lib/transport';
+import { cn } from '@/lib/utils';
 
 import {
   GOVERNANCE_MODE_OPTIONS,
+  useDeleteGroupChatSession,
   useGlobalGroupDetail,
   useGroupChatMessages,
+  useGroupChatSessions,
+  useNewGroupChatSession,
   useSendGroupChat,
+  useSwitchGroupChatSession,
   useUpdateGlobalGroup,
   type GroupChatFileRefInput,
   type GroupChatSendAttachments,
@@ -303,6 +317,7 @@ interface ExtractedMemberReply {
 export interface GroupChatPanelProps {
   groupId: string;
   groupName: string;
+  groupHomePath?: string | null;
   groupStatus?: BotStatus;
   memberships: GroupMembershipV2Record[];
   availableBots: BotRecord[];
@@ -884,6 +899,7 @@ async function copyText(value: string): Promise<void> {
 export function GroupChatPanel({
   groupId,
   groupName,
+  groupHomePath,
   groupStatus,
   memberships,
   availableBots,
@@ -895,9 +911,15 @@ export function GroupChatPanel({
   const { t, i18n } = useTranslation('bots');
   const transport = useBackendTransport();
   const historyQuery = useGroupChatMessages(groupId);
+  const groupSessionsQuery = useGroupChatSessions(groupId);
+  const newGroupSessionMutation = useNewGroupChatSession();
+  const switchGroupSessionMutation = useSwitchGroupChatSession();
+  const deleteGroupSessionMutation = useDeleteGroupChatSession();
   const groupDetailQuery = useGlobalGroupDetail(
-    governanceMode && groupStatus ? null : groupId
+    governanceMode && groupStatus && groupHomePath ? null : groupId
   );
+  const effectiveGroupHomePath =
+    groupHomePath?.trim() || groupDetailQuery.data?.group.homePath?.trim() || null;
   const sendGroupChat = useSendGroupChat();
   const updateGroup = useUpdateGlobalGroup();
   const avatarVersion = useBotAvatarVersion();
@@ -917,6 +939,10 @@ export function GroupChatPanel({
   );
   const [sendError, setSendError] = useState<string | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [sessionPopoverOpen, setSessionPopoverOpen] = useState(false);
+  const [sessionActionError, setSessionActionError] = useState<string | null>(
+    null
+  );
   const [replyingTo, setReplyingTo] = useState<{
     id: string;
     text: string;
@@ -932,10 +958,21 @@ export function GroupChatPanel({
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const sessionSwitcherRef = useRef<HTMLDivElement | null>(null);
+  const prevActiveSessionIdRef = useRef<string | null>(null);
   const stickToBottomRef = useRef(true);
   const pinningRef = useRef(false);
   const pinRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+
+  const groupSessions = useMemo(
+    () => groupSessionsQuery.data ?? [],
+    [groupSessionsQuery.data]
+  );
+  const activeGroupSessionId = useMemo(
+    () => groupSessions.find((session) => session.isActive)?.conversationId ?? null,
+    [groupSessions]
+  );
 
   const pinLogToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = logRef.current;
@@ -973,7 +1010,7 @@ export function GroupChatPanel({
     []
   );
 
-  useLayoutEffect(() => {
+  const resetThreadLocalState = useCallback(() => {
     setPendingEntries([]);
     setReplyPhases({});
     setTrackedLiveTurns(new Set());
@@ -984,7 +1021,123 @@ export function GroupChatPanel({
     setAtBottom(true);
     stickToBottomRef.current = true;
     pinLogToBottom('auto');
-  }, [groupId, pinLogToBottom]);
+  }, [pinLogToBottom]);
+
+  useLayoutEffect(() => {
+    prevActiveSessionIdRef.current = null;
+    setSessionPopoverOpen(false);
+    setSessionActionError(null);
+    resetThreadLocalState();
+  }, [groupId, resetThreadLocalState]);
+
+  useLayoutEffect(() => {
+    if (!activeGroupSessionId) return;
+    const prev = prevActiveSessionIdRef.current;
+    prevActiveSessionIdRef.current = activeGroupSessionId;
+    if (prev && prev !== activeGroupSessionId) {
+      resetThreadLocalState();
+    }
+  }, [activeGroupSessionId, resetThreadLocalState]);
+
+  useEffect(() => {
+    if (!sessionPopoverOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        sessionSwitcherRef.current &&
+        !sessionSwitcherRef.current.contains(event.target as Node | null)
+      ) {
+        setSessionPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSessionPopoverOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sessionPopoverOpen]);
+
+  const isSessionActionPending =
+    newGroupSessionMutation.isPending ||
+    switchGroupSessionMutation.isPending ||
+    deleteGroupSessionMutation.isPending;
+
+  const handleQuickNewSession = useCallback(async () => {
+    if (isSessionActionPending) return;
+    setSessionActionError(null);
+    try {
+      await newGroupSessionMutation.mutateAsync(groupId);
+      setSessionPopoverOpen(false);
+      resetThreadLocalState();
+    } catch (error) {
+      setSessionActionError(
+        error instanceof Error ? error.message : t('capsule.detailsSessionError')
+      );
+    }
+  }, [
+    groupId,
+    isSessionActionPending,
+    newGroupSessionMutation,
+    resetThreadLocalState,
+    t,
+  ]);
+
+  const handleQuickSwitchSession = useCallback(
+    async (sessionId: string) => {
+      if (isSessionActionPending) return;
+      setSessionActionError(null);
+      try {
+        await switchGroupSessionMutation.mutateAsync({ groupId, sessionId });
+        setSessionPopoverOpen(false);
+        resetThreadLocalState();
+      } catch (error) {
+        setSessionActionError(
+          error instanceof Error
+            ? error.message
+            : t('capsule.detailsSessionError')
+        );
+      }
+    },
+    [
+      groupId,
+      isSessionActionPending,
+      resetThreadLocalState,
+      switchGroupSessionMutation,
+      t,
+    ]
+  );
+
+  const handleQuickDeleteSession = useCallback(
+    async (sessionId: string) => {
+      if (isSessionActionPending) return;
+      setSessionActionError(null);
+      try {
+        await deleteGroupSessionMutation.mutateAsync({ groupId, sessionId });
+        if (sessionId === activeGroupSessionId) {
+          resetThreadLocalState();
+        }
+      } catch (error) {
+        setSessionActionError(
+          error instanceof Error
+            ? error.message
+            : t('capsule.detailsSessionError')
+        );
+      }
+    },
+    [
+      activeGroupSessionId,
+      deleteGroupSessionMutation,
+      groupId,
+      isSessionActionPending,
+      resetThreadLocalState,
+      t,
+    ]
+  );
 
   const handleTurnStatusChange = useCallback(
     (turnKey: string, phase: MemberReplyPhase, wasLive: boolean) => {
@@ -1275,18 +1428,6 @@ export function GroupChatPanel({
     [t]
   );
 
-  const handleInsertMention = (mentionToken: string) => {
-    if (isInactiveGroup) return;
-    const current = draftRef.current;
-    const token = `@${mentionToken} `;
-    const nextValue = !current
-      ? token
-      : current.endsWith(' ')
-        ? `${current}${token}`
-        : `${current} ${token}`;
-    replaceDraftRef.current?.(nextValue);
-  };
-
   const handleQuoteSelection = useCallback((selectedText: string) => {
     const trimmed = selectedText.trim();
     if (!trimmed) return;
@@ -1531,6 +1672,189 @@ export function GroupChatPanel({
       >
         <div className="collaboration-thread-body relative">
           <div
+            ref={sessionSwitcherRef}
+            className="pointer-events-none absolute inset-x-0 top-3.5 z-20 flex items-center justify-end gap-1 px-3"
+            data-testid="group-chat-session-controls"
+          >
+            <button
+              type="button"
+              data-testid="group-chat-new-session-btn"
+              disabled={isSessionActionPending || isInactiveGroup}
+              onClick={() => void handleQuickNewSession()}
+              aria-label={t('chat.sessionSwitcher.newChat', {
+                defaultValue: 'New chat',
+              })}
+              title={t('chat.sessionSwitcher.newChat', {
+                defaultValue: 'New chat',
+              })}
+              className="pointer-events-auto raised-control inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="group-chat-session-switcher-btn"
+              aria-expanded={sessionPopoverOpen}
+              aria-haspopup="menu"
+              aria-label={t('chat.sessionSwitcher.switchSessionAria', {
+                defaultValue: 'Switch chat session',
+              })}
+              title={t('chat.sessionSwitcher.switchSessionAria', {
+                defaultValue: 'Switch chat session',
+              })}
+              onClick={() => setSessionPopoverOpen((prev) => !prev)}
+              className={cn(
+                'pointer-events-auto raised-control inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                sessionPopoverOpen &&
+                  'bg-[var(--surface-raised-control-hover)] text-foreground'
+              )}
+            >
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {sessionPopoverOpen ? (
+              <div
+                role="menu"
+                data-testid="group-chat-session-switcher-popover"
+                aria-label={t('chat.sessionSwitcher.listAria', {
+                  defaultValue: 'Chat sessions',
+                })}
+                className="pointer-events-auto dialog-surface absolute right-3 top-full mt-1.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-lg p-1.5"
+              >
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t('chat.sessionSwitcher.heading', {
+                      defaultValue: 'Chat sessions',
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSessionActionPending || isInactiveGroup}
+                    onClick={() => void handleQuickNewSession()}
+                    className="text-2xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
+                  >
+                    +{' '}
+                    {t('chat.sessionSwitcher.newChat', {
+                      defaultValue: 'New chat',
+                    })}
+                  </button>
+                </div>
+                {sessionActionError ? (
+                  <p
+                    role="alert"
+                    className="px-2 py-1 text-2xs text-[var(--status-danger-text)]"
+                  >
+                    {sessionActionError}
+                  </p>
+                ) : null}
+                <div
+                  className="bot-chat-session-history-list pt-1"
+                  data-testid="group-chat-session-history-list"
+                >
+                  {groupSessionsQuery.isLoading ? (
+                    <p className="px-2 py-2 text-xs text-muted-foreground">
+                      {t('common.loading', { defaultValue: 'Loading…' })}
+                    </p>
+                  ) : groupSessions.length === 0 ? (
+                    <p className="px-2 py-2 text-xs text-muted-foreground">
+                      {t('capsule.detailsNoSession')}
+                    </p>
+                  ) : (
+                    groupSessions.map((session) => {
+                      const isCurrent = session.isActive;
+                      const sessionLabel =
+                        session.name?.trim() ||
+                        (session.isPrimary
+                          ? groupName
+                          : t('capsule.detailsSessionFallbackName'));
+                      const sessionAge = formatCompactRelativeTime(
+                        session.updatedAt || session.createdAt,
+                        t
+                      );
+                      const sessionTone = sessionStatusTone(session.status);
+                      const sessionStatusTitle = t(
+                        `sidebar.sessionStatus.${sessionTone}`
+                      );
+                      return (
+                        <div
+                          key={session.conversationId}
+                          className={cn(
+                            'workspace-session-row group/session relative min-w-0',
+                            isCurrent && 'is-selected'
+                          )}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid={`group-chat-session-option-${session.conversationId}`}
+                            aria-current={isCurrent ? 'true' : undefined}
+                            disabled={isSessionActionPending || isCurrent}
+                            onClick={() =>
+                              void handleQuickSwitchSession(
+                                session.conversationId
+                              )
+                            }
+                            className="workspace-session-row-main flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            <span
+                              className="collaboration-nested-session-icon"
+                              title={sessionStatusTitle}
+                            >
+                              <MessageSquare
+                                className="h-3 w-3 shrink-0 opacity-60"
+                                aria-hidden="true"
+                              />
+                              <CollaborationStatusDot
+                                tone={sessionTone}
+                                title={sessionStatusTitle}
+                                data-testid={`group-chat-session-status-${session.conversationId}`}
+                              />
+                            </span>
+                            <span className="workspace-session-title min-w-0 flex-1 truncate text-xs">
+                              {sessionLabel}
+                            </span>
+                            {sessionAge ? (
+                              <span
+                                className={cn(
+                                  'workspace-session-age shrink-0 text-2xs text-muted-foreground transition-opacity',
+                                  !session.isPrimary &&
+                                    'group-hover/session:opacity-0 group-focus-within/session:opacity-0'
+                                )}
+                              >
+                                {sessionAge}
+                              </span>
+                            ) : null}
+                          </button>
+                          {!session.isPrimary ? (
+                            <button
+                              type="button"
+                              disabled={isSessionActionPending}
+                              data-testid={`group-chat-session-delete-${session.conversationId}`}
+                              aria-label={t('sidebar.deleteSession')}
+                              title={t('sidebar.deleteSession')}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleQuickDeleteSession(
+                                  session.conversationId
+                                );
+                              }}
+                              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.12)] hover:text-[hsl(var(--destructive))] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-40 group-hover/session:opacity-100"
+                            >
+                              <Trash2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <div
             ref={logRef}
             className="collaboration-thread-log"
             onScroll={handleLogScroll}
@@ -1553,23 +1877,23 @@ export function GroupChatPanel({
                 className="collaboration-default-space-empty"
                 data-testid="group-chat-no-members-empty"
               >
-                <div className="settings-surface flex w-full max-w-md flex-col items-center gap-3 rounded-lg border border-[var(--border-subtle)] p-6 text-center">
+                <div className="flex w-full max-w-md flex-col items-center gap-4 px-4 py-6 text-center">
                   <GroupAvatar
                     avatars={memberAvatars}
                     tagHue={tagHue}
                     size={52}
                   />
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-foreground">
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
                       {groupName}
-                    </p>
+                    </h2>
                     <p className="text-xs font-medium text-foreground">
                       {t('groups.chat.noMembersTitle', {
                         defaultValue:
                           'Add member Bots to start collaborating in this group',
                       })}
                     </p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
                       {t('groups.chat.noMembersHint', {
                         defaultValue:
                           'Assign at least one bot in Customize so messages can be routed and answered.',
@@ -1595,18 +1919,18 @@ export function GroupChatPanel({
             ) : entries.length === 0 ? (
               <div className="collaboration-default-space-empty">
                 <div
-                  className="settings-surface flex w-full max-w-lg flex-col items-center gap-4 rounded-lg border border-[var(--border-subtle)] p-5 text-center"
+                  className="flex w-full max-w-md flex-col items-center gap-5 px-4 py-6 text-center"
                   data-testid="group-chat-welcome-card"
                 >
                   <div className="flex flex-col items-center gap-2">
                     <GroupAvatar
                       avatars={memberAvatars}
                       tagHue={tagHue}
-                      size={48}
+                      size={52}
                     />
-                    <p className="text-sm font-semibold text-foreground">
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
                       {groupName}
-                    </p>
+                    </h2>
                     <div
                       className="flex flex-col items-center gap-1"
                       data-testid="group-welcome-governance"
@@ -1614,7 +1938,7 @@ export function GroupChatPanel({
                       <span className="inline-flex items-center rounded-full bg-[var(--surface-control)] px-2.5 py-0.5 text-[11px] font-medium text-foreground">
                         {t(governanceOption.labelKey as never)}
                       </span>
-                      <p className="max-w-md text-xs text-muted-foreground">
+                      <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
                         {t(governanceOption.descriptionKey as never)}
                       </p>
                     </div>
@@ -1660,7 +1984,7 @@ export function GroupChatPanel({
                   ) : null}
 
                   <div
-                    className="flex w-full flex-col gap-1.5 pt-1"
+                    className="flex w-full flex-col gap-2"
                     data-testid="group-welcome-starter-prompts"
                   >
                     {starterPrompts.map((prompt, idx) => (
@@ -1670,7 +1994,7 @@ export function GroupChatPanel({
                         disabled={sendGroupChat.isPending || isInactiveGroup}
                         data-testid={`group-welcome-starter-${idx}`}
                         onClick={() => void handleStarterPrompt(prompt)}
-                        className="raised-control flex items-center gap-2 rounded-md border border-[var(--border-subtle)] px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="raised-control flex w-full items-center gap-2 rounded-md px-3.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-[var(--surface-raised-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50"
                       >
                         <Sparkles
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
@@ -1954,35 +2278,13 @@ export function GroupChatPanel({
             onDraftChange={handleDraftChange}
             replyingTo={replyingTo}
             onDismissReply={handleDismissReply}
-            leadingExtra={
-              memberBots.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1">
-                  {memberBots.map(({ bot }) => {
-                    const displayName = bot.name.trim() || bot.slug;
-                    const mentionToken = getBotMentionToken(bot);
-                    return (
-                      <button
-                        key={bot.id}
-                        type="button"
-                        disabled={sendGroupChat.isPending || isInactiveGroup}
-                        onClick={() => handleInsertMention(mentionToken)}
-                        aria-label={displayName}
-                        title={`@${mentionToken}`}
-                        data-testid={`group-mention-chip-${bot.id}`}
-                        className="inline-flex h-6 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2 text-2xs text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <MemberBotAvatar
-                          config={getBotAvatar(bot.id, bot.name)}
-                          animated={false}
-                          className="h-3.5 w-3.5 shrink-0"
-                        />
-                        <AtSign className="h-2.5 w-2.5 text-muted-foreground" />
-                        <span className="font-medium">{displayName}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null
+            footer={
+              <CollaborationComposerContextFooter
+                directoryName={groupName}
+                homePath={effectiveGroupHomePath}
+                showPermission={false}
+                testId="group-chat-context-footer"
+              />
             }
             onSend={handleSend}
             testId="group-chat-composer"

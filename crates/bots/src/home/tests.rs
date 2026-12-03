@@ -12,7 +12,8 @@ use api_types::bot_v2::{
     WhoCanAskPolicy,
 };
 use db::models::bot_v2::{
-    BotConnectorBindingDb, ConnectorAccountDb, UpsertConnectorAccountRow, ensure_bot_v2_schema,
+    BotConnectorBindingDb, BotDb, ConnectorAccountDb, NewBotRow, UpsertConnectorAccountRow,
+    ensure_bot_v2_schema,
 };
 use serde_json::json;
 use sqlx::{
@@ -33,8 +34,8 @@ use crate::{
         HOST_MANAGED_BOOTSTRAP_MARKER, LOOK_AROUND_AUTOMATION_FILE, MEMORY_ARCHIVE_FILE,
         MEMORY_FILE, MEMORY_JOURNAL_DIR, MEMORY_READD_GUARD_FILE, MEMORY_TIDY_UP_AUTOMATION_FILE,
         MEMORY_TOPICS_DIR, MEMORY_UNDO_DIR, RUNTIME_STATE_DIR, SKILLS_DIR, SOUL_FILE,
-        is_ignored_watch_path, load_connectors_manifest, render_bootstrap_files, resolve_safe_path,
-        sha256_hex,
+        bots_root_for_data_dir, default_bots_root, is_ignored_watch_path, load_connectors_manifest,
+        render_bootstrap_files, resolve_safe_path, sha256_hex,
     },
 };
 
@@ -92,6 +93,8 @@ async fn create_bot_scaffolds_canonical_home_and_lifecycle_crud() {
     );
 
     let home = Path::new(&bot.home_path);
+    assert_eq!(home, service.bots_root().join(&bot.id));
+    assert_ne!(home, service.bots_root().join(&bot.slug));
     for rel_dir in [
         MEMORY_TOPICS_DIR,
         MEMORY_JOURNAL_DIR,
@@ -1040,4 +1043,278 @@ async fn update_bot_preserves_omitted_agent_and_model_and_clears_explicit_null()
     assert_eq!(cleared.default_agent_id, None);
     assert_eq!(cleared.default_model, None);
 }
+
+#[tokio::test]
+async fn duplicate_bot_names_and_leftover_slug_dirs_use_unique_bot_id_directories() {
+    let (_temp, _pool, service, _rx) = test_env().await;
+
+    // Pre-create a leftover name/slug directory on disk — it must not block Bot creation.
+    let leftover_dir = service.bots_root().join("release-helper");
+    fs::create_dir_all(&leftover_dir).unwrap();
+    fs::write(leftover_dir.join("legacy.txt"), "do not overwrite").unwrap();
+
+    // Create two Bots with identical English names and two Bots with identical Chinese names.
+    let en_a = service
+        .create_bot(CreateBotRequest {
+            name: "Release Helper".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("create first Release Helper");
+    let en_b = service
+        .create_bot(CreateBotRequest {
+            name: "Release Helper".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("create second Release Helper");
+    let zh_a = service
+        .create_bot(CreateBotRequest {
+            name: "代码助手".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("create first Chinese bot");
+    let zh_b = service
+        .create_bot(CreateBotRequest {
+            name: "代码助手".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("create second Chinese bot");
+
+    assert_eq!(en_a.slug, "release-helper");
+    assert_eq!(en_b.slug, "release-helper-2");
+    assert_eq!(zh_a.slug, "bot");
+    assert_eq!(zh_b.slug, "bot-2");
+
+    // Every Bot uses `<bots_root>/<bot_id>`, completely distinct from name/slug and leftover dirs.
+    for bot in [&en_a, &en_b, &zh_a, &zh_b] {
+        let expected = service.bots_root().join(&bot.id);
+        assert_eq!(Path::new(&bot.home_path), expected);
+        assert_eq!(service.bot_home_dir(&bot.id).unwrap(), expected);
+        assert!(expected.is_dir());
+    }
+    assert_ne!(en_a.home_path, en_b.home_path);
+    assert_ne!(zh_a.home_path, zh_b.home_path);
+    assert_eq!(
+        fs::read_to_string(leftover_dir.join("legacy.txt")).unwrap(),
+        "do not overwrite"
+    );
+
+    // Writing to one duplicate-named Bot never affects the other.
+    service
+        .write_home_file(&zh_a.id, SOUL_FILE, "# 代码助手 A\n")
+        .await
+        .unwrap();
+    service
+        .write_home_file(&zh_b.id, SOUL_FILE, "# 代码助手 B\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        service.read_home_file(&zh_a.id, SOUL_FILE).await.unwrap().content,
+        "# 代码助手 A\n"
+    );
+    assert_eq!(
+        service.read_home_file(&zh_b.id, SOUL_FILE).await.unwrap().content,
+        "# 代码助手 B\n"
+    );
+
+    // Renaming a Bot updates bot.json and bootstrap docs without changing its stable home_path.
+    let renamed = service
+        .update_bot(
+            &en_a.id,
+            UpdateBotRequest {
+                name: Some("Release Captain Renamed".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("rename bot");
+    assert_eq!(renamed.home_path, en_a.home_path);
+    assert_eq!(Path::new(&renamed.home_path), service.bots_root().join(&en_a.id));
+
+    // Delete keeping home dir, then recreate with the exact same name & slug -> zero collision.
+    assert!(service.delete_bot(&en_a.id, false).await.unwrap());
+    assert!(Path::new(&en_a.home_path).is_dir());
+    let recreated = service
+        .create_bot(CreateBotRequest {
+            name: "Release Helper".to_string(),
+            slug: Some("release-helper".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("recreate bot with freed slug");
+    assert_ne!(recreated.id, en_a.id);
+    assert_eq!(Path::new(&recreated.home_path), service.bots_root().join(&recreated.id));
+}
+
+#[tokio::test]
+async fn legacy_home_path_remains_readable_writable_exportable_and_safely_deletable() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")
+        .expect("sqlite options")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("memory sqlite pool");
+    ensure_bot_v2_schema(&pool)
+        .await
+        .expect("ensure_bot_v2_schema");
+
+    // Simulate a pre-migration legacy Bot living in `~/.dimo/bots/legacy-ops` while the new
+    // configured data dir (`<temp>/custom-data/bots`) has not even been created yet!
+    let legacy_bots_root = temp.path().join("legacy-home").join(".dimo").join("bots");
+    let legacy_bot_dir = legacy_bots_root.join("legacy-ops");
+    fs::create_dir_all(legacy_bot_dir.join(COLLECTION_DIR)).unwrap();
+    fs::write(legacy_bot_dir.join(SOUL_FILE), "# Legacy Ops\nExisting soul.\n").unwrap();
+    fs::write(legacy_bot_dir.join(MEMORY_FILE), "# Legacy Memory\n").unwrap();
+    fs::write(legacy_bot_dir.join(CONNECTORS_FILE), r#"{"schemaVersion":1,"bindings":[]}"#)
+        .unwrap();
+
+    let new_data_dir = temp.path().join("custom-data");
+    let new_bots_root = bots_root_for_data_dir(&new_data_dir);
+    assert!(!new_bots_root.exists());
+
+    let legacy_row = BotDb::insert(
+        &pool,
+        NewBotRow {
+            id: "legacy-bot-1".to_string(),
+            slug: "legacy-ops".to_string(),
+            name: "Legacy Ops".to_string(),
+            home_path: legacy_bot_dir.to_string_lossy().into_owned(),
+            default_agent_id: Some("claude_code".to_string()),
+            default_model: None,
+            avatar_json: None,
+            is_supervisor: false,
+            status: BotStatus::Active,
+        },
+    )
+    .await
+    .expect("insert legacy bot row");
+
+    let service = FsBotHomeService::new(pool.clone(), new_bots_root.clone())
+        .with_legacy_bots_roots(vec![legacy_bots_root.clone()]);
+
+    // 1. Read, list, write, and update all work seamlessly on the legacy path.
+    let files = service
+        .list_home_files(&legacy_row.id, None)
+        .await
+        .expect("list legacy home files");
+    assert!(files.iter().any(|entry| entry.relative_path == SOUL_FILE));
+
+    let soul = service
+        .read_home_file(&legacy_row.id, SOUL_FILE)
+        .await
+        .expect("read legacy SOUL.md");
+    assert!(soul.content.contains("Existing soul."));
+
+    service
+        .write_home_file(&legacy_row.id, "collection/note.md", "legacy write ok")
+        .await
+        .expect("write inside legacy home");
+    assert_eq!(
+        fs::read_to_string(legacy_bot_dir.join("collection/note.md")).unwrap(),
+        "legacy write ok"
+    );
+
+    let updated = service
+        .update_bot(
+            &legacy_row.id,
+            UpdateBotRequest {
+                name: Some("Legacy Ops Updated".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update legacy bot");
+    assert_eq!(updated.home_path, legacy_row.home_path);
+    assert!(legacy_bot_dir.join(BOT_MANIFEST_FILE).is_file());
+
+    // 2. Exporting a legacy Bot works; importing it creates the new Bot under `<data_dir>/bots/<new_id>`.
+    let bundle_path = temp.path().join("legacy-export.dimo-bot.zip");
+    service
+        .export_bundle(&legacy_row.id, &bundle_path)
+        .await
+        .expect("export legacy bundle");
+
+    // Delete legacy Bot WITH delete_home_dir = true BEFORE new_bots_root even exists!
+    assert!(!new_bots_root.exists());
+    assert!(
+        service
+            .delete_bot(&legacy_row.id, true)
+            .await
+            .expect("delete legacy bot with home dir")
+    );
+    assert!(!legacy_bot_dir.exists(), "legacy bot home directory should be deleted");
+    assert!(BotDb::get_by_id(&pool, &legacy_row.id).await.unwrap().is_none());
+
+    // Importing the exported bundle lands in `<new_data_dir>/bots/<imported.id>` (not slug, not legacy).
+    let imported = service
+        .import_bundle(BotBundleImportRequest {
+            archive_path: bundle_path,
+            override_slug: Some("legacy-ops".to_string()),
+            override_name: None,
+        })
+        .await
+        .expect("import exported legacy bundle");
+    assert_eq!(
+        Path::new(&imported.home_path),
+        new_bots_root.join(&imported.id)
+    );
+    assert_ne!(
+        Path::new(&imported.home_path),
+        new_bots_root.join(&imported.slug)
+    );
+
+    // 3. Safety guard: a directory outside both active and legacy roots is refused BEFORE deleting DB row.
+    let outside_dir = temp.path().join("unrelated-user-folder");
+    fs::create_dir_all(&outside_dir).unwrap();
+    let outside_row = BotDb::insert(
+        &pool,
+        NewBotRow {
+            id: "outside-bot".to_string(),
+            slug: "outside-bot".to_string(),
+            name: "Outside Bot".to_string(),
+            home_path: outside_dir.to_string_lossy().into_owned(),
+            default_agent_id: None,
+            default_model: None,
+            avatar_json: None,
+            is_supervisor: false,
+            status: BotStatus::Active,
+        },
+    )
+    .await
+    .expect("insert outside bot row");
+
+    let err = service
+        .delete_bot(&outside_row.id, true)
+        .await
+        .expect_err("deleting outside directory must fail");
+    assert!(matches!(err, BotError::PathTraversal(_)));
+    assert!(outside_dir.is_dir(), "outside dir must never be deleted");
+    assert!(
+        BotDb::get_by_id(&pool, &outside_row.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "DB row must not be half-deleted when path validation rejects delete_home_dir"
+    );
+}
+
+#[test]
+fn default_bots_root_follows_configured_dimo_data_dir() {
+    let custom_data_dir = PathBuf::from("/tmp/dimo-custom-data-dir");
+    assert_eq!(
+        bots_root_for_data_dir(&custom_data_dir),
+        custom_data_dir.join("bots")
+    );
+    assert_eq!(
+        default_bots_root().expect("default_bots_root"),
+        utils::assets::host_data_dir().join("bots")
+    );
+}
+
 

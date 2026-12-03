@@ -115,6 +115,9 @@
 }
 
 .collaboration-thread {
+  --collaboration-contact-avatar: 2.5rem;
+  --collaboration-assistant-avatar: 2.5rem;
+  --collaboration-cluster-radius: calc(var(--radius) / 2);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2107,11 +2110,11 @@
   .collaboration-member-row
   .workspace-session-status {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  right: 0.0625rem;
+  bottom: 0.0625rem;
   z-index: 2;
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.375rem;
+  height: 0.375rem;
   border-radius: 999px;
   box-shadow: 0 0 0 1.5px
     var(--workspace-session-row-bg, hsl(var(--background)));
@@ -2121,7 +2124,12 @@
 .collaboration-bots-dock
   .collaboration-member-row
   .workspace-session-status--todo,
+.collaboration-shell .collaboration-space-row .workspace-session-status--todo,
+.collaboration-bots-dock
+  .collaboration-space-row
+  .workspace-session-status--todo,
 .collaboration-supervisor-avatar-wrap .workspace-session-status--todo,
+.collaboration-nested-session-icon .workspace-session-status--todo,
 .collaboration-dialog-member-picker
   .collaboration-member-row
   .workspace-session-status--todo {
@@ -2134,11 +2142,19 @@
 .collaboration-bots-dock
   .collaboration-member-row
   .workspace-session-status--inprogress,
+.collaboration-shell
+  .collaboration-space-row
+  .workspace-session-status--inprogress,
+.collaboration-bots-dock
+  .collaboration-space-row
+  .workspace-session-status--inprogress,
 .collaboration-supervisor-avatar-wrap .workspace-session-status--inprogress,
+.collaboration-nested-session-icon .workspace-session-status--inprogress,
 .collaboration-dialog-member-picker
   .collaboration-member-row
   .workspace-session-status--inprogress {
-  background: var(--session-status-inprogress);
+  background: transparent;
+  color: var(--session-status-inprogress);
 }
 
 .collaboration-shell
@@ -2147,7 +2163,14 @@
 .collaboration-bots-dock
   .collaboration-member-row
   .workspace-session-status--inreview,
+.collaboration-shell
+  .collaboration-space-row
+  .workspace-session-status--inreview,
+.collaboration-bots-dock
+  .collaboration-space-row
+  .workspace-session-status--inreview,
 .collaboration-supervisor-avatar-wrap .workspace-session-status--inreview,
+.collaboration-nested-session-icon .workspace-session-status--inreview,
 .collaboration-dialog-member-picker
   .collaboration-member-row
   .workspace-session-status--inreview {
@@ -2158,7 +2181,12 @@
 .collaboration-bots-dock
   .collaboration-member-row
   .workspace-session-status--done,
+.collaboration-shell .collaboration-space-row .workspace-session-status--done,
+.collaboration-bots-dock
+  .collaboration-space-row
+  .workspace-session-status--done,
 .collaboration-supervisor-avatar-wrap .workspace-session-status--done,
+.collaboration-nested-session-icon .workspace-session-status--done,
 .collaboration-dialog-member-picker
   .collaboration-member-row
   .workspace-session-status--done {
@@ -5243,16 +5271,56 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   width: 100%;
   flex-direction: column;
   gap: 0.25rem;
-  padding-left: 1.25rem;
+  padding-left: 0.5rem;
 }
 
 .collaboration-space-nested-sessions ul {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+  /* ~6 recent session rows visible; scrollable with scrollbar & track hidden */
+  max-height: 11.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.collaboration-space-nested-sessions ul::-webkit-scrollbar,
+.collaboration-space-nested-sessions ul::-webkit-scrollbar-track,
+.collaboration-space-nested-sessions ul::-webkit-scrollbar-thumb {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
 }
 
 .collaboration-space-nested-sessions .workspace-session-row {
+  padding-block: 0;
+}
+
+/* Session history popover list: aligned with sidebar nested sessions, ~12 rows visible */
+.bot-chat-session-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 23.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.bot-chat-session-history-list::-webkit-scrollbar,
+.bot-chat-session-history-list::-webkit-scrollbar-track,
+.bot-chat-session-history-list::-webkit-scrollbar-thumb {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+
+.bot-chat-session-history-list .workspace-session-row {
   padding-block: 0;
 }
 
@@ -5529,11 +5597,11 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
 
 .collaboration-supervisor-avatar-wrap .workspace-session-status {
   position: absolute;
-  right: 0.1875rem;
-  bottom: 0.1875rem;
+  right: 0.25rem;
+  bottom: 0.25rem;
   z-index: 2;
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.4375rem;
+  height: 0.4375rem;
   border-radius: 999px;
   box-shadow: 0 0 0 1.5px var(--workspace-session-row-bg, var(--surface-topbar));
 }
@@ -5571,41 +5639,100 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   text-align: center;
 }
 
-/*
- * Never color alone: in the collaboration lists the session status dot also
- * changes shape. "todo" is a neutral hollow ring (it is a ready state, not an
- * error), in-review is a half-filled dot, in-progress/done stay solid.
- */
-.collaboration-shell .workspace-session-status--todo,
-.collaboration-bots-dock .workspace-session-status--todo,
-.collaboration-supervisor-avatar-wrap .workspace-session-status--todo,
-.collaboration-shell .collaboration-member-row .workspace-session-status--todo,
-.collaboration-bots-dock
-  .collaboration-member-row
-  .workspace-session-status--todo {
-  background: var(--workspace-session-row-bg, var(--surface-content));
-  box-shadow:
-    inset 0 0 0 1.5px var(--session-status-todo),
-    0 0 0 1.5px var(--workspace-session-row-bg, var(--surface-content));
+.collaboration-shell .collaboration-space-row .workspace-session-status,
+.collaboration-bots-dock .collaboration-space-row .workspace-session-status {
+  position: absolute;
+  right: 0.0625rem;
+  bottom: 0.0625rem;
+  z-index: 2;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px
+    var(--workspace-session-row-bg, hsl(var(--background)));
 }
 
-.collaboration-shell .workspace-session-status--inreview,
-.collaboration-bots-dock .workspace-session-status--inreview,
-.collaboration-supervisor-avatar-wrap .workspace-session-status--inreview,
+.collaboration-nested-session-icon {
+  position: relative;
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.collaboration-nested-session-icon .workspace-session-status {
+  position: absolute;
+  right: -0.0625rem;
+  bottom: -0.0625rem;
+  z-index: 2;
+  width: 0.3125rem;
+  height: 0.3125rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--workspace-session-row-bg, var(--surface-topbar));
+}
+
+.bot-chat-session-history-list
+  .collaboration-nested-session-icon
+  .workspace-session-status {
+  box-shadow: 0 0 0 1px var(--surface-dialog, var(--surface-content));
+}
+
 .collaboration-shell
   .collaboration-member-row
-  .workspace-session-status--inreview,
+  .collaboration-status-spinner.workspace-session-status--inprogress,
 .collaboration-bots-dock
   .collaboration-member-row
-  .workspace-session-status--inreview {
-  background: linear-gradient(
-    90deg,
-    var(--session-status-inreview) 50%,
-    var(--workspace-session-row-bg, var(--surface-content)) 50%
-  );
-  box-shadow:
-    inset 0 0 0 1.5px var(--session-status-inreview),
-    0 0 0 1.5px var(--workspace-session-row-bg, var(--surface-content));
+  .collaboration-status-spinner.workspace-session-status--inprogress,
+.collaboration-shell
+  .collaboration-space-row
+  .collaboration-status-spinner.workspace-session-status--inprogress,
+.collaboration-bots-dock
+  .collaboration-space-row
+  .collaboration-status-spinner.workspace-session-status--inprogress {
+  width: 0.5625rem;
+  height: 0.5625rem;
+  right: 0;
+  bottom: 0;
+  padding: 0;
+  background: var(--workspace-session-row-bg, var(--surface-topbar));
+  color: var(--session-status-inprogress);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--workspace-session-row-bg, var(--surface-topbar));
+}
+
+.collaboration-supervisor-avatar-wrap
+  .collaboration-status-spinner.workspace-session-status--inprogress {
+  width: 0.625rem;
+  height: 0.625rem;
+  right: 0.1875rem;
+  bottom: 0.1875rem;
+  padding: 0;
+  background: var(--workspace-session-row-bg, var(--surface-topbar));
+  color: var(--session-status-inprogress);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--workspace-session-row-bg, var(--surface-topbar));
+}
+
+.collaboration-nested-session-icon
+  .collaboration-status-spinner.workspace-session-status--inprogress {
+  width: 0.5rem;
+  height: 0.5rem;
+  right: -0.125rem;
+  bottom: -0.125rem;
+  padding: 0;
+  background: var(--workspace-session-row-bg, var(--surface-topbar));
+  color: var(--session-status-inprogress);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--workspace-session-row-bg, var(--surface-topbar));
+}
+
+.bot-chat-session-history-list
+  .collaboration-nested-session-icon
+  .collaboration-status-spinner.workspace-session-status--inprogress {
+  background: var(--surface-dialog, var(--surface-content));
+  box-shadow: 0 0 0 1px var(--surface-dialog, var(--surface-content));
 }
 
 /* ── Centered Top Floating Glass Capsule (Bot / Group stage header) ── */

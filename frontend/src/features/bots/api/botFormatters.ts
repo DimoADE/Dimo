@@ -36,6 +36,61 @@ export function formatLocaleDateTime(
   }
 }
 
+export function formatCompactRelativeTime(
+  iso: string | null | undefined,
+  t: (
+    key:
+      | 'sidebar.relativeTime.now'
+      | 'sidebar.relativeTime.minutes'
+      | 'sidebar.relativeTime.hours'
+      | 'sidebar.relativeTime.days'
+      | 'sidebar.relativeTime.months'
+      | 'sidebar.relativeTime.years',
+    options?: { count?: number; defaultValue?: string }
+  ) => string
+): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) {
+    return t('sidebar.relativeTime.now', { defaultValue: 'now' });
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return t('sidebar.relativeTime.minutes', {
+      count: diffMin,
+      defaultValue: `${diffMin}m`,
+    });
+  }
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) {
+    return t('sidebar.relativeTime.hours', {
+      count: diffHour,
+      defaultValue: `${diffHour}h`,
+    });
+  }
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) {
+    return t('sidebar.relativeTime.days', {
+      count: diffDay,
+      defaultValue: `${diffDay}d`,
+    });
+  }
+  if (diffDay < 365) {
+    const diffMonth = Math.max(1, Math.floor(diffDay / 30));
+    return t('sidebar.relativeTime.months', {
+      count: diffMonth,
+      defaultValue: `${diffMonth}mo`,
+    });
+  }
+  const diffYear = Math.max(1, Math.floor(diffDay / 365));
+  return t('sidebar.relativeTime.years', {
+    count: diffYear,
+    defaultValue: `${diffYear}y`,
+  });
+}
+
 export function translateBotStatus(
   t: TFunction<'bots'>,
   status: BotStatus | string

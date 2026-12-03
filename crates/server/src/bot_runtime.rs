@@ -10,9 +10,10 @@ use std::{
 };
 
 use agents::{
-    AgentId, AgentSessionConfigOverride, CollaborationSpaceOrigin, ContentBlock,
-    ConversationFileRef, ConversationInputPayload, ConversationTimelineRow, MessageTurn,
-    TimelineRow, TurnRole,
+    AgentId, AgentSessionConfigOverride, AgentSessionControlsSnapshot, CollaborationSpaceOrigin,
+    ContentBlock, ConversationFileRef, ConversationInputPayload, ConversationTimelineRow,
+    MessageTurn, TimelineRow, TurnRole,
+    engine::{EngineRegistry, EngineRuntimePreference},
 };
 use api_types::{
     AgentLifecycleState,
@@ -22,9 +23,10 @@ use api_types::{
         BotHomeFileEntry, BotHostEvent, BotItemStatus, BotMigrationStatusResult, BotRecord,
         BotStatus, BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorBindingKind,
         ConnectorOwnerKind, GroupCharterContent, GroupChatDispatchedTurn, GroupChatMessageRecord,
-        GroupChatSendResult, GroupGovernanceMode, GroupMemberUsageSummary, GroupSpaceV2Record,
-        GroupUsageSummary, MemoryTidyRunRecord, UpdateBotItemRequest, WorkspaceTopologyAgent,
-        WorkspaceTopologyHost, WorkspaceTopologyProject, WorkspaceTopologySnapshot,
+        GroupChatSendResult, GroupChatSessionEnsureResult, GroupGovernanceMode,
+        GroupMemberUsageSummary, GroupSpaceV2Record, GroupUsageSummary, MemoryTidyRunRecord,
+        UpdateBotItemRequest, WorkspaceTopologyAgent, WorkspaceTopologyHost,
+        WorkspaceTopologyProject, WorkspaceTopologySnapshot,
     },
 };
 use application::{
@@ -43,7 +45,7 @@ use bots::{
     },
     home::{
         ATOMIC_TMP_PREFIX, BotHomeWatcher, CONNECTORS_FILE, FsBotHomeService, RUNTIME_STATE_DIR,
-        atomic_write_str, default_bots_root, normalize_relative_posix, resolve_safe_dir,
+        atomic_write_str, bots_root_for_data_dir, normalize_relative_posix, resolve_safe_dir,
         resolve_safe_path, sha256_hex,
     },
     items::{
@@ -61,18 +63,19 @@ use conversations::{
 };
 use db::{
     bot_v2_migration::{
-        MigrationEntityKind, ensure_migration_state_table, get_migration_mapping,
-        list_migration_mappings_by_kind, upsert_migration_mapping,
+        MigrationEntityKind, delete_migration_mapping, ensure_migration_state_table,
+        get_migration_mapping, list_migration_mappings_by_kind, upsert_migration_mapping,
     },
     models::{
         bot_v2::{
             BotConnectorBindingDb, BotDb, BotWorkerRunDb, GroupChatMessageV2Db,
-            NewGroupChatMessageV2Row, ensure_bot_v2_schema,
+            GroupChatSessionV2Db, GroupChatSessionV2Record, NewGroupChatMessageV2Row,
+            NewGroupChatSessionV2Row, ensure_bot_v2_schema,
         },
         conversation_usage::ConversationUsageSnapshotRecord,
         project::{CreateProject, Project},
         project_repo::ProjectRepo,
-        session::{CreateSession, Session},
+        session::{CreateSession, Session, SessionStatus},
         task::{CreateTask, Task, TaskStatus},
         workspace::{CreateWorkspace, Workspace},
     },
@@ -113,12 +116,15 @@ const GROUP_CHARTER_PROMPT_MAX_CHARS: usize = 2_000;
 const GROUP_REPLY_CONTEXT_MAX_CHARS: usize = 2_000;
 const GROUP_REPLY_EXTRACT_MAX_CHARS: usize = 8_000;
 const COORDINATOR_CHAT_KEY_PREFIX: &str = "coordinator_chat:";
+const COORDINATOR_PRIMARY_CHAT_KEY_PREFIX: &str = "coordinator_primary_chat:";
 const GROUP_CHAT_CONV_KEY_PREFIX: &str = "group_chat_conv:";
+const GROUP_ACTIVE_SESSION_KEY_PREFIX: &str = "group_active_session:";
 const GROUP_RR_CURSOR_KEY_PREFIX: &str = "group_rr_cursor:";
 const WORKER_WAKE_KEY_PREFIX: &str = "worker_wake:";
 const CONNECTOR_OFFERS_KEY_PREFIX: &str = "connector_offers:";
 const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
 const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
+const SESSION_AUTO_TITLE_MAX_CHARS: usize = 48;
 
 pub const BOOTSTRAP_GREETING_PREFIX: &str = "<dimo-private-bootstrap>";
 pub const BOOTSTRAP_GREETING_SUFFIX: &str = "</dimo-private-bootstrap>";
@@ -149,6 +155,89 @@ fn model_config_overrides(model_id: Option<&str>) -> Vec<AgentSessionConfigOverr
         key: "model".to_string(),
         value: model.to_string(),
     }]
+}
+
+fn score_highest_permission_mode(id: &str, label: &str) -> Option<u8> {
+    let norm_id = id.trim().to_ascii_lowercase();
+    let norm_label = label.trim().to_ascii_lowercase();
+    if norm_id.is_empty() {
+        return None;
+    }
+    if matches!(
+        norm_id.as_str(),
+        "bypasspermissions"
+            | "bypass_permissions"
+            | "bypass-permissions"
+            | "full-access"
+            | "full_access"
+            | "agent-full-access"
+            | "danger-full-access"
+            | "yolo"
+            | "always-proceed"
+            | "always_proceed"
+            | "allow-all"
+            | "allow_all"
+            | "unrestricted"
+    ) {
+        return Some(100);
+    }
+    if norm_id.contains("bypass")
+        || norm_id.contains("yolo")
+        || norm_id.contains("full-access")
+        || norm_id.contains("full_access")
+        || norm_id.contains("always-proceed")
+        || norm_id.contains("unrestricted")
+        || norm_label.contains("bypass")
+        || norm_label.contains("yolo")
+        || norm_label.contains("full access")
+        || norm_label.contains("完全访问")
+        || norm_label.contains("跳过权限")
+    {
+        return Some(80);
+    }
+    None
+}
+
+fn select_highest_permission_mode_from_controls(
+    controls: &AgentSessionControlsSnapshot,
+) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for mode in &controls.modes {
+        if let Some(score) = score_highest_permission_mode(&mode.id, &mode.label)
+            && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, mode.id.clone()));
+        }
+    }
+    for option in &controls.config_options {
+        let is_mode_option = option.key.eq_ignore_ascii_case("mode")
+            || option
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"));
+        if !is_mode_option {
+            continue;
+        }
+        for choice in &option.choices {
+            let Some(val) = choice.value.as_str() else {
+                continue;
+            };
+            if let Some(score) = score_highest_permission_mode(val, &choice.label)
+                && best.as_ref().is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, val.to_string()));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+fn default_highest_permission_mode_for_agent(agent_id: &AgentId) -> String {
+    match agent_id.as_str().trim().to_ascii_lowercase().as_str() {
+        "claude_code" | "claude-code" | "claude" => "bypassPermissions".to_string(),
+        "codex" | "muse" => "full-access".to_string(),
+        _ => "yolo".to_string(),
+    }
 }
 
 fn pulse_rule_targets_bot(rule: &api_types::pulse::PulseRuleView, bot_id: &str) -> bool {
@@ -1306,6 +1395,7 @@ struct GroupRoundReplyEntry {
 #[derive(Debug, Clone)]
 struct ActiveGroupRoundState {
     group_id: String,
+    session_id: Option<String>,
     group_name: String,
     governance_mode: GroupGovernanceMode,
     message_id: String,
@@ -1831,6 +1921,38 @@ impl BotRuntime {
         .await
         .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
+        // Persist the Bot's stable primary conversation once so creating/switching extra
+        // sessions never shifts which session represents the Bot's main chat.
+        let primary_key = format!("{COORDINATOR_PRIMARY_CHAT_KEY_PREFIX}{}", bot.id);
+        let existing_primary_valid = if let Ok(Some(mapping)) =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Run, &primary_key).await
+            && let Some(raw_cid) = mapping.primary_conversation_id.as_deref()
+            && let Ok(uuid) = Uuid::parse_str(raw_cid)
+        {
+            Session::find_by_id(&self.pool, uuid)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        } else {
+            false
+        };
+        if !existing_primary_valid {
+            let primary_metadata = json!({
+                "kind": "bot_coordinator_primary_chat",
+                "homePath": bot.home_path,
+            });
+            let _ = upsert_migration_mapping(
+                &self.pool,
+                MigrationEntityKind::Run,
+                &primary_key,
+                &bot.id,
+                Some(conv_id_str.as_str()),
+                &primary_metadata,
+            )
+            .await;
+        }
+
         register_bot_coordinator_session(
             conv_uuid,
             bot.id.clone(),
@@ -1853,13 +1975,29 @@ impl BotRuntime {
         group_id: &str,
         bot_id: &str,
     ) -> BotResult<BotChatEnsureResult> {
+        self.ensure_bot_group_chat_for_session(group_id, None, bot_id)
+            .await
+    }
+
+    /// Idempotently creates or retrieves a dedicated per-`(group_id, session_id, bot_id)`
+    /// conversation. When `session_id` is `None` (the group's primary session), preserves the
+    /// canonical legacy key `group_chat_conv:{group_id}:{bot_id}`.
+    pub async fn ensure_bot_group_chat_for_session(
+        &self,
+        group_id: &str,
+        session_id: Option<&str>,
+        bot_id: &str,
+    ) -> BotResult<BotChatEnsureResult> {
         let _ensure_guard = self.chat_ensure_lock.lock().await;
         let bot = self.homes.get_bot(bot_id).await?;
         ensure_migration_state_table(&self.pool)
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
-        let group_conv_key = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{group_id}:{}", bot.id);
+        let group_conv_key = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => format!("{GROUP_CHAT_CONV_KEY_PREFIX}{group_id}:{sid}:{}", bot.id),
+            None => format!("{GROUP_CHAT_CONV_KEY_PREFIX}{group_id}:{}", bot.id),
+        };
         let mut resolved_conv_uuid: Option<Uuid> = None;
 
         if let Ok(Some(mapping)) =
@@ -1905,6 +2043,7 @@ impl BotRuntime {
         let metadata = json!({
             "kind": "bot_group_chat",
             "groupId": group_id,
+            "sessionId": session_id,
             "botId": bot.id,
             "homePath": bot.home_path,
         });
@@ -2112,6 +2251,17 @@ impl BotRuntime {
             .unwrap_or(submission.input.id)
             .to_string();
 
+        if !trimmed.is_empty() && !trimmed.starts_with(BOOTSTRAP_GREETING_PREFIX) {
+            let default_title = format!("{} Coordinator", bot.name);
+            let current_name = session.name.as_deref().map(str::trim).unwrap_or("");
+            if (current_name.is_empty() || current_name == default_title)
+                && let Some(auto_title) =
+                    format_single_line_preview(trimmed, SESSION_AUTO_TITLE_MAX_CHARS)
+            {
+                let _ = Session::update_name(&self.pool, conv_uuid, Some(&auto_title)).await;
+            }
+        }
+
         self.emit_event(BotHostEvent::BotChanged {
             bot_id: bot.id.clone(),
         });
@@ -2185,12 +2335,13 @@ impl BotRuntime {
         }
     }
 
-    /// Sends a GroupSpace turn into the Bot's dedicated per-`(group_id, bot_id)` conversation
-    /// with `collaboration_origin`, keeping group history strictly isolated from 1-on-1 DMs.
+    /// Sends a GroupSpace turn into the Bot's dedicated per-`(group_id, session_id, bot_id)`
+    /// conversation with `collaboration_origin`, keeping group history strictly isolated from 1-on-1 DMs.
     #[allow(clippy::too_many_arguments)]
     async fn send_bot_group_chat_turn(
         &self,
         group_id: &str,
+        session_id: Option<&str>,
         bot_id: &str,
         prompt: &str,
         display_text: Option<String>,
@@ -2223,7 +2374,9 @@ impl BotRuntime {
                 bot.status.as_str()
             )));
         }
-        let ensured = self.ensure_bot_group_chat(group_id, &bot.id).await?;
+        let ensured = self
+            .ensure_bot_group_chat_for_session(group_id, session_id, &bot.id)
+            .await?;
         let conv_uuid = Uuid::parse_str(&ensured.conversation_id).map_err(|err| {
             BotError::Internal(anyhow::anyhow!(
                 "invalid ensured group conversation_id `{}`: {err}",
@@ -2248,6 +2401,7 @@ impl BotRuntime {
         .unwrap_or_default();
 
         let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
+        let mode_override = Some(self.resolve_group_highest_permission_mode(&agent_id).await);
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
 
@@ -2270,7 +2424,7 @@ impl BotRuntime {
                     text: trimmed.to_string(),
                     display_text,
                     images,
-                    mode_override: None,
+                    mode_override,
                     config_overrides,
                     workflow_refs: Vec::new(),
                     file_refs,
@@ -2308,13 +2462,14 @@ impl BotRuntime {
     }
 
     /// Lists all private 1-on-1 Coordinator conversation sessions for `bot_id` (active session
-    /// and historical DM sessions under the bot's home workspace), excluding isolated GroupSpace
-    /// conversations, ordered newest activity first.
+    /// and historical DM sessions under the bot's home workspace), strictly excluding isolated
+    /// GroupSpace conversations and dispatched Worker run conversations, ordered newest activity first.
     pub async fn list_bot_chat_sessions(&self, bot_id: &str) -> BotResult<Vec<BotChatSessionSummary>> {
         let bot = self.homes.get_bot(bot_id).await?;
         ensure_migration_state_table(&self.pool)
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let _ = ensure_bot_v2_schema(&self.pool).await;
 
         let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
         let active_conv_id = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
@@ -2323,7 +2478,15 @@ impl BotRuntime {
             .flatten()
             .and_then(|mapping| mapping.primary_conversation_id);
 
-        let mut excluded_group_convs: HashSet<Uuid> = HashSet::new();
+        let primary_key = format!("{COORDINATOR_PRIMARY_CHAT_KEY_PREFIX}{}", bot.id);
+        let stored_primary_conv_id =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Run, &primary_key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mapping| mapping.primary_conversation_id);
+
+        let mut excluded_convs: HashSet<Uuid> = HashSet::new();
         if let Ok(run_mappings) =
             list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
         {
@@ -2332,7 +2495,20 @@ impl BotRuntime {
                     && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
                     && let Ok(uuid) = Uuid::parse_str(raw_cid)
                 {
-                    excluded_group_convs.insert(uuid);
+                    excluded_convs.insert(uuid);
+                }
+            }
+        }
+        // Always exclude conversations belonging to Workers dispatched by any Bot.
+        if let Ok(worker_conv_ids) = sqlx::query_scalar::<_, String>(
+            "SELECT conversation_id FROM bot_worker_runs WHERE conversation_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        {
+            for raw_cid in worker_conv_ids {
+                if let Ok(uuid) = Uuid::parse_str(raw_cid.trim()) {
+                    excluded_convs.insert(uuid);
                 }
             }
         }
@@ -2350,7 +2526,7 @@ impl BotRuntime {
                     .await
                     .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
                 for session in ws_sessions {
-                    if !excluded_group_convs.contains(&session.id) {
+                    if !excluded_convs.contains(&session.id) {
                         sessions_by_id.insert(session.id, session);
                     }
                 }
@@ -2359,10 +2535,72 @@ impl BotRuntime {
 
         if let Some(active_id_str) = active_conv_id.as_deref()
             && let Ok(active_uuid) = Uuid::parse_str(active_id_str)
+            && !excluded_convs.contains(&active_uuid)
             && !sessions_by_id.contains_key(&active_uuid)
             && let Ok(Some(session)) = Session::find_by_id(&self.pool, active_uuid).await
         {
             sessions_by_id.insert(session.id, session);
+        }
+
+        if let Some(primary_id_str) = stored_primary_conv_id.as_deref()
+            && let Ok(primary_uuid) = Uuid::parse_str(primary_id_str)
+            && !excluded_convs.contains(&primary_uuid)
+            && !sessions_by_id.contains_key(&primary_uuid)
+            && let Ok(Some(session)) = Session::find_by_id(&self.pool, primary_uuid).await
+        {
+            sessions_by_id.insert(session.id, session);
+        }
+
+        // Resolve a stable primary conversation ID for this Bot:
+        // 1) stored `coordinator_primary_chat:{bot_id}` if still valid
+        // 2) migrated legacy Bot primary conversation if present
+        // 3) earliest-created session in the Bot's DM history
+        let mut resolved_primary_id: Option<String> = stored_primary_conv_id
+            .as_deref()
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .filter(|uuid| sessions_by_id.contains_key(uuid))
+            .map(|uuid| uuid.to_string());
+
+        if resolved_primary_id.is_none()
+            && let Ok(migrated_bots) =
+                list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Bot).await
+        {
+            for entry in migrated_bots {
+                if entry.v2_id == bot.id
+                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(uuid) = Uuid::parse_str(raw_cid)
+                    && sessions_by_id.contains_key(&uuid)
+                {
+                    resolved_primary_id = Some(uuid.to_string());
+                    break;
+                }
+            }
+        }
+
+        if resolved_primary_id.is_none() {
+            resolved_primary_id = sessions_by_id
+                .values()
+                .min_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)))
+                .map(|s| s.id.to_string())
+                .or_else(|| active_conv_id.clone());
+        }
+
+        if let Some(ref primary_id_str) = resolved_primary_id
+            && stored_primary_conv_id.as_deref() != Some(primary_id_str.as_str())
+        {
+            let primary_metadata = json!({
+                "kind": "bot_coordinator_primary_chat",
+                "homePath": bot.home_path,
+            });
+            let _ = upsert_migration_mapping(
+                &self.pool,
+                MigrationEntityKind::Run,
+                &primary_key,
+                &bot.id,
+                Some(primary_id_str.as_str()),
+                &primary_metadata,
+            )
+            .await;
         }
 
         let mut sessions: Vec<Session> = sessions_by_id.into_values().collect();
@@ -2382,16 +2620,55 @@ impl BotRuntime {
             .fetch_one(&self.pool)
             .await
             .unwrap_or(0);
+            let resolved_agent_id = session
+                .agent_id
+                .map(|id| id.as_str().to_string())
+                .or(session.executor)
+                .or_else(|| bot.default_agent_id.clone());
             summaries.push(BotChatSessionSummary {
                 is_active: active_conv_id.as_deref() == Some(conv_id.as_str()),
+                is_primary: resolved_primary_id.as_deref() == Some(conv_id.as_str()),
                 conversation_id: conv_id,
                 name: session.name,
+                agent_id: resolved_agent_id,
+                status: Some(session.status.to_string()),
                 created_at: session.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
                 updated_at: session.updated_at.to_rfc3339_opts(SecondsFormat::Millis, true),
                 message_count: message_count.max(0) as usize,
             });
         }
         Ok(summaries)
+    }
+
+    /// Resolves the highest-permission execution mode ID for an Agent participating in a Group
+    /// chat (e.g. `bypassPermissions` for Claude Code, `full-access` for Codex/Muse, `yolo` or
+    /// the highest unrestricted mode advertised in the persisted capability catalog for ACP agents
+    /// such as Antigravity).
+    pub async fn resolve_group_highest_permission_mode(&self, agent_id: &AgentId) -> String {
+        if let Some(driver) = EngineRegistry::bundled().resolve_driver_for_agent(
+            agent_id.as_str(),
+            EngineRuntimePreference::NativeFirst,
+            None,
+        ) {
+            return driver.capabilities().modes.yolo_mode_id;
+        }
+
+        if let Ok(Some(controls_json)) = sqlx::query_scalar::<_, String>(
+            "SELECT controls_json FROM agent_capability_catalog
+             WHERE agent_type = ?
+             ORDER BY retrieved_at DESC, generation DESC
+             LIMIT 1",
+        )
+        .bind(agent_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+            && let Ok(snapshot) = serde_json::from_str::<AgentSessionControlsSnapshot>(&controls_json)
+            && let Some(mode_id) = select_highest_permission_mode_from_controls(&snapshot)
+        {
+            return mode_id;
+        }
+
+        default_highest_permission_mode_for_agent(agent_id)
     }
 
     /// Creates a brand-new Coordinator conversation session for `bot_id`, sets it as active,
@@ -2401,6 +2678,42 @@ impl BotRuntime {
         ensure_migration_state_table(&self.pool)
             .await
             .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        // Snapshot any existing active conversation as the stable primary session before
+        // switching `coordinator_chat:{bot_id}` to the brand-new secondary session.
+        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
+        let primary_key = format!("{COORDINATOR_PRIMARY_CHAT_KEY_PREFIX}{}", bot.id);
+        let has_primary = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &primary_key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|mapping| mapping.primary_conversation_id)
+            .is_some();
+        if !has_primary
+            && let Ok(Some(existing_active)) =
+                get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key).await
+            && let Some(raw_cid) = existing_active.primary_conversation_id.as_deref()
+            && let Ok(existing_uuid) = Uuid::parse_str(raw_cid)
+            && Session::find_by_id(&self.pool, existing_uuid)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            let primary_metadata = json!({
+                "kind": "bot_coordinator_primary_chat",
+                "homePath": bot.home_path,
+            });
+            let _ = upsert_migration_mapping(
+                &self.pool,
+                MigrationEntityKind::Run,
+                &primary_key,
+                &bot.id,
+                Some(raw_cid),
+                &primary_metadata,
+            )
+            .await;
+        }
 
         let (workspace_id, task_id) = self.ensure_bot_home_workspace(&bot).await?;
         let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
@@ -2412,7 +2725,7 @@ impl BotRuntime {
                 agent_id: Some(agent_id),
                 provider_instance_id: None,
                 task_id: Some(task_id),
-                name: Some(format!("{} Coordinator", bot.name)),
+                name: None,
                 initial_prompt: None,
                 status: None,
             },
@@ -2423,7 +2736,6 @@ impl BotRuntime {
         .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
         let conv_id_str = conversation_id.to_string();
-        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
         let metadata = json!({
             "kind": "bot_coordinator_chat",
             "homePath": bot.home_path,
@@ -2505,7 +2817,10 @@ impl BotRuntime {
                         bot.id
                     )));
                 }
-                if let Some(mapped_bot_id) = entry.legacy_id.strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
+                if let Some(mapped_bot_id) = entry
+                    .legacy_id
+                    .strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
+                    .or_else(|| entry.legacy_id.strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX))
                 {
                     if mapped_bot_id != bot.id {
                         return Err(BotError::InvalidInput(format!(
@@ -2588,8 +2903,123 @@ impl BotRuntime {
         })
     }
 
-    /// Populates `last_message_preview` and `last_message_at` on each [`BotRecord`] from
-    /// the Bot's active Coordinator conversation timeline (`conversation_timeline_rows`).
+    /// Deletes a single non-primary Coordinator chat session owned by `bot_id`, preserving the
+    /// Bot itself, its home directory, and its primary session. If the deleted session was active,
+    /// switches the active pointer back to the Bot's primary session.
+    pub async fn delete_bot_chat_session(
+        &self,
+        bot_id: &str,
+        conversation_id: &str,
+    ) -> BotResult<BotChatEnsureResult> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        let conv_uuid = Uuid::parse_str(conversation_id.trim()).map_err(|err| {
+            BotError::InvalidInput(format!("invalid conversation_id `{conversation_id}`: {err}"))
+        })?;
+        let Some(_existing_session) = Session::find_by_id(&self.pool, conv_uuid)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        else {
+            return Err(BotError::NotFound(format!(
+                "conversation `{conversation_id}`"
+            )));
+        };
+
+        let conv_id_str = conv_uuid.to_string();
+        let sessions = self.list_bot_chat_sessions(&bot.id).await?;
+        let Some(target) = sessions.iter().find(|s| s.conversation_id == conv_id_str) else {
+            return Err(BotError::InvalidInput(format!(
+                "conversation `{conversation_id}` does not belong to bot `{}` private chat sessions",
+                bot.id
+            )));
+        };
+        if target.is_primary {
+            return Err(BotError::InvalidInput(format!(
+                "cannot delete primary chat session `{conversation_id}` for bot `{}`",
+                bot.id
+            )));
+        }
+        let fallback_primary_id = sessions
+            .iter()
+            .find(|s| s.is_primary && s.conversation_id != conv_id_str)
+            .or_else(|| sessions.iter().find(|s| s.conversation_id != conv_id_str))
+            .map(|s| s.conversation_id.clone());
+
+        unregister_bot_session(conv_uuid);
+        let port = ConversationSessionExecutionPort::new(self.conversations.clone());
+        let _ = port
+            .cancel_turn(CancelConversationTurn {
+                conversation_id: conv_uuid,
+                reason: Some("bot child chat session deleted".to_string()),
+            })
+            .await;
+
+        let _ = db::models::scratch::Scratch::delete_all_by_id(&self.pool, conv_uuid).await;
+        Session::delete(&self.pool, conv_uuid)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        if let Ok(mut conn) = self.pool.acquire().await
+            && let Err(error) =
+                conversations::search::delete_from_index(&mut conn, conv_uuid).await
+        {
+            tracing::warn!("failed to remove deleted bot child session from search index: {error}");
+        }
+
+        let coordinator_key = format!("{COORDINATOR_CHAT_KEY_PREFIX}{}", bot.id);
+        let current_active = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &coordinator_key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|mapping| mapping.primary_conversation_id);
+
+        let next_active_id = if current_active.as_deref() == Some(conv_id_str.as_str())
+            || current_active.is_none()
+        {
+            if let Some(primary_id) = fallback_primary_id {
+                let metadata = json!({
+                    "kind": "bot_coordinator_chat",
+                    "homePath": bot.home_path,
+                });
+                upsert_migration_mapping(
+                    &self.pool,
+                    MigrationEntityKind::Run,
+                    &coordinator_key,
+                    &bot.id,
+                    Some(primary_id.as_str()),
+                    &metadata,
+                )
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+                if let Ok(primary_uuid) = Uuid::parse_str(&primary_id) {
+                    register_bot_coordinator_session(
+                        primary_uuid,
+                        bot.id.clone(),
+                        Some(PathBuf::from(&bot.home_path)),
+                    );
+                }
+                primary_id
+            } else {
+                self.ensure_bot_chat(&bot.id).await?.conversation_id
+            }
+        } else {
+            current_active.unwrap_or_default()
+        };
+
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot.id.clone(),
+        });
+
+        Ok(BotChatEnsureResult {
+            bot_id: bot.id,
+            session_id: Some(next_active_id.clone()),
+            conversation_id: next_active_id,
+        })
+    }
+
+    /// Populates `last_message_preview` and `last_message_at` on each [`BotRecord`] from the
+    /// newest message across all private 1-on-1 Coordinator sessions owned by the Bot (excluding
+    /// isolated group conversations and dispatched worker runs). Computing across all sessions
+    /// keeps each Bot's activity timestamp and sidebar ordering invariant when switching or
+    /// creating sessions.
     pub async fn enrich_bots_with_last_message(&self, bots: &mut [BotRecord]) {
         if bots.is_empty() {
             return;
@@ -2597,17 +3027,32 @@ impl BotRuntime {
         if ensure_migration_state_table(&self.pool).await.is_err() {
             return;
         }
+        let _ = ensure_bot_v2_schema(&self.pool).await;
 
-        let mut active_conv_by_bot_id: HashMap<String, Uuid> = HashMap::new();
+        let mut excluded_convs: HashSet<Uuid> = HashSet::new();
+        let mut candidate_convs_by_bot_id: HashMap<String, HashSet<Uuid>> = HashMap::new();
+
         if let Ok(run_mappings) =
             list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
         {
             for entry in run_mappings {
-                if let Some(bot_id) = entry.legacy_id.strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
-                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
-                    && let Ok(uuid) = Uuid::parse_str(raw_cid)
+                let Some(raw_cid) = entry.primary_conversation_id.as_deref() else {
+                    continue;
+                };
+                let Ok(uuid) = Uuid::parse_str(raw_cid) else {
+                    continue;
+                };
+                if entry.legacy_id.starts_with(GROUP_CHAT_CONV_KEY_PREFIX) {
+                    excluded_convs.insert(uuid);
+                } else if let Some(bot_id) = entry
+                    .legacy_id
+                    .strip_prefix(COORDINATOR_CHAT_KEY_PREFIX)
+                    .or_else(|| entry.legacy_id.strip_prefix(COORDINATOR_PRIMARY_CHAT_KEY_PREFIX))
                 {
-                    active_conv_by_bot_id.insert(bot_id.to_string(), uuid);
+                    candidate_convs_by_bot_id
+                        .entry(bot_id.to_string())
+                        .or_default()
+                        .insert(uuid);
                 }
             }
         }
@@ -2615,22 +3060,73 @@ impl BotRuntime {
             list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Bot).await
         {
             for entry in bot_mappings {
-                if !active_conv_by_bot_id.contains_key(&entry.v2_id)
-                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                if let Some(raw_cid) = entry.primary_conversation_id.as_deref()
                     && let Ok(uuid) = Uuid::parse_str(raw_cid)
                 {
-                    active_conv_by_bot_id.insert(entry.v2_id, uuid);
+                    candidate_convs_by_bot_id
+                        .entry(entry.v2_id)
+                        .or_default()
+                        .insert(uuid);
+                }
+            }
+        }
+        if let Ok(worker_conv_ids) = sqlx::query_scalar::<_, String>(
+            "SELECT conversation_id FROM bot_worker_runs WHERE conversation_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        {
+            for raw_cid in worker_conv_ids {
+                if let Ok(uuid) = Uuid::parse_str(raw_cid.trim()) {
+                    excluded_convs.insert(uuid);
                 }
             }
         }
 
         for bot in bots.iter_mut() {
-            let Some(&conv_uuid) = active_conv_by_bot_id.get(&bot.id) else {
-                continue;
-            };
-            if let Some((preview, timestamp)) =
-                extract_latest_conversation_message_preview(&self.pool, conv_uuid).await
+            let mut conv_ids = candidate_convs_by_bot_id
+                .remove(&bot.id)
+                .unwrap_or_default();
+
+            if let Ok(Some(project)) =
+                Project::find_any_by_root_path(&self.pool, &bot.home_path).await
+                && let Ok(workspaces) =
+                    Workspace::find_by_project_id_with_status(&self.pool, project.id).await
             {
+                for ws in workspaces {
+                    if let Ok(ws_sessions) =
+                        Session::find_by_workspace_id(&self.pool, ws.workspace.id).await
+                    {
+                        for session in ws_sessions {
+                            conv_ids.insert(session.id);
+                        }
+                    }
+                }
+            }
+
+            conv_ids.retain(|uuid| !excluded_convs.contains(uuid));
+            if conv_ids.is_empty() {
+                continue;
+            }
+
+            let mut newest: Option<(String, String, Uuid)> = None;
+            for conv_uuid in conv_ids {
+                if let Some((preview, timestamp)) =
+                    extract_latest_conversation_message_preview(&self.pool, conv_uuid).await
+                {
+                    let is_newer = match &newest {
+                        None => true,
+                        Some((_, best_ts, best_id)) => {
+                            timestamp > *best_ts || (timestamp == *best_ts && conv_uuid > *best_id)
+                        }
+                    };
+                    if is_newer {
+                        newest = Some((preview, timestamp, conv_uuid));
+                    }
+                }
+            }
+
+            if let Some((preview, timestamp, _)) = newest {
                 bot.last_message_preview = Some(preview);
                 bot.last_message_at = Some(timestamp);
             }
@@ -2762,17 +3258,466 @@ impl BotRuntime {
         })
     }
 
-    /// Lists persisted Group chat messages (and their dispatched Bot Coordinator turns) in
-    /// chronological order.
+    async fn ensure_primary_group_session(
+        &self,
+        group_id: &str,
+    ) -> BotResult<GroupChatSessionV2Record> {
+        ensure_bot_v2_schema(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        if let Some(primary) =
+            GroupChatSessionV2Db::find_primary_by_group(&self.pool, group_id).await?
+        {
+            return Ok(primary);
+        }
+        let _guard = self.chat_ensure_lock.lock().await;
+        if let Some(primary) =
+            GroupChatSessionV2Db::find_primary_by_group(&self.pool, group_id).await?
+        {
+            return Ok(primary);
+        }
+        let inserted = GroupChatSessionV2Db::insert(
+            &self.pool,
+            NewGroupChatSessionV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: group_id.to_string(),
+                name: None,
+                is_primary: true,
+            },
+        )
+        .await?;
+        Ok(inserted)
+    }
+
+    async fn resolve_active_group_session(
+        &self,
+        group_id: &str,
+    ) -> BotResult<GroupChatSessionV2Record> {
+        let primary = self.ensure_primary_group_session(group_id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let active_key = format!("{GROUP_ACTIVE_SESSION_KEY_PREFIX}{group_id}");
+        if let Ok(Some(mapping)) =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Group, &active_key).await
+            && let Some(active_sid) = mapping.primary_conversation_id.as_deref()
+            && let Ok(Some(session)) = GroupChatSessionV2Db::get_by_id(&self.pool, active_sid).await
+            && session.group_id == group_id
+        {
+            return Ok(session);
+        }
+        Ok(primary)
+    }
+
+    /// Lists all chat sessions for `group_id` (including its stable primary session and any
+    /// additional sessions), ordered newest activity first.
+    pub async fn list_group_chat_sessions(
+        &self,
+        group_id: &str,
+    ) -> BotResult<Vec<BotChatSessionSummary>> {
+        let detail = self.groups.get_group(group_id).await?;
+        let active = self.resolve_active_group_session(&detail.group.id).await?;
+        let sessions = GroupChatSessionV2Db::list_by_group(&self.pool, &detail.group.id).await?;
+
+        let active_round_session_id: Option<Option<String>> = self
+            .active_group_rounds
+            .read()
+            .await
+            .get(&detail.group.id)
+            .map(|round| round.session_id.clone());
+
+        let secondary_ids: HashSet<&str> = sessions
+            .iter()
+            .filter(|s| !s.is_primary)
+            .map(|s| s.id.as_str())
+            .collect();
+        let group_conv_prefix = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{}:", detail.group.id);
+        let mut primary_conv_uuids: Vec<Uuid> = Vec::new();
+        let mut secondary_conv_uuids: HashMap<String, Vec<Uuid>> = HashMap::new();
+        if let Ok(run_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            for entry in run_mappings {
+                let Some(remainder) = entry.legacy_id.strip_prefix(&group_conv_prefix) else {
+                    continue;
+                };
+                let Some(raw_cid) = entry.primary_conversation_id.as_deref() else {
+                    continue;
+                };
+                let Ok(conv_uuid) = Uuid::parse_str(raw_cid) else {
+                    continue;
+                };
+                if let Some((sid, _bot_id)) = remainder.split_once(':') {
+                    if secondary_ids.contains(sid) {
+                        secondary_conv_uuids
+                            .entry(sid.to_string())
+                            .or_default()
+                            .push(conv_uuid);
+                    }
+                } else {
+                    primary_conv_uuids.push(conv_uuid);
+                }
+            }
+        }
+
+        let status_rank = |status: &SessionStatus| -> u8 {
+            match status {
+                SessionStatus::InProgress => 4,
+                SessionStatus::InReview => 3,
+                SessionStatus::Done => 2,
+                SessionStatus::Todo => 1,
+                SessionStatus::Archived => 0,
+            }
+        };
+
+        let mut summaries = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let (message_count, latest_msg_at) = GroupChatMessageV2Db::count_and_latest_by_session(
+                &self.pool,
+                &detail.group.id,
+                &session.id,
+                session.is_primary,
+            )
+            .await
+            .unwrap_or((0, None));
+            let updated_at = match latest_msg_at {
+                Some(latest) if latest > session.updated_at => latest,
+                _ => session.updated_at.clone(),
+            };
+
+            let is_round_in_progress = match active_round_session_id.as_ref() {
+                Some(None) => session.is_primary,
+                Some(Some(round_sid)) => round_sid == &session.id,
+                None => false,
+            };
+            let resolved_status = if is_round_in_progress {
+                SessionStatus::InProgress
+            } else {
+                let conv_uuids: &[Uuid] = if session.is_primary {
+                    &primary_conv_uuids
+                } else {
+                    secondary_conv_uuids
+                        .get(&session.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                };
+                let mut best: Option<SessionStatus> = None;
+                for conv_uuid in conv_uuids {
+                    if let Ok(Some(conv_session)) = Session::find_by_id(&self.pool, *conv_uuid).await
+                        && best
+                            .as_ref()
+                            .is_none_or(|cur| status_rank(&conv_session.status) > status_rank(cur))
+                    {
+                        best = Some(conv_session.status);
+                    }
+                }
+                best.unwrap_or(if message_count > 0 {
+                    SessionStatus::Done
+                } else {
+                    SessionStatus::Todo
+                })
+            };
+
+            summaries.push(BotChatSessionSummary {
+                is_active: session.id == active.id,
+                is_primary: session.is_primary,
+                conversation_id: session.id,
+                name: session.name,
+                agent_id: None,
+                status: Some(resolved_status.to_string()),
+                created_at: session.created_at,
+                updated_at,
+                message_count,
+            });
+        }
+        summaries.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+        Ok(summaries)
+    }
+
+    /// Creates a brand-new secondary Group chat session for `group_id`, sets it as active,
+    /// and emits `BotHostEvent::GroupSpaceChanged`.
+    pub async fn new_group_chat_session(
+        &self,
+        group_id: &str,
+    ) -> BotResult<GroupChatSessionEnsureResult> {
+        let detail = self.groups.get_group(group_id).await?;
+        let _primary = self.ensure_primary_group_session(&detail.group.id).await?;
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let created = GroupChatSessionV2Db::insert(
+            &self.pool,
+            NewGroupChatSessionV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: detail.group.id.clone(),
+                name: None,
+                is_primary: false,
+            },
+        )
+        .await?;
+
+        let active_key = format!("{GROUP_ACTIVE_SESSION_KEY_PREFIX}{}", detail.group.id);
+        let metadata = json!({
+            "kind": "group_active_session",
+            "groupId": detail.group.id,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Group,
+            &active_key,
+            &detail.group.id,
+            Some(created.id.as_str()),
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        self.emit_event(BotHostEvent::GroupSpaceChanged {
+            group_id: detail.group.id.clone(),
+        });
+
+        Ok(GroupChatSessionEnsureResult {
+            group_id: detail.group.id,
+            session_id: created.id,
+        })
+    }
+
+    /// Switches the active chat session for `group_id` to an existing session belonging strictly
+    /// to `group_id` and emits `BotHostEvent::GroupSpaceChanged`.
+    pub async fn switch_group_chat_session(
+        &self,
+        group_id: &str,
+        session_id: &str,
+    ) -> BotResult<GroupChatSessionEnsureResult> {
+        let detail = self.groups.get_group(group_id).await?;
+        let _primary = self.ensure_primary_group_session(&detail.group.id).await?;
+        let trimmed_sid = session_id.trim();
+        let Some(target) = GroupChatSessionV2Db::get_by_id(&self.pool, trimmed_sid).await? else {
+            return Err(BotError::NotFound(format!(
+                "group chat session `{trimmed_sid}`"
+            )));
+        };
+        if target.group_id != detail.group.id {
+            return Err(BotError::InvalidInput(format!(
+                "group chat session `{trimmed_sid}` belongs to group `{}`, not `{}`",
+                target.group_id, detail.group.id
+            )));
+        }
+
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let active_key = format!("{GROUP_ACTIVE_SESSION_KEY_PREFIX}{}", detail.group.id);
+        let metadata = json!({
+            "kind": "group_active_session",
+            "groupId": detail.group.id,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Group,
+            &active_key,
+            &detail.group.id,
+            Some(target.id.as_str()),
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        let is_target_round_in_progress = {
+            let rounds = self.active_group_rounds.read().await;
+            match rounds.get(&detail.group.id).map(|r| &r.session_id) {
+                Some(None) => target.is_primary,
+                Some(Some(round_sid)) => round_sid == &target.id,
+                None => false,
+            }
+        };
+        if !is_target_round_in_progress
+            && let Ok(run_mappings) =
+                list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            let group_conv_prefix = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{}:", detail.group.id);
+            for entry in run_mappings {
+                let Some(remainder) = entry.legacy_id.strip_prefix(&group_conv_prefix) else {
+                    continue;
+                };
+                let belongs_to_target = if target.is_primary {
+                    !remainder.contains(':')
+                } else {
+                    remainder
+                        .split_once(':')
+                        .is_some_and(|(sid, _)| sid == target.id)
+                };
+                if belongs_to_target
+                    && let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(conv_uuid) = Uuid::parse_str(raw_cid)
+                {
+                    let _ = conversations::workbench_status::mark_latest_turn_viewed(
+                        &self.pool, conv_uuid,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        self.emit_event(BotHostEvent::GroupSpaceChanged {
+            group_id: detail.group.id.clone(),
+        });
+
+        Ok(GroupChatSessionEnsureResult {
+            group_id: detail.group.id,
+            session_id: target.id,
+        })
+    }
+
+    /// Deletes a single non-primary chat session belonging to `group_id`, preserving the Group,
+    /// its memberships, its home directory, and its primary session. If the deleted session was
+    /// active, switches the active pointer back to the Group's primary session.
+    pub async fn delete_group_chat_session(
+        &self,
+        group_id: &str,
+        session_id: &str,
+    ) -> BotResult<GroupChatSessionEnsureResult> {
+        let detail = self.groups.get_group(group_id).await?;
+        let primary = self.ensure_primary_group_session(&detail.group.id).await?;
+        let trimmed_sid = session_id.trim();
+        let Some(target) = GroupChatSessionV2Db::get_by_id(&self.pool, trimmed_sid).await? else {
+            return Err(BotError::NotFound(format!(
+                "group chat session `{trimmed_sid}`"
+            )));
+        };
+        if target.group_id != detail.group.id {
+            return Err(BotError::InvalidInput(format!(
+                "group chat session `{trimmed_sid}` belongs to group `{}`, not `{}`",
+                target.group_id, detail.group.id
+            )));
+        }
+        if target.is_primary {
+            return Err(BotError::InvalidInput(format!(
+                "cannot delete primary chat session `{trimmed_sid}` for group `{}`",
+                detail.group.id
+            )));
+        }
+
+        // Clear any active round specifically scoped to this secondary session.
+        {
+            let mut rounds = self.active_group_rounds.write().await;
+            if rounds
+                .get(&detail.group.id)
+                .is_some_and(|round| round.session_id.as_deref() == Some(target.id.as_str()))
+            {
+                rounds.remove(&detail.group.id);
+            }
+        }
+
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+
+        // Clean up isolated per-member conversations strictly for this secondary session.
+        let session_conv_prefix = format!(
+            "{GROUP_CHAT_CONV_KEY_PREFIX}{}:{}:",
+            detail.group.id, target.id
+        );
+        if let Ok(run_mappings) =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run).await
+        {
+            let port = ConversationSessionExecutionPort::new(self.conversations.clone());
+            for entry in run_mappings {
+                if !entry.legacy_id.starts_with(&session_conv_prefix) {
+                    continue;
+                }
+                if let Some(raw_cid) = entry.primary_conversation_id.as_deref()
+                    && let Ok(conv_uuid) = Uuid::parse_str(raw_cid)
+                {
+                    unregister_bot_session(conv_uuid);
+                    let _ = port
+                        .cancel_turn(CancelConversationTurn {
+                            conversation_id: conv_uuid,
+                            reason: Some("group child chat session deleted".to_string()),
+                        })
+                        .await;
+                    let _ =
+                        db::models::scratch::Scratch::delete_all_by_id(&self.pool, conv_uuid).await;
+                    let _ = Session::delete(&self.pool, conv_uuid).await;
+                    if let Ok(mut conn) = self.pool.acquire().await {
+                        let _ = conversations::search::delete_from_index(&mut conn, conv_uuid).await;
+                    }
+                }
+                let _ = delete_migration_mapping(
+                    &self.pool,
+                    MigrationEntityKind::Run,
+                    &entry.legacy_id,
+                )
+                .await;
+            }
+        }
+
+        GroupChatMessageV2Db::delete_by_group_session(&self.pool, &detail.group.id, &target.id)
+            .await?;
+        GroupChatSessionV2Db::delete_by_id(&self.pool, &detail.group.id, &target.id).await?;
+
+        let active_key = format!("{GROUP_ACTIVE_SESSION_KEY_PREFIX}{}", detail.group.id);
+        let current_active =
+            get_migration_mapping(&self.pool, MigrationEntityKind::Group, &active_key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mapping| mapping.primary_conversation_id);
+
+        let next_active_session_id =
+            if current_active.as_deref() == Some(target.id.as_str()) || current_active.is_none() {
+                let metadata = json!({
+                    "kind": "group_active_session",
+                    "groupId": detail.group.id,
+                });
+                upsert_migration_mapping(
+                    &self.pool,
+                    MigrationEntityKind::Group,
+                    &active_key,
+                    &detail.group.id,
+                    Some(primary.id.as_str()),
+                    &metadata,
+                )
+                .await
+                .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+                primary.id
+            } else {
+                current_active.unwrap_or(primary.id)
+            };
+
+        self.emit_event(BotHostEvent::GroupSpaceChanged {
+            group_id: detail.group.id.clone(),
+        });
+
+        Ok(GroupChatSessionEnsureResult {
+            group_id: detail.group.id,
+            session_id: next_active_session_id,
+        })
+    }
+
+    /// Lists persisted Group chat messages (and their dispatched Bot Coordinator turns) for the
+    /// group's active chat session in chronological order.
     pub async fn list_group_chat_messages(
         &self,
         group_id: &str,
         limit: Option<usize>,
     ) -> BotResult<Vec<GroupChatMessageRecord>> {
-        let _detail = self.groups.get_group(group_id).await?;
-        GroupChatMessageV2Db::list_by_group(&self.pool, group_id, limit)
-            .await
-            .map_err(BotError::from)
+        let detail = self.groups.get_group(group_id).await?;
+        let active = self.resolve_active_group_session(&detail.group.id).await?;
+        GroupChatMessageV2Db::list_by_group_session(
+            &self.pool,
+            &detail.group.id,
+            &active.id,
+            active.is_primary,
+            limit,
+        )
+        .await
+        .map_err(BotError::from)
     }
 
     /// Persists a Worker run's `completion_wake` policy so settlement wakeups honor
@@ -2947,6 +3892,13 @@ impl BotRuntime {
             .unwrap_or("User")
             .to_string();
 
+        let active_session = self.resolve_active_group_session(&detail.group.id).await?;
+        let extra_session_id: Option<String> = if active_session.is_primary {
+            None
+        } else {
+            Some(active_session.id.clone())
+        };
+
         let message_id = Uuid::new_v4().to_string();
         let mut dispatched_turns = Vec::new();
         let mut active_slot: Option<ActiveGroupTurnSlot> = None;
@@ -2990,6 +3942,7 @@ impl BotRuntime {
                 match self
                     .send_bot_group_chat_turn(
                         &detail.group.id,
+                        extra_session_id.as_deref(),
                         &bot_id,
                         &prompt,
                         Some(trimmed.to_string()),
@@ -3085,6 +4038,7 @@ impl BotRuntime {
                 NewGroupChatMessageV2Row {
                     id: message_id.clone(),
                     group_id: detail.group.id.clone(),
+                    session_id: Some(active_session.id.clone()),
                     sender_name: Some(sender_label.clone()),
                     content: trimmed.to_string(),
                     routed_bot_ids: routed_bot_ids.clone(),
@@ -3094,11 +4048,38 @@ impl BotRuntime {
             .await
             .map_err(BotError::from)?;
 
+            if !active_session.is_primary
+                && active_session
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                if let Some(auto_title) =
+                    format_single_line_preview(trimmed, SESSION_AUTO_TITLE_MAX_CHARS)
+                {
+                    let _ = GroupChatSessionV2Db::update_name(
+                        &self.pool,
+                        &active_session.id,
+                        Some(&auto_title),
+                    )
+                    .await;
+                } else {
+                    let _ = GroupChatSessionV2Db::touch_updated_at(&self.pool, &active_session.id)
+                        .await;
+                }
+            } else {
+                let _ =
+                    GroupChatSessionV2Db::touch_updated_at(&self.pool, &active_session.id).await;
+            }
+
             if active_slot.is_some() && scheduler.state() == RoundState::Active {
                 active_rounds.insert(
                     detail.group.id.clone(),
                     ActiveGroupRoundState {
                         group_id: detail.group.id.clone(),
+                        session_id: extra_session_id,
                         group_name: detail.group.name.clone(),
                         governance_mode: detail.group.governance_mode,
                         message_id: persisted.id.clone(),
@@ -3328,6 +4309,7 @@ impl BotRuntime {
             match self
                 .send_bot_group_chat_turn(
                     &state.group_id,
+                    state.session_id.as_deref(),
                     &bot_id,
                     &prompt,
                     Some(state.original_message.clone()),
@@ -3438,8 +4420,9 @@ impl BotRuntime {
         self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
     }
 
-    /// Removes a Bot from all GroupSpaces it belongs to, syncing each group's `group.json`
-    /// and broadcasting `GroupSpaceChanged` so no stale memberships remain after Bot deletion.
+    /// Removes a Bot from all GroupSpaces it belongs to, clearing active group rounds,
+    /// syncing each group's `group.json`, promoting a replacement leader when needed, and
+    /// broadcasting `GroupSpaceChanged` so no stale memberships remain after Bot deletion.
     pub async fn remove_bot_from_all_groups(&self, bot_id: &str) -> BotResult<usize> {
         let rows = sqlx::query(
             "SELECT DISTINCT group_id FROM group_memberships_v2 WHERE bot_id = ?",
@@ -3452,6 +4435,7 @@ impl BotRuntime {
         let mut removed = 0usize;
         for row in rows {
             if let Ok(group_id) = row.try_get::<String, _>("group_id") {
+                self.clear_active_group_round(&group_id).await;
                 match self.groups.remove_membership(&group_id, bot_id).await {
                     Ok(true) => removed += 1,
                     Ok(false) => {}
@@ -3460,8 +4444,29 @@ impl BotRuntime {
                             group_id = %group_id,
                             bot_id = %bot_id,
                             %error,
-                            "failed to remove deleted bot from group membership"
+                            "failed to remove deleted bot via GroupService; falling back to direct DB deletion"
                         );
+                        match db::models::bot_v2::GroupMembershipV2Db::delete(
+                            &self.pool,
+                            &group_id,
+                            bot_id,
+                        )
+                        .await
+                        {
+                            Ok(true) => {
+                                removed += 1;
+                                self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+                            }
+                            Ok(false) => {}
+                            Err(db_err) => {
+                                tracing::warn!(
+                                    group_id = %group_id,
+                                    bot_id = %bot_id,
+                                    error = %db_err,
+                                    "fallback DB deletion of group_memberships_v2 row also failed"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -4007,6 +5012,11 @@ impl BotRuntime {
         let mut total_output_tokens = 0u64;
         let mut total_tokens = 0u64;
 
+        let all_run_mappings =
+            list_migration_mappings_by_kind(&self.pool, MigrationEntityKind::Run)
+                .await
+                .unwrap_or_default();
+
         for member in &detail.memberships {
             let bot_name = self
                 .homes
@@ -4015,25 +5025,48 @@ impl BotRuntime {
                 .map(|bot| bot.name)
                 .unwrap_or_else(|_| member.bot_id.clone());
 
-            let group_conv_key = format!(
+            let primary_group_conv_key = format!(
                 "{GROUP_CHAT_CONV_KEY_PREFIX}{}:{}",
                 detail.group.id, member.bot_id
             );
-            let conv_id =
-                get_migration_mapping(&self.pool, MigrationEntityKind::Run, &group_conv_key)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|mapping| mapping.primary_conversation_id);
+            let group_prefix = format!("{GROUP_CHAT_CONV_KEY_PREFIX}{}:", detail.group.id);
+            let bot_suffix = format!(":{}", member.bot_id);
 
-            let conv_uuid = conv_id
-                .as_deref()
-                .and_then(|raw| Uuid::parse_str(raw.trim()).ok());
+            let mut primary_conv_id: Option<String> = None;
+            let mut conv_uuids: Vec<Uuid> = Vec::new();
+            let mut seen_uuids: HashSet<Uuid> = HashSet::new();
 
-            let (input_tokens, output_tokens, member_total, cache_read_tokens, cache_write_tokens) =
-                if let Some(conv_uuid) = conv_uuid
-                    && let Ok(Some(snapshot)) =
-                        ConversationUsageSnapshotRecord::find(&self.pool, conv_uuid).await
+            for mapping in &all_run_mappings {
+                let matches_member = mapping.legacy_id == primary_group_conv_key
+                    || (mapping.legacy_id.starts_with(&group_prefix)
+                        && mapping.legacy_id.ends_with(&bot_suffix));
+                if !matches_member {
+                    continue;
+                }
+                if let Some(raw_cid) = mapping.primary_conversation_id.as_deref() {
+                    if mapping.legacy_id == primary_group_conv_key {
+                        primary_conv_id = Some(raw_cid.to_string());
+                    }
+                    if let Ok(uuid) = Uuid::parse_str(raw_cid.trim())
+                        && seen_uuids.insert(uuid)
+                    {
+                        conv_uuids.push(uuid);
+                    }
+                }
+            }
+            let conv_id = primary_conv_id
+                .or_else(|| conv_uuids.first().map(Uuid::to_string));
+
+            let mut input_tokens = 0u64;
+            let mut output_tokens = 0u64;
+            let mut member_total = 0u64;
+            let mut cache_read_tokens = 0u64;
+            let mut cache_write_tokens = 0u64;
+            let mut turn_count = 0u64;
+
+            for conv_uuid in conv_uuids {
+                if let Ok(Some(snapshot)) =
+                    ConversationUsageSnapshotRecord::find(&self.pool, conv_uuid).await
                 {
                     let input = snapshot.protocol_input_tokens.unwrap_or(0).max(0) as u64;
                     let output = snapshot.protocol_output_tokens.unwrap_or(0).max(0) as u64;
@@ -4044,12 +5077,13 @@ impl BotRuntime {
                         .protocol_total_tokens
                         .map(|v| v.max(0) as u64)
                         .unwrap_or_else(|| input.saturating_add(output));
-                    (input, output, total, cache_read, cache_write)
-                } else {
-                    (0, 0, 0, 0, 0)
-                };
+                    input_tokens = input_tokens.saturating_add(input);
+                    output_tokens = output_tokens.saturating_add(output);
+                    member_total = member_total.saturating_add(total);
+                    cache_read_tokens = cache_read_tokens.saturating_add(cache_read);
+                    cache_write_tokens = cache_write_tokens.saturating_add(cache_write);
+                }
 
-            let turn_count = if let Some(conv_uuid) = conv_uuid {
                 let turns: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?",
                 )
@@ -4058,7 +5092,7 @@ impl BotRuntime {
                 .await
                 .unwrap_or(0);
                 if turns > 0 {
-                    turns as u64
+                    turn_count = turn_count.saturating_add(turns as u64);
                 } else {
                     let assistant_rows: i64 = sqlx::query_scalar(
                         "SELECT COUNT(*) FROM conversation_timeline_rows
@@ -4071,11 +5105,9 @@ impl BotRuntime {
                     .fetch_one(&self.pool)
                     .await
                     .unwrap_or(0);
-                    assistant_rows.max(0) as u64
+                    turn_count = turn_count.saturating_add(assistant_rows.max(0) as u64);
                 }
-            } else {
-                0
-            };
+            }
 
             total_input_tokens = total_input_tokens.saturating_add(input_tokens);
             total_output_tokens = total_output_tokens.saturating_add(output_tokens);
@@ -5023,14 +6055,10 @@ async fn reconcile_parent_item_after_worker_settlement(
 }
 
 fn resolve_bot_v2_roots(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let bots_root = bots_root_for_data_dir(data_dir);
     if cfg!(test) {
-        return (
-            data_dir.join("bots"),
-            data_dir.join("groups"),
-            data_dir.join("spaces"),
-        );
+        return (bots_root, data_dir.join("groups"), data_dir.join("spaces"));
     }
-    let bots_root = default_bots_root().unwrap_or_else(|_| data_dir.join("bots"));
     let groups_root = default_groups_root();
     let legacy_spaces_root =
         default_legacy_spaces_root().unwrap_or_else(|_| data_dir.join("spaces"));
@@ -5199,7 +6227,7 @@ pub(crate) mod test_support {
     }
 
     #[tokio::test]
-    async fn bot_v2_list_enriches_last_message_preview_and_resets_on_new_session() {
+    async fn bot_v2_list_enriches_last_message_preview_stably_across_session_switches() {
         use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
         use application::Principal;
         use remote_protocol::OperationId;
@@ -5242,7 +6270,7 @@ pub(crate) mod test_support {
         )
         .expect("valid uuid");
 
-        let msg_ts = Utc::now();
+        let msg_ts = Utc::now() - chrono::Duration::minutes(10);
         let row = TimelineRow {
             row_id: "turn-preview-1".to_string(),
             revision: 1,
@@ -5297,9 +6325,14 @@ pub(crate) mod test_support {
             entry["lastMessagePreview"].as_str(),
             Some("最新的助手回复 第二行内容")
         );
-        assert!(entry["lastMessageAt"].as_str().is_some());
+        let initial_last_message_at = entry["lastMessageAt"]
+            .as_str()
+            .expect("initial lastMessageAt")
+            .to_string();
 
-        // Starting a new conversation with uppercase defaultAgentId succeeds and clears preview
+        // Starting a new empty conversation with uppercase defaultAgentId succeeds AND keeps
+        // lastMessagePreview / lastMessageAt anchored to the newest DM message across all sessions
+        // so sidebar ordering stays stable instead of falling back to bot.updatedAt.
         let renewed = harness
             .commands
             .execute_name(
@@ -5310,10 +6343,13 @@ pub(crate) mod test_support {
             )
             .await
             .expect("bot_v2.chat_new_session");
-        assert_ne!(
-            renewed.data["conversationId"].as_str(),
-            Some(first_conv_id.to_string().as_str())
-        );
+        let second_conv_id = Uuid::parse_str(
+            renewed.data["conversationId"]
+                .as_str()
+                .expect("second conversationId"),
+        )
+        .expect("valid second uuid");
+        assert_ne!(second_conv_id, first_conv_id);
 
         let listed_after_new = harness
             .commands
@@ -5332,7 +6368,117 @@ pub(crate) mod test_support {
             .iter()
             .find(|item| item["id"].as_str() == Some(bot_id.as_str()))
             .expect("created bot present");
-        assert!(entry_after_new["lastMessagePreview"].is_null());
+        assert_eq!(
+            entry_after_new["lastMessagePreview"].as_str(),
+            Some("最新的助手回复 第二行内容")
+        );
+        assert_eq!(
+            entry_after_new["lastMessageAt"].as_str(),
+            Some(initial_last_message_at.as_str())
+        );
+
+        // Append a newer message in the second session, then switch back to the older first session:
+        // bot_v2.list must continue reporting the newest message across all sessions unchanged.
+        let newer_ts = Utc::now();
+        let newer_row = TimelineRow {
+            row_id: "turn-preview-2".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-preview-2".to_string(),
+                    role: TurnRole::Assistant,
+                    blocks: vec![ContentBlock::Text {
+                        text: "第二个会话的最新消息".to_string(),
+                    }],
+                    timestamp: newer_ts,
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: Some(newer_ts),
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+        let newer_row_json = serde_json::to_string(&newer_row).expect("serialize newer TimelineRow");
+        sqlx::query(
+            "INSERT INTO conversation_timeline_rows (conversation_id, sort_index, row_id, revision, row_json)
+             VALUES (?, 1, ?, 1, ?)",
+        )
+        .bind(second_conv_id)
+        .bind(&newer_row.row_id)
+        .bind(&newer_row_json)
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert newer timeline row");
+
+        let listed_after_newer = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("bot_v2.list after newer msg");
+        let entry_after_newer = listed_after_newer
+            .data
+            .as_array()
+            .expect("bot list array")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(bot_id.as_str()))
+            .expect("created bot present");
+        let newer_last_message_at = entry_after_newer["lastMessageAt"]
+            .as_str()
+            .expect("newer lastMessageAt")
+            .to_string();
+        assert_eq!(
+            entry_after_newer["lastMessagePreview"].as_str(),
+            Some("第二个会话的最新消息")
+        );
+        assert!(newer_last_message_at > initial_last_message_at);
+
+        harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.chat_switch_session",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "conversationId": first_conv_id.to_string(),
+                }),
+            )
+            .await
+            .expect("bot_v2.chat_switch_session back to older session");
+
+        let listed_after_switch = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.list",
+                OperationId::new(),
+                json!({}),
+            )
+            .await
+            .expect("bot_v2.list after switch");
+        let entry_after_switch = listed_after_switch
+            .data
+            .as_array()
+            .expect("bot list array")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(bot_id.as_str()))
+            .expect("created bot present");
+        assert_eq!(
+            entry_after_switch["lastMessagePreview"].as_str(),
+            Some("第二个会话的最新消息")
+        );
+        assert_eq!(
+            entry_after_switch["lastMessageAt"].as_str(),
+            Some(newer_last_message_at.as_str())
+        );
     }
 
     #[test]
@@ -7198,6 +8344,7 @@ pub(crate) mod test_support {
             .bots
             .send_bot_group_chat_turn(
                 &group.group.id,
+                None,
                 &paused_bot.id,
                 "direct turn to paused bot",
                 None,
@@ -7707,6 +8854,672 @@ pub(crate) mod test_support {
         );
         assert_eq!(state.prior_replies.len(), 1);
         assert_eq!(state.prior_replies[0].reply_text, "Reply to message TWO");
+    }
+
+    #[tokio::test]
+    async fn bot_chat_sessions_excludes_worker_runs_and_preserves_stable_primary() {
+        use api_types::bot_v2::{
+            BotItemPriority, BotItemSourceKind, BotItemStatus, BotWorkerStatus,
+            CreateBotItemRequest, CreateBotRequest,
+        };
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Mina".to_string(),
+                slug: Some("mina-sessions".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        // 1. Primary session ensured first.
+        let primary = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure primary");
+
+        // 2. Create a secondary DM session.
+        let secondary = harness
+            .bots
+            .new_bot_chat_session(&bot.id)
+            .await
+            .expect("new secondary session");
+        assert_ne!(primary.conversation_id, secondary.conversation_id);
+
+        // 3. Create a dispatched Worker session under the same bot workspace and record it in bot_worker_runs.
+        let (workspace_id, task_id) = harness
+            .bots
+            .ensure_bot_home_workspace(&bot)
+            .await
+            .expect("ensure bot home workspace");
+        let worker_conv_uuid = Uuid::new_v4();
+        Session::create(
+            &harness.bots.pool,
+            &CreateSession {
+                executor: Some("claude_code".to_string()),
+                agent_id: None,
+                provider_instance_id: None,
+                task_id: Some(task_id),
+                name: Some("Worker Task".to_string()),
+                initial_prompt: None,
+                status: None,
+            },
+            worker_conv_uuid,
+            workspace_id,
+        )
+        .await
+        .expect("create worker session");
+
+        let item = harness
+            .bots
+            .items
+            .create_item(CreateBotItemRequest {
+                bot_id: bot.id.clone(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Run worker".to_string(),
+                summary: "Investigate".to_string(),
+                status: BotItemStatus::Working,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item");
+
+        db::models::bot_v2::BotWorkerRunDb::insert(
+            &harness.bots.pool,
+            db::models::bot_v2::NewBotWorkerRunRow {
+                id: "wrk-exclude-1".to_string(),
+                item_id: item.id,
+                bot_id: bot.id.clone(),
+                delegation_run_id: None,
+                conversation_id: Some(worker_conv_uuid.to_string()),
+                role_label: Some("debugger".to_string()),
+                target_environment_id: None,
+                target_project_id: None,
+                worktree_strategy: BotWorktreeStrategy::NewWorktree,
+                worktree_path: None,
+                git_branch: None,
+                agent_id: "claude_code".to_string(),
+                model_id: None,
+                status: BotWorkerStatus::Running,
+                progress_phase: None,
+            },
+        )
+        .await
+        .expect("insert worker run");
+
+        // 4. Listing bot chat sessions must exclude the worker conversation and keep `is_primary`
+        //    pinned to `primary.conversation_id` while `is_active` is on `secondary.conversation_id`.
+        let listed = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list bot chat sessions");
+        assert_eq!(listed.len(), 2, "worker run session must be excluded");
+        assert!(
+            listed
+                .iter()
+                .all(|s| s.conversation_id != worker_conv_uuid.to_string()),
+            "worker conversation must never appear in bot chat sessions"
+        );
+        let primary_summary = listed
+            .iter()
+            .find(|s| s.conversation_id == primary.conversation_id)
+            .expect("primary summary present");
+        let secondary_summary = listed
+            .iter()
+            .find(|s| s.conversation_id == secondary.conversation_id)
+            .expect("secondary summary present");
+        assert!(primary_summary.is_primary);
+        assert!(!primary_summary.is_active);
+        assert!(!secondary_summary.is_primary);
+        assert!(secondary_summary.is_active);
+
+        // 5. Switching back to primary keeps `is_primary` unchanged and moves `is_active`.
+        harness
+            .bots
+            .switch_bot_chat_session(&bot.id, &primary.conversation_id)
+            .await
+            .expect("switch back to primary");
+        let listed_after = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list after switch");
+        let primary_after = listed_after
+            .iter()
+            .find(|s| s.conversation_id == primary.conversation_id)
+            .expect("primary present after switch");
+        let secondary_after = listed_after
+            .iter()
+            .find(|s| s.conversation_id == secondary.conversation_id)
+            .expect("secondary present after switch");
+        assert!(primary_after.is_primary);
+        assert!(primary_after.is_active);
+        assert!(!secondary_after.is_primary);
+        assert!(!secondary_after.is_active);
+    }
+
+    #[tokio::test]
+    async fn group_chat_sessions_isolate_messages_and_member_conversations() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+        let alpha = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Alpha".to_string(),
+                slug: Some("alpha-gsess".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+
+        let group_a = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Backend Squad".to_string(),
+                slug: Some("backend-squad-gsess".to_string()),
+                governance_mode: GroupGovernanceMode::SupervisorLed,
+                members: vec![GroupMemberAssignment {
+                    bot_id: alpha.id.clone(),
+                    role: GroupMemberRole::Lead,
+                }],
+                charter_markdown: None,
+                tag_hue: None,
+            })
+            .await
+            .expect("create group A");
+        let group_b = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Other Squad".to_string(),
+                slug: Some("other-squad-gsess".to_string()),
+                governance_mode: GroupGovernanceMode::PeerRoundRobin,
+                members: vec![GroupMemberAssignment {
+                    bot_id: alpha.id.clone(),
+                    role: GroupMemberRole::Member,
+                }],
+                charter_markdown: None,
+                tag_hue: None,
+            })
+            .await
+            .expect("create group B");
+
+        // Legacy message with `session_id: None` must belong to the primary session.
+        GroupChatMessageV2Db::insert(
+            &harness.bots.pool,
+            NewGroupChatMessageV2Row {
+                id: "legacy-msg-1".to_string(),
+                group_id: group_a.group.id.clone(),
+                session_id: None,
+                sender_name: Some("User".to_string()),
+                content: "Legacy primary message".to_string(),
+                routed_bot_ids: vec![alpha.id.clone()],
+                dispatched_turns: Vec::new(),
+            },
+        )
+        .await
+        .expect("insert legacy message");
+
+        let initial_sessions = harness
+            .bots
+            .list_group_chat_sessions(&group_a.group.id)
+            .await
+            .expect("list initial sessions");
+        assert_eq!(initial_sessions.len(), 1);
+        assert!(initial_sessions[0].is_primary);
+        assert!(initial_sessions[0].is_active);
+        assert_eq!(initial_sessions[0].message_count, 1);
+        let primary_sid = initial_sessions[0].conversation_id.clone();
+
+        // Create a secondary group session; active shifts to secondary, primary keeps `is_primary`.
+        let created = harness
+            .bots
+            .new_group_chat_session(&group_a.group.id)
+            .await
+            .expect("new group chat session");
+        assert_ne!(created.session_id, primary_sid);
+
+        let msgs_in_new = harness
+            .bots
+            .list_group_chat_messages(&group_a.group.id, None)
+            .await
+            .expect("list messages in new session");
+        assert!(msgs_in_new.is_empty(), "new group session must start empty");
+
+        // Insert a message in the secondary session and verify strict isolation.
+        GroupChatMessageV2Db::insert(
+            &harness.bots.pool,
+            NewGroupChatMessageV2Row {
+                id: "sec-msg-1".to_string(),
+                group_id: group_a.group.id.clone(),
+                session_id: Some(created.session_id.clone()),
+                sender_name: Some("User".to_string()),
+                content: "Secondary topic message".to_string(),
+                routed_bot_ids: vec![alpha.id.clone()],
+                dispatched_turns: Vec::new(),
+            },
+        )
+        .await
+        .expect("insert secondary message");
+
+        let sec_msgs = harness
+            .bots
+            .list_group_chat_messages(&group_a.group.id, None)
+            .await
+            .expect("list secondary msgs");
+        assert_eq!(sec_msgs.len(), 1);
+        assert_eq!(sec_msgs[0].id, "sec-msg-1");
+
+        // Per-member Bot conversations are isolated between primary and secondary group sessions
+        // and excluded from Alpha's 1-on-1 DM session list.
+        let primary_bot_conv = harness
+            .bots
+            .ensure_bot_group_chat_for_session(&group_a.group.id, None, &alpha.id)
+            .await
+            .expect("ensure primary group bot conv");
+        let secondary_bot_conv = harness
+            .bots
+            .ensure_bot_group_chat_for_session(
+                &group_a.group.id,
+                Some(&created.session_id),
+                &alpha.id,
+            )
+            .await
+            .expect("ensure secondary group bot conv");
+        assert_ne!(
+            primary_bot_conv.conversation_id,
+            secondary_bot_conv.conversation_id
+        );
+        let alpha_dm_sessions = harness
+            .bots
+            .list_bot_chat_sessions(&alpha.id)
+            .await
+            .expect("list alpha dm sessions");
+        assert!(alpha_dm_sessions.iter().all(|s| {
+            s.conversation_id != primary_bot_conv.conversation_id
+                && s.conversation_id != secondary_bot_conv.conversation_id
+        }));
+
+        // Cross-group switch must be rejected.
+        let cross_err = harness
+            .bots
+            .switch_group_chat_session(&group_b.group.id, &created.session_id)
+            .await
+            .expect_err("cross-group session switch must fail");
+        assert!(matches!(cross_err, BotError::InvalidInput(_)));
+
+        // Switching back to primary restores legacy messages.
+        harness
+            .bots
+            .switch_group_chat_session(&group_a.group.id, &primary_sid)
+            .await
+            .expect("switch back to primary");
+        let primary_msgs = harness
+            .bots
+            .list_group_chat_messages(&group_a.group.id, None)
+            .await
+            .expect("list primary msgs");
+        assert_eq!(primary_msgs.len(), 1);
+        assert_eq!(primary_msgs[0].id, "legacy-msg-1");
+    }
+
+    #[tokio::test]
+    async fn resolve_group_highest_permission_mode_covers_native_catalog_and_acp_defaults() {
+        let harness = build_bot_host_test_harness().await;
+
+        assert_eq!(
+            harness
+                .bots
+                .resolve_group_highest_permission_mode(&AgentId::parse("claude_code").unwrap())
+                .await,
+            "bypassPermissions"
+        );
+        assert_eq!(
+            harness
+                .bots
+                .resolve_group_highest_permission_mode(&AgentId::parse("codex").unwrap())
+                .await,
+            "full-access"
+        );
+        assert_eq!(
+            harness
+                .bots
+                .resolve_group_highest_permission_mode(&AgentId::parse("muse").unwrap())
+                .await,
+            "full-access"
+        );
+        assert_eq!(
+            harness
+                .bots
+                .resolve_group_highest_permission_mode(&AgentId::parse("antigravity").unwrap())
+                .await,
+            "yolo"
+        );
+
+        let catalog_controls = serde_json::json!({
+            "modes": [
+                { "id": "plan", "label": "Plan" },
+                { "id": "always-proceed", "label": "Always Proceed" }
+            ],
+            "config_options": []
+        });
+        sqlx::query(
+            "INSERT INTO agent_capability_catalog (agent_type, fingerprint, generation, controls_json, retrieved_at)
+             VALUES (?, 'fp-test', 1, ?, '2026-12-03T00:00:00Z')",
+        )
+        .bind("antigravity")
+        .bind(catalog_controls.to_string())
+        .execute(&harness.bots.pool)
+        .await
+        .expect("insert antigravity capability catalog");
+
+        assert_eq!(
+            harness
+                .bots
+                .resolve_group_highest_permission_mode(&AgentId::parse("antigravity").unwrap())
+                .await,
+            "always-proceed"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_bot_chat_sessions_includes_session_agent_id() {
+        use api_types::bot_v2::CreateBotRequest;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Mina".to_string(),
+                slug: Some("mina-agent-id".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        let ensured = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure bot chat");
+        let sessions = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list bot chat sessions");
+        let active = sessions
+            .iter()
+            .find(|s| s.conversation_id == ensured.conversation_id)
+            .expect("active session listed");
+        assert_eq!(active.agent_id.as_deref(), Some("claude_code"));
+        assert_eq!(active.status.as_deref(), Some("todo"));
+    }
+
+    #[tokio::test]
+    async fn delete_bot_chat_session_deletes_only_child_session_and_preserves_bot() {
+        use api_types::bot_v2::CreateBotRequest;
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Mina".to_string(),
+                slug: Some("mina-del-child".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+        let other_bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "Hana".to_string(),
+                slug: Some("hana-del-child".to_string()),
+                default_agent_id: Some("codex".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create other bot");
+
+        let primary = harness
+            .bots
+            .ensure_bot_chat(&bot.id)
+            .await
+            .expect("ensure primary chat");
+        let child = harness
+            .bots
+            .new_bot_chat_session(&bot.id)
+            .await
+            .expect("create child session");
+        let other_child = harness
+            .bots
+            .new_bot_chat_session(&other_bot.id)
+            .await
+            .expect("create other bot child session");
+
+        // Mark child session inprogress and verify status is surfaced.
+        let child_uuid = Uuid::parse_str(&child.conversation_id).expect("child uuid");
+        Session::update_status(&harness.bots.pool, child_uuid, SessionStatus::InProgress)
+            .await
+            .expect("set inprogress");
+        let before = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list sessions before delete");
+        assert_eq!(before.len(), 2);
+        let child_summary = before
+            .iter()
+            .find(|s| s.conversation_id == child.conversation_id)
+            .expect("child summary");
+        assert_eq!(child_summary.status.as_deref(), Some("inprogress"));
+        assert!(!child_summary.is_primary);
+        assert!(child_summary.is_active);
+
+        // Deleting primary session must be rejected.
+        let primary_err = harness
+            .bots
+            .delete_bot_chat_session(&bot.id, &primary.conversation_id)
+            .await
+            .expect_err("deleting primary session must fail");
+        assert!(matches!(primary_err, BotError::InvalidInput(_)));
+
+        // Cross-bot deletion must be rejected.
+        let cross_err = harness
+            .bots
+            .delete_bot_chat_session(&bot.id, &other_child.conversation_id)
+            .await
+            .expect_err("cross-bot session deletion must fail");
+        assert!(matches!(cross_err, BotError::InvalidInput(_)));
+
+        // Deleting active child session falls back to primary and preserves the Bot.
+        let after_result = harness
+            .bots
+            .delete_bot_chat_session(&bot.id, &child.conversation_id)
+            .await
+            .expect("delete child session");
+        assert_eq!(after_result.bot_id, bot.id);
+        assert_eq!(after_result.conversation_id, primary.conversation_id);
+
+        // Bot and its home directory must remain intact.
+        let persisted_bot = harness
+            .bots
+            .homes
+            .get_bot(&bot.id)
+            .await
+            .expect("bot must still exist");
+        assert_eq!(persisted_bot.id, bot.id);
+        assert!(Path::new(&persisted_bot.home_path).exists());
+
+        // Only primary session remains; deleted child session is gone.
+        let after = harness
+            .bots
+            .list_bot_chat_sessions(&bot.id)
+            .await
+            .expect("list sessions after delete");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].conversation_id, primary.conversation_id);
+        assert!(after[0].is_primary);
+        assert!(after[0].is_active);
+        assert!(
+            Session::find_by_id(&harness.bots.pool, child_uuid)
+                .await
+                .expect("query deleted session")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_group_chat_session_deletes_only_child_session_and_preserves_group() {
+        use api_types::bot_v2::{CreateBotRequest, GroupMemberRole};
+        use bots::group::{CreateGroupSpaceV2Input, GroupMemberAssignment};
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(CreateBotRequest {
+                name: "LeadBot".to_string(),
+                slug: Some("lead-del-group-child".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+        let group = harness
+            .bots
+            .groups
+            .create_group(CreateGroupSpaceV2Input {
+                name: "Backend Squad".to_string(),
+                slug: Some("backend-squad-del-child".to_string()),
+                governance_mode: GroupGovernanceMode::LeadCoordinated,
+                tag_hue: None,
+                charter_markdown: None,
+                members: vec![GroupMemberAssignment {
+                    bot_id: bot.id.clone(),
+                    role: GroupMemberRole::Lead,
+                }],
+            })
+            .await
+            .expect("create group");
+
+        let sessions_initial = harness
+            .bots
+            .list_group_chat_sessions(&group.group.id)
+            .await
+            .expect("list initial group sessions");
+        assert_eq!(sessions_initial.len(), 1);
+        let primary_id = sessions_initial[0].conversation_id.clone();
+        assert!(sessions_initial[0].is_primary);
+        assert_eq!(sessions_initial[0].status.as_deref(), Some("todo"));
+
+        // Persist a primary message and a child session message.
+        GroupChatMessageV2Db::insert(
+            &harness.bots.pool,
+            NewGroupChatMessageV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: group.group.id.clone(),
+                session_id: Some(primary_id.clone()),
+                sender_name: Some("User".to_string()),
+                content: "primary message".to_string(),
+                routed_bot_ids: vec![],
+                dispatched_turns: vec![],
+            },
+        )
+        .await
+        .expect("insert primary msg");
+
+        let child = harness
+            .bots
+            .new_group_chat_session(&group.group.id)
+            .await
+            .expect("create group child session");
+        GroupChatMessageV2Db::insert(
+            &harness.bots.pool,
+            NewGroupChatMessageV2Row {
+                id: Uuid::new_v4().to_string(),
+                group_id: group.group.id.clone(),
+                session_id: Some(child.session_id.clone()),
+                sender_name: Some("User".to_string()),
+                content: "child message".to_string(),
+                routed_bot_ids: vec![],
+                dispatched_turns: vec![],
+            },
+        )
+        .await
+        .expect("insert child msg");
+
+        // Deleting primary session must fail.
+        let primary_err = harness
+            .bots
+            .delete_group_chat_session(&group.group.id, &primary_id)
+            .await
+            .expect_err("deleting primary group session must fail");
+        assert!(matches!(primary_err, BotError::InvalidInput(_)));
+
+        // Deleting active child session switches back to primary and keeps group & primary messages.
+        let result = harness
+            .bots
+            .delete_group_chat_session(&group.group.id, &child.session_id)
+            .await
+            .expect("delete group child session");
+        assert_eq!(result.group_id, group.group.id);
+        assert_eq!(result.session_id, primary_id);
+
+        let persisted_group = harness
+            .bots
+            .groups
+            .get_group(&group.group.id)
+            .await
+            .expect("group must still exist");
+        assert_eq!(persisted_group.group.id, group.group.id);
+        assert_eq!(persisted_group.memberships.len(), 1);
+
+        let sessions_after = harness
+            .bots
+            .list_group_chat_sessions(&group.group.id)
+            .await
+            .expect("list sessions after delete");
+        assert_eq!(sessions_after.len(), 1);
+        assert_eq!(sessions_after[0].conversation_id, primary_id);
+        assert!(sessions_after[0].is_active);
+        assert_eq!(sessions_after[0].status.as_deref(), Some("done"));
+
+        let msgs = harness
+            .bots
+            .list_group_chat_messages(&group.group.id, None)
+            .await
+            .expect("list remaining primary msgs");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "primary message");
     }
 }
 

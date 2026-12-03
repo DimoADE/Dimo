@@ -849,6 +849,12 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
       within(workbench).getByTestId('group-glass-capsule-tab-tasks')
     );
     expect(
+      await within(workbench).findByTestId('group-automations-list')
+    ).toBeInTheDocument();
+    await user.click(
+      await within(workbench).findByRole('radio', { name: /Worker/i })
+    );
+    expect(
       await within(workbench).findByText('Ship Bot v2 release gate')
     ).toBeInTheDocument();
   });

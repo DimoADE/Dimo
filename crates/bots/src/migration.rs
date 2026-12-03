@@ -1247,7 +1247,7 @@ mod tests {
             .expect("get ops bot")
             .expect("ops bot exists");
         let ops_home = PathBuf::from(&ops_bot.home_path);
-        assert_eq!(ops_home, bots_root.join("ops-captain"));
+        assert_eq!(ops_home, bots_root.join("bot-ops"));
 
         let soul = fs::read_to_string(ops_home.join(SOUL_FILE)).expect("read SOUL.md");
         assert!(soul.contains("Guard production deploys and triage alerts."));

@@ -12,6 +12,7 @@ import {
 import {
   BotSidebarList,
   BotWorkbenchShell,
+  DeleteBotDialog,
   FloatingGlassCapsule,
 } from './index';
 
@@ -461,5 +462,173 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(screen.getByTestId('narrow-capsule-status-pill')).toHaveClass(
       'bot-glass-capsule-status-pill'
     );
+  });
+
+  it('DeleteBotDialog warns with affected group list when bot belongs to groups and prunes caches on confirm', async () => {
+    const groupA = {
+      id: 'group-a',
+      slug: 'backend-squad',
+      name: 'Backend Squad',
+      homePath: '/home/.dimo/groups/backend-squad',
+      governanceMode: 'lead_coordinated' as const,
+      tagHue: null,
+      status: 'active' as const,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+    };
+    const groupB = {
+      id: 'group-b',
+      slug: 'release-room',
+      name: 'Release Room',
+      homePath: '/home/.dimo/groups/release-room',
+      governanceMode: 'peer_round_robin' as const,
+      tagHue: null,
+      status: 'active' as const,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+    };
+    const groupC = {
+      id: 'group-c',
+      slug: 'unrelated-group',
+      name: 'Unrelated Group',
+      homePath: '/home/.dimo/groups/unrelated-group',
+      governanceMode: 'lead_coordinated' as const,
+      tagHue: null,
+      status: 'active' as const,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+    };
+
+    const deletedBotIds = new Set<string>();
+    const filterDeleted = <T extends { botId: string }>(members: T[]) =>
+      members.filter((m) => !deletedBotIds.has(m.botId));
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        switch (command) {
+          case 'group_v2.list':
+            return [groupA, groupB, groupC];
+          case 'group_v2.get':
+            if (args.groupId === 'group-a') {
+              return {
+                group: groupA,
+                memberships: filterDeleted([
+                  {
+                    id: 'm-1',
+                    groupId: 'group-a',
+                    botId: 'bot-alpha',
+                    role: 'lead',
+                    createdAt: '2026-11-30T00:00:00Z',
+                    updatedAt: '2026-11-30T00:00:00Z',
+                  },
+                  {
+                    id: 'm-2',
+                    groupId: 'group-a',
+                    botId: 'bot-beta',
+                    role: 'member',
+                    createdAt: '2026-11-30T00:00:00Z',
+                    updatedAt: '2026-11-30T00:00:00Z',
+                  },
+                ]),
+              };
+            }
+            if (args.groupId === 'group-b') {
+              return {
+                group: groupB,
+                memberships: filterDeleted([
+                  {
+                    id: 'm-3',
+                    groupId: 'group-b',
+                    botId: 'bot-alpha',
+                    role: 'member',
+                    createdAt: '2026-11-30T00:00:00Z',
+                    updatedAt: '2026-11-30T00:00:00Z',
+                  },
+                ]),
+              };
+            }
+            return {
+              group: groupC,
+              memberships: filterDeleted([
+                {
+                  id: 'm-4',
+                  groupId: 'group-c',
+                  botId: 'bot-beta',
+                  role: 'lead',
+                  createdAt: '2026-11-30T00:00:00Z',
+                  updatedAt: '2026-11-30T00:00:00Z',
+                },
+              ]),
+            };
+          case 'bot_v2.delete':
+            deletedBotIds.add(String(args.botId));
+            return true;
+          default:
+            return [];
+        }
+      }
+    );
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    const onOpenChange = vi.fn();
+    const onDeleted = vi.fn();
+    const { queryClient, renderWithProviders } = createTestWrapper(transport);
+    queryClient.setQueryData(['bot_v2', 'bots'], BOTS);
+
+    renderWithProviders(
+      <DeleteBotDialog
+        bot={BOTS[0]}
+        open
+        onOpenChange={onOpenChange}
+        onDeleted={onDeleted}
+      />
+    );
+
+    const warning = await screen.findByTestId('delete-bot-group-warning');
+    expect(warning).toHaveTextContent(i18n.t('bots:deleteDialog.inGroupsWarning'));
+    expect(
+      screen.getByTestId('delete-bot-group-item-group-a')
+    ).toHaveTextContent('Backend Squad');
+    expect(
+      screen.getByTestId('delete-bot-group-item-group-b')
+    ).toHaveTextContent('Release Room');
+    expect(
+      screen.queryByTestId('delete-bot-group-item-group-c')
+    ).not.toBeInTheDocument();
+
+    // Cancel must not delete the bot
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(call).not.toHaveBeenCalledWith('bot_v2.delete', expect.anything());
+
+    // Confirming deletes the bot and immediately prunes bot & group caches
+    fireEvent.click(screen.getByRole('button', { name: /^delete bot$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: 'bot-alpha',
+        deleteHomeDir: false,
+      });
+    });
+    expect(onDeleted).toHaveBeenCalledWith('bot-alpha');
+
+    const cachedBots = queryClient.getQueryData<BotRecord[]>([
+      'bot_v2',
+      'bots',
+    ]);
+    expect(cachedBots?.map((b) => b.id)).toEqual(['bot-beta']);
+
+    await waitFor(() => {
+      const cachedGroupA = queryClient.getQueryData<{
+        memberships: Array<{ botId: string }>;
+      }>(['group_v2', 'detail', 'group-a']);
+      expect(cachedGroupA?.memberships.map((m) => m.botId)).toEqual([
+        'bot-beta',
+      ]);
+    });
   });
 });

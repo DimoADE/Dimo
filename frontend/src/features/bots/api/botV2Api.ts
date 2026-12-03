@@ -179,6 +179,10 @@ export interface BotV2CommandMap {
     args: { botId: string; conversationId: string };
     result: BotChatEnsureResult;
   };
+  'bot_v2.chat_delete_session': {
+    args: { botId: string; conversationId: string };
+    result: BotChatEnsureResult;
+  };
   'bot_v2.migration_status': {
     args: Record<string, never>;
     result: BotMigrationStatusResult;
@@ -406,6 +410,17 @@ export function switchBotChatSession(
   });
 }
 
+export function deleteBotChatSession(
+  transport: BackendTransport,
+  botId: string,
+  conversationId: string
+): Promise<BotChatEnsureResult> {
+  return callBotV2Command(transport, 'bot_v2.chat_delete_session', {
+    botId,
+    conversationId,
+  });
+}
+
 export function getBotMigrationStatus(
   transport: BackendTransport
 ): Promise<BotMigrationStatusResult> {
@@ -463,6 +478,8 @@ export function createBotV2Api(transport: BackendTransport) {
     newBotChatSession: (botId: string) => newBotChatSession(transport, botId),
     switchBotChatSession: (botId: string, conversationId: string) =>
       switchBotChatSession(transport, botId, conversationId),
+    deleteBotChatSession: (botId: string, conversationId: string) =>
+      deleteBotChatSession(transport, botId, conversationId),
     getBotMigrationStatus: () => getBotMigrationStatus(transport),
     resolveBotMigration: () => resolveBotMigration(transport),
   };

@@ -1,6 +1,6 @@
 # GroupSpace 协作与通信规范
 
-适用范围：直接对话（Bot Home：`~/.dimo/bots/<slug>/`）与多 Bot 群组（GroupSpace：`~/.dimo/groups/<slug>/`）。
+适用范围：直接对话（Bot Home：`<data_dir>/bots/<bot_id>/`）与多 Bot 群组（GroupSpace：`~/.dimo/groups/<slug>/`）。
 
 ## 1. GroupSpace 架构与治理
 

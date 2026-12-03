@@ -22,6 +22,8 @@ import {
 import { PANEL_IDS } from '@/stores/useLayoutStore';
 import WorkspaceBotsDockPanel from './WorkspaceBotsDockPanel';
 import WorkspaceCollaborationStagePanel, {
+  botCollaborationPanelId,
+  groupCollaborationPanelId,
   type WorkspaceCollaborationStageParams,
 } from './WorkspaceCollaborationStagePanel';
 
@@ -58,7 +60,64 @@ const MOCK_GROUP: GroupSpaceV2Record = {
   updatedAt: '2026-11-30T00:00:00Z',
 };
 
-function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
+function createTransport(
+  bots: BotRecord[],
+  groups: GroupSpaceV2Record[],
+  overrides: {
+    botSessionsByBotId?: Record<
+      string,
+      Array<{
+        conversationId: string;
+        name: string | null;
+        createdAt: string;
+        updatedAt: string;
+        isActive: boolean;
+        isPrimary: boolean;
+        agentId?: string | null;
+        status?: string | null;
+      }>
+    >;
+    groupSessionsByGroupId?: Record<
+      string,
+      Array<{
+        conversationId: string;
+        name: string | null;
+        createdAt: string;
+        updatedAt: string;
+        isActive: boolean;
+        isPrimary: boolean;
+        status?: string | null;
+      }>
+    >;
+    botItemsByBotId?: Record<string, unknown[]>;
+  } = {}
+) {
+  const botSessionsState: Record<
+    string,
+    Array<{
+      conversationId: string;
+      name: string | null;
+      createdAt: string;
+      updatedAt: string;
+      isActive: boolean;
+      isPrimary: boolean;
+      agentId?: string | null;
+      status?: string | null;
+    }>
+  > = structuredClone(overrides.botSessionsByBotId ?? {});
+  const groupSessionsState: Record<
+    string,
+    Array<{
+      conversationId: string;
+      name: string | null;
+      createdAt: string;
+      updatedAt: string;
+      isActive: boolean;
+      isPrimary: boolean;
+      status?: string | null;
+    }>
+  > = structuredClone(overrides.groupSessionsByGroupId ?? {});
+
   const call = vi.fn(
     async (command: string, args: Record<string, unknown> = {}) => {
       switch (command) {
@@ -83,22 +142,72 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
         }
         case 'bot_v2.delete':
           return { deleted: true, botId: args.botId };
-        case 'bot_v2.items_list':
-          return [];
+        case 'bot_v2.items_list': {
+          const botId = String(args.botId ?? '');
+          return overrides.botItemsByBotId?.[botId] ?? [];
+        }
         case 'bot_v2.chat_ensure':
           return {
             botId: String(args.botId ?? 'bot-release'),
             conversationId: 'conv-bot-release',
             sessionId: 'conv-bot-release',
           };
-        case 'bot_v2.chat_list_sessions':
-          return [];
-        case 'bot_v2.chat_new_session':
+        case 'bot_v2.chat_list_sessions': {
+          const botId = String(args.botId ?? '');
+          return botSessionsState[botId] ?? [];
+        }
+        case 'bot_v2.chat_new_session': {
+          const botId = String(args.botId ?? 'bot-release');
+          const nextId = `conv-${botId}-new`;
+          const prev = botSessionsState[botId] ?? [];
+          botSessionsState[botId] = [
+            {
+              conversationId: nextId,
+              name: null,
+              createdAt: '2026-12-02T01:00:00Z',
+              updatedAt: '2026-12-02T01:00:00Z',
+              isActive: true,
+              isPrimary: false,
+            },
+            ...prev.map((s) => ({ ...s, isActive: false })),
+          ];
           return {
-            botId: String(args.botId ?? 'bot-release'),
-            conversationId: 'conv-bot-release-new',
-            sessionId: 'conv-bot-release-new',
+            botId,
+            conversationId: nextId,
+            sessionId: nextId,
           };
+        }
+        case 'bot_v2.chat_switch_session': {
+          const botId = String(args.botId ?? 'bot-release');
+          const conversationId = String(args.conversationId ?? '');
+          botSessionsState[botId] = (botSessionsState[botId] ?? []).map((s) => ({
+            ...s,
+            isActive: s.conversationId === conversationId,
+          }));
+          return {
+            botId,
+            conversationId,
+            sessionId: conversationId,
+          };
+        }
+        case 'bot_v2.chat_delete_session': {
+          const botId = String(args.botId ?? 'bot-release');
+          const conversationId = String(args.conversationId ?? '');
+          const remaining = (botSessionsState[botId] ?? []).filter(
+            (s) => s.conversationId !== conversationId
+          );
+          const hasActive = remaining.some((s) => s.isActive);
+          botSessionsState[botId] = remaining.map((s, index) => ({
+            ...s,
+            isActive: hasActive ? s.isActive : s.isPrimary || index === 0,
+          }));
+          const active = botSessionsState[botId].find((s) => s.isActive);
+          return {
+            botId,
+            deletedConversationId: conversationId,
+            activeConversationId: active?.conversationId ?? null,
+          };
+        }
         case 'conversation_detail':
           return { timeline: { rows: [] } };
         case 'bot_v2.workspace_topology':
@@ -123,6 +232,62 @@ function createTransport(bots: BotRecord[], groups: GroupSpaceV2Record[]) {
         case 'group_v2.items_list':
         case 'group_v2.chat_list':
           return [];
+        case 'group_v2.chat_list_sessions': {
+          const groupId = String(args.groupId ?? '');
+          return groupSessionsState[groupId] ?? [];
+        }
+        case 'group_v2.chat_new_session': {
+          const groupId = String(args.groupId ?? '');
+          const nextId = `gsess-${groupId}-new`;
+          const prev = groupSessionsState[groupId] ?? [];
+          groupSessionsState[groupId] = [
+            {
+              conversationId: nextId,
+              name: null,
+              createdAt: '2026-12-02T01:00:00Z',
+              updatedAt: '2026-12-02T01:00:00Z',
+              isActive: true,
+              isPrimary: false,
+            },
+            ...prev.map((s) => ({ ...s, isActive: false })),
+          ];
+          return {
+            groupId,
+            sessionId: nextId,
+          };
+        }
+        case 'group_v2.chat_switch_session': {
+          const groupId = String(args.groupId ?? '');
+          const sessionId = String(args.sessionId ?? '');
+          groupSessionsState[groupId] = (groupSessionsState[groupId] ?? []).map(
+            (s) => ({
+              ...s,
+              isActive: s.conversationId === sessionId,
+            })
+          );
+          return {
+            groupId,
+            sessionId,
+          };
+        }
+        case 'group_v2.chat_delete_session': {
+          const groupId = String(args.groupId ?? '');
+          const sessionId = String(args.sessionId ?? '');
+          const remaining = (groupSessionsState[groupId] ?? []).filter(
+            (s) => s.conversationId !== sessionId
+          );
+          const hasActive = remaining.some((s) => s.isActive);
+          groupSessionsState[groupId] = remaining.map((s, index) => ({
+            ...s,
+            isActive: hasActive ? s.isActive : s.isPrimary || index === 0,
+          }));
+          const active = groupSessionsState[groupId].find((s) => s.isActive);
+          return {
+            groupId,
+            deletedSessionId: sessionId,
+            activeSessionId: active?.conversationId ?? null,
+          };
+        }
         default:
           return null;
       }
@@ -205,15 +370,17 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     await user.click(botRow);
 
     expect(openOrFocusPanelMock).toHaveBeenCalledWith(
-      PANEL_IDS.COLLABORATION_SPACE,
+      botCollaborationPanelId(MOCK_BOT.id),
       MOCK_BOT.name,
-      {
+      expect.objectContaining({
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'bot',
         botId: MOCK_BOT.id,
         spaceId: null,
         initialSection: null,
         initialTaskCreateKind: null,
-      }
+        sectionNonce: expect.any(Number),
+      })
     );
 
     const groupRow = await screen.findByTestId(
@@ -222,13 +389,16 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     await user.click(groupRow);
 
     expect(openOrFocusPanelMock).toHaveBeenCalledWith(
-      PANEL_IDS.COLLABORATION_SPACE,
+      groupCollaborationPanelId(MOCK_GROUP.id),
       MOCK_GROUP.name,
-      {
+      expect.objectContaining({
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'group',
         spaceId: MOCK_GROUP.id,
         botId: null,
-      }
+        initialSection: null,
+        sectionNonce: expect.any(Number),
+      })
     );
   });
 
@@ -469,9 +639,10 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       });
     });
     expect(openOrFocusPanelMock).toHaveBeenCalledWith(
-      PANEL_IDS.COLLABORATION_SPACE,
+      botCollaborationPanelId(MOCK_BOT.id),
       MOCK_BOT.name,
       {
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'bot',
         botId: MOCK_BOT.id,
         spaceId: null,
@@ -723,5 +894,1111 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       workspaceId: 'ws-null-proj',
     });
   });
-});
 
+  it('expands nested bot (incl. supervisor) and group sessions by default while excluding primary and worker sessions', async () => {
+    const user = userEvent.setup();
+    const supervisorBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-master',
+      slug: 'master',
+      name: 'Master',
+      isSupervisor: true,
+    };
+    const { transport, call } = createTransport(
+      [supervisorBot, MOCK_BOT],
+      [MOCK_GROUP],
+      {
+        botSessionsByBotId: {
+          [supervisorBot.id]: [
+            {
+              conversationId: 'conv-master-extra',
+              name: 'Daily Triage',
+              createdAt: '2026-12-01T02:00:00Z',
+              updatedAt: '2026-12-01T02:05:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'conv-master-primary',
+              name: 'Master Primary',
+              createdAt: '2026-12-01T01:00:00Z',
+              updatedAt: '2026-12-01T01:05:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+          [MOCK_BOT.id]: [
+            {
+              conversationId: 'conv-bot-secondary',
+              name: 'Release Checklist',
+              createdAt: '2026-12-01T03:00:00Z',
+              updatedAt: '2026-12-01T03:10:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'conv-bot-worker',
+              name: 'Dispatched Worker Run',
+              createdAt: '2026-12-01T02:30:00Z',
+              updatedAt: '2026-12-01T02:45:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'conv-bot-primary',
+              name: 'Main Thread',
+              createdAt: '2026-12-01T01:00:00Z',
+              updatedAt: '2026-12-01T01:00:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+        },
+        botItemsByBotId: {
+          [MOCK_BOT.id]: [
+            {
+              id: 'item-w-1',
+              botId: MOCK_BOT.id,
+              groupId: null,
+              parentItemId: null,
+              title: 'Run checks',
+              summary: '',
+              status: 'working',
+              priority: 'normal',
+              sourceKind: 'user',
+              sourceRef: null,
+              needsYouReason: null,
+              needsYouPayload: null,
+              waitingUntil: null,
+              waitingEventTopic: null,
+              version: 1,
+              createdAt: '2026-12-01T02:30:00Z',
+              updatedAt: '2026-12-01T02:30:00Z',
+              workers: [
+                {
+                  id: 'wrk-1',
+                  itemId: 'item-w-1',
+                  botId: MOCK_BOT.id,
+                  delegationRunId: null,
+                  conversationId: 'conv-bot-worker',
+                  roleLabel: 'Runner',
+                  targetEnvironmentId: null,
+                  targetProjectId: null,
+                  worktreeStrategy: 'none',
+                  worktreePath: null,
+                  gitBranch: null,
+                  agentId: 'claude-code',
+                  modelId: null,
+                  status: 'running',
+                  progressPhase: null,
+                  resultSummary: null,
+                  errorMessage: null,
+                  handedOverAt: null,
+                  createdAt: '2026-12-01T02:30:00Z',
+                  updatedAt: '2026-12-01T02:30:00Z',
+                  finishedAt: null,
+                },
+              ],
+            },
+          ],
+        },
+        groupSessionsByGroupId: {
+          [MOCK_GROUP.id]: [
+            {
+              conversationId: 'gsess-secondary',
+              name: 'Hotfix Plan',
+              createdAt: '2026-12-01T04:00:00Z',
+              updatedAt: '2026-12-01T04:15:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'gsess-primary',
+              name: 'Release Squad',
+              createdAt: '2026-12-01T01:00:00Z',
+              updatedAt: '2026-12-01T01:00:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+        },
+      }
+    );
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    // 1. Default expanded under Supervisor Bot, regular Bot, and Group
+    expect(
+      await screen.findByTestId(
+        `dock-bot-session-${supervisorBot.id}-conv-master-extra`
+      )
+    ).toHaveTextContent('Daily Triage');
+    expect(
+      screen.queryByTestId(
+        `dock-bot-session-${supervisorBot.id}-conv-master-primary`
+      )
+    ).toBeNull();
+
+    const botChildBtn = await screen.findByTestId(
+      `dock-bot-session-${MOCK_BOT.id}-conv-bot-secondary`
+    );
+    expect(botChildBtn).toHaveTextContent('Release Checklist');
+    // Primary session and dispatched Worker conversation must be excluded
+    expect(
+      screen.queryByTestId(`dock-bot-session-${MOCK_BOT.id}-conv-bot-primary`)
+    ).toBeNull();
+    expect(
+      screen.queryByTestId(`dock-bot-session-${MOCK_BOT.id}-conv-bot-worker`)
+    ).toBeNull();
+
+    const groupChildBtn = await screen.findByTestId(
+      `dock-group-session-${MOCK_GROUP.id}-gsess-secondary`
+    );
+    expect(groupChildBtn).toHaveTextContent('Hotfix Plan');
+    expect(
+      screen.queryByTestId(`dock-group-session-${MOCK_GROUP.id}-gsess-primary`)
+    ).toBeNull();
+
+    // 2. Clicking a nested Bot session switches to it; clicking the parent Bot row switches back to primary
+    await user.click(botChildBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
+        botId: MOCK_BOT.id,
+        conversationId: 'conv-bot-secondary',
+      });
+    });
+    expect(botChildBtn).toHaveAttribute('aria-current', 'true');
+
+    await user.click(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
+        botId: MOCK_BOT.id,
+        conversationId: 'conv-bot-primary',
+      });
+    });
+    expect(botChildBtn).not.toHaveAttribute('aria-current', 'true');
+
+    // 3. Clicking a nested Group session switches to it; clicking parent Group row switches back to primary
+    await user.click(groupChildBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_switch_session', {
+        groupId: MOCK_GROUP.id,
+        sessionId: 'gsess-secondary',
+      });
+    });
+    expect(groupChildBtn).toHaveAttribute('aria-current', 'true');
+
+    await user.click(screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_switch_session', {
+        groupId: MOCK_GROUP.id,
+        sessionId: 'gsess-primary',
+      });
+    });
+
+    // 4. Collapse/expand toggle hides nested sessions and shows collapsed count chip
+    await user.click(
+      screen.getByTestId(`dock-toggle-sessions-bot-${MOCK_BOT.id}`)
+    );
+    expect(
+      screen.queryByTestId(`dock-nested-sessions-bot-${MOCK_BOT.id}`)
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`dock-collapsed-count-bot-${MOCK_BOT.id}`)
+    ).toHaveTextContent('1');
+
+    await user.click(
+      screen.getByTestId(`dock-toggle-sessions-bot-${MOCK_BOT.id}`)
+    );
+    expect(
+      screen.getByTestId(`dock-nested-sessions-bot-${MOCK_BOT.id}`)
+    ).toBeInTheDocument();
+
+    // 5. Group context menu can start a new group conversation
+    fireEvent.contextMenu(
+      screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+    );
+    const newConvItem = await screen.findByRole('menuitem', {
+      name: /new conversation|新建对话/i,
+    });
+    await user.click(newConvItem);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_new_session', {
+        groupId: MOCK_GROUP.id,
+      });
+    });
+  });
+
+  it('keeps Bot/Group list order stable when clicking child sessions or starting a new empty session', async () => {
+    const user = userEvent.setup();
+    const topBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-top',
+      slug: 'mina',
+      name: 'Mina',
+      updatedAt: '2026-12-01T00:00:00Z',
+      lastMessageAt: '2026-12-02T10:00:00Z',
+      lastMessagePreview: 'Most recent reply',
+    };
+    const lowerBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-lower',
+      slug: 'hana',
+      name: 'Hana',
+      // Intentionally newer updatedAt than topBot.lastMessageAt to catch fallback-to-updatedAt bugs
+      updatedAt: '2026-12-03T12:00:00Z',
+      lastMessageAt: '2026-12-01T08:00:00Z',
+      lastMessagePreview: 'Older reply',
+    };
+    const lowerGroup: GroupSpaceV2Record = {
+      ...MOCK_GROUP,
+      id: 'grp-lower',
+      slug: 'backend-team',
+      name: 'Backend Team',
+      updatedAt: '2026-12-03T12:30:00Z',
+      lastMessageAt: '2026-12-01T06:00:00Z',
+      lastMessagePreview: 'Group older message',
+    };
+
+    const { transport, call } = createTransport(
+      [lowerBot, topBot],
+      [lowerGroup],
+      {
+        botSessionsByBotId: {
+          [topBot.id]: [
+            {
+              conversationId: 'conv-top-primary',
+              name: 'Mina Primary',
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-02T10:00:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+          [lowerBot.id]: [
+            {
+              conversationId: 'conv-lower-secondary',
+              name: 'Hana Secondary',
+              createdAt: '2026-12-02T00:00:00Z',
+              updatedAt: '2026-12-02T00:00:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'conv-lower-primary',
+              name: 'Hana Primary',
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T08:00:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+        },
+        groupSessionsByGroupId: {
+          [lowerGroup.id]: [
+            {
+              conversationId: 'gsess-lower-secondary',
+              name: 'Sprint Review',
+              createdAt: '2026-12-02T00:00:00Z',
+              updatedAt: '2026-12-02T00:00:00Z',
+              isActive: false,
+              isPrimary: false,
+            },
+            {
+              conversationId: 'gsess-lower-primary',
+              name: 'Backend Primary',
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T06:00:00Z',
+              isActive: true,
+              isPrimary: true,
+            },
+          ],
+        },
+      }
+    );
+
+    const { container } = renderWithProviders(
+      <WorkspaceBotsDockPanel />,
+      transport
+    );
+
+    const getOrderedRowIds = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-testid^="dock-bot-row-"], [data-testid^="dock-group-row-"]'
+        )
+      ).map((el) => el.getAttribute('data-testid'));
+
+    const lowerBotSessionBtn = await screen.findByTestId(
+      `dock-bot-session-${lowerBot.id}-conv-lower-secondary`
+    );
+    const lowerGroupSessionBtn = await screen.findByTestId(
+      `dock-group-session-${lowerGroup.id}-gsess-lower-secondary`
+    );
+
+    const expectedOrder = [
+      `dock-bot-row-${topBot.id}`,
+      `dock-bot-row-${lowerBot.id}`,
+      `dock-group-row-${lowerGroup.id}`,
+    ];
+    expect(getOrderedRowIds()).toEqual(expectedOrder);
+
+    const botListCallsBefore = call.mock.calls.filter(
+      ([cmd]) => cmd === 'bot_v2.list'
+    ).length;
+    const groupListCallsBefore = call.mock.calls.filter(
+      ([cmd]) => cmd === 'group_v2.list'
+    ).length;
+
+    // 1. Clicking lower Bot's nested session must not jump it to the top
+    await user.click(lowerBotSessionBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_switch_session', {
+        botId: lowerBot.id,
+        conversationId: 'conv-lower-secondary',
+      });
+    });
+    expect(getOrderedRowIds()).toEqual(expectedOrder);
+    expect(
+      call.mock.calls.filter(([cmd]) => cmd === 'bot_v2.list').length
+    ).toBe(botListCallsBefore);
+
+    // 2. Clicking lower Group's nested session must not jump it to the top
+    await user.click(lowerGroupSessionBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_switch_session', {
+        groupId: lowerGroup.id,
+        sessionId: 'gsess-lower-secondary',
+      });
+    });
+    expect(getOrderedRowIds()).toEqual(expectedOrder);
+    expect(
+      call.mock.calls.filter(([cmd]) => cmd === 'group_v2.list').length
+    ).toBe(groupListCallsBefore);
+
+    // 3. Starting a new empty conversation on lower Bot must not clear lastMessageAt or push it to top
+    fireEvent.contextMenu(screen.getByTestId(`dock-bot-row-${lowerBot.id}`));
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: /new conversation|新建对话/i,
+      })
+    );
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_new_session', {
+        botId: lowerBot.id,
+      });
+    });
+    expect(getOrderedRowIds()).toEqual(expectedOrder);
+  });
+
+  it('warns with affected groups when deleting an in-group bot and removes it from sidebar, group members, and CreateGroupDialog', async () => {
+    const user = userEvent.setup();
+    const survivingBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-surviving',
+      slug: 'surviving-bot',
+      name: 'Surviving Bot',
+    };
+    const doomedBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-doomed',
+      slug: 'doomed-bot',
+      name: 'Doomed Bot',
+    };
+    let currentBots: BotRecord[] = [survivingBot, doomedBot];
+    let currentMemberships = [
+      {
+        id: 'gm-1',
+        groupId: MOCK_GROUP.id,
+        botId: doomedBot.id,
+        role: 'lead',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+      {
+        id: 'gm-2',
+        groupId: MOCK_GROUP.id,
+        botId: survivingBot.id,
+        role: 'member',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+    ];
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        switch (command) {
+          case 'bot_v2.list':
+            return currentBots;
+          case 'bot_v2.delete': {
+            const deletedId = String(args.botId);
+            currentBots = currentBots.filter((b) => b.id !== deletedId);
+            currentMemberships = currentMemberships.filter(
+              (m) => m.botId !== deletedId
+            );
+            return true;
+          }
+          case 'group_v2.list':
+            return [MOCK_GROUP];
+          case 'group_v2.get':
+            return {
+              group: MOCK_GROUP,
+              memberships: currentMemberships,
+            };
+          case 'bot_v2.chat_list_sessions':
+          case 'group_v2.chat_list_sessions':
+          case 'bot_v2.items_list':
+          case 'group_v2.items_list':
+          case 'bot_v2.connector_accounts_list':
+          case 'bot_v2.connector_bindings_list':
+            return [];
+          case 'bot_v2.workspace_topology':
+            return { generatedAt: '', hosts: [], projects: [], agents: [] };
+          case 'bot_v2.migration_status':
+            return {
+              needsConnectorInheritanceSelection: false,
+              migratedBotCount: 0,
+              migratedAccountCount: 0,
+            };
+          default:
+            return null;
+        }
+      }
+    );
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const doomedRow = await screen.findByTestId(
+      `dock-bot-row-${doomedBot.id}`
+    );
+    // Group initially shows 2 members
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+      ).toHaveTextContent('(2)');
+    });
+
+    // Right-click Doomed Bot -> Delete
+    fireEvent.contextMenu(doomedRow);
+    await user.click(
+      await screen.findByRole('menuitem', { name: /^delete|删除$/i })
+    );
+
+    // Confirmation dialog must display warning and the affected group name
+    const warning = await screen.findByTestId('delete-bot-group-warning');
+    expect(warning).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`delete-bot-group-item-${MOCK_GROUP.id}`)
+    ).toHaveTextContent(MOCK_GROUP.name);
+
+    // Confirm delete
+    const confirmButtons = screen.getAllByRole('button', {
+      name: /^delete bot|删除助手$/i,
+    });
+    await user.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: doomedBot.id,
+        deleteHomeDir: false,
+      });
+    });
+
+    // Bot disappears from sidebar and group member count drops to (1)
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(`dock-bot-row-${doomedBot.id}`)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+      ).toHaveTextContent('(1)');
+    });
+
+    // Open CreateGroupDialog -> Doomed Bot must NOT appear as a selectable member
+    await user.click(
+      screen.getByRole('button', { name: /create|新建/i })
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: /group|群组/i })
+    );
+
+    const createBotList = await screen.findByTestId(
+      'collaboration-create-bot-list'
+    );
+    expect(
+      within(createBotList).getByRole('button', { name: survivingBot.name })
+    ).toBeInTheDocument();
+    expect(
+      within(createBotList).queryByRole('button', { name: doomedBot.name })
+    ).not.toBeInTheDocument();
+  });
+
+  it('prompts confirmation listing surviving groups when batch-deleting a bot that is still in a group', async () => {
+    const user = userEvent.setup();
+    const memberBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-member-batch',
+      slug: 'member-batch',
+      name: 'Member Batch Bot',
+    };
+    let currentBots: BotRecord[] = [memberBot];
+    let currentMemberships = [
+      {
+        id: 'gm-batch-1',
+        groupId: MOCK_GROUP.id,
+        botId: memberBot.id,
+        role: 'lead',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+    ];
+
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        switch (command) {
+          case 'bot_v2.list':
+            return currentBots;
+          case 'bot_v2.delete': {
+            const deletedId = String(args.botId);
+            currentBots = currentBots.filter((b) => b.id !== deletedId);
+            currentMemberships = currentMemberships.filter(
+              (m) => m.botId !== deletedId
+            );
+            return true;
+          }
+          case 'group_v2.list':
+            return [MOCK_GROUP];
+          case 'group_v2.get':
+            return {
+              group: MOCK_GROUP,
+              memberships: currentMemberships,
+            };
+          case 'bot_v2.chat_list_sessions':
+          case 'group_v2.chat_list_sessions':
+          case 'bot_v2.items_list':
+          case 'group_v2.items_list':
+          case 'bot_v2.connector_accounts_list':
+          case 'bot_v2.connector_bindings_list':
+            return [];
+          case 'bot_v2.workspace_topology':
+            return { generatedAt: '', hosts: [], projects: [], agents: [] };
+          case 'bot_v2.migration_status':
+            return {
+              needsConnectorInheritanceSelection: false,
+              migratedBotCount: 0,
+              migratedAccountCount: 0,
+            };
+          default:
+            return null;
+        }
+      }
+    );
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await screen.findByTestId(`dock-bot-row-${memberBot.id}`);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+      ).toHaveTextContent('(1)');
+    });
+
+    // Enter batch delete mode, select ONLY the bot (leaving MOCK_GROUP surviving)
+    await user.click(screen.getByTestId('collaboration-batch-delete-button'));
+    await user.click(screen.getByTestId(`dock-bot-row-${memberBot.id}`));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    // Must show confirmation dialog listing the surviving group before deleting
+    const dialog = await screen.findByTestId('batch-delete-bot-group-dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`batch-delete-bot-group-item-${MOCK_GROUP.id}`)
+    ).toHaveTextContent(MOCK_GROUP.name);
+    expect(call).not.toHaveBeenCalledWith('bot_v2.delete', expect.anything());
+
+    // Confirming executes the delete
+    const confirmButtons = screen.getAllByRole('button', {
+      name: /^delete bot|删除助手$/i,
+    });
+    await user.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.delete', {
+        botId: memberBot.id,
+        deleteHomeDir: false,
+      });
+    });
+  });
+
+  it('opens distinct Dockview tabs for consecutive Bots and renders Agent icons with compact relative times (16h, 1d) in nested sessions', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    const nowMs = Date.now();
+    const sixteenHoursAgo = new Date(nowMs - 16 * 3600 * 1000).toISOString();
+    const oneDayAgo = new Date(nowMs - 26 * 3600 * 1000).toISOString();
+
+    const mina: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-mina',
+      slug: 'mina',
+      name: 'Mina',
+      defaultAgentId: 'claude_code',
+      lastMessageAt: sixteenHoursAgo,
+      lastMessagePreview: '继续把任务推进完',
+    };
+    const hana: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-hana',
+      slug: 'hana',
+      name: 'Hana',
+      defaultAgentId: 'codex',
+      lastMessageAt: oneDayAgo,
+      lastMessagePreview: '已完成排查',
+    };
+
+    const { transport } = createTransport([mina, hana], [], {
+      botSessionsByBotId: {
+        [mina.id]: [
+          {
+            conversationId: 'conv-mina-primary',
+            name: 'Mina Primary',
+            createdAt: oneDayAgo,
+            updatedAt: sixteenHoursAgo,
+            isActive: true,
+            isPrimary: true,
+            agentId: 'claude_code',
+          },
+          {
+            conversationId: 'conv-mina-codex',
+            name: 'Mina Coord Follow-up',
+            createdAt: oneDayAgo,
+            updatedAt: sixteenHoursAgo,
+            isActive: false,
+            isPrimary: false,
+            agentId: 'codex',
+          },
+          {
+            conversationId: 'conv-mina-yesterday',
+            name: 'Mina Yesterday Task',
+            createdAt: oneDayAgo,
+            updatedAt: oneDayAgo,
+            isActive: false,
+            isPrimary: false,
+            agentId: 'claude_code',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const minaRow = await screen.findByTestId(`dock-bot-row-${mina.id}`);
+    const hanaRow = await screen.findByTestId(`dock-bot-row-${hana.id}`);
+
+    // Compact relative time labels (16h, 1d) instead of long localized phrases
+    expect(minaRow).toHaveTextContent('16h');
+    expect(minaRow).not.toHaveTextContent('小时前');
+    expect(hanaRow).toHaveTextContent('1d');
+    expect(hanaRow).not.toHaveTextContent('天前');
+
+    const nestedCodexRow = await screen.findByTestId(
+      `dock-bot-session-${mina.id}-conv-mina-codex`
+    );
+    const nestedYesterdayRow = await screen.findByTestId(
+      `dock-bot-session-${mina.id}-conv-mina-yesterday`
+    );
+    expect(nestedCodexRow).toHaveTextContent('16h');
+    expect(nestedYesterdayRow).toHaveTextContent('1d');
+    // Renders the session's Agent icon (not Lucide generic message-square)
+    const codexImg = nestedCodexRow.querySelector('img');
+    const claudeImg = nestedYesterdayRow.querySelector('img');
+    expect(codexImg?.getAttribute('src')).toContain('codex');
+    expect(claudeImg?.getAttribute('src')).toContain('claude');
+    expect(nestedCodexRow.querySelector('.lucide-message-square')).toBeNull();
+
+    // Consecutive clicks on Mina then Hana open distinct panel IDs (do not overwrite each other)
+    await user.click(minaRow);
+    await user.click(hanaRow);
+
+    expect(openOrFocusPanelMock).toHaveBeenNthCalledWith(
+      1,
+      botCollaborationPanelId(mina.id),
+      'Mina',
+      expect.objectContaining({
+        __component: PANEL_IDS.COLLABORATION_SPACE,
+        targetType: 'bot',
+        botId: mina.id,
+      })
+    );
+    expect(openOrFocusPanelMock).toHaveBeenNthCalledWith(
+      2,
+      botCollaborationPanelId(hana.id),
+      'Hana',
+      expect.objectContaining({
+        __component: PANEL_IDS.COLLABORATION_SPACE,
+        targetType: 'bot',
+        botId: hana.id,
+      })
+    );
+    expect(openOrFocusPanelMock.mock.calls[0][0]).not.toBe(
+      openOrFocusPanelMock.mock.calls[1][0]
+    );
+  });
+
+  it('deletes only the targeted Bot/Group child session without deleting the Bot or Group', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createTransport([MOCK_BOT], [MOCK_GROUP], {
+      botSessionsByBotId: {
+        [MOCK_BOT.id]: [
+          {
+            conversationId: 'conv-release-primary',
+            name: 'Release Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+          {
+            conversationId: 'conv-release-child',
+            name: 'Release Child Topic',
+            createdAt: '2026-12-01T02:00:00Z',
+            updatedAt: '2026-12-01T03:00:00Z',
+            isActive: false,
+            isPrimary: false,
+            status: 'done',
+          },
+        ],
+      },
+      groupSessionsByGroupId: {
+        [MOCK_GROUP.id]: [
+          {
+            conversationId: 'gsess-group-primary',
+            name: 'Backend Squad Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+          {
+            conversationId: 'gsess-group-child',
+            name: 'Backend Squad Child Topic',
+            createdAt: '2026-12-01T02:00:00Z',
+            updatedAt: '2026-12-01T03:00:00Z',
+            isActive: false,
+            isPrimary: false,
+            status: 'todo',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const botChildRow = await screen.findByTestId(
+      `dock-bot-session-${MOCK_BOT.id}-conv-release-child`
+    );
+    fireEvent.contextMenu(botChildRow);
+    const deleteSessionItem = await screen.findByRole('menuitem', {
+      name: /delete session|删除会话/i,
+    });
+    await user.click(deleteSessionItem);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.chat_delete_session', {
+        botId: MOCK_BOT.id,
+        conversationId: 'conv-release-child',
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith('bot_v2.delete', expect.anything());
+    expect(
+      screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`)
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(
+          `dock-bot-session-${MOCK_BOT.id}-conv-release-child`
+        )
+      ).not.toBeInTheDocument();
+    });
+
+    // Also delete Group child session via hover delete button
+    const groupChildDeleteBtn = await screen.findByTestId(
+      `dock-group-session-delete-${MOCK_GROUP.id}-gsess-group-child`
+    );
+    await user.click(groupChildDeleteBtn);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.chat_delete_session', {
+        groupId: MOCK_GROUP.id,
+        sessionId: 'gsess-group-child',
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith('group_v2.delete', expect.anything());
+    expect(
+      screen.getByTestId(`dock-group-row-${MOCK_GROUP.id}`)
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(
+          `dock-group-session-${MOCK_GROUP.id}-gsess-group-child`
+        )
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('switches to and opens the newly created Bot/Group session immediately', async () => {
+    const user = userEvent.setup();
+    const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP], {
+      botSessionsByBotId: {
+        [MOCK_BOT.id]: [
+          {
+            conversationId: 'conv-release-primary',
+            name: 'Release Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+        ],
+      },
+      groupSessionsByGroupId: {
+        [MOCK_GROUP.id]: [
+          {
+            conversationId: 'gsess-group-primary',
+            name: 'Backend Squad Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const botRow = await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    fireEvent.contextMenu(botRow);
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: /new conversation|新建会话/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(openOrFocusPanelMock).toHaveBeenCalledWith(
+        botCollaborationPanelId(MOCK_BOT.id),
+        MOCK_BOT.name,
+        expect.objectContaining({
+          targetType: 'bot',
+          botId: MOCK_BOT.id,
+          initialSection: null,
+          sectionNonce: expect.any(Number),
+        })
+      );
+    });
+    const newBotSessionBtn = await screen.findByTestId(
+      `dock-bot-session-${MOCK_BOT.id}-conv-${MOCK_BOT.id}-new`
+    );
+    expect(newBotSessionBtn).toHaveAttribute('aria-current', 'true');
+
+    const groupRow = await screen.findByTestId(
+      `dock-group-row-${MOCK_GROUP.id}`
+    );
+    fireEvent.contextMenu(groupRow);
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: /new conversation|新建会话/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(openOrFocusPanelMock).toHaveBeenCalledWith(
+        groupCollaborationPanelId(MOCK_GROUP.id),
+        MOCK_GROUP.name,
+        expect.objectContaining({
+          targetType: 'group',
+          spaceId: MOCK_GROUP.id,
+          initialSection: null,
+          sectionNonce: expect.any(Number),
+        })
+      );
+    });
+    const newGroupSessionBtn = await screen.findByTestId(
+      `dock-group-session-${MOCK_GROUP.id}-gsess-${MOCK_GROUP.id}-new`
+    );
+    expect(newGroupSessionBtn).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('renders a spinning status indicator for executing sessions and static dots for other statuses', async () => {
+    const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP], {
+      botSessionsByBotId: {
+        [MOCK_BOT.id]: [
+          {
+            conversationId: 'conv-release-primary',
+            name: 'Release Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+          {
+            conversationId: 'conv-release-running',
+            name: 'Running Build',
+            createdAt: '2026-12-01T02:00:00Z',
+            updatedAt: '2026-12-01T03:00:00Z',
+            isActive: false,
+            isPrimary: false,
+            status: 'inprogress',
+          },
+          {
+            conversationId: 'conv-release-review',
+            name: 'Needs Review',
+            createdAt: '2026-12-01T02:00:00Z',
+            updatedAt: '2026-12-01T02:30:00Z',
+            isActive: false,
+            isPrimary: false,
+            status: 'inreview',
+          },
+        ],
+      },
+      groupSessionsByGroupId: {
+        [MOCK_GROUP.id]: [
+          {
+            conversationId: 'gsess-group-primary',
+            name: 'Group Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'todo',
+          },
+          {
+            conversationId: 'gsess-group-running',
+            name: 'Group Executing',
+            createdAt: '2026-12-01T02:00:00Z',
+            updatedAt: '2026-12-01T03:00:00Z',
+            isActive: false,
+            isPrimary: false,
+            status: 'inprogress',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    // Executing Bot child session renders a spinning circle icon
+    const runningBotSessionDot = await screen.findByTestId(
+      `dock-bot-session-status-${MOCK_BOT.id}-conv-release-running`
+    );
+    expect(runningBotSessionDot.tagName.toLowerCase()).toBe('svg');
+    expect(runningBotSessionDot).toHaveAttribute('data-status', 'inprogress');
+    expect(runningBotSessionDot.getAttribute('class')).toContain('animate-spin');
+
+    // Non-executing Bot child session renders a static status dot span
+    const reviewBotSessionDot = await screen.findByTestId(
+      `dock-bot-session-status-${MOCK_BOT.id}-conv-release-review`
+    );
+    expect(reviewBotSessionDot.tagName.toLowerCase()).toBe('span');
+    expect(reviewBotSessionDot).toHaveAttribute('data-status', 'inreview');
+    expect(reviewBotSessionDot.getAttribute('class')).not.toContain(
+      'animate-spin'
+    );
+
+    // Parent Bot & Group rows reflect executing child session with spinner
+    const parentBotStatus = await screen.findByTestId(
+      `dock-bot-status-${MOCK_BOT.id}`
+    );
+    expect(parentBotStatus.tagName.toLowerCase()).toBe('svg');
+    expect(parentBotStatus).toHaveAttribute('data-status', 'inprogress');
+
+    const parentGroupStatus = await screen.findByTestId(
+      `dock-group-status-${MOCK_GROUP.id}`
+    );
+    expect(parentGroupStatus.tagName.toLowerCase()).toBe('svg');
+    expect(parentGroupStatus).toHaveAttribute('data-status', 'inprogress');
+  });
+
+  it('derives Bot and Group status tones from canonical session status instead of defaulting active entries to done', async () => {
+    const doneBot = {
+      ...MOCK_BOT,
+      id: 'bot-done-check',
+      name: 'Done Bot',
+      slug: 'done-bot',
+    };
+    const { transport } = createTransport([MOCK_BOT, doneBot], [MOCK_GROUP], {
+      botSessionsByBotId: {
+        [MOCK_BOT.id]: [
+          {
+            conversationId: 'conv-idle-primary',
+            name: 'Idle Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'todo',
+          },
+        ],
+        [doneBot.id]: [
+          {
+            conversationId: 'conv-done-primary',
+            name: 'Done Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'done',
+          },
+        ],
+      },
+      groupSessionsByGroupId: {
+        [MOCK_GROUP.id]: [
+          {
+            conversationId: 'gsess-idle-primary',
+            name: 'Group Primary',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T01:00:00Z',
+            isActive: true,
+            isPrimary: true,
+            status: 'todo',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    const idleBotDot = await screen.findByTestId(
+      `dock-bot-status-${MOCK_BOT.id}`
+    );
+    expect(idleBotDot).toHaveAttribute('data-status', 'todo');
+
+    const doneBotDot = await screen.findByTestId(
+      `dock-bot-status-${doneBot.id}`
+    );
+    expect(doneBotDot).toHaveAttribute('data-status', 'done');
+
+    const idleGroupDot = await screen.findByTestId(
+      `dock-group-status-${MOCK_GROUP.id}`
+    );
+    expect(idleGroupDot).toHaveAttribute('data-status', 'todo');
+  });
+});

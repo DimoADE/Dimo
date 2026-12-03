@@ -5,8 +5,18 @@ import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useBotsQuery } from '@/features/bots/api';
 import { GlobalBotsWorkbench } from '@/features/bots/shell';
 import { GlobalGroupWorkbench, useGlobalGroups } from '@/features/groups';
+import { PANEL_IDS } from '@/stores/useLayoutStore';
+
+export function botCollaborationPanelId(botId: string): string {
+  return `${PANEL_IDS.COLLABORATION_SPACE}:bot:${botId}`;
+}
+
+export function groupCollaborationPanelId(groupId: string): string {
+  return `${PANEL_IDS.COLLABORATION_SPACE}:group:${groupId}`;
+}
 
 export interface WorkspaceCollaborationStageParams {
+  __component?: string;
   targetType?: 'bot' | 'group';
   botId?: string | null;
   spaceId?: string | null;
@@ -54,6 +64,7 @@ export default function WorkspaceCollaborationStagePanel(
   const handleNavigateToBot = useCallback(
     (botId: string) => {
       const nextParams: WorkspaceCollaborationStageParams = {
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'bot',
         botId,
         spaceId: null,
@@ -62,15 +73,25 @@ export default function WorkspaceCollaborationStagePanel(
         initialTaskCreateKind: null,
         sectionNonce: Date.now(),
       };
+      if (panelActions) {
+        const targetBot = bots.find((b) => b.id === botId);
+        panelActions.openOrFocusPanel(
+          botCollaborationPanelId(botId),
+          targetBot?.name ?? botId,
+          nextParams as Record<string, unknown>
+        );
+        return;
+      }
       setPanelParams(nextParams);
       props?.api?.updateParameters(nextParams);
     },
-    [props?.api]
+    [bots, panelActions, props?.api]
   );
 
   const handleSelectItem = useCallback(
     (item: BotItemRecord) => {
       const nextParams: WorkspaceCollaborationStageParams = {
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'bot',
         botId: item.botId,
         spaceId: null,
@@ -79,10 +100,19 @@ export default function WorkspaceCollaborationStagePanel(
         initialTaskCreateKind: null,
         sectionNonce: Date.now(),
       };
+      if (panelActions) {
+        const targetBot = bots.find((b) => b.id === item.botId);
+        panelActions.openOrFocusPanel(
+          botCollaborationPanelId(item.botId),
+          targetBot?.name ?? item.botId,
+          nextParams as Record<string, unknown>
+        );
+        return;
+      }
       setPanelParams(nextParams);
       props?.api?.updateParameters(nextParams);
     },
-    [props?.api]
+    [bots, panelActions, props?.api]
   );
 
   const handleSelectBotId = useCallback(
@@ -93,6 +123,7 @@ export default function WorkspaceCollaborationStagePanel(
       }
       const nextParams: WorkspaceCollaborationStageParams = {
         ...panelParams,
+        __component: PANEL_IDS.COLLABORATION_SPACE,
         targetType: 'bot',
         botId: nextBotId,
         spaceId: null,
@@ -167,10 +198,15 @@ export default function WorkspaceCollaborationStagePanel(
       ) : (
         <GlobalGroupWorkbench
           initialGroupId={groupId}
+          initialSection={panelParams.initialSection ?? null}
+          sectionNonce={panelParams.sectionNonce}
           hideSidebar
           onSelectGroupId={handleSelectGroupId}
           onSelectItem={handleSelectItem}
           onNavigateToBot={handleNavigateToBot}
+          onOpenWorkspaceConversation={
+            panelActions ? handleOpenWorkspaceConversation : undefined
+          }
         />
       )}
     </div>

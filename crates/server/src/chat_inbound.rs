@@ -2531,6 +2531,7 @@ pub async fn route_inbound_im_message_with_deps(
                         NewGroupChatMessageV2Row {
                             id: group_message_id.clone(),
                             group_id: group.id.clone(),
+                            session_id: None,
                             sender_name: Some(format!(
                                 "{} ({})",
                                 sender_label,

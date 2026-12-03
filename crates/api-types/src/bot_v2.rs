@@ -49,7 +49,7 @@ impl FromStr for BotStatus {
     }
 }
 
-/// Global Bot registry entry (SQLite `bots` + `~/.dimo/bots/<slug>/bot.json`).
+/// Global Bot registry entry (SQLite `bots` + `<data_dir>/bots/<bot_id>/bot.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -910,7 +910,7 @@ pub struct BotMemorySnapshot {
     pub journal_files: Vec<BotHomeFileEntry>,
 }
 
-/// Declarative automation entry stored in `~/.dimo/bots/<slug>/automations/*.json`.
+/// Declarative automation entry stored in `<data_dir>/bots/<bot_id>/automations/*.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -1158,7 +1158,8 @@ pub struct BotChatSendResult {
     pub turn_id: String,
 }
 
-/// Summary of a historical or active Coordinator conversation for a Bot (`bot_v2.chat_list_sessions`).
+/// Summary of a historical or active Coordinator conversation for a Bot (`bot_v2.chat_list_sessions`)
+/// or a GroupSpace chat session (`group_v2.chat_list_sessions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -1166,7 +1167,15 @@ pub struct BotChatSessionSummary {
     pub conversation_id: String,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub status: Option<String>,
     pub is_active: bool,
+    #[serde(default)]
+    pub is_primary: bool,
     pub created_at: String,
     pub updated_at: String,
     #[ts(type = "number")]
@@ -1211,6 +1220,16 @@ pub struct GroupChatSendResult {
     pub routed_bot_ids: Vec<String>,
     #[serde(default)]
     pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
+}
+
+/// Result returned by `group_v2.chat_new_session`, `group_v2.chat_switch_session`,
+/// and `group_v2.chat_delete_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupChatSessionEnsureResult {
+    pub group_id: String,
+    pub session_id: String,
 }
 
 /// Persisted message record for a global `GroupSpace` (`group_chat_messages_v2`).

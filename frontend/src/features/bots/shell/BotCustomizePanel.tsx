@@ -373,8 +373,7 @@ export function BotCustomizePanel({
     [bot.id, conversationApi, transport]
   );
 
-  const handleSaveProfile = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const saveProfile = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
       setSaveError(t('createDialog.errorRequired'));
@@ -421,6 +420,11 @@ export function BotCustomizePanel({
     }
   };
 
+  const handleSaveProfile = (event: React.FormEvent) => {
+    event.preventDefault();
+    void saveProfile();
+  };
+
   const handleSaveSoul = async () => {
     setSoulSaveError(null);
     setSoulSavedNotice(false);
@@ -449,7 +453,10 @@ export function BotCustomizePanel({
           subTab === 'connectors' ? 'max-w-4xl' : 'max-w-2xl'
         )}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2"
+          data-testid="bot-customize-header"
+        >
           <div className="flex items-center gap-2.5">
             <h2 className="text-base font-semibold text-foreground">
               {t('capsule.customize')}
@@ -462,24 +469,40 @@ export function BotCustomizePanel({
             ) : null}
           </div>
 
-          <SegmentedControl
-            value={subTab}
-            label={t('capsule.customizeTabsAria')}
-            size="sm"
-            layout="hug"
-            onChange={(value: string) =>
-              setSubTab(value === 'connectors' ? 'connectors' : 'basic')
-            }
-          >
-            <SegmentedControlItem
-              value="basic"
-              label={t('capsule.customizeBasicInfo')}
-            />
-            <SegmentedControlItem
-              value="connectors"
-              label={t('capsule.customizeConnectorsTitle')}
-            />
-          </SegmentedControl>
+          <div className="flex items-center gap-2">
+            <SegmentedControl
+              value={subTab}
+              label={t('capsule.customizeTabsAria')}
+              size="sm"
+              layout="hug"
+              onChange={(value: string) =>
+                setSubTab(value === 'connectors' ? 'connectors' : 'basic')
+              }
+            >
+              <SegmentedControlItem
+                value="basic"
+                label={t('capsule.customizeBasicInfo')}
+              />
+              <SegmentedControlItem
+                value="connectors"
+                label={t('capsule.customizeConnectorsTitle')}
+              />
+            </SegmentedControl>
+            {subTab === 'basic' ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                data-testid="bot-customize-save-button"
+                disabled={isSaving || !name.trim()}
+                onClick={() => void saveProfile()}
+              >
+                {isSaving
+                  ? t('editDialog.submitting')
+                  : t('editDialog.submit')}
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         {bot.status !== 'active' ? (
@@ -635,19 +658,6 @@ export function BotCustomizePanel({
                   {saveError}
                 </p>
               ) : null}
-
-              <div className="flex justify-end">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={isSaving || !name.trim()}
-                >
-                  {isSaving
-                    ? t('editDialog.submitting')
-                    : t('editDialog.submit')}
-                </Button>
-              </div>
             </form>
 
             <section

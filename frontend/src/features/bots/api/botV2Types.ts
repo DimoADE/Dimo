@@ -22,6 +22,7 @@ export type BotWorkbenchTabId =
 
 export interface BotItemListQuery {
   botId: string;
+  groupId?: string | null;
   status?: BotItemStatus | null;
   limit?: number | null;
 }

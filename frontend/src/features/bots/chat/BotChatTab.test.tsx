@@ -717,13 +717,11 @@ describe('BotChatTab', () => {
     }
   });
 
-  it('renders onboarding card with starter chips and quick actions, and does not open a raw session tab when clicking the empty-state avatar', async () => {
+  it('renders onboarding card with starter chips, hides agent pill and quick actions, and does not open a raw session tab when clicking the empty-state avatar', async () => {
     await i18n.changeLanguage('en');
     const onOpenBotSession = vi.fn();
     const onOpenWorkerTimeline = vi.fn();
-    const onOpenFiles = vi.fn();
     const onOpenConnectors = vi.fn();
-    const onOpenAutomations = vi.fn();
     const call = vi.fn(
       async (command: string, args: Record<string, unknown> = {}) => {
         if (command === 'bot_v2.chat_ensure') {
@@ -763,18 +761,19 @@ describe('BotChatTab', () => {
             bot={BOT}
             onOpenBotSession={onOpenBotSession}
             onOpenWorkerTimeline={onOpenWorkerTimeline}
-            onOpenFiles={onOpenFiles}
             onOpenConnectors={onOpenConnectors}
-            onOpenAutomations={onOpenAutomations}
           />
         </BackendTransportProvider>
       </QueryClientProvider>
     );
 
     expect(screen.getByTestId('bot-chat-empty-onboarding')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-chat-empty-agent-pill')).toHaveTextContent(
-      /claude-code.*sonnet-4/i
-    );
+    expect(
+      screen.queryByTestId('bot-chat-empty-agent-pill')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-chat-empty-quick-actions')
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('bot-chat-empty-summary')).toBeInTheDocument();
 
     // Clicking empty-state avatar must NOT open an empty raw internal conversation tab
@@ -783,14 +782,6 @@ describe('BotChatTab', () => {
     fireEvent.click(emptyAvatar);
     expect(onOpenBotSession).not.toHaveBeenCalled();
     expect(onOpenWorkerTimeline).not.toHaveBeenCalled();
-
-    // Quick-action links invoke optional callbacks
-    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-files'));
-    expect(onOpenFiles).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-connectors'));
-    expect(onOpenConnectors).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId('bot-chat-onboarding-open-automations'));
-    expect(onOpenAutomations).toHaveBeenCalledTimes(1);
 
     // 3 clickable starter chips immediately send the prompt
     const chip0 = screen.getByTestId('bot-chat-starter-chip-0');
@@ -2589,6 +2580,183 @@ describe('BotChatTab', () => {
         'bot_v2.chat_send',
         expect.anything()
       );
+    } finally {
+      timelineSpy.mockRestore();
+    }
+  });
+
+  it('renders icon-only New Chat button, Agent icons + compact relative times in session history, and composer context footer with host, copyable directory, and permission display', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const nowMs = Date.now();
+    const sixteenHoursAgo = new Date(nowMs - 16 * 3600 * 1000).toISOString();
+    const oneDayAgo = new Date(nowMs - 26 * 3600 * 1000).toISOString();
+
+    const timelineSpy = vi
+      .spyOn(conversationTimelineHook, 'useConversationTimeline')
+      .mockReturnValue({
+        timeline: [],
+        items: [],
+        sideRows: [],
+        agentId: 'claude_code',
+        controlsAgentId: 'claude_code',
+        currentTurnId: null,
+        steeringSupported: false,
+        deliveryChannel: 'acp',
+        forkSessionSupported: false,
+        loading: false,
+        error: null,
+        lastSequence: 0n,
+        sessionModes: {
+          current: 'default',
+          modes: [
+            { id: 'default', label: 'Default' },
+            { id: 'bypassPermissions', label: 'Bypass Permissions' },
+          ],
+        },
+        sessionConfigOptions: [],
+        sessionGoal: null,
+        asyncTasks: [],
+        promptSuggestion: null,
+        goalControl: vi.fn(),
+        stopAsyncTask: vi.fn(),
+        clearPromptSuggestion: vi.fn(),
+        sendOptimisticTurn: vi.fn(),
+        removeOptimisticTurn: vi.fn(),
+        refresh: vi.fn(),
+        resetAndReload: vi.fn(),
+        reconnectAndReload: vi.fn(),
+        rebindAndReload: vi.fn(),
+        cancel: vi.fn(),
+        respondPermission: vi.fn(),
+        respondQuestion: vi.fn(),
+        hasEarlier: false,
+        loadOlder: vi.fn(),
+        olderTurnsPrependEpoch: 0,
+        userTurnsBeforeOffset: 0,
+        sessionBindReady: true,
+        connecting: false,
+        connectingSince: null,
+        handoffPending: false,
+      } as never);
+
+    try {
+      const call = vi.fn(async (command: string) => {
+        if (command === 'bot_v2.chat_ensure') {
+          return {
+            botId: 'bot-1',
+            conversationId: 'conv-primary',
+            sessionId: 'conv-primary',
+          };
+        }
+        if (command === 'bot_v2.chat_list_sessions') {
+          return [
+            {
+              conversationId: 'conv-primary',
+              name: 'Mina Main',
+              createdAt: oneDayAgo,
+              updatedAt: sixteenHoursAgo,
+              isActive: true,
+              isPrimary: true,
+              agentId: 'claude_code',
+            },
+            {
+              conversationId: 'conv-codex',
+              name: 'Codex Deep Dive',
+              createdAt: oneDayAgo,
+              updatedAt: oneDayAgo,
+              isActive: false,
+              isPrimary: false,
+              agentId: 'codex',
+            },
+          ];
+        }
+        if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+        return [];
+      });
+
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab
+              bot={{
+                ...BOT,
+                name: 'Mina',
+                homePath: '/Users/dev/.dimo/bots/bot-1',
+              }}
+            />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      // 1. Top-right New Chat button is icon-only
+      const newSessionBtn = await screen.findByTestId(
+        'bot-chat-new-session-btn'
+      );
+      expect(newSessionBtn.textContent?.trim()).toBe('');
+      expect(newSessionBtn).toHaveAttribute('aria-label');
+      expect(newSessionBtn).toHaveAttribute('title');
+
+      // 2. Session history popover matches sidebar styling (.bot-chat-session-history-list + .workspace-session-row),
+      //    uses compact relative times (16h, 1d), and renders Agent icons
+      await user.click(screen.getByTestId('bot-chat-session-switcher-btn'));
+      const historyList = await screen.findByTestId(
+        'bot-chat-session-history-list'
+      );
+      expect(historyList).toHaveClass('bot-chat-session-history-list');
+
+      const primaryRow = screen.getByTestId(
+        'bot-chat-session-option-conv-primary'
+      );
+      const codexRow = screen.getByTestId(
+        'bot-chat-session-option-conv-codex'
+      );
+      expect(primaryRow.parentElement).toHaveClass('workspace-session-row');
+      expect(primaryRow).toHaveClass('workspace-session-row-main');
+      expect(primaryRow).toHaveTextContent('16h');
+      expect(primaryRow).not.toHaveTextContent('小时前');
+      expect(codexRow).toHaveTextContent('1d');
+      expect(codexRow).not.toHaveTextContent('天前');
+      expect(codexRow.querySelector('img')?.getAttribute('src')).toContain(
+        'codex'
+      );
+
+      // 3. Composer context footer: readonly host + click-to-copy directory + permission display
+      const footer = screen.getByTestId('bot-chat-context-footer');
+      const hostEl = footer.querySelector(
+        '[data-testid="composer-footer-host"]'
+      );
+      expect(hostEl?.tagName).toBe('SPAN');
+
+      const dirBtn = footer.querySelector(
+        '[data-testid="composer-footer-directory"]'
+      ) as HTMLButtonElement;
+      expect(dirBtn).toHaveTextContent('Mina');
+      await user.click(dirBtn);
+      expect(writeTextMock).toHaveBeenCalledWith(
+        '/Users/dev/.dimo/bots/bot-1'
+      );
+
+      const permEl = footer.querySelector(
+        '[data-testid="composer-footer-permission"]'
+      );
+      expect(permEl).not.toBeNull();
+      expect(permEl).toHaveTextContent(/default/i);
     } finally {
       timelineSpy.mockRestore();
     }

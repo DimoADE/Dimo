@@ -11,7 +11,7 @@ use api_types::bot_v2::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use db::models::bot_v2::{BotDb, NewBotRow, UpdateBotRow};
+use db::models::bot_v2::{BotDb, NewBotRow, UpdateBotRow, bot_home_dir_name};
 use serde_json::json;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
@@ -44,14 +44,21 @@ pub const LOOK_AROUND_AUTOMATION_FILE: &str = "automations/look-around.json";
 const MAX_SLUG_LEN: usize = 64;
 const MAX_HASHED_LIST_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Returns the default global bots root directory (`~/.dimo/bots`).
+/// Returns the canonical bots root directory (`<data_dir>/bots`) for a given Dimo data directory.
+pub fn bots_root_for_data_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("bots")
+}
+
+/// Returns the default global bots root directory inside the configured Dimo data directory
+/// (`<host_data_dir>/bots`, honoring `DIMO_DATA_DIR` and user-configured `custom_data_dir`).
 pub fn default_bots_root() -> BotResult<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| {
-        BotError::Internal(anyhow::anyhow!(
-            "unable to determine user home directory for `~/.dimo/bots`"
-        ))
-    })?;
-    Ok(home.join(".dimo").join("bots"))
+    Ok(bots_root_for_data_dir(&utils::assets::host_data_dir()))
+}
+
+/// Returns the legacy global bots root directory (`~/.dimo/bots`) for backward compatibility
+/// with Bots created before Bot Home moved under the Dimo data directory.
+pub fn legacy_default_bots_root() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".dimo").join("bots"))
 }
 
 /// Validates an explicit Bot slug (`[a-z0-9][a-z0-9_-]*[a-z0-9]` or single `[a-z0-9]`).
@@ -116,13 +123,12 @@ pub fn derive_slug(name: &str) -> String {
 
 pub(crate) async fn resolve_unique_slug(
     pool: &SqlitePool,
-    bots_root: &Path,
     explicit_slug: Option<&str>,
     fallback_name: &str,
 ) -> BotResult<String> {
     if let Some(raw_slug) = explicit_slug.map(str::trim).filter(|s| !s.is_empty()) {
         let slug = validate_slug(raw_slug)?;
-        if BotDb::get_by_slug(pool, &slug).await?.is_some() || bots_root.join(&slug).exists() {
+        if BotDb::get_by_slug(pool, &slug).await?.is_some() {
             return Err(BotError::InvalidInput(format!(
                 "bot slug `{slug}` already exists"
             )));
@@ -137,9 +143,7 @@ pub(crate) async fn resolve_unique_slug(
         } else {
             format!("{base}-{suffix}")
         };
-        if BotDb::get_by_slug(pool, &candidate).await?.is_none()
-            && !bots_root.join(&candidate).exists()
-        {
+        if BotDb::get_by_slug(pool, &candidate).await?.is_none() {
             return Ok(candidate);
         }
     }
@@ -155,6 +159,7 @@ pub(crate) async fn resolve_unique_slug(
 pub struct FsBotHomeService {
     pool: SqlitePool,
     bots_root: PathBuf,
+    legacy_bots_roots: Vec<PathBuf>,
     event_tx: Option<broadcast::Sender<BotHostEvent>>,
 }
 
@@ -164,13 +169,21 @@ impl FsBotHomeService {
         Self {
             pool,
             bots_root: bots_root.into(),
+            legacy_bots_roots: legacy_default_bots_root().into_iter().collect(),
             event_tx: None,
         }
     }
 
-    /// Creates a new `FsBotHomeService` rooted at `~/.dimo/bots`.
+    /// Creates a new `FsBotHomeService` rooted at `<host_data_dir>/bots`.
     pub fn with_default_root(pool: SqlitePool) -> BotResult<Self> {
         Ok(Self::new(pool, default_bots_root()?))
+    }
+
+    /// Configures legacy bots root directories permitted when deleting existing Bots whose
+    /// `home_path` still points to a pre-migration location (defaults to `[~/.dimo/bots]`).
+    pub fn with_legacy_bots_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.legacy_bots_roots = roots.into_iter().collect();
+        self
     }
 
     /// Attaches an optional `HostEventBus` broadcast sender for emitting `BotHostEvent` updates.
@@ -191,10 +204,13 @@ impl FsBotHomeService {
         self.event_tx.as_ref()
     }
 
-    /// Returns the validated `Bot Home` directory path for `slug`.
-    pub fn bot_home_dir(&self, slug: &str) -> BotResult<PathBuf> {
-        let valid = validate_slug(slug)?;
-        Ok(self.bots_root.join(valid))
+    /// Returns the canonical `Bot Home` directory path for `bot_id` (`<bots_root>/<dir_name>`).
+    pub fn bot_home_dir(&self, bot_id: &str) -> BotResult<PathBuf> {
+        let trimmed = bot_id.trim();
+        if trimmed.is_empty() {
+            return Err(BotError::InvalidInput("bot id cannot be empty".to_string()));
+        }
+        Ok(self.bots_root.join(bot_home_dir_name(trimmed)))
     }
 
     /// Starts a debounced [`BotHomeWatcher`] for `bot_id` using this service's event sender.
@@ -210,6 +226,27 @@ impl FsBotHomeService {
         if let Some(tx) = &self.event_tx {
             let _ = tx.send(event);
         }
+    }
+
+    fn validate_deletable_home_dir(&self, home_path: &Path) -> BotResult<Option<PathBuf>> {
+        if !home_path.exists() {
+            return Ok(None);
+        }
+        let canonical_home = fs::canonicalize(home_path)?;
+        let allowed_roots: Vec<PathBuf> = std::iter::once(&self.bots_root)
+            .chain(self.legacy_bots_roots.iter())
+            .filter_map(|root| fs::canonicalize(root).ok())
+            .collect();
+        let is_within_allowed_root = allowed_roots
+            .iter()
+            .any(|root| canonical_home.starts_with(root) && canonical_home != *root);
+        if !is_within_allowed_root {
+            return Err(BotError::PathTraversal(format!(
+                "refusing to delete directory `{}` outside bots root",
+                home_path.display()
+            )));
+        }
+        Ok(Some(canonical_home))
     }
 }
 
@@ -240,11 +277,10 @@ impl BotHomeService for FsBotHomeService {
         }
 
         fs::create_dir_all(&self.bots_root)?;
-        let slug = resolve_unique_slug(&self.pool, &self.bots_root, request.slug.as_deref(), &name)
-            .await?;
+        let slug = resolve_unique_slug(&self.pool, request.slug.as_deref(), &name).await?;
 
         let bot_id = Uuid::new_v4().to_string();
-        let home_dir = self.bots_root.join(&slug);
+        let home_dir = self.bots_root.join(bot_home_dir_name(&bot_id));
         if home_dir.exists() {
             return Err(BotError::InvalidInput(format!(
                 "bot home directory `{}` already exists",
@@ -390,21 +426,15 @@ impl BotHomeService for FsBotHomeService {
             return Ok(false);
         };
 
+        let validated_home_to_delete = if delete_home_dir {
+            self.validate_deletable_home_dir(Path::new(&existing.home_path))?
+        } else {
+            None
+        };
+
         let deleted = BotDb::delete(&self.pool, bot_id).await?;
-        if deleted && delete_home_dir {
-            let home_path = PathBuf::from(&existing.home_path);
-            if home_path.exists() {
-                let canonical_root = fs::canonicalize(&self.bots_root)?;
-                let canonical_home = fs::canonicalize(&home_path)?;
-                if !canonical_home.starts_with(&canonical_root) || canonical_home == canonical_root
-                {
-                    return Err(BotError::PathTraversal(format!(
-                        "refusing to delete directory `{}` outside bots root",
-                        home_path.display()
-                    )));
-                }
-                fs::remove_dir_all(&canonical_home)?;
-            }
+        if deleted && let Some(canonical_home) = validated_home_to_delete {
+            fs::remove_dir_all(&canonical_home)?;
         }
 
         if deleted {

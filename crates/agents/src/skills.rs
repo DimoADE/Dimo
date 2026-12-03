@@ -3632,7 +3632,7 @@ mod tests {
         );
         // Guarded 4-tier MEMORY.md invariants
         assert!(
-            memory.contains("~/.dimo/bots/<slug>/")
+            memory.contains("<data_dir>/bots/<bot_id>/")
                 && memory.contains("memory/topics/<slug>.md")
                 && memory.contains("memory/journal/YYYY-MM.md")
                 && memory.contains("memory/archive.md")

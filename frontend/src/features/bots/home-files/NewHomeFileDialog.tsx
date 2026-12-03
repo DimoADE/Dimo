@@ -24,6 +24,11 @@ export interface NewHomeFileDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (relativePath: string) => void;
+  onSaveFile?: (input: {
+    relativePath: string;
+    content: string;
+  }) => Promise<{ relativePath: string }>;
+  isSaving?: boolean;
 }
 
 type FileTemplate = 'topic' | 'skill' | 'custom';
@@ -48,6 +53,8 @@ export function NewHomeFileDialog({
   open,
   onOpenChange,
   onCreated,
+  onSaveFile,
+  isSaving = false,
 }: NewHomeFileDialogProps) {
   const { t } = useTranslation('bots');
   const [template, setTemplate] = useState<FileTemplate>('topic');
@@ -56,8 +63,10 @@ export function NewHomeFileDialog({
   );
   const [content, setContent] = useState(TEMPLATE_DEFAULTS.topic.content);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [submittingCustom, setSubmittingCustom] = useState(false);
 
   const saveMutation = useSaveBotHomeFile(botId);
+  const pending = saveMutation.isPending || isSaving || submittingCustom;
 
   const templateOptions = useMemo<AstryxSelectOption[]>(
     () => [
@@ -74,6 +83,7 @@ export function NewHomeFileDialog({
       setRelativePath(TEMPLATE_DEFAULTS.topic.path);
       setContent(TEMPLATE_DEFAULTS.topic.content);
       setErrorText(null);
+      setSubmittingCustom(false);
     }
   }, [botId, open]);
 
@@ -97,11 +107,16 @@ export function NewHomeFileDialog({
     }
 
     setErrorText(null);
+    if (onSaveFile) {
+      setSubmittingCustom(true);
+    }
     try {
-      const saved = await saveMutation.mutateAsync({
-        relativePath: normalized,
-        content,
-      });
+      const saved = onSaveFile
+        ? await onSaveFile({ relativePath: normalized, content })
+        : await saveMutation.mutateAsync({
+            relativePath: normalized,
+            content,
+          });
       onCreated?.(saved.relativePath);
       onOpenChange(false);
     } catch (error) {
@@ -110,6 +125,8 @@ export function NewHomeFileDialog({
           ? error.message
           : t('homeFiles.newFileDialog.errorFallback')
       );
+    } finally {
+      setSubmittingCustom(false);
     }
   };
 
@@ -187,9 +204,9 @@ export function NewHomeFileDialog({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={saveMutation.isPending}
+              disabled={pending}
             >
-              {saveMutation.isPending
+              {pending
                 ? t('homeFiles.newFileDialog.submitting')
                 : t('homeFiles.newFileDialog.submit')}
             </Button>

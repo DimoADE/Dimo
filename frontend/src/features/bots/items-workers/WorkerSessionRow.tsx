@@ -19,6 +19,11 @@ import type {
 
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import type { WorkspaceSessionStatusTone } from '@/components/workspace-session-list/workspaceSessionListModel';
+import {
+  getBotAvatar,
+  useBotAvatarVersion,
+} from '@/features/bots/api/botAvatarStore';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
 import { sessionTitleIsCjk } from '@/lib/sessionTitle';
 import { cn } from '@/lib/utils';
 
@@ -28,10 +33,17 @@ import {
   isTerminalWorkerStatus,
 } from './statusMeta';
 
+export interface WorkerDispatcherInfo {
+  botId: string;
+  name: string;
+}
+
 export interface WorkerSessionRowProps {
   worker: BotWorkerRunRecord;
   item: BotItemRecord;
   topology?: WorkspaceTopologySnapshot | null;
+  /** Optional dispatcher bot metadata (shown on Group Workers list). */
+  dispatcher?: WorkerDispatcherInfo | null;
   selected?: boolean;
   nowMs?: number;
   isActionPending?: boolean;
@@ -106,6 +118,7 @@ export function WorkerSessionRow({
   worker,
   item,
   topology,
+  dispatcher = null,
   selected = false,
   nowMs,
   isActionPending = false,
@@ -115,6 +128,7 @@ export function WorkerSessionRow({
   onHandOver,
 }: WorkerSessionRowProps) {
   const { t } = useTranslation('bots');
+  const avatarVersion = useBotAvatarVersion();
   const title =
     item.title.trim() ||
     worker.roleLabel?.trim() ||
@@ -202,6 +216,34 @@ export function WorkerSessionRow({
                 aria-hidden="true"
               />
               <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                {dispatcher ? (
+                  <>
+                    <span
+                      data-testid={`worker-dispatcher-${worker.id}`}
+                      className="inline-flex shrink-0 items-center gap-1 text-foreground/80"
+                      title={t('workers.dispatcherTitle', {
+                        name: dispatcher.name,
+                      })}
+                    >
+                      <MemberBotAvatar
+                        config={getBotAvatar(
+                          dispatcher.botId,
+                          dispatcher.name,
+                          avatarVersion
+                        )}
+                        animated={false}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span className="max-w-[140px] truncate">
+                        {t('workers.dispatchedBy', { name: dispatcher.name })}
+                      </span>
+                    </span>
+                    <span className="opacity-50" aria-hidden="true">
+                      ·
+                    </span>
+                  </>
+                ) : null}
+
                 <span
                   data-testid={`worker-host-${worker.id}`}
                   className="inline-flex shrink-0 items-center gap-1"

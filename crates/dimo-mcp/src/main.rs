@@ -558,6 +558,15 @@ impl Companion {
     }
 
     fn effective_bearer_token(&self) -> Option<&str> {
+        if self.features.is_bot_v2_mode() {
+            return (!self.token.trim().is_empty())
+                .then_some(self.token.as_str())
+                .or_else(|| {
+                    self.server_token
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                });
+        }
         self.server_token
             .as_deref()
             .filter(|t| !t.trim().is_empty())
@@ -571,7 +580,7 @@ impl Companion {
         if self.uses_http() {
             client::call_http(
                 self.server_url.as_deref().unwrap_or_default(),
-                self.server_token.as_deref(),
+                self.effective_bearer_token(),
                 self.conversation_id.as_deref(),
                 &self.product,
                 message,

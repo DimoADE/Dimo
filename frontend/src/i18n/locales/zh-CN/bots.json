@@ -156,12 +156,24 @@
     "createScheduleTask": "创建定时任务…",
     "renameInputAria": "重命名",
     "newConversation": "新建对话",
+    "openSession": "打开会话",
+    "copySessionId": "复制会话 ID",
+    "deleteSession": "删除会话",
+    "toggleSessionsAria": "展开或收起 {{name}} 的会话列表",
+    "sessionsListAria": "{{name}} 的会话列表",
+    "sessionStatus": {
+      "inprogress": "执行中",
+      "inreview": "待处理",
+      "done": "已完成",
+      "todo": "空闲"
+    },
     "relativeTime": {
       "now": "刚刚",
-      "minutes": "{{count}}分钟前",
-      "hours": "{{count}}小时前",
-      "days": "{{count}}天前",
-      "months": "{{count}}个月前"
+      "minutes": "{{count}}m",
+      "hours": "{{count}}h",
+      "days": "{{count}}d",
+      "months": "{{count}}mo",
+      "years": "{{count}}y"
     }
   },
   "shell": {
@@ -232,6 +244,10 @@
   "deleteDialog": {
     "title": "删除助手",
     "description": "确定删除「{{name}}」吗？其关联的任务、自动化规则和连接器绑定将被移除。",
+    "inGroupsWarning": "该助手已加入以下群组，删除将退出群组，是否确认删除",
+    "batchInGroupsTitle": "确认删除已加入群组的助手",
+    "batchInGroupsWarning": "以下待删除的助手已加入群组，删除将退出群组，是否确认删除",
+    "affectedGroupsLabel": "涉及群组（{{count}}）",
     "deleteHomeLabel": "同时删除本地助手目录",
     "deleteHomeHint": "将永久删除该助手在磁盘上的 Markdown 文件与记忆数据。",
     "confirm": "删除助手",
@@ -329,6 +345,14 @@
       "ariaLabel": "需要你确认的任务",
       "heading": "有 {{count}} 项任务需要你的决策",
       "openInTasks": "在任务中查看"
+    },
+    "contextFooter": {
+      "localHost": "Local Host",
+      "hostReadonlyTitle": "当前主机（只读）：{{host}}",
+      "copyPathTitle": "点击复制绝对路径：{{path}}",
+      "copiedPathTitle": "已复制路径：{{path}}",
+      "copyPathAria": "复制 {{name}} 的目录路径",
+      "permissionReadonlyTitle": "当前会话权限：{{mode}}"
     }
   },
   "items": {
@@ -434,6 +458,8 @@
     "hostLocalTitle": "本机环境",
     "hostRemote": "远程：{{label}}",
     "hostRemoteTitle": "远程主机：{{label}}",
+    "dispatchedBy": "派遣人：{{name}}",
+    "dispatcherTitle": "派遣人：{{name}}",
     "status": {
       "preparing": "准备中",
       "running": "运行中",
@@ -937,6 +963,10 @@
       "eventTopicLabel": "事件主题",
       "eventTopicPlaceholder": "例如：github.pull_request.opened"
     },
+    "ownerLabel": "负责人",
+    "ownerAria": "任务负责人",
+    "ownerPlaceholder": "选择负责人",
+    "ownerRequiredHint": "请先为群组添加成员助手后再创建自动化任务。",
     "modelMeta": "模型：{{model}}",
     "card": {
       "enabled": "开启",
@@ -1041,6 +1071,13 @@
       "sharedItemsTab": "共享任务",
       "pulseTab": "事件路由与自动化"
     },
+    "automations": {
+      "emptyTitle": "暂无自动化任务",
+      "emptyHint": "创建定时任务或事件任务，并指定负责执行的成员助手。"
+    },
+    "workers": {
+      "emptyHint": "群组内助手派发的 Worker 会话会显示在这里。"
+    },
     "status": {
       "active": "活跃",
       "paused": "已暂停",
@@ -1113,6 +1150,8 @@
       "selectRole": "角色",
       "noAvailableBots": "所有助手均已加入该群组。",
       "remove": "移除",
+      "setAsLeader": "设为负责人",
+      "removeFromGroup": "移出群组",
       "role": {
         "lead": "主导",
         "member": "成员",
@@ -1142,6 +1181,7 @@
       "empty": "暂无共享任务",
       "emptyHint": "群组内任意成员助手创建或分派的任务都会显示在这里。",
       "openInBot": "在助手中查看",
+      "ownerLabel": "归属者",
       "ownerBot": "负责助手：{{name}}",
       "needsYouPrefix": "需要你处理：{{reason}}",
       "sourceLabel": "来源：{{source}}",
@@ -1205,6 +1245,14 @@
       "inputTokens": "输入 Token",
       "outputTokens": "输出 Token",
       "usageScope": "仅统计群聊会话"
+    },
+    "customize": {
+      "tabsAria": "群组自定义分组",
+      "channelsTab": "消息渠道",
+      "leaderLabel": "负责人",
+      "leaderNone": "无负责人",
+      "leaderBadge": "负责人",
+      "leaderNoMembersHint": "请先在下方添加成员助手，再指定负责人。"
     }
   }
 }

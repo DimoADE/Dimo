@@ -91,6 +91,7 @@ export interface BotConnectorsTabProps {
   botId: string;
   botName?: string;
   ownerKind?: ConnectorOwnerKind;
+  showMcpSection?: boolean;
 }
 
 interface ImPolicyDraft {
@@ -104,6 +105,7 @@ export function BotConnectorsTab({
   botId,
   botName,
   ownerKind = 'bot',
+  showMcpSection = true,
 }: BotConnectorsTabProps) {
   const { t } = useTranslation('bots');
   const { t: tSettings } = useTranslation('settings');
@@ -990,11 +992,12 @@ export function BotConnectorsTab({
           </section>
 
           {/* MCP Tools (Bot-scoped, reusing project Connector Marketplace) */}
-          <section
-            aria-label={t('connectors.section.mcp.title')}
-            data-testid="bot-connectors-mcp-section"
-            className="settings-surface flex flex-col gap-3 rounded-lg p-3.5"
-          >
+          {showMcpSection ? (
+            <section
+              aria-label={t('connectors.section.mcp.title')}
+              data-testid="bot-connectors-mcp-section"
+              className="settings-surface flex flex-col gap-3 rounded-lg p-3.5"
+            >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Plug
@@ -1296,7 +1299,8 @@ export function BotConnectorsTab({
               installedServers={botInstalledMcpServers}
               customAdapter={botMcpAdapter}
             />
-          </section>
+            </section>
+          ) : null}
         </>
       )}
 

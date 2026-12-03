@@ -178,6 +178,7 @@ function GroupTabAvatarIcon({
     ]);
     if (detail && detail.memberships.length > 0) {
       const bots =
+        queryClient?.getQueryData<BotRecord[]>(['bot_v2', 'bots']) ??
         queryClient?.getQueryData<BotRecord[]>(['bot_v2', 'list', 'all']) ??
         queryClient?.getQueryData<BotRecord[]>([
           'bot_v2',

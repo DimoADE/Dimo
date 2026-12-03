@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type { BotRecord, GroupGovernanceMode } from 'shared/types';
@@ -71,9 +71,22 @@ export function CreateGroupDialog({
     setError(null);
   }, [open]);
 
-  const activeAvailableBots = availableBots.filter(
-    (bot) => bot.status !== 'archived'
+  const activeAvailableBots = useMemo(
+    () => availableBots.filter((bot) => bot.status !== 'archived'),
+    [availableBots]
   );
+
+  useEffect(() => {
+    const validIds = new Set(activeAvailableBots.map((bot) => bot.id));
+    setSelectedBotIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setDesignatedLeadBotId((prev) =>
+      prev && !validIds.has(prev) ? null : prev
+    );
+  }, [activeAvailableBots]);
+
   const unassignedBots = activeAvailableBots.filter(
     (bot) => !selectedBotIds.includes(bot.id)
   );

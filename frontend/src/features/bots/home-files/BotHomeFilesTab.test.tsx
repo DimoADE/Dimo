@@ -947,4 +947,50 @@ describe('BotHomeFilesTab', () => {
       });
     });
   });
+
+  it('reveals configured data-dir Bot ID homePath and disables Open Folder when homePath is absent', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const { transport, callSpy } = createMockTransport({
+      'SOUL.md': '# Helper',
+    });
+
+    const customHomePath =
+      'D:/DimoData/bots/550e8400-e29b-41d4-a716-446655440000';
+    const { unmount } = renderWithProviders(
+      <BotHomeFilesTab
+        botId="550e8400-e29b-41d4-a716-446655440000"
+        botSlug="helper"
+        homePath={customHomePath}
+      />,
+      transport
+    );
+
+    await user.click(screen.getByTestId('home-files-more-actions'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: /open folder/i })
+    );
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith('reveal_in_file_manager', {
+        path: customHomePath,
+      });
+    });
+    unmount();
+
+    callSpy.mockClear();
+    renderWithProviders(
+      <BotHomeFilesTab botId="bot-no-home" botSlug="helper" />,
+      transport
+    );
+    await user.click(screen.getByTestId('home-files-more-actions'));
+    const openFolderItem = await screen.findByRole('menuitem', {
+      name: /open folder/i,
+    });
+    expect(openFolderItem).toHaveAttribute('data-disabled');
+    expect(callSpy).not.toHaveBeenCalledWith(
+      'reveal_in_file_manager',
+      expect.anything()
+    );
+  });
 });
+

@@ -96,7 +96,8 @@ use api_types::{
         BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorAccountRecord,
         ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind, ConnectorOwnerKind,
         CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GroupCharterContent,
-        GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult, GroupGovernanceMode,
+        GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
+        GroupChatSessionEnsureResult, GroupGovernanceMode,
         GroupMemberRole, GroupMemberUsageSummary, GroupMembershipV2Record, GroupSpaceV2Record,
         GroupUsageSummary, MemoryReaddGuardEntry, MemoryTidyDiffSummary, MemoryTidyRunRecord,
         MemoryTidyRunStatus, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
@@ -1108,6 +1109,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<BotMigrationStatusResult>(&mut decls);
     insert_declaration::<GroupChatDispatchedTurn>(&mut decls);
     insert_declaration::<GroupChatSendResult>(&mut decls);
+    insert_declaration::<GroupChatSessionEnsureResult>(&mut decls);
     insert_declaration::<GroupChatMessageRecord>(&mut decls);
     insert_declaration::<GroupCharterContent>(&mut decls);
     decls

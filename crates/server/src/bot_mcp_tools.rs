@@ -70,7 +70,7 @@ pub fn required_scope_for_bot_tool(tool_name: &str) -> Option<&'static str> {
 /// Session role bound to an authenticated Bot MCP caller token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotMcpCallerRole {
-    /// Bot Coordinator running in `Bot Home` (`~/.dimo/bots/<slug>/`).
+    /// Bot Coordinator running in `Bot Home` (`<data_dir>/bots/<bot_id>/`).
     Coordinator,
     /// Dispatched Bot Worker running a scoped task in a project worktree or remote host.
     Worker,

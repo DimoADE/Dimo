@@ -1257,6 +1257,7 @@ impl ServerApplicationDomains {
             sender_member_id: None,
         };
 
+        let mode_override = Some(self.bots.resolve_group_highest_permission_mode(&agent_id).await);
         let submission = with_bot_session_mcp_scope(
             identity,
             port.submit_input(SubmitConversationInput {
@@ -1272,7 +1273,7 @@ impl ServerApplicationDomains {
                     text: prompt.to_string(),
                     display_text,
                     images: Vec::new(),
-                    mode_override: None,
+                    mode_override,
                     config_overrides,
                     workflow_refs: Vec::new(),
                     file_refs: Vec::new(),
@@ -1395,6 +1396,7 @@ impl ServerApplicationDomains {
                     NewGroupChatMessageV2Row {
                         id: Uuid::new_v4().to_string(),
                         group_id: detail.group.id.clone(),
+                        session_id: None,
                         sender_name: Some("Pulse".to_string()),
                         content: message.to_string(),
                         routed_bot_ids,
@@ -2193,6 +2195,7 @@ pub(crate) async fn record_group_v2_pulse_broadcast_log(
         NewGroupChatMessageV2Row {
             id: Uuid::new_v4().to_string(),
             group_id: group_id.to_string(),
+            session_id: None,
             sender_name: Some("Pulse".to_string()),
             content: message.to_string(),
             routed_bot_ids: Vec::new(),

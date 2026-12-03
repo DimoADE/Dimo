@@ -156,12 +156,24 @@
     "createScheduleTask": "Create scheduled task…",
     "renameInputAria": "Rename",
     "newConversation": "New conversation",
+    "openSession": "Open session",
+    "copySessionId": "Copy session ID",
+    "deleteSession": "Delete session",
+    "toggleSessionsAria": "Toggle sessions for {{name}}",
+    "sessionsListAria": "{{name}} sessions",
+    "sessionStatus": {
+      "inprogress": "Running",
+      "inreview": "Needs attention",
+      "done": "Completed",
+      "todo": "Idle"
+    },
     "relativeTime": {
       "now": "now",
       "minutes": "{{count}}m",
       "hours": "{{count}}h",
       "days": "{{count}}d",
-      "months": "{{count}}mo"
+      "months": "{{count}}mo",
+      "years": "{{count}}y"
     }
   },
   "shell": {
@@ -232,6 +244,10 @@
   "deleteDialog": {
     "title": "Delete bot",
     "description": "Delete \"{{name}}\"? Its items, automations, and connector bindings will be removed.",
+    "inGroupsWarning": "This bot is a member of the following groups. Deleting it will remove it from these groups. Confirm delete?",
+    "batchInGroupsTitle": "Confirm deleting bots in groups",
+    "batchInGroupsWarning": "Some selected bots are members of the following groups. Deleting them will remove them from these groups. Confirm delete?",
+    "affectedGroupsLabel": "Affected groups ({{count}})",
     "deleteHomeLabel": "Also delete bot folder on disk",
     "deleteHomeHint": "Permanently deletes local markdown files and memory for this bot.",
     "confirm": "Delete bot",
@@ -329,6 +345,14 @@
       "ariaLabel": "Tasks needing your input",
       "heading": "{{count}} task(s) need your decision",
       "openInTasks": "Open in Tasks"
+    },
+    "contextFooter": {
+      "localHost": "Local Host",
+      "hostReadonlyTitle": "Current host (read-only): {{host}}",
+      "copyPathTitle": "Click to copy absolute path: {{path}}",
+      "copiedPathTitle": "Copied path: {{path}}",
+      "copyPathAria": "Copy directory path for {{name}}",
+      "permissionReadonlyTitle": "Session permission: {{mode}}"
     }
   },
   "items": {
@@ -434,6 +458,8 @@
     "hostLocalTitle": "Local host",
     "hostRemote": "Remote: {{label}}",
     "hostRemoteTitle": "Remote host: {{label}}",
+    "dispatchedBy": "Dispatched by {{name}}",
+    "dispatcherTitle": "Dispatched by {{name}}",
     "status": {
       "preparing": "Preparing",
       "running": "Running",
@@ -937,6 +963,10 @@
       "eventTopicLabel": "Event topic",
       "eventTopicPlaceholder": "e.g. github.pull_request.opened"
     },
+    "ownerLabel": "Owner",
+    "ownerAria": "Responsible bot",
+    "ownerPlaceholder": "Select responsible bot",
+    "ownerRequiredHint": "Add a member bot to this group before creating automations.",
     "modelMeta": "Model: {{model}}",
     "card": {
       "enabled": "On",
@@ -1041,6 +1071,13 @@
       "sharedItemsTab": "Shared Items",
       "pulseTab": "Event Routing & Pulse"
     },
+    "automations": {
+      "emptyTitle": "No automation tasks",
+      "emptyHint": "Create a scheduled or event-driven task and assign a responsible bot."
+    },
+    "workers": {
+      "emptyHint": "Worker sessions dispatched by bots in this group will appear here."
+    },
     "status": {
       "active": "Active",
       "paused": "Paused",
@@ -1113,6 +1150,8 @@
       "selectRole": "Role",
       "noAvailableBots": "All bots are already members of this group.",
       "remove": "Remove",
+      "setAsLeader": "Set as leader",
+      "removeFromGroup": "Remove from group",
       "role": {
         "lead": "Lead",
         "member": "Member",
@@ -1142,6 +1181,7 @@
       "empty": "No shared items yet",
       "emptyHint": "Items created or dispatched by any member bot in this group appear here.",
       "openInBot": "Open in bot",
+      "ownerLabel": "Owner",
       "ownerBot": "Bot: {{name}}",
       "needsYouPrefix": "Needs you: {{reason}}",
       "sourceLabel": "Source: {{source}}",
@@ -1205,6 +1245,14 @@
       "inputTokens": "Input tokens",
       "outputTokens": "Output tokens",
       "usageScope": "Group conversations only"
+    },
+    "customize": {
+      "tabsAria": "Group customize tabs",
+      "channelsTab": "Messaging Channels",
+      "leaderLabel": "Leader",
+      "leaderNone": "No leader",
+      "leaderBadge": "Leader",
+      "leaderNoMembersHint": "Add member bots below to assign a leader."
     }
   }
 }

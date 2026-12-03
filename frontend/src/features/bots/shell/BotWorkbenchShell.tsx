@@ -294,19 +294,6 @@ export function BotWorkbenchShell({
     [activeTab, onTabChange]
   );
 
-  const handleOpenAutomations = useCallback(() => {
-    setTasksSubTab('automations');
-    if (activeTab === undefined) {
-      setInternalSection('tasks');
-    }
-    onTabChange?.('automations');
-  }, [activeTab, onTabChange]);
-
-  const handleOpenFiles = useCallback(() => {
-    setSelectedHomeFilePath('SOUL.md');
-    selectSection('files');
-  }, [selectSection]);
-
   const handleOpenConnectors = useCallback(() => {
     selectSection('customize');
   }, [selectSection]);
@@ -428,9 +415,7 @@ export function BotWorkbenchShell({
                 onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
               }
               onSelectItem={handleOpenItems}
-              onOpenFiles={handleOpenFiles}
               onOpenConnectors={handleOpenConnectors}
-              onOpenAutomations={handleOpenAutomations}
               onSendMessage={onSendChatMessage}
               renderCoordinatorTimeline={renderCoordinatorTimeline}
             />

@@ -885,4 +885,156 @@ fn round_robin_scheduler_persists_cursor_across_instances() {
     assert_eq!(sched2.round_robin_cursor(), 2);
 }
 
+#[tokio::test]
+async fn deleted_and_archived_bots_rejected_and_removing_lead_promotes_next_member() {
+    let pool = setup_pool().await;
+    insert_test_bot(&pool, "bot-lead", "lead-bot", "Lead Bot", BotStatus::Active).await;
+    insert_test_bot(&pool, "bot-dev", "dev-bot", "Dev Bot", BotStatus::Active).await;
+    insert_test_bot(
+        &pool,
+        "bot-archived",
+        "archived-bot",
+        "Archived Bot",
+        BotStatus::Archived,
+    )
+    .await;
+
+    let tmp = TempDir::new().expect("temp groups root");
+    let service =
+        DefaultGroupSpaceV2Service::with_groups_root(pool.clone(), tmp.path().to_path_buf());
+
+    // 1. Creating a group with an archived or non-existent bot must fail.
+    let err_archived = service
+        .create_group(CreateGroupSpaceV2Input {
+            name: "Bad Archived Group".to_string(),
+            slug: Some("bad-archived-group".to_string()),
+            governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: None,
+            charter_markdown: None,
+            members: vec![GroupMemberAssignment {
+                bot_id: "bot-archived".to_string(),
+                role: GroupMemberRole::Member,
+            }],
+        })
+        .await
+        .expect_err("archived bot cannot be added when creating a group");
+    assert!(matches!(err_archived, BotError::InvalidInput(_)));
+
+    let err_missing = service
+        .create_group(CreateGroupSpaceV2Input {
+            name: "Bad Missing Group".to_string(),
+            slug: Some("bad-missing-group".to_string()),
+            governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: None,
+            charter_markdown: None,
+            members: vec![GroupMemberAssignment {
+                bot_id: "bot-deleted-id".to_string(),
+                role: GroupMemberRole::Member,
+            }],
+        })
+        .await
+        .expect_err("non-existent bot cannot be added when creating a group");
+    assert!(matches!(err_missing, BotError::NotFound(_)));
+
+    // 2. Create a valid LeadCoordinated group with bot-lead (Lead) and bot-dev (Member).
+    let created = service
+        .create_group(CreateGroupSpaceV2Input {
+            name: "Core Squad".to_string(),
+            slug: Some("core-squad".to_string()),
+            governance_mode: GroupGovernanceMode::LeadCoordinated,
+            tag_hue: None,
+            charter_markdown: None,
+            members: vec![
+                GroupMemberAssignment {
+                    bot_id: "bot-lead".to_string(),
+                    role: GroupMemberRole::Lead,
+                },
+                GroupMemberAssignment {
+                    bot_id: "bot-dev".to_string(),
+                    role: GroupMemberRole::Member,
+                },
+            ],
+        })
+        .await
+        .expect("create valid group");
+
+    // 3. Adding an archived bot via upsert_membership or update_group must fail.
+    let upsert_err = service
+        .upsert_membership(&created.group.id, "bot-archived", GroupMemberRole::Member)
+        .await
+        .expect_err("upsert_membership must reject archived bot");
+    assert!(matches!(upsert_err, BotError::InvalidInput(_)));
+
+    let update_err = service
+        .update_group(
+            &created.group.id,
+            UpdateGroupSpaceV2Input {
+                name: None,
+                governance_mode: None,
+                tag_hue: None,
+                status: None,
+                members: Some(vec![
+                    GroupMemberAssignment {
+                        bot_id: "bot-lead".to_string(),
+                        role: GroupMemberRole::Lead,
+                    },
+                    GroupMemberAssignment {
+                        bot_id: "bot-archived".to_string(),
+                        role: GroupMemberRole::Member,
+                    },
+                ]),
+            },
+        )
+        .await
+        .expect_err("update_group must reject adding archived bot");
+    assert!(matches!(update_err, BotError::InvalidInput(_)));
+
+    // 4. Removing bot-lead must promote bot-dev to Lead and sync group.json.
+    assert!(
+        service
+            .remove_membership(&created.group.id, "bot-lead")
+            .await
+            .expect("remove lead membership")
+    );
+    let after_removal = service
+        .get_group(&created.group.id)
+        .await
+        .expect("get group after lead removal");
+    assert_eq!(after_removal.memberships.len(), 1);
+    assert_eq!(after_removal.memberships[0].bot_id, "bot-dev");
+    assert_eq!(after_removal.memberships[0].role, GroupMemberRole::Lead);
+
+    let manifest_raw = std::fs::read_to_string(
+        Path::new(&created.group.home_path).join(GROUP_MANIFEST_FILE),
+    )
+    .expect("read group.json");
+    let manifest: GroupManifest =
+        serde_json::from_str(&manifest_raw).expect("parse synced group.json");
+    assert_eq!(manifest.members.len(), 1);
+    assert_eq!(manifest.members[0].bot_id, "bot-dev");
+    assert_eq!(manifest.members[0].role, GroupMemberRole::Lead);
+
+    // 5. Even with foreign_keys = OFF, orphaned membership rows referencing deleted bots
+    // must be excluded by GroupMembershipV2Db::list_by_group.
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&pool)
+        .await
+        .expect("disable foreign keys");
+    sqlx::query(
+        "INSERT INTO group_memberships_v2 (id, group_id, bot_id, role, created_at, updated_at)
+         VALUES ('orphan-row', ?, 'ghost-bot', 'member', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')",
+    )
+    .bind(&created.group.id)
+    .execute(&pool)
+    .await
+    .expect("insert orphan membership row");
+
+    let listed = db::models::bot_v2::GroupMembershipV2Db::list_by_group(&pool, &created.group.id)
+        .await
+        .expect("list_by_group filters orphan");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bot_id, "bot-dev");
+}
+
+
 

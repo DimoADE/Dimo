@@ -309,6 +309,25 @@ pub async fn upsert_migration_mapping(
     Ok(())
 }
 
+/// Deletes a persisted migration mapping row by `(entity_kind, legacy_id)`.
+pub async fn delete_migration_mapping(
+    pool: &SqlitePool,
+    entity_kind: MigrationEntityKind,
+    legacy_id: &str,
+) -> Result<bool, BotV2DbError> {
+    if !table_exists(pool, "bot_v2_migration_state").await? {
+        return Ok(false);
+    }
+    let result = sqlx::query(
+        "DELETE FROM bot_v2_migration_state WHERE entity_kind = ? AND legacy_id = ?",
+    )
+    .bind(entity_kind.as_str())
+    .bind(legacy_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Looks up the preserved legacy `primary_conversation_id` for a migrated v2 Bot or GroupSpace.
 pub async fn get_migrated_primary_conversation_id(
     pool: &SqlitePool,
@@ -1133,9 +1152,19 @@ pub async fn migrate_legacy_db_with_options(
             continue;
         }
 
+        // If a migration mapping already exists for this legacy bot but the v2 bot row
+        // is gone, the user intentionally deleted it after migration — never resurrect it.
+        if existing_mapping.is_some() {
+            report.skipped_bots += 1;
+            continue;
+        }
+
         let slug = allocate_unique_slug(&bot_snap.name, "bot", &mut used_bot_slugs);
-        let home_path = bots_root.join(&slug).to_string_lossy().into_owned();
         let v2_id = bot_snap.legacy_member_id.clone();
+        let home_path = bots_root
+            .join(crate::models::bot_v2::bot_home_dir_name(&v2_id))
+            .to_string_lossy()
+            .into_owned();
 
         let bot_record = if dry_run {
             let now = now_rfc3339();
@@ -1217,6 +1246,13 @@ pub async fn migrate_legacy_db_with_options(
             None
         };
 
+        // If a migration mapping already exists for this legacy group but the v2 group row
+        // is gone, the user intentionally deleted it after migration — never resurrect it.
+        if existing_group.is_none() && existing_mapping.is_some() {
+            report.skipped_groups += 1;
+            continue;
+        }
+
         let member_conversations_meta: HashMap<String, String> = group_snap
             .members
             .iter()
@@ -1296,58 +1332,66 @@ pub async fn migrate_legacy_db_with_options(
             (created, true)
         };
 
+        let existing_memberships_vec = if has_memberships_table {
+            GroupMembershipV2Db::list_by_group(pool, &group_record.id).await?
+        } else {
+            Vec::new()
+        };
         let existing_memberships: HashMap<String, GroupMembershipV2Record> =
-            if has_memberships_table {
-                GroupMembershipV2Db::list_by_group(pool, &group_record.id)
-                    .await?
-                    .into_iter()
-                    .map(|m| (m.bot_id.clone(), m))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
+            existing_memberships_vec
+                .iter()
+                .map(|m| (m.bot_id.clone(), m.clone()))
+                .collect();
 
-        let mut memberships = Vec::with_capacity(group_snap.members.len());
-        for member in &group_snap.members {
-            let Some(v2_bot_id) = legacy_to_v2_bot_id.get(&member.legacy_member_id) else {
-                report.warnings.push(format!(
-                    "group `{}` member `{}` could not be resolved to a v2 bot",
-                    group_snap.legacy_space_id, member.legacy_member_id
-                ));
-                continue;
-            };
+        let should_backfill_memberships =
+            newly_migrated || (existing_mapping.is_none() && !snapshot.already_completed);
 
-            if let Some(existing_mem) = existing_memberships.get(v2_bot_id) {
-                memberships.push(existing_mem.clone());
-                continue;
-            }
+        let memberships = if should_backfill_memberships {
+            let mut migrated = Vec::with_capacity(group_snap.members.len());
+            for member in &group_snap.members {
+                let Some(v2_bot_id) = legacy_to_v2_bot_id.get(&member.legacy_member_id) else {
+                    report.warnings.push(format!(
+                        "group `{}` member `{}` could not be resolved to a v2 bot",
+                        group_snap.legacy_space_id, member.legacy_member_id
+                    ));
+                    continue;
+                };
 
-            let membership_id = deterministic_membership_id(&group_record.id, v2_bot_id);
-            let record = if dry_run {
-                let now = now_rfc3339();
-                GroupMembershipV2Record {
-                    id: membership_id,
-                    group_id: group_record.id.clone(),
-                    bot_id: v2_bot_id.clone(),
-                    role: member.role,
-                    created_at: now.clone(),
-                    updated_at: now,
+                if let Some(existing_mem) = existing_memberships.get(v2_bot_id) {
+                    migrated.push(existing_mem.clone());
+                    continue;
                 }
-            } else {
-                GroupMembershipV2Db::upsert(
-                    pool,
-                    UpsertGroupMembershipV2Row {
+
+                let membership_id = deterministic_membership_id(&group_record.id, v2_bot_id);
+                let record = if dry_run {
+                    let now = now_rfc3339();
+                    GroupMembershipV2Record {
                         id: membership_id,
                         group_id: group_record.id.clone(),
                         bot_id: v2_bot_id.clone(),
                         role: member.role,
-                    },
-                )
-                .await?
-            };
-            report.migrated_memberships += 1;
-            memberships.push(record);
-        }
+                        created_at: now.clone(),
+                        updated_at: now,
+                    }
+                } else {
+                    GroupMembershipV2Db::upsert(
+                        pool,
+                        UpsertGroupMembershipV2Row {
+                            id: membership_id,
+                            group_id: group_record.id.clone(),
+                            bot_id: v2_bot_id.clone(),
+                            role: member.role,
+                        },
+                    )
+                    .await?
+                };
+                report.migrated_memberships += 1;
+                migrated.push(record);
+            }
+            migrated
+        } else {
+            existing_memberships_vec
+        };
 
         let preserved_cid = existing_mapping
             .and_then(|m| m.primary_conversation_id)
@@ -1831,6 +1875,89 @@ mod tests {
         assert_eq!(
             report.group_mappings[0].group.name,
             "Group 中文空间甲乙丙丁"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleted_migrated_bot_and_removed_membership_are_not_resurrected_on_rerun() {
+        let pool = memory_pool(false).await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bots_root = tmp.path().join("bots");
+        let groups_root = tmp.path().join("groups");
+
+        sqlx::query(
+            "CREATE TABLE collaboration_spaces (
+                id TEXT PRIMARY KEY NOT NULL,
+                workspace_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_by_conversation_id TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE collaboration_space_members (
+                space_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                conversation_id TEXT,
+                nickname TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                visible_to_agents INTEGER NOT NULL
+            );
+            INSERT INTO collaboration_spaces (id, workspace_id, name, created_by_conversation_id, created_at)
+            VALUES ('direct_alpha', 'ws-1', 'Alpha Direct', 'conv-alpha', '2026-09-01T00:00:00Z'),
+                   ('space-team', 'ws-1', 'Team Room', 'conv-team', '2026-09-02T00:00:00Z');
+            INSERT INTO collaboration_space_members (space_id, member_id, conversation_id, nickname, kind, visible_to_agents)
+            VALUES ('direct_alpha', 'alpha', 'conv-alpha', 'Alpha', 'agent', 1),
+                   ('space-team', 'alpha', 'conv-alpha-team', 'Alpha', 'agent', 1),
+                   ('space-team', 'beta', 'conv-beta-team', 'Beta', 'agent', 1);",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy rows");
+
+        let first = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("initial migration");
+        assert_eq!(first.migrated_bots, 2);
+        assert_eq!(first.migrated_groups, 1);
+        assert_eq!(first.migrated_memberships, 2);
+
+        // User deletes migrated bot `alpha` (which also cleans its group_memberships_v2 rows).
+        assert!(BotDb::delete(&pool, "alpha").await.expect("delete alpha"));
+        assert!(BotDb::get_by_id(&pool, "alpha").await.expect("get alpha").is_none());
+        let memberships_after_delete = GroupMembershipV2Db::list_by_group(&pool, "space-team")
+            .await
+            .expect("memberships after delete");
+        assert_eq!(memberships_after_delete.len(), 1);
+        assert_eq!(memberships_after_delete[0].bot_id, "beta");
+
+        // User also removes `beta` from `space-team` (without deleting `beta`).
+        assert!(
+            GroupMembershipV2Db::delete(&pool, "space-team", "beta")
+                .await
+                .expect("remove beta membership")
+        );
+
+        // Subsequent server startup runs migrate_legacy_db again: neither the deleted bot
+        // nor the removed membership may be resurrected.
+        let rerun = migrate_legacy_db(&pool, &bots_root, &groups_root, false)
+            .await
+            .expect("rerun migration after deletion");
+        assert!(rerun.already_migrated);
+        assert_eq!(rerun.migrated_bots, 0);
+        assert_eq!(rerun.migrated_groups, 0);
+        assert_eq!(rerun.migrated_memberships, 0);
+        assert!(
+            BotDb::get_by_id(&pool, "alpha")
+                .await
+                .expect("alpha still deleted")
+                .is_none(),
+            "deleted migrated bot must not be resurrected by startup migration"
+        );
+        assert!(
+            GroupMembershipV2Db::list_by_group(&pool, "space-team")
+                .await
+                .expect("memberships after rerun")
+                .is_empty(),
+            "removed memberships must not be re-added by startup migration"
         );
     }
 }

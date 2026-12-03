@@ -2672,7 +2672,7 @@ export type GroupChatDispatchedTurn = { botId: string, conversationId: string, t
 
 export type GroupChatSendResult = { groupId: string, messageId?: string | null, createdAt?: string | null, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, };
 
-export type BotChatSessionSummary = { conversationId: string, name: string | null, isActive: boolean, createdAt: string, updatedAt: string, messageCount: number, };
+export type BotChatSessionSummary = { conversationId: string, name: string | null, agentId?: string | null, status?: string | null, isActive: boolean, isPrimary: boolean, createdAt: string, updatedAt: string, messageCount: number, };
 
 export type GroupChatMessageRecord = { id: string, groupId: string, senderName: string | null, content: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, createdAt: string, };
 
@@ -2685,3 +2685,5 @@ export type BotConnectorOfferRecord = { offerId: string, botId: string, connecto
 export type GroupMemberUsageSummary = { botId: string, botName: string, conversationId: string | null, inputTokens: number, outputTokens: number, totalTokens: number, cacheReadTokens: number, cacheWriteTokens: number, turnCount: number, };
 
 export type GroupUsageSummary = { groupId: string, totalInputTokens: number, totalOutputTokens: number, totalTokens: number, members: Array<GroupMemberUsageSummary>, };
+
+export type GroupChatSessionEnsureResult = { groupId: string, sessionId: string, };

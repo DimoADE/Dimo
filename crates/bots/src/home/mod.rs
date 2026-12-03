@@ -1,4 +1,4 @@
-//! File-first `Bot Home` (`~/.dimo/bots/<slug>/`) directory contract and service trait (ADR-0093).
+//! File-first `Bot Home` (`<data_dir>/bots/<bot_id>/`) directory contract and service trait (ADR-0093).
 
 pub mod bootstrap;
 pub mod bundle;
@@ -20,9 +20,11 @@ pub use bundle::{
     BotConnectorsManifest, DeclarativeConnectorBinding, connector_summaries_from_manifest,
     export_bot_bundle, import_bot_bundle, load_connectors_manifest, parse_connectors_manifest,
 };
+pub use db::models::bot_v2::bot_home_dir_name;
 pub use fs::{
     FsBotHomeService, LOOK_AROUND_AUTOMATION_FILE, MEMORY_TIDY_UP_AUTOMATION_FILE,
-    default_bots_root, derive_slug, validate_slug,
+    bots_root_for_data_dir, default_bots_root, derive_slug, legacy_default_bots_root,
+    validate_slug,
 };
 pub use path_safety::{
     ATOMIC_TMP_PREFIX, atomic_write_bytes, atomic_write_str, normalize_relative_path,

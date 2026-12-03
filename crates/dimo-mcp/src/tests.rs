@@ -625,6 +625,41 @@ fn companion_prefers_http_when_a_server_url_is_present() {
 }
 
 #[test]
+fn bot_v2_companion_prefers_bound_session_token_for_http_calls() {
+    let coordinator_no_server_token = Companion::new(Args {
+        parent_connection_id: "conn-bot".to_string(),
+        socket_path: "/tmp/dimo-delegation.sock".to_string(),
+        token: "bot-session-token-1".to_string(),
+        features: CompanionFeatures::parse(Some("bot-coordinator,feedback,ask")),
+        server_url: Some("http://127.0.0.1:9".to_string()),
+        server_token: None,
+        conversation_id: Some("conv-bot".to_string()),
+        workspace_root: None,
+        product: "bot-coordinator".to_string(),
+    });
+    assert_eq!(
+        coordinator_no_server_token.effective_bearer_token(),
+        Some("bot-session-token-1")
+    );
+
+    let worker_with_server_token = Companion::new(Args {
+        parent_connection_id: "conn-worker".to_string(),
+        socket_path: "/tmp/dimo-delegation.sock".to_string(),
+        token: "worker-session-token-2".to_string(),
+        features: CompanionFeatures::parse(Some("bot-worker,feedback,ask")),
+        server_url: Some("http://127.0.0.1:9".to_string()),
+        server_token: Some("shared-product-token".to_string()),
+        conversation_id: Some("conv-worker".to_string()),
+        workspace_root: None,
+        product: "bot-worker".to_string(),
+    });
+    assert_eq!(
+        worker_with_server_token.effective_bearer_token(),
+        Some("worker-session-token-2")
+    );
+}
+
+#[test]
 fn http_client_builds_after_crypto_provider_install() {
     client::install_rustls_crypto_provider();
     reqwest::Client::builder()

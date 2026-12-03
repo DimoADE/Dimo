@@ -89,6 +89,11 @@ describe('collaboration assistant list and message cluster chrome', () => {
   });
 
   it('uses a filled bubble and WeChat-style cluster radii', () => {
+    const thread = declarationsFor('.collaboration-thread');
+    expect(thread['--collaboration-cluster-radius']?.value).toBe(
+      'calc(var(--radius) / 2)'
+    );
+
     const bubble = declarationsFor(
       '.collaboration-message .conv-assistant-msg'
     );
@@ -411,8 +416,15 @@ describe('collaboration assistant list and message cluster chrome', () => {
       '.collaboration-supervisor-avatar-wrap .workspace-session-status'
     );
     expect(statusDot.position?.value).toBe('absolute');
-    expect(statusDot.width?.value).toBe('0.5rem');
-    expect(statusDot.height?.value).toBe('0.5rem');
+    expect(statusDot.width?.value).toBe('0.4375rem');
+    expect(statusDot.height?.value).toBe('0.4375rem');
+
+    const nestedDot = declarationsFor(
+      '.collaboration-nested-session-icon .workspace-session-status'
+    );
+    expect(nestedDot.position?.value).toBe('absolute');
+    expect(nestedDot.width?.value).toBe('0.3125rem');
+    expect(nestedDot.height?.value).toBe('0.3125rem');
   });
 
   it('keeps message items in normal layout flow so scrolling and back-to-bottom have stable scrollHeight', () => {

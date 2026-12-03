@@ -220,12 +220,49 @@ describe('useBotHostEvents', () => {
     });
     expect(onConnectorOffer).toHaveBeenCalledWith(offer);
 
-    // 4. Deleting a bot removes it immediately from cached list
+    // 4. Deleting a bot removes it immediately from cached list AND cached group memberships
+    queryClient.setQueryData(['group_v2', 'detail', 'group-1'], {
+      group: {
+        id: 'group-1',
+        slug: 'core-squad',
+        name: 'Core Squad',
+        homePath: '/home/.dimo/groups/core-squad',
+        governanceMode: 'lead_coordinated',
+        tagHue: null,
+        status: 'active',
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+      memberships: [
+        {
+          id: 'gm-1',
+          groupId: 'group-1',
+          botId: 'bot-1',
+          role: 'lead',
+          createdAt: '2026-11-30T00:00:00Z',
+          updatedAt: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 'gm-2',
+          groupId: 'group-1',
+          botId: 'bot-2',
+          role: 'member',
+          createdAt: '2026-11-30T00:00:00Z',
+          updatedAt: '2026-11-30T00:00:00Z',
+        },
+      ],
+    });
     act(() => {
       listener?.({ kind: 'bot_deleted', botId: 'bot-2' });
     });
     const remainingBots = queryClient.getQueryData<BotRecord[]>(botV2Keys.bots());
     expect(remainingBots?.map((b) => b.id)).toEqual(['bot-1']);
+    const updatedGroupDetail = queryClient.getQueryData<{
+      memberships: Array<{ botId: string }>;
+    }>(['group_v2', 'detail', 'group-1']);
+    expect(updatedGroupDetail?.memberships.map((m) => m.botId)).toEqual([
+      'bot-1',
+    ]);
 
     // Zero polling intervals scheduled, and unlisten cleans up on unmount
     expect(setIntervalSpy).not.toHaveBeenCalled();

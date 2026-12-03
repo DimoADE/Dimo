@@ -14,14 +14,15 @@ use std::sync::LazyLock;
 use chrono::Utc;
 use sqlx::SqlitePool;
 
-pub use bot::{BotDb, NewBotRow, UpdateBotRow};
+pub use bot::{BotDb, NewBotRow, UpdateBotRow, bot_home_dir_name};
 pub use connector::{
     BotConnectorBindingDb, ConnectorAccountDb, UpsertBotConnectorBindingRow,
     UpsertConnectorAccountRow,
 };
 pub use group::{
-    GroupChatMessageV2Db, GroupMembershipV2Db, GroupSpaceV2Db, NewGroupChatMessageV2Row,
-    NewGroupSpaceV2Row, UpdateGroupSpaceV2Row, UpsertGroupMembershipV2Row,
+    GroupChatMessageV2Db, GroupChatSessionV2Db, GroupChatSessionV2Record, GroupMembershipV2Db,
+    GroupSpaceV2Db, NewGroupChatMessageV2Row, NewGroupChatSessionV2Row, NewGroupSpaceV2Row,
+    UpdateGroupSpaceV2Row, UpsertGroupMembershipV2Row,
 };
 pub use item::{BotItemDb, BotItemListFilter, NewBotItemRow, UpdateBotItemRow};
 pub use memory_tidy::{CompleteMemoryTidyRunRow, MemoryTidyRunDb, NewMemoryTidyRunRow};
@@ -65,8 +66,8 @@ async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool
     Ok(found.is_some())
 }
 
-/// Ensures the Bot v2 core tables and Phase 3 parity schema exist on `pool`
-/// (useful for isolated tests or lazy bootstraps).
+/// Ensures the Bot v2 core tables, Phase 3 parity schema, and Group chat sessions schema
+/// exist on `pool` (useful for isolated tests or lazy bootstraps).
 pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let has_core: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
@@ -78,11 +79,18 @@ pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
     )
     .fetch_optional(pool)
     .await?;
+    let has_group_sessions: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'group_chat_sessions_v2' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
     if has_core.is_some()
         && has_phase3.is_some()
+        && has_group_sessions.is_some()
         && has_column(pool, "bots", "avatar_json").await?
         && has_column(pool, "bots", "is_supervisor").await?
         && has_column(pool, "group_spaces_v2", "tag_hue").await?
+        && has_column(pool, "group_chat_messages_v2", "session_id").await?
     {
         return Ok(());
     }
@@ -116,6 +124,7 @@ pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
         "CREATE TABLE IF NOT EXISTS group_chat_messages_v2 (
              id                    TEXT PRIMARY KEY NOT NULL,
              group_id              TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
+             session_id            TEXT,
              sender_name           TEXT,
              content               TEXT NOT NULL,
              routed_bot_ids_json   TEXT NOT NULL DEFAULT '[]',
@@ -123,7 +132,28 @@ pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> 
              created_at            TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
          );
          CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_created
-             ON group_chat_messages_v2 (group_id, created_at ASC, id ASC);",
+             ON group_chat_messages_v2 (group_id, created_at ASC, id ASC);
+         CREATE TABLE IF NOT EXISTS group_chat_sessions_v2 (
+             id         TEXT PRIMARY KEY NOT NULL,
+             group_id   TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
+             name       TEXT,
+             is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+             created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
+             updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+         );
+         CREATE INDEX IF NOT EXISTS idx_group_chat_sessions_v2_group_updated
+             ON group_chat_sessions_v2 (group_id, updated_at DESC, id ASC);",
+    )
+    .execute(pool)
+    .await?;
+    if !has_column(pool, "group_chat_messages_v2", "session_id").await? {
+        sqlx::query("ALTER TABLE group_chat_messages_v2 ADD COLUMN session_id TEXT")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_session_created
+         ON group_chat_messages_v2 (group_id, session_id, created_at ASC, id ASC)",
     )
     .execute(pool)
     .await?;
@@ -233,6 +263,7 @@ mod tests {
             NewGroupChatMessageV2Row {
                 id: "gmsg-1".into(),
                 group_id: "grp-1".into(),
+                session_id: None,
                 sender_name: Some("Alice".into()),
                 content: "Kick off release".into(),
                 routed_bot_ids: vec!["bot-1".into()],
@@ -251,6 +282,67 @@ mod tests {
             .expect("list group chat messages");
         assert_eq!(listed_msgs.len(), 1);
         assert_eq!(listed_msgs[0].id, "gmsg-1");
+
+        let primary_gs = GroupChatSessionV2Db::insert(
+            &pool,
+            NewGroupChatSessionV2Row {
+                id: "gsess-primary".into(),
+                group_id: "grp-1".into(),
+                name: None,
+                is_primary: true,
+            },
+        )
+        .await
+        .expect("insert primary group session");
+        assert!(primary_gs.is_primary);
+        let secondary_gs = GroupChatSessionV2Db::insert(
+            &pool,
+            NewGroupChatSessionV2Row {
+                id: "gsess-2".into(),
+                group_id: "grp-1".into(),
+                name: Some("Release Triage".into()),
+                is_primary: false,
+            },
+        )
+        .await
+        .expect("insert secondary group session");
+        assert!(!secondary_gs.is_primary);
+        GroupChatMessageV2Db::insert(
+            &pool,
+            NewGroupChatMessageV2Row {
+                id: "gmsg-2".into(),
+                group_id: "grp-1".into(),
+                session_id: Some("gsess-2".into()),
+                sender_name: Some("Bob".into()),
+                content: "Check staging".into(),
+                routed_bot_ids: vec!["bot-1".into()],
+                dispatched_turns: Vec::new(),
+            },
+        )
+        .await
+        .expect("insert secondary session msg");
+        let primary_msgs = GroupChatMessageV2Db::list_by_group_session(
+            &pool,
+            "grp-1",
+            "gsess-primary",
+            true,
+            None,
+        )
+        .await
+        .expect("list primary session msgs");
+        assert_eq!(primary_msgs.len(), 1);
+        assert_eq!(primary_msgs[0].id, "gmsg-1");
+        let secondary_msgs = GroupChatMessageV2Db::list_by_group_session(
+            &pool,
+            "grp-1",
+            "gsess-2",
+            false,
+            None,
+        )
+        .await
+        .expect("list secondary session msgs");
+        assert_eq!(secondary_msgs.len(), 1);
+        assert_eq!(secondary_msgs[0].id, "gmsg-2");
 
         let membership = GroupMembershipV2Db::upsert(
             &pool,

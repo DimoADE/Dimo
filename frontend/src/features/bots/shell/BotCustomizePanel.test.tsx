@@ -181,11 +181,17 @@ describe('BotCustomizePanel', () => {
       ).toHaveBeenCalledWith('claude-code');
     });
 
-    // Save persists selected model and syncs live conversation session options (no dead localStorage write)
+    // Save button lives in the top-right header (not at bottom of form) and persists selected model + live session options
+    const header = screen.getByTestId('bot-customize-header');
+    const profileForm = screen.getByTestId('bot-customize-profile-form');
+    const saveButton = screen.getByTestId('bot-customize-save-button');
+    expect(header.contains(saveButton)).toBe(true);
+    expect(profileForm.contains(saveButton)).toBe(false);
+
     fireEvent.change(screen.getByLabelText(/^name$/i), {
       target: { value: 'Release Captain' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    fireEvent.click(saveButton);
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.update', {
@@ -221,11 +227,14 @@ describe('BotCustomizePanel', () => {
     });
     expect(window.localStorage.getItem('dimo.bot.sessionConfig.v1')).toBeNull();
 
-    // Switching to Connectors segment shows Connectors and hides Basic Info form
+    // Switching to Connectors segment shows Connectors and hides Basic Info form & top-right Save button
     fireEvent.click(screen.getByRole('radio', { name: 'Connectors' }));
     expect(screen.getByTestId('mock-connectors-slot')).toBeInTheDocument();
     expect(
       screen.queryByTestId('bot-customize-profile-form')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-customize-save-button')
     ).not.toBeInTheDocument();
   });
 

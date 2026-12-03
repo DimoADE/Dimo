@@ -3,11 +3,10 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
   BotConnectorOffer,
   BotHostEvent,
-  BotRecord,
 } from 'shared/types';
 import { useBackendTransport, type BackendTransport } from '@/lib/transport';
 
-import { botV2Keys } from './botV2Queries';
+import { botV2Keys, pruneDeletedBotFromCaches } from './botV2Queries';
 import {
   BOT_V2_HOST_EVENT_CHANNEL,
   type BotItemWithWorkers,
@@ -95,18 +94,7 @@ export function applyBotHostEventToCache(
     }
 
     case 'bot_deleted': {
-      queryClient.setQueriesData<BotRecord[]>(
-        { queryKey: ['bot_v2', 'bots'] },
-        (existing) => existing?.filter((bot) => bot.id !== event.botId)
-      );
-      queryClient.removeQueries({ queryKey: botV2Keys.bot(event.botId) });
-      queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(event.botId) });
-      void queryClient.invalidateQueries({
-        queryKey: ['bot_v2', 'list', 'for-groups'],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ['group_v2'],
-      });
+      pruneDeletedBotFromCaches(queryClient, event.botId);
       return;
     }
 
@@ -239,6 +227,9 @@ export function applyBotHostEventToCache(
           queryKey: ['group_v2', 'chat', event.groupId],
         });
         void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'chat_sessions', event.groupId],
+        });
+        void queryClient.invalidateQueries({
           queryKey: ['group_v2', 'items', event.groupId],
         });
         void queryClient.invalidateQueries({
@@ -265,7 +256,11 @@ interface SharedHostEventSubscription {
   subscribers: Set<SubscriberCallbacksRef>;
   disposed: boolean;
   unlisten?: () => void;
+  unlistenSessionStatus?: () => void;
+  sessionStatusTimer?: ReturnType<typeof setTimeout> | null;
 }
+
+const SESSION_STATUS_INVALIDATE_THROTTLE_MS = 400;
 
 const sharedSubscriptions = new WeakMap<
   BackendTransport,
@@ -298,6 +293,7 @@ function acquireSharedHostEventSubscription(
     const nextEntry: SharedHostEventSubscription = {
       subscribers: new Set([subscriberRef]),
       disposed: false,
+      sessionStatusTimer: null,
     };
     byChannel.set(channel, nextEntry);
     entry = nextEntry;
@@ -333,6 +329,32 @@ function acquireSharedHostEventSubscription(
           nextEntry.unlisten = stop;
         }
       });
+
+    if (channel === BOT_V2_HOST_EVENT_CHANNEL) {
+      void transport
+        .listen('workspace-sessions-changed', () => {
+          if (nextEntry.disposed || nextEntry.sessionStatusTimer) {
+            return;
+          }
+          nextEntry.sessionStatusTimer = setTimeout(() => {
+            nextEntry.sessionStatusTimer = null;
+            if (nextEntry.disposed) return;
+            void queryClient.invalidateQueries({
+              queryKey: ['bot_v2', 'chat_sessions'],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ['group_v2', 'chat_sessions'],
+            });
+          }, SESSION_STATUS_INVALIDATE_THROTTLE_MS);
+        })
+        .then((stop) => {
+          if (nextEntry.disposed) {
+            stop();
+          } else {
+            nextEntry.unlistenSessionStatus = stop;
+          }
+        });
+    }
   } else {
     entry.subscribers.add(subscriberRef);
   }
@@ -344,10 +366,15 @@ function acquireSharedHostEventSubscription(
     capturedEntry.subscribers.delete(subscriberRef);
     if (capturedEntry.subscribers.size === 0) {
       capturedEntry.disposed = true;
+      if (capturedEntry.sessionStatusTimer) {
+        clearTimeout(capturedEntry.sessionStatusTimer);
+        capturedEntry.sessionStatusTimer = null;
+      }
       if (capturedByChannel.get(channel) === capturedEntry) {
         capturedByChannel.delete(channel);
       }
       capturedEntry.unlisten?.();
+      capturedEntry.unlistenSessionStatus?.();
     }
   };
 }

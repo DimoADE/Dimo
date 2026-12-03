@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Users } from 'lucide-react';
 import {
@@ -13,24 +13,27 @@ import {
 } from '@/components/ui/astryx-select';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { useBotHostEvents } from '@/features/bots/api';
+import {
+  useBotHostEvents,
+  type WorkerHandOverResult,
+} from '@/features/bots/api';
 import {
   deriveFallbackGroupAvatars,
   getBotAvatar,
   useBotAvatarVersion,
   useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
+import { WorkerTimelineDrawer } from '@/features/bots/items-workers';
 import {
   FloatingGlassCapsule,
   type GlassCapsuleSectionId,
 } from '@/features/bots/shell/FloatingGlassCapsule';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
-import { GroupPulsePanel } from '@/features/collaboration/GroupPulsePanel';
 import { DEFAULT_MASTER_BOT_AVATAR } from '@/features/collaboration/MemberBotAvatar';
-import type { PulseRosterOption } from '@/features/collaboration/PulseRuleProposalCard';
 import '@/features/collaboration/collaboration.css';
 
 import { CreateGroupDialog } from './CreateGroupDialog';
+import { GroupAutomationsTab } from './GroupAutomationsTab';
 import { GroupCharterPanel } from './GroupCharterPanel';
 import { GroupChatPanel } from './GroupChatPanel';
 import { GroupCustomizePanel } from './GroupCustomizePanel';
@@ -47,10 +50,17 @@ import {
 
 export interface GlobalGroupWorkbenchProps {
   initialGroupId?: string | null;
+  initialSection?: GlassCapsuleSectionId | null;
+  sectionNonce?: number;
   availableBots?: BotRecord[];
   onSelectGroupId?: (groupId: string) => void;
   onSelectItem?: (item: BotItemRecord) => void;
   onNavigateToBot?: (botId: string) => void;
+  onOpenWorkspaceConversation?: (
+    projectId: string,
+    workspaceId: string,
+    conversationId: string
+  ) => void;
   compact?: boolean;
   /** Hides both the left sidebar and compact switcher when hosted alongside an external directory. */
   hideSidebar?: boolean;
@@ -58,10 +68,13 @@ export interface GlobalGroupWorkbenchProps {
 
 export function GlobalGroupWorkbench({
   initialGroupId = null,
+  initialSection = null,
+  sectionNonce,
   availableBots: providedBots,
   onSelectGroupId,
   onSelectItem,
   onNavigateToBot,
+  onOpenWorkspaceConversation,
   compact = false,
   hideSidebar = false,
 }: GlobalGroupWorkbenchProps) {
@@ -79,15 +92,28 @@ export function GlobalGroupWorkbench({
     initialGroupId
   );
   const [activeSection, setActiveSection] =
-    useState<GlassCapsuleSectionId | null>(null);
-  const [tasksSubTab, setTasksSubTab] = useState<'items' | 'pulse'>('items');
+    useState<GlassCapsuleSectionId | null>(initialSection);
+  const [tasksSubTab, setTasksSubTab] = useState<'automations' | 'items'>(
+    'automations'
+  );
   const [createOpen, setCreateOpen] = useState(false);
+  const [timelineTarget, setTimelineTarget] = useState<{
+    conversationId: string;
+    targetEnvironmentId: string | null;
+    targetProjectId?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (initialGroupId) {
       setSelectedGroupId(initialGroupId);
     }
   }, [initialGroupId]);
+
+  useEffect(() => {
+    if (sectionNonce !== undefined) {
+      setActiveSection(initialSection ?? null);
+    }
+  }, [initialSection, sectionNonce]);
 
   useEffect(() => {
     if (selectedGroupId && groups.some((g) => g.id === selectedGroupId)) {
@@ -99,9 +125,35 @@ export function GlobalGroupWorkbench({
   const handleSelectGroup = (groupId: string) => {
     setSelectedGroupId(groupId);
     setActiveSection(null);
-    setTasksSubTab('items');
+    setTasksSubTab('automations');
     onSelectGroupId?.(groupId);
   };
+
+  const handleOpenWorkerTimeline = useCallback(
+    (
+      conversationId: string,
+      targetEnvironmentId: string | null,
+      targetProjectId?: string | null
+    ) => {
+      setTimelineTarget({
+        conversationId,
+        targetEnvironmentId,
+        targetProjectId: targetProjectId ?? null,
+      });
+    },
+    []
+  );
+
+  const handleWorkerHandedOver = useCallback(
+    (result: WorkerHandOverResult) => {
+      setTimelineTarget({
+        conversationId: result.promotedConversationId,
+        targetEnvironmentId: result.worker.targetEnvironmentId,
+        targetProjectId: result.worker.targetProjectId,
+      });
+    },
+    []
+  );
 
   const { data: groupDetail, isLoading: loadingDetail } =
     useGlobalGroupDetail(selectedGroupId);
@@ -127,16 +179,6 @@ export function GlobalGroupWorkbench({
           groupDetail.group.name
         );
   }, [availableBots, avatarVersion, groupDetail]);
-
-  const pulseRoster = useMemo<PulseRosterOption[]>(() => {
-    if (!groupDetail) return [];
-    const botsById = new Map(availableBots.map((b) => [b.id, b]));
-    return groupDetail.memberships.map((m) => ({
-      memberId: m.botId,
-      nickname: botsById.get(m.botId)?.name ?? m.botId,
-      role: m.role,
-    }));
-  }, [availableBots, groupDetail]);
 
   const leadBotId = useMemo(() => {
     if (!groupDetail) return null;
@@ -193,17 +235,8 @@ export function GlobalGroupWorkbench({
   const handleCreated = (detail: GroupSpaceV2Detail) => {
     setSelectedGroupId(detail.group.id);
     setActiveSection(null);
-    setTasksSubTab('items');
+    setTasksSubTab('automations');
     onSelectGroupId?.(detail.group.id);
-  };
-
-  const handleDeleted = (deletedId: string) => {
-    const next = groups.find((g) => g.id !== deletedId);
-    const nextId = next?.id ?? null;
-    setSelectedGroupId(nextId);
-    setActiveSection(null);
-    setTasksSubTab('items');
-    onSelectGroupId?.(nextId ?? '');
   };
 
   return (
@@ -306,6 +339,7 @@ export function GlobalGroupWorkbench({
               <GroupChatPanel
                 groupId={groupDetail.group.id}
                 groupName={groupDetail.group.name}
+                groupHomePath={groupDetail.group.homePath}
                 groupStatus={groupDetail.group.status}
                 governanceMode={groupDetail.group.governanceMode}
                 memberships={groupDetail.memberships}
@@ -317,65 +351,76 @@ export function GlobalGroupWorkbench({
             </div>
 
             {activeSection === 'tasks' && (
-              <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
-                <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
-                  <div className="flex shrink-0 items-center justify-between gap-3">
+              <div className="relative h-full overflow-y-auto px-4 pb-8 pt-16">
+                <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-3">
+                  <div
+                    data-testid="group-tasks-header"
+                    className="flex shrink-0 items-center justify-between gap-3"
+                  >
                     <h2 className="text-base font-semibold text-foreground">
                       {t('capsule.tasks')}
                     </h2>
                     <SegmentedControl
-                      label={t('groups.tasks.subTabsAria')}
+                      label={t('capsule.tasks')}
                       size="sm"
                       layout="hug"
                       value={tasksSubTab}
                       onChange={(value: string) => {
-                        if (value === 'items' || value === 'pulse') {
-                          setTasksSubTab(value);
-                        }
+                        setTasksSubTab(
+                          value === 'items' ? 'items' : 'automations'
+                        );
                       }}
                     >
                       <SegmentedControlItem
-                        value="items"
-                        label={t('groups.tasks.sharedItemsTab')}
+                        value="automations"
+                        label={t('capsule.tasksAutomations')}
                       />
                       <SegmentedControlItem
-                        value="pulse"
-                        label={t('groups.tasks.pulseTab')}
+                        value="items"
+                        label={
+                          activeTasksCount > 0
+                            ? `${t('capsule.tasksItems')} (${activeTasksCount})`
+                            : t('capsule.tasksItems')
+                        }
                       />
                     </SegmentedControl>
                   </div>
 
-                  {tasksSubTab === 'items' ? (
+                  {tasksSubTab === 'automations' ? (
+                    <GroupAutomationsTab
+                      groupId={groupDetail.group.id}
+                      groupName={groupDetail.group.name}
+                      memberships={groupDetail.memberships}
+                      availableBots={availableBots}
+                      leadBotId={leadBotId}
+                    />
+                  ) : (
                     <GroupSharedItemsPanel
                       groupId={groupDetail.group.id}
                       memberships={groupDetail.memberships}
                       availableBots={availableBots}
                       onSelectItem={onSelectItem}
+                      onOpenConversation={handleOpenWorkerTimeline}
+                      onWorkerHandedOver={handleWorkerHandedOver}
                     />
-                  ) : (
-                    <section
-                      data-testid="group-pulse-panel-section"
-                      className="settings-surface rounded-lg p-4"
-                    >
-                      <GroupPulsePanel
-                        spaceId={groupDetail.group.id}
-                        spaceName={groupDetail.group.name}
-                        leadMemberId={leadBotId}
-                        roster={pulseRoster}
-                      />
-                    </section>
                   )}
                 </div>
               </div>
             )}
 
             {activeSection === 'files' && (
-              <div className="h-full overflow-y-auto px-4 pb-8 pt-16">
-                <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
-                  <h2 className="text-base font-semibold text-foreground">
-                    {t('capsule.files')}
-                  </h2>
-                  <GroupCharterPanel groupId={groupDetail.group.id} />
+              <div className="flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4 pt-16">
+                <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col gap-3">
+                  <GroupCharterPanel
+                    groupId={groupDetail.group.id}
+                    groupSlug={groupDetail.group.slug}
+                    homePath={groupDetail.group.homePath}
+                    headerTitle={
+                      <h2 className="text-base font-semibold text-foreground">
+                        {t('capsule.files')}
+                      </h2>
+                    }
+                  />
                 </div>
               </div>
             )}
@@ -386,6 +431,7 @@ export function GlobalGroupWorkbench({
                 availableBots={availableBots}
                 sharedItems={sharedItems}
                 onNavigateToBot={onNavigateToBot}
+                onJumpToChat={() => setActiveSection(null)}
               />
             )}
 
@@ -393,7 +439,6 @@ export function GlobalGroupWorkbench({
               <GroupCustomizePanel
                 detail={groupDetail}
                 availableBots={availableBots}
-                onDeleted={handleDeleted}
               />
             )}
           </>
@@ -405,6 +450,26 @@ export function GlobalGroupWorkbench({
         onOpenChange={setCreateOpen}
         availableBots={availableBots}
         onCreated={handleCreated}
+      />
+
+      <WorkerTimelineDrawer
+        conversationId={timelineTarget?.conversationId ?? null}
+        targetEnvironmentId={timelineTarget?.targetEnvironmentId ?? null}
+        targetProjectId={timelineTarget?.targetProjectId ?? null}
+        onClose={() => setTimelineTarget(null)}
+        onOpenInWorkspace={
+          onOpenWorkspaceConversation && timelineTarget?.conversationId
+            ? (workspaceId, conversationId, projectId) => {
+                if (!workspaceId || !conversationId) return;
+                onOpenWorkspaceConversation(
+                  projectId ?? timelineTarget.targetProjectId ?? '',
+                  workspaceId,
+                  conversationId
+                );
+                setTimelineTarget(null);
+              }
+            : undefined
+        }
       />
     </div>
   );

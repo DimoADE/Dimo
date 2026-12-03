@@ -6,11 +6,13 @@ import {
 } from '@tanstack/react-query';
 import { useMemo, useRef } from 'react';
 import type {
+  BotChatSessionSummary,
   BotHomeFileContent,
   BotHomeFileEntry,
   BotItemRecord,
   BotItemStatus,
   BotStatus,
+  GroupChatSessionEnsureResult,
   GroupGovernanceMode,
   GroupMemberRole,
   GroupMembershipV2Record,
@@ -147,6 +149,8 @@ export const globalGroupsQueryKeys = {
   items: (groupId: string, status?: BotItemStatus | null) =>
     ['group_v2', 'items', groupId, status ?? 'all'] as const,
   chat: (groupId: string) => ['group_v2', 'chat', groupId] as const,
+  chatSessions: (groupId: string) =>
+    ['group_v2', 'chat_sessions', groupId] as const,
   charter: (groupId: string) => ['group_v2', 'charter', groupId] as const,
   homeList: (groupId: string, prefix?: string) =>
     ['group_v2', 'home_list', groupId, prefix ?? ''] as const,
@@ -603,7 +607,238 @@ export function useSendGroupChat() {
         queryKey: globalGroupsQueryKeys.chat(variables.groupId),
       });
       void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chatSessions(variables.groupId),
+      });
+      void queryClient.invalidateQueries({
         queryKey: globalGroupsQueryKeys.usageSummary(variables.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'list'],
+      });
+    },
+  });
+}
+
+export function useGroupChatSessions(groupId: string | null) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.chatSessions(groupId ?? ''),
+    enabled: Boolean(groupId),
+    staleTime: 15_000,
+    retry: false,
+    queryFn: async (): Promise<BotChatSessionSummary[]> => {
+      try {
+        const result = await transport.call('group_v2.chat_list_sessions', {
+          groupId,
+        });
+        return Array.isArray(result) ? (result as BotChatSessionSummary[]) : [];
+      } catch {
+        return [];
+      }
+    },
+  });
+}
+
+export function useGroupsChatSessionsMap(
+  groupIds: readonly string[],
+  options?: { enabled?: boolean }
+): Record<string, BotChatSessionSummary[]> {
+  const transport = useBackendTransport();
+  const enabled = options?.enabled ?? true;
+  const dedupedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of groupIds) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      dedupedIds.push(id);
+    }
+  }
+  const idsKey = dedupedIds.join('\u0000');
+  const stableUniqueIds = useMemo(
+    () => (idsKey ? idsKey.split('\u0000') : []),
+    [idsKey]
+  );
+
+  const queries = useMemo(
+    () =>
+      enabled
+        ? stableUniqueIds.map((groupId) => ({
+            queryKey: globalGroupsQueryKeys.chatSessions(groupId),
+            staleTime: 15_000,
+            retry: false,
+            queryFn: async (): Promise<BotChatSessionSummary[]> => {
+              try {
+                const result = await transport.call(
+                  'group_v2.chat_list_sessions',
+                  { groupId }
+                );
+                return Array.isArray(result)
+                  ? (result as BotChatSessionSummary[])
+                  : [];
+              } catch {
+                return [];
+              }
+            },
+          }))
+        : [],
+    [enabled, stableUniqueIds, transport]
+  );
+
+  const prevMapRef = useRef<Record<string, BotChatSessionSummary[]>>({});
+
+  return useQueries({
+    queries,
+    combine: (results) => {
+      const prev = prevMapRef.current;
+      if (!enabled) {
+        if (Object.keys(prev).length === 0) return prev;
+        prevMapRef.current = {};
+        return prevMapRef.current;
+      }
+      let count = 0;
+      let same = true;
+      for (let i = 0; i < stableUniqueIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          count += 1;
+          if (prev[stableUniqueIds[i]] !== data) {
+            same = false;
+          }
+        }
+      }
+      if (same && Object.keys(prev).length === count) {
+        return prev;
+      }
+      const next: Record<string, BotChatSessionSummary[]> = {};
+      for (let i = 0; i < stableUniqueIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          next[stableUniqueIds[i]] = data;
+        }
+      }
+      prevMapRef.current = next;
+      return next;
+    },
+  });
+}
+
+export function useNewGroupChatSession() {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (groupId: string) => {
+      const result = await transport.call('group_v2.chat_new_session', {
+        groupId,
+      });
+      return result as GroupChatSessionEnsureResult;
+    },
+    onSuccess: (result) => {
+      const now = new Date().toISOString();
+      queryClient.setQueryData(globalGroupsQueryKeys.chat(result.groupId), []);
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        globalGroupsQueryKeys.chatSessions(result.groupId),
+        (existing) => {
+          const prev = existing ?? [];
+          const hasPrimary = prev.some((s) => s.isPrimary);
+          const demoted = prev
+            .filter((s) => s.conversationId !== result.sessionId)
+            .map((s) => (s.isActive ? { ...s, isActive: false } : s));
+          const createdEntry: BotChatSessionSummary = {
+            conversationId: result.sessionId,
+            name: null,
+            agentId: null,
+            status: 'todo',
+            isActive: true,
+            isPrimary: !hasPrimary && demoted.length === 0,
+            createdAt: now,
+            updatedAt: now,
+            messageCount: 0,
+          };
+          return [createdEntry, ...demoted];
+        }
+      );
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chat(result.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chatSessions(result.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'list'],
+      });
+    },
+  });
+}
+
+export function useSwitchGroupChatSession() {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      groupId,
+      sessionId,
+    }: {
+      groupId: string;
+      sessionId: string;
+    }) => {
+      const result = await transport.call('group_v2.chat_switch_session', {
+        groupId,
+        sessionId,
+      });
+      return result as GroupChatSessionEnsureResult;
+    },
+    onSuccess: (result) => {
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        globalGroupsQueryKeys.chatSessions(result.groupId),
+        (existing) =>
+          existing?.map((s) => ({
+            ...s,
+            isActive: s.conversationId === result.sessionId,
+          }))
+      );
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chat(result.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chatSessions(result.groupId),
+      });
+    },
+  });
+}
+
+export function useDeleteGroupChatSession() {
+  const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      groupId,
+      sessionId,
+    }: {
+      groupId: string;
+      sessionId: string;
+    }) => {
+      const result = await transport.call('group_v2.chat_delete_session', {
+        groupId,
+        sessionId,
+      });
+      return result as GroupChatSessionEnsureResult;
+    },
+    onSuccess: (result, variables) => {
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        globalGroupsQueryKeys.chatSessions(result.groupId),
+        (existing) =>
+          existing
+            ?.filter((s) => s.conversationId !== variables.sessionId)
+            .map((s) => ({
+              ...s,
+              isActive: s.conversationId === result.sessionId,
+            }))
+      );
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chat(result.groupId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: globalGroupsQueryKeys.chatSessions(result.groupId),
       });
       void queryClient.invalidateQueries({
         queryKey: ['group_v2', 'list'],

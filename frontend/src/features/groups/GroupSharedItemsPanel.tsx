@@ -1,415 +1,494 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useQueries } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useQueryClient } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  CheckCircle2,
-  Circle,
-  Clock,
-  Layers,
-  Loader2,
-  Plus,
-  XCircle,
-} from 'lucide-react';
+import { Check, Layers, X } from 'lucide-react';
 import type {
   BotItemRecord,
-  BotItemStatus,
   BotRecord,
+  BotWorkerRunRecord,
   GroupMembershipV2Record,
 } from 'shared/types';
 
-import {
-  AstryxSelect,
-  type AstryxSelectOption,
-} from '@/components/ui/astryx-select';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
 import {
-  formatLocaleDateTime,
-  translateItemPriority,
-  translateItemSourceKind,
-  translateItemStatus,
-} from '@/features/bots/api/botFormatters';
-import { useCreateBotItemMutation } from '@/features/bots/api';
+  botV2Keys,
+  useBotTopologyQuery,
+  useBotV2Api,
+  useCancelWorkerMutation,
+  useHandOverWorkerMutation,
+  useUpdateBotItemMutation,
+  type BotItemWithWorkers,
+  type WorkerHandOverResult,
+} from '@/features/bots/api';
+import {
+  getBotAvatar,
+  useBotAvatarVersion,
+} from '@/features/bots/api/botAvatarStore';
 import { NeedsYouResolutionCard } from '@/features/bots/items-workers/NeedsYouResolutionCard';
+import { WorkerInspectorDrawer } from '@/features/bots/items-workers/WorkerInspectorDrawer';
+import { WorkerSessionRow } from '@/features/bots/items-workers/WorkerSessionRow';
+import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import { cn } from '@/lib/utils';
 
-import { globalGroupsQueryKeys, useGroupSharedItems } from './useGlobalGroups';
-
-const STATUS_FILTERS: Array<{
-  value: BotItemStatus | 'all';
-  labelKey: string;
-}> = [
-  { value: 'all', labelKey: 'items.filters.all' },
-  { value: 'open', labelKey: 'items.filters.open' },
-  { value: 'working', labelKey: 'items.filters.working' },
-  { value: 'needs_you', labelKey: 'items.filters.needsYou' },
-  { value: 'waiting', labelKey: 'items.filters.waiting' },
-  { value: 'done', labelKey: 'items.filters.done' },
-];
-
-function StatusIcon({ status }: { status: BotItemStatus }) {
-  switch (status) {
-    case 'working':
-      return <Loader2 className="h-3 w-3 animate-spin" />;
-    case 'needs_you':
-      return <AlertCircle className="h-3 w-3" />;
-    case 'waiting':
-      return <Clock className="h-3 w-3" />;
-    case 'done':
-      return <CheckCircle2 className="h-3 w-3" />;
-    case 'dismissed':
-      return <XCircle className="h-3 w-3" />;
-    case 'open':
-    default:
-      return <Circle className="h-3 w-3" />;
-  }
-}
-
-function statusPillTone(status: BotItemStatus): string {
-  switch (status) {
-    case 'working':
-      return 'bg-[hsl(var(--info)/0.14)] text-foreground';
-    case 'needs_you':
-      return 'bg-[hsl(var(--warning)/0.18)] text-[var(--status-warning-text)]';
-    case 'done':
-      return 'bg-[hsl(var(--success)/0.14)] text-[var(--status-success-text)]';
-    case 'waiting':
-    case 'dismissed':
-      return 'bg-[var(--surface-control)] text-muted-foreground';
-    case 'open':
-    default:
-      return 'bg-[var(--surface-control)] text-foreground';
-  }
-}
+import { useGroupSharedItems } from './useGlobalGroups';
 
 export interface GroupSharedItemsPanelProps {
   groupId: string;
   memberships: GroupMembershipV2Record[];
   availableBots: BotRecord[];
+  selectedItemId?: string | null;
+  nowMs?: number;
   onSelectItem?: (item: BotItemRecord) => void;
+  onOpenConversation?: (
+    conversationId: string,
+    targetEnvironmentId: string | null,
+    targetProjectId?: string | null
+  ) => void;
+  renderConversationTimeline?: (
+    conversationId: string,
+    targetEnvironmentId: string | null
+  ) => ReactNode;
+  onWorkerHandedOver?: (result: WorkerHandOverResult) => void;
+}
+
+interface GroupWorkerSessionEntry {
+  worker: BotWorkerRunRecord;
+  item: BotItemRecord;
+}
+
+function ItemOwnerBadge({
+  itemId,
+  botId,
+  botName,
+  avatarVersion,
+}: {
+  itemId: string;
+  botId: string;
+  botName: string;
+  avatarVersion: number;
+}) {
+  const avatar = getBotAvatar(botId, botName, avatarVersion);
+  return (
+    <span
+      data-testid={`group-item-owner-${itemId}`}
+      className="inline-flex max-w-[160px] shrink-0 items-center gap-1 rounded-md bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-foreground"
+    >
+      <MemberBotAvatar
+        config={avatar}
+        animated={false}
+        className="h-3.5 w-3.5 shrink-0"
+      />
+      <span className="truncate">{botName}</span>
+    </span>
+  );
 }
 
 export function GroupSharedItemsPanel({
   groupId,
   memberships,
   availableBots,
+  selectedItemId = null,
+  nowMs,
   onSelectItem,
+  onOpenConversation,
+  renderConversationTimeline,
+  onWorkerHandedOver,
 }: GroupSharedItemsPanelProps) {
-  const { t, i18n } = useTranslation('bots');
-  const queryClient = useQueryClient();
-  const createItemMutation = useCreateBotItemMutation();
-  const [statusFilter, setStatusFilter] = useState<BotItemStatus | 'all'>(
-    'all'
-  );
-  const [botFilter, setBotFilter] = useState<string>('all');
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newTitle, setNewTitle] = useState('');
-  const [newSummary, setNewSummary] = useState('');
-  const [newBotId, setNewBotId] = useState('');
-  const [createError, setCreateError] = useState<string | null>(null);
+  const { t } = useTranslation('bots');
+  const api = useBotV2Api();
+  const avatarVersion = useBotAvatarVersion();
+
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [pendingWorkerId, setPendingWorkerId] = useState<string | null>(null);
+  const [pendingItemId, setPendingItemId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    setBotFilter('all');
-    setShowCreateForm(false);
-    setNewTitle('');
-    setNewSummary('');
-    setNewBotId(memberships[0]?.botId ?? '');
-    setCreateError(null);
-  }, [groupId, memberships]);
+    setSelectedWorkerId(null);
+    setActionError(null);
+  }, [groupId]);
 
-  const { data: items = [], isLoading } = useGroupSharedItems(
-    groupId,
-    statusFilter === 'all' ? null : statusFilter
+  const itemsQuery = useGroupSharedItems(groupId);
+  const topologyQuery = useBotTopologyQuery();
+  const cancelMutation = useCancelWorkerMutation();
+  const handOverMutation = useHandOverWorkerMutation();
+  const updateItemMutation = useUpdateBotItemMutation();
+
+  const sharedItems = useMemo(
+    () => (Array.isArray(itemsQuery.data) ? itemsQuery.data : []),
+    [itemsQuery.data]
   );
 
-  const botsById = useMemo(() => {
-    const map = new Map<string, BotRecord>();
+  const botNameMap = useMemo(() => {
+    const map = new Map<string, string>();
     for (const bot of availableBots) {
-      map.set(bot.id, bot);
+      map.set(bot.id, bot.name);
+    }
+    for (const member of memberships) {
+      if (!map.has(member.botId)) {
+        map.set(member.botId, member.botId);
+      }
     }
     return map;
-  }, [availableBots]);
+  }, [availableBots, memberships]);
 
-  const memberBotOptions = useMemo<AstryxSelectOption[]>(
+  const itemBotIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of sharedItems) {
+      if (item.botId) {
+        ids.add(item.botId);
+      }
+    }
+    return Array.from(ids).sort();
+  }, [sharedItems]);
+
+  const workerQueries = useQueries({
+    queries: itemBotIds.map((botId) => ({
+      queryKey: botV2Keys.itemsForGroup(botId, groupId),
+      queryFn: async () => {
+        try {
+          return await api.listBotItems({ botId, groupId });
+        } catch {
+          return [] as BotItemWithWorkers[];
+        }
+      },
+      enabled: Boolean(groupId && botId),
+      staleTime: 30_000,
+    })),
+  });
+
+  const entries = useMemo<BotItemWithWorkers[]>(() => {
+    const enrichedByItemId = new Map<string, BotItemWithWorkers>();
+    for (const query of workerQueries) {
+      for (const entry of query.data ?? []) {
+        enrichedByItemId.set(entry.item.id, entry);
+      }
+    }
+    return sharedItems.map((item) => {
+      const enriched = enrichedByItemId.get(item.id);
+      if (enriched) {
+        return enriched;
+      }
+      return { item, workers: [] };
+    });
+  }, [sharedItems, workerQueries]);
+
+  const needsYouItems = useMemo(
     () =>
-      memberships.map((m) => ({
-        value: m.botId,
-        label: botsById.get(m.botId)?.name ?? m.botId,
-      })),
-    [botsById, memberships]
+      entries
+        .map((entry) => entry.item)
+        .filter((item) => item.status === 'needs_you'),
+    [entries]
   );
 
-  const botFilterOptions = useMemo<AstryxSelectOption[]>(
-    () => [
-      { value: 'all', label: t('groups.items.allMemberBots') },
-      ...memberBotOptions,
-    ],
-    [memberBotOptions, t]
+  const standaloneItems = useMemo(
+    () =>
+      entries
+        .filter(
+          (entry) =>
+            entry.workers.length === 0 &&
+            entry.item.status !== 'needs_you' &&
+            entry.item.status !== 'dismissed'
+        )
+        .map((entry) => entry.item),
+    [entries]
   );
 
-  const groupItemsQueryPrefix = useMemo(
-    () => globalGroupsQueryKeys.items(groupId).slice(0, 3),
-    [groupId]
-  );
+  const workerSessions = useMemo<GroupWorkerSessionEntry[]>(() => {
+    const list: GroupWorkerSessionEntry[] = [];
+    for (const { item, workers } of entries) {
+      for (const worker of workers) {
+        list.push({ worker, item });
+      }
+    }
+    return list.sort((a, b) =>
+      b.worker.updatedAt.localeCompare(a.worker.updatedAt)
+    );
+  }, [entries]);
 
-  const visibleItems = useMemo(() => {
-    if (botFilter === 'all') return items;
-    return items.filter((item) => item.botId === botFilter);
-  }, [items, botFilter]);
+  const selectedWorker = useMemo<BotWorkerRunRecord | null>(() => {
+    if (!selectedWorkerId) return null;
+    return (
+      workerSessions.find((entry) => entry.worker.id === selectedWorkerId)
+        ?.worker ?? null
+    );
+  }, [selectedWorkerId, workerSessions]);
 
-  const handleCreateItem = async (event: FormEvent) => {
-    event.preventDefault();
-    const trimmedTitle = newTitle.trim();
-    const targetBotId = newBotId || memberships[0]?.botId || '';
-    if (!trimmedTitle || !targetBotId) return;
-    setCreateError(null);
+  const handleOpenWorker = (worker: BotWorkerRunRecord) => {
+    if (worker.conversationId && onOpenConversation) {
+      onOpenConversation(
+        worker.conversationId,
+        worker.targetEnvironmentId,
+        worker.targetProjectId
+      );
+      return;
+    }
+    setSelectedWorkerId(worker.id);
+  };
+
+  const handleInspectWorker = (worker: BotWorkerRunRecord) => {
+    setSelectedWorkerId(worker.id);
+  };
+
+  const handleCancelWorker = async (worker: BotWorkerRunRecord) => {
+    setActionError(null);
+    setPendingWorkerId(worker.id);
     try {
-      await createItemMutation.mutateAsync({
-        botId: targetBotId,
-        groupId,
-        parentItemId: null,
-        title: trimmedTitle,
-        summary: newSummary.trim(),
-        status: 'open',
-        priority: 'normal',
-        sourceKind: 'user',
-        sourceRef: null,
+      await cancelMutation.mutateAsync({ workerRunId: worker.id });
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? error.message
+          : t('workers.inspector.cancelError')
+      );
+    } finally {
+      setPendingWorkerId(null);
+    }
+  };
+
+  const handleHandOverWorker = async (worker: BotWorkerRunRecord) => {
+    setActionError(null);
+    setPendingWorkerId(worker.id);
+    try {
+      const result = await handOverMutation.mutateAsync(worker.id);
+      onWorkerHandedOver?.(result);
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? error.message
+          : t('workers.inspector.handOverError')
+      );
+    } finally {
+      setPendingWorkerId(null);
+    }
+  };
+
+  const handleUpdateStandaloneItem = async (
+    item: BotItemRecord,
+    nextStatus: 'done' | 'dismissed'
+  ) => {
+    setActionError(null);
+    setPendingItemId(item.id);
+    try {
+      await updateItemMutation.mutateAsync({
+        itemId: item.id,
+        expectedVersion: item.version,
+        title: null,
+        summary: null,
+        status: nextStatus,
+        priority: null,
         needsYouReason: null,
         needsYouPayload: null,
         waitingUntil: null,
         waitingEventTopic: null,
       });
-      await queryClient.invalidateQueries({
-        queryKey: groupItemsQueryPrefix,
-      });
-      setNewTitle('');
-      setNewSummary('');
-      setShowCreateForm(false);
-    } catch (err) {
-      setCreateError(
-        err instanceof Error ? err.message : t('items.createError', { defaultValue: 'Failed to create item.' })
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : t('items.updateError')
       );
+    } finally {
+      setPendingItemId(null);
     }
   };
 
   return (
-    <section
-      aria-label={t('groups.items.sectionAria')}
-      className="settings-surface flex flex-col gap-3 rounded-lg p-4"
+    <div
+      className="relative flex min-h-full flex-1 flex-col gap-3"
+      data-testid="group-shared-items-panel"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Layers className="h-3.5 w-3.5 text-muted-foreground" />
-          <h3 className="text-xs font-semibold text-foreground">
-            {t('groups.items.title')}
-          </h3>
-          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-            {visibleItems.length}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <AstryxSelect
-            size="compact"
-            ariaLabel={t('groups.items.filterByBotAria')}
-            className="w-auto min-w-[140px]"
-            value={botFilter}
-            options={botFilterOptions}
-            onChange={setBotFilter}
-          />
-          {memberships.length > 0 && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              data-testid="group-shared-item-new-btn"
-              onClick={() => setShowCreateForm((open) => !open)}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              {t('groups.items.newItem', { defaultValue: 'New Item' })}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {showCreateForm && memberships.length > 0 && (
-        <form
-          onSubmit={(e) => void handleCreateItem(e)}
-          className="flex flex-col gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-control)] p-3"
-          data-testid="group-shared-item-create-form"
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-md bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
         >
-          <div className="flex flex-wrap gap-2">
-            <Input
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder={t('groups.items.newTitlePlaceholder', {
-                defaultValue: 'Item title...',
-              })}
-              className="h-7 min-w-[180px] flex-1 px-2 text-xs"
-              autoFocus
-            />
-            <AstryxSelect
-              size="compact"
-              ariaLabel={t('groups.items.assigneeBotAria', {
-                defaultValue: 'Owner Bot',
-              })}
-              className="w-auto min-w-[140px]"
-              value={newBotId || memberships[0]?.botId || ''}
-              options={memberBotOptions}
-              onChange={setNewBotId}
-            />
-          </div>
-          <Input
-            value={newSummary}
-            onChange={(e) => setNewSummary(e.target.value)}
-            placeholder={t('groups.items.newSummaryPlaceholder', {
-              defaultValue: 'Optional summary or acceptance criteria...',
-            })}
-            className="h-7 px-2 text-xs"
-          />
-          {createError && (
-            <p role="alert" className="text-xs text-[var(--status-danger-text)]">
-              {createError}
-            </p>
-          )}
-          <div className="flex justify-end gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => setShowCreateForm(false)}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="xs"
-              disabled={!newTitle.trim() || createItemMutation.isPending}
-            >
-              {t('common.create', { defaultValue: 'Create' })}
-            </Button>
-          </div>
-        </form>
+          {actionError}
+        </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-1">
-        {STATUS_FILTERS.map((filter) => {
-          const active = statusFilter === filter.value;
-          return (
-            <button
-              key={filter.value}
-              type="button"
-              onClick={() => setStatusFilter(filter.value)}
-              className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
-                active
-                  ? 'bg-primary text-[var(--primary-control-foreground)]'
-                  : 'bg-[var(--surface-control)] text-muted-foreground hover:bg-[var(--surface-control-hover)] hover:text-foreground'
-              }`}
-            >
-              {t(filter.labelKey as never)}
-            </button>
-          );
-        })}
-      </div>
-
-      {isLoading ? (
-        <p className="py-6 text-center text-xs text-muted-foreground">
-          {t('groups.items.loading')}
-        </p>
-      ) : visibleItems.length === 0 ? (
-        <EmptyState
-          size="compact"
-          icon={<Layers />}
-          title={t('groups.items.empty')}
-          description={t('groups.items.emptyHint')}
-        />
-      ) : (
-        <div className="divide-y divide-[var(--border-subtle)]">
-          {visibleItems.map((item) => {
-            const bot = botsById.get(item.botId);
-            const botLabel = bot?.name ?? item.botId;
-
+      {needsYouItems.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {needsYouItems.map((item) => {
+            const ownerName = botNameMap.get(item.botId) ?? item.botId;
             return (
               <div
                 key={item.id}
-                role={onSelectItem ? 'button' : undefined}
-                tabIndex={onSelectItem ? 0 : undefined}
-                onClick={onSelectItem ? () => onSelectItem(item) : undefined}
-                onKeyDown={
-                  onSelectItem
-                    ? (e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectItem(item);
-                        }
-                      }
-                    : undefined
-                }
-                className="flex flex-col gap-1 px-2 py-2.5 transition-colors hover:bg-[var(--surface-control-hover)]"
+                data-testid={`worker-needs-you-${item.id}`}
+                className={cn(
+                  'settings-surface flex flex-col gap-2 rounded-lg p-3',
+                  selectedItemId === item.id &&
+                    'ring-1 ring-[var(--accent-primary)]'
+                )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium ${statusPillTone(item.status)}`}
-                    >
-                      <StatusIcon status={item.status} />
-                      {translateItemStatus(t, item.status)}
-                    </span>
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {item.title}
-                    </span>
+                  <div className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+                    {item.title}
                   </div>
-                  <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {botLabel}
-                    </span>
-                    <span>{translateItemPriority(t, item.priority)}</span>
-                  </div>
+                  <ItemOwnerBadge
+                    itemId={item.id}
+                    botId={item.botId}
+                    botName={ownerName}
+                    avatarVersion={avatarVersion}
+                  />
                 </div>
-
-                {item.summary && (
-                  <p className="line-clamp-2 text-xs text-muted-foreground">
-                    {item.summary}
-                  </p>
-                )}
-
-                {item.status === 'needs_you' && (
-                  <div
-                    className="mt-1"
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                  >
-                    <NeedsYouResolutionCard
-                      item={item}
-                      onResolved={() => {
-                        void queryClient.invalidateQueries({
-                          queryKey: groupItemsQueryPrefix,
-                        });
-                      }}
-                    />
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3 text-2xs tabular-nums text-muted-foreground">
-                  <span>
-                    {t('groups.items.sourceLabel', {
-                      source: translateItemSourceKind(t, item.sourceKind),
-                    })}
-                  </span>
-                  <span className="font-mono">v{item.version}</span>
-                  <span>
-                    {t('groups.items.updatedLabel', {
-                      time: formatLocaleDateTime(item.updatedAt, i18n.language),
-                    })}
-                  </span>
-                </div>
+                <NeedsYouResolutionCard item={item} />
               </div>
             );
           })}
         </div>
       )}
-    </section>
+
+      {standaloneItems.length > 0 && (
+        <div
+          role="list"
+          aria-label={t('items.listAria')}
+          className="flex flex-col gap-1.5"
+        >
+          {standaloneItems.map((item) => {
+            const busy = pendingItemId === item.id;
+            const ownerName = botNameMap.get(item.botId) ?? item.botId;
+            return (
+              <div
+                key={item.id}
+                role="listitem"
+                data-testid={`group-shared-item-${item.id}`}
+                className={cn(
+                  'settings-surface flex items-center justify-between gap-2 rounded-lg px-3 py-2.5',
+                  selectedItemId === item.id &&
+                    'ring-1 ring-[var(--accent-primary)]'
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onSelectItem ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectItem(item)}
+                        className="truncate text-left text-xs font-medium text-foreground hover:underline"
+                      >
+                        {item.title}
+                      </button>
+                    ) : (
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {item.title}
+                      </span>
+                    )}
+                    <Badge variant="outline" className="text-2xs">
+                      {t(`items.status.${item.status}`)}
+                    </Badge>
+                    <ItemOwnerBadge
+                      itemId={item.id}
+                      botId={item.botId}
+                      botName={ownerName}
+                      avatarVersion={avatarVersion}
+                    />
+                  </div>
+                  {item.summary ? (
+                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      {item.summary}
+                    </p>
+                  ) : null}
+                </div>
+                {item.status !== 'done' ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      aria-label={t('items.status.done')}
+                      onClick={() =>
+                        void handleUpdateStandaloneItem(item, 'done')
+                      }
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      aria-label={t('items.status.dismissed')}
+                      onClick={() =>
+                        void handleUpdateStandaloneItem(item, 'dismissed')
+                      }
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {itemsQuery.isLoading ? (
+        <div className="settings-surface rounded-lg p-6 text-center text-xs text-muted-foreground">
+          {t('items.loading')}
+        </div>
+      ) : workerSessions.length === 0 ? (
+        needsYouItems.length === 0 && standaloneItems.length === 0 ? (
+          <div className="settings-surface rounded-lg p-6">
+            <EmptyState
+              size="compact"
+              icon={<Layers />}
+              title={t('workers.emptyTitle')}
+              description={t('groups.workers.emptyHint')}
+            />
+          </div>
+        ) : null
+      ) : (
+        <div
+          role="list"
+          aria-label={t('workers.listAria')}
+          className="flex flex-col gap-1.5"
+        >
+          {workerSessions.map(({ worker, item }) => {
+            const dispatcherBotId = worker.botId || item.botId;
+            const dispatcherName =
+              botNameMap.get(dispatcherBotId) ?? dispatcherBotId;
+            return (
+              <WorkerSessionRow
+                key={worker.id}
+                worker={worker}
+                item={item}
+                topology={topologyQuery.data}
+                dispatcher={{ botId: dispatcherBotId, name: dispatcherName }}
+                selected={
+                  selectedWorkerId === worker.id ||
+                  (selectedItemId != null && item.id === selectedItemId)
+                }
+                nowMs={nowMs}
+                isActionPending={pendingWorkerId === worker.id}
+                onOpen={handleOpenWorker}
+                onInspect={handleInspectWorker}
+                onCancel={(w) => void handleCancelWorker(w)}
+                onHandOver={(w) => void handleHandOverWorker(w)}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {selectedWorker && (
+        <div className="absolute inset-y-0 right-0 z-30 w-[min(420px,100%)] shadow-xl">
+          <WorkerInspectorDrawer
+            worker={selectedWorker}
+            onClose={() => setSelectedWorkerId(null)}
+            onOpenConversation={(convId, envId) =>
+              onOpenConversation?.(
+                convId,
+                envId,
+                selectedWorker.targetProjectId
+              )
+            }
+            renderConversationTimeline={renderConversationTimeline}
+            onHandedOver={onWorkerHandedOver}
+          />
+        </div>
+      )}
+    </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useMemo, useRef } from 'react';
 import {
   useMutation,
   useQueries,
@@ -6,6 +7,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import type {
+  BotChatSessionSummary,
   BotItemRecord,
   BotItemStatus,
   BotRecord,
@@ -14,6 +16,8 @@ import type {
   CreateBotItemRequest,
   CreateBotRequest,
   DispatchWorkerRequest,
+  GroupMembershipV2Record,
+  GroupSpaceV2Record,
   ResolveNeedsYouRequest,
   UpdateBotItemRequest,
   UpdateBotRequest,
@@ -39,6 +43,8 @@ export const botV2Keys = {
     status
       ? (['bot_v2', 'items', botId, status] as const)
       : (['bot_v2', 'items', botId, 'all'] as const),
+  itemsForGroup: (botId: string, groupId: string) =>
+    ['bot_v2', 'items', botId, 'group', groupId] as const,
   workerInspect: (workerRunId: string) =>
     ['bot_v2', 'worker_inspect', workerRunId] as const,
   topology: () => ['bot_v2', 'topology'] as const,
@@ -67,6 +73,21 @@ export function patchItemInBotCaches(
       return found ? next : [{ item: updatedItem, workers: [] }, ...existing];
     }
   );
+  if (updatedItem.groupId) {
+    queryClient.setQueriesData<BotItemRecord[]>(
+      { queryKey: ['group_v2', 'items', updatedItem.groupId] },
+      (existing) => {
+        if (!existing) return existing;
+        let found = false;
+        const next = existing.map((item) => {
+          if (item.id !== updatedItem.id) return item;
+          found = true;
+          return updatedItem;
+        });
+        return found ? next : [updatedItem, ...existing];
+      }
+    );
+  }
 }
 
 export function patchWorkerInBotCaches(
@@ -189,6 +210,60 @@ export function useUpdateBotMutation() {
   });
 }
 
+interface CachedGroupDetailShape {
+  group: GroupSpaceV2Record;
+  memberships: GroupMembershipV2Record[];
+}
+
+/**
+ * Authoritative client-side cache cleanup for a deleted Bot:
+ * - Filters the Bot out of all bot list caches (`['bot_v2', 'bots']`, `['bot_v2', 'list']`)
+ * - Optimistically prunes its memberships from every cached `['group_v2', 'detail']` entry
+ * - Removes all per-bot queries (detail, items, chat, automations, files, memory, connectors)
+ * - Invalidates bot & group queries so authoritative server state (e.g. promoted group lead) syncs
+ */
+export function pruneDeletedBotFromCaches(
+  queryClient: QueryClient,
+  botId: string
+): void {
+  queryClient.setQueriesData<BotRecord[]>(
+    { queryKey: ['bot_v2', 'bots'] },
+    (existing) =>
+      Array.isArray(existing) ? existing.filter((b) => b.id !== botId) : existing
+  );
+  queryClient.setQueriesData<BotRecord[]>(
+    { queryKey: ['bot_v2', 'list'] },
+    (existing) =>
+      Array.isArray(existing) ? existing.filter((b) => b.id !== botId) : existing
+  );
+  queryClient.setQueriesData<CachedGroupDetailShape>(
+    { queryKey: ['group_v2', 'detail'] },
+    (existing) => {
+      if (!existing || !Array.isArray(existing.memberships)) return existing;
+      if (!existing.memberships.some((m) => m.botId === botId)) return existing;
+      return {
+        ...existing,
+        memberships: existing.memberships.filter((m) => m.botId !== botId),
+      };
+    }
+  );
+  queryClient.removeQueries({ queryKey: botV2Keys.bot(botId) });
+  queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(botId) });
+  queryClient.removeQueries({ queryKey: botV2Keys.chatEnsure(botId) });
+  queryClient.removeQueries({ queryKey: botV2Keys.chatSessions(botId) });
+  queryClient.removeQueries({ queryKey: ['bot_v2', 'automations', botId] });
+  queryClient.removeQueries({ queryKey: ['bot_v2', 'home_files', botId] });
+  queryClient.removeQueries({ queryKey: ['bot_v2', 'memory', botId] });
+  queryClient.removeQueries({
+    queryKey: botV2Keys.connectorBindings('bot', botId),
+  });
+  void queryClient.invalidateQueries({ queryKey: ['bot_v2', 'bots'] });
+  void queryClient.invalidateQueries({
+    queryKey: ['bot_v2', 'list', 'for-groups'],
+  });
+  void queryClient.invalidateQueries({ queryKey: ['group_v2'] });
+}
+
 export function useDeleteBotMutation() {
   const api = useBotV2Api();
   const queryClient = useQueryClient();
@@ -196,12 +271,7 @@ export function useDeleteBotMutation() {
     mutationFn: ({ botId, deleteHomeDir }: { botId: string; deleteHomeDir?: boolean }) =>
       api.deleteBot(botId, deleteHomeDir),
     onSuccess: (_deleted, { botId }) => {
-      queryClient.setQueriesData<BotRecord[]>(
-        { queryKey: ['bot_v2', 'bots'] },
-        (existing) => existing?.filter((b) => b.id !== botId)
-      );
-      queryClient.removeQueries({ queryKey: botV2Keys.bot(botId) });
-      queryClient.removeQueries({ queryKey: botV2Keys.itemsRoot(botId) });
+      pruneDeletedBotFromCaches(queryClient, botId);
     },
   });
 }
@@ -427,12 +497,34 @@ export function useNewBotChatSessionMutation() {
         queryKey: botV2Keys.chatEnsure(result.botId),
       });
       queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
-      patchBotListPreview(queryClient, result.botId, null, null);
+      const now = new Date().toISOString();
+      const cachedBot = queryClient.getQueryData<BotRecord>(
+        botV2Keys.bot(result.botId)
+      );
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        botV2Keys.chatSessions(result.botId),
+        (existing) => {
+          const prev = existing ?? [];
+          const hasPrimary = prev.some((s) => s.isPrimary);
+          const demoted = prev
+            .filter((s) => s.conversationId !== result.conversationId)
+            .map((s) => (s.isActive ? { ...s, isActive: false } : s));
+          const createdEntry: BotChatSessionSummary = {
+            conversationId: result.conversationId,
+            name: null,
+            agentId: cachedBot?.defaultAgentId ?? null,
+            status: 'todo',
+            isActive: true,
+            isPrimary: !hasPrimary && demoted.length === 0,
+            createdAt: now,
+            updatedAt: now,
+            messageCount: 0,
+          };
+          return [createdEntry, ...demoted];
+        }
+      );
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatSessions(result.botId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ['bot_v2', 'bots'],
       });
     },
   });
@@ -454,11 +546,49 @@ export function useSwitchBotChatSessionMutation() {
         queryKey: botV2Keys.chatEnsure(result.botId),
       });
       queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        botV2Keys.chatSessions(result.botId),
+        (existing) =>
+          existing?.map((s) => ({
+            ...s,
+            isActive: s.conversationId === result.conversationId,
+          }))
+      );
       void queryClient.invalidateQueries({
         queryKey: botV2Keys.chatSessions(result.botId),
       });
+    },
+  });
+}
+
+export function useDeleteBotChatSessionMutation() {
+  const api = useBotV2Api();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      botId,
+      conversationId,
+    }: {
+      botId: string;
+      conversationId: string;
+    }) => api.deleteBotChatSession(botId, conversationId),
+    onSuccess: async (result, variables) => {
+      await queryClient.cancelQueries({
+        queryKey: botV2Keys.chatEnsure(result.botId),
+      });
+      queryClient.setQueryData(botV2Keys.chatEnsure(result.botId), result);
+      queryClient.setQueryData<BotChatSessionSummary[]>(
+        botV2Keys.chatSessions(result.botId),
+        (existing) =>
+          existing
+            ?.filter((s) => s.conversationId !== variables.conversationId)
+            .map((s) => ({
+              ...s,
+              isActive: s.conversationId === result.conversationId,
+            }))
+      );
       void queryClient.invalidateQueries({
-        queryKey: ['bot_v2', 'bots'],
+        queryKey: botV2Keys.chatSessions(result.botId),
       });
     },
   });
@@ -518,6 +648,166 @@ export function useBotsBadgeCounts(
         }
       });
       return counts;
+    },
+  });
+}
+
+function useStableUniqueIds(ids: readonly string[]): string[] {
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      deduped.push(id);
+    }
+  }
+  const key = deduped.join('\u0000');
+  return useMemo(() => (key ? key.split('\u0000') : []), [key]);
+}
+
+export function useBotsChatSessionsMap(
+  botIds: readonly string[],
+  options?: { enabled?: boolean }
+): Record<string, BotChatSessionSummary[]> {
+  const api = useBotV2Api();
+  const enabled = options?.enabled ?? true;
+  const stableIds = useStableUniqueIds(botIds);
+
+  const queries = useMemo(
+    () =>
+      enabled
+        ? stableIds.map((botId) => ({
+            queryKey: botV2Keys.chatSessions(botId),
+            staleTime: 15_000,
+            retry: false,
+            queryFn: async (): Promise<BotChatSessionSummary[]> => {
+              try {
+                const res = await api.listBotChatSessions(botId);
+                return Array.isArray(res) ? res : [];
+              } catch {
+                return [];
+              }
+            },
+          }))
+        : [],
+    [api, enabled, stableIds]
+  );
+
+  const prevMapRef = useRef<Record<string, BotChatSessionSummary[]>>({});
+
+  return useQueries({
+    queries,
+    combine: (results) => {
+      const prev = prevMapRef.current;
+      if (!enabled) {
+        if (Object.keys(prev).length === 0) return prev;
+        prevMapRef.current = {};
+        return prevMapRef.current;
+      }
+      let count = 0;
+      let same = true;
+      for (let i = 0; i < stableIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          count += 1;
+          if (prev[stableIds[i]] !== data) {
+            same = false;
+          }
+        }
+      }
+      if (same && Object.keys(prev).length === count) {
+        return prev;
+      }
+      const next: Record<string, BotChatSessionSummary[]> = {};
+      for (let i = 0; i < stableIds.length; i += 1) {
+        const data = results[i]?.data;
+        if (data !== undefined) {
+          next[stableIds[i]] = data;
+        }
+      }
+      prevMapRef.current = next;
+      return next;
+    },
+  });
+}
+
+function setsEqual(
+  left: ReadonlySet<string> | undefined,
+  right: ReadonlySet<string>
+): boolean {
+  if (!left || left.size !== right.size) return false;
+  for (const item of right) {
+    if (!left.has(item)) return false;
+  }
+  return true;
+}
+
+/**
+ * Collects worker `conversationId`s per bot from the shared `botV2Keys.items` cache
+ * so sidebar session lists can defensively filter out any dispatched worker sessions
+ * without issuing extra backend requests.
+ */
+export function useBotsWorkerConversationIdsMap(
+  botIds: readonly string[],
+  options?: { enabled?: boolean }
+): Record<string, ReadonlySet<string>> {
+  const api = useBotV2Api();
+  const enabled = options?.enabled ?? true;
+  const stableIds = useStableUniqueIds(botIds);
+
+  const queries = useMemo(
+    () =>
+      enabled
+        ? stableIds.map((botId) => ({
+            queryKey: botV2Keys.items(botId, null),
+            queryFn: () => api.listBotItems({ botId, status: null }),
+            staleTime: 30_000,
+            enabled: Boolean(botId),
+          }))
+        : [],
+    [api, enabled, stableIds]
+  );
+
+  const prevMapRef = useRef<Record<string, ReadonlySet<string>>>({});
+
+  return useQueries({
+    queries,
+    combine: (results) => {
+      const prev = prevMapRef.current;
+      if (!enabled) {
+        if (Object.keys(prev).length === 0) return prev;
+        prevMapRef.current = {};
+        return prevMapRef.current;
+      }
+      const next: Record<string, ReadonlySet<string>> = {};
+      let count = 0;
+      let same = true;
+      for (let i = 0; i < stableIds.length; i += 1) {
+        const entries = results[i]?.data;
+        if (!entries || entries.length === 0) continue;
+        const workerIds = new Set<string>();
+        for (const entry of entries) {
+          for (const worker of entry.workers) {
+            if (worker.conversationId) {
+              workerIds.add(worker.conversationId);
+            }
+          }
+        }
+        if (workerIds.size === 0) continue;
+        const botId = stableIds[i];
+        count += 1;
+        if (setsEqual(prev[botId], workerIds)) {
+          next[botId] = prev[botId];
+        } else {
+          next[botId] = workerIds;
+          same = false;
+        }
+      }
+      if (same && Object.keys(prev).length === count) {
+        return prev;
+      }
+      prevMapRef.current = next;
+      return next;
     },
   });
 }

@@ -286,8 +286,11 @@ impl GroupMembershipV2Db {
         group_id: &str,
     ) -> Result<Vec<GroupMembershipV2Record>, BotV2DbError> {
         let rows = sqlx::query_as::<_, GroupMembershipV2SqlRow>(
-            "SELECT id, group_id, bot_id, role, created_at, updated_at
-             FROM group_memberships_v2 WHERE group_id = ? ORDER BY created_at ASC, id ASC",
+            "SELECT m.id, m.group_id, m.bot_id, m.role, m.created_at, m.updated_at
+             FROM group_memberships_v2 m
+             INNER JOIN bots b ON b.id = m.bot_id
+             WHERE m.group_id = ?
+             ORDER BY m.created_at ASC, m.id ASC",
         )
         .bind(group_id)
         .fetch_all(pool)
@@ -302,8 +305,11 @@ impl GroupMembershipV2Db {
         bot_id: &str,
     ) -> Result<Vec<GroupMembershipV2Record>, BotV2DbError> {
         let rows = sqlx::query_as::<_, GroupMembershipV2SqlRow>(
-            "SELECT id, group_id, bot_id, role, created_at, updated_at
-             FROM group_memberships_v2 WHERE bot_id = ? ORDER BY created_at ASC, id ASC",
+            "SELECT m.id, m.group_id, m.bot_id, m.role, m.created_at, m.updated_at
+             FROM group_memberships_v2 m
+             INNER JOIN group_spaces_v2 g ON g.id = m.group_id
+             WHERE m.bot_id = ?
+             ORDER BY m.created_at ASC, m.id ASC",
         )
         .bind(bot_id)
         .fetch_all(pool)
@@ -333,6 +339,7 @@ impl GroupMembershipV2Db {
 pub struct NewGroupChatMessageV2Row {
     pub id: String,
     pub group_id: String,
+    pub session_id: Option<String>,
     pub sender_name: Option<String>,
     pub content: String,
     pub routed_bot_ids: Vec<String>,
@@ -400,11 +407,12 @@ impl GroupChatMessageV2Db {
         })?;
 
         sqlx::query(
-            "INSERT INTO group_chat_messages_v2 (id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO group_chat_messages_v2 (id, group_id, session_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&input.id)
         .bind(&input.group_id)
+        .bind(&input.session_id)
         .bind(&input.sender_name)
         .bind(&input.content)
         .bind(&routed_json)
@@ -461,5 +469,291 @@ impl GroupChatMessageV2Db {
         rows.into_iter()
             .map(GroupChatMessageRecord::try_from)
             .collect()
+    }
+
+    /// Lists messages scoped to a single group session. When `is_primary` is true, rows with
+    /// `session_id IS NULL` (legacy/IM/Pulse primary-channel rows) are included alongside rows
+    /// explicitly tagged with `session_id`.
+    pub async fn list_by_group_session(
+        pool: &SqlitePool,
+        group_id: &str,
+        session_id: &str,
+        is_primary: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<GroupChatMessageRecord>, BotV2DbError> {
+        let rows = match (is_primary, limit) {
+            (true, Some(limit)) => {
+                let mut latest = sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ? AND (session_id IS NULL OR session_id = ?)
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?",
+                )
+                .bind(group_id)
+                .bind(session_id)
+                .bind(limit as i64)
+                .fetch_all(pool)
+                .await?;
+                latest.reverse();
+                latest
+            }
+            (true, None) => {
+                sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ? AND (session_id IS NULL OR session_id = ?)
+                     ORDER BY created_at ASC, id ASC",
+                )
+                .bind(group_id)
+                .bind(session_id)
+                .fetch_all(pool)
+                .await?
+            }
+            (false, Some(limit)) => {
+                let mut latest = sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ? AND session_id = ?
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?",
+                )
+                .bind(group_id)
+                .bind(session_id)
+                .bind(limit as i64)
+                .fetch_all(pool)
+                .await?;
+                latest.reverse();
+                latest
+            }
+            (false, None) => {
+                sqlx::query_as::<_, GroupChatMessageV2SqlRow>(
+                    "SELECT id, group_id, sender_name, content, routed_bot_ids_json, dispatched_turns_json, created_at
+                     FROM group_chat_messages_v2
+                     WHERE group_id = ? AND session_id = ?
+                     ORDER BY created_at ASC, id ASC",
+                )
+                .bind(group_id)
+                .bind(session_id)
+                .fetch_all(pool)
+                .await?
+            }
+        };
+        rows.into_iter()
+            .map(GroupChatMessageRecord::try_from)
+            .collect()
+    }
+
+    pub async fn count_and_latest_by_session(
+        pool: &SqlitePool,
+        group_id: &str,
+        session_id: &str,
+        is_primary: bool,
+    ) -> Result<(usize, Option<String>), BotV2DbError> {
+        let (count, latest): (i64, Option<String>) = if is_primary {
+            sqlx::query_as(
+                "SELECT COUNT(*), MAX(created_at)
+                 FROM group_chat_messages_v2
+                 WHERE group_id = ? AND (session_id IS NULL OR session_id = ?)",
+            )
+            .bind(group_id)
+            .bind(session_id)
+            .fetch_one(pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT COUNT(*), MAX(created_at)
+                 FROM group_chat_messages_v2
+                 WHERE group_id = ? AND session_id = ?",
+            )
+            .bind(group_id)
+            .bind(session_id)
+            .fetch_one(pool)
+            .await?
+        };
+        Ok((count.max(0) as usize, latest))
+    }
+
+    pub async fn delete_by_group_session(
+        pool: &SqlitePool,
+        group_id: &str,
+        session_id: &str,
+    ) -> Result<u64, BotV2DbError> {
+        let result = sqlx::query(
+            "DELETE FROM group_chat_messages_v2 WHERE group_id = ? AND session_id = ?",
+        )
+        .bind(group_id)
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupChatSessionV2Record {
+    pub id: String,
+    pub group_id: String,
+    pub name: Option<String>,
+    pub is_primary: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewGroupChatSessionV2Row {
+    pub id: String,
+    pub group_id: String,
+    pub name: Option<String>,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct GroupChatSessionV2SqlRow {
+    id: String,
+    group_id: String,
+    name: Option<String>,
+    is_primary: i64,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<GroupChatSessionV2SqlRow> for GroupChatSessionV2Record {
+    fn from(row: GroupChatSessionV2SqlRow) -> Self {
+        Self {
+            id: row.id,
+            group_id: row.group_id,
+            name: row.name,
+            is_primary: row.is_primary != 0,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+pub struct GroupChatSessionV2Db;
+
+impl GroupChatSessionV2Db {
+    pub async fn insert(
+        pool: &SqlitePool,
+        input: NewGroupChatSessionV2Row,
+    ) -> Result<GroupChatSessionV2Record, BotV2DbError> {
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO group_chat_sessions_v2 (id, group_id, name, is_primary, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&input.id)
+        .bind(&input.group_id)
+        .bind(&input.name)
+        .bind(if input.is_primary { 1i64 } else { 0i64 })
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+
+        Self::get_by_id(pool, &input.id)
+            .await?
+            .ok_or_else(|| BotV2DbError::NotFound(format!("group_chat_session_v2 `{}`", input.id)))
+    }
+
+    pub async fn get_by_id(
+        pool: &SqlitePool,
+        id: &str,
+    ) -> Result<Option<GroupChatSessionV2Record>, BotV2DbError> {
+        let row = sqlx::query_as::<_, GroupChatSessionV2SqlRow>(
+            "SELECT id, group_id, name, is_primary, created_at, updated_at
+             FROM group_chat_sessions_v2
+             WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row.map(GroupChatSessionV2Record::from))
+    }
+
+    pub async fn find_primary_by_group(
+        pool: &SqlitePool,
+        group_id: &str,
+    ) -> Result<Option<GroupChatSessionV2Record>, BotV2DbError> {
+        let row = sqlx::query_as::<_, GroupChatSessionV2SqlRow>(
+            "SELECT id, group_id, name, is_primary, created_at, updated_at
+             FROM group_chat_sessions_v2
+             WHERE group_id = ? AND is_primary = 1
+             ORDER BY created_at ASC, id ASC
+             LIMIT 1",
+        )
+        .bind(group_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row.map(GroupChatSessionV2Record::from))
+    }
+
+    pub async fn list_by_group(
+        pool: &SqlitePool,
+        group_id: &str,
+    ) -> Result<Vec<GroupChatSessionV2Record>, BotV2DbError> {
+        let rows = sqlx::query_as::<_, GroupChatSessionV2SqlRow>(
+            "SELECT id, group_id, name, is_primary, created_at, updated_at
+             FROM group_chat_sessions_v2
+             WHERE group_id = ?
+             ORDER BY updated_at DESC, created_at DESC, id ASC",
+        )
+        .bind(group_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(GroupChatSessionV2Record::from)
+            .collect())
+    }
+
+    pub async fn update_name(
+        pool: &SqlitePool,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<(), BotV2DbError> {
+        let now = now_rfc3339();
+        sqlx::query(
+            "UPDATE group_chat_sessions_v2
+             SET name = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(name.filter(|v| !v.trim().is_empty()))
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn touch_updated_at(pool: &SqlitePool, id: &str) -> Result<(), BotV2DbError> {
+        let now = now_rfc3339();
+        sqlx::query(
+            "UPDATE group_chat_sessions_v2
+             SET updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_by_id(
+        pool: &SqlitePool,
+        group_id: &str,
+        id: &str,
+    ) -> Result<bool, BotV2DbError> {
+        let result = sqlx::query(
+            "DELETE FROM group_chat_sessions_v2
+             WHERE group_id = ? AND id = ? AND is_primary = 0",
+        )
+        .bind(group_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 }

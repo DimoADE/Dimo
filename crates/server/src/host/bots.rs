@@ -1,4 +1,4 @@
-//! HostCommand single-seam handlers for all 57 `bot_v2.*` and `group_v2.*` commands.
+//! HostCommand single-seam handlers for all 60 `bot_v2.*` and `group_v2.*` commands.
 //!
 //! Strict `[I2]` Port Purity: this module delegates 100% of operations through `crates/bots`
 //! service traits and `BotRuntime` helpers on `domains.bots` and never touches database internals directly.
@@ -36,7 +36,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 57 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 60 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -81,6 +81,7 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ChatListSessions
             | DomainCommand::BotV2ChatNewSession
             | DomainCommand::BotV2ChatSwitchSession
+            | DomainCommand::BotV2ChatDeleteSession
             | DomainCommand::BotV2MigrationStatus
             | DomainCommand::BotV2MigrationResolve
             | DomainCommand::GroupV2List
@@ -91,6 +92,10 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::GroupV2ItemsList
             | DomainCommand::GroupV2ChatList
             | DomainCommand::GroupV2ChatSend
+            | DomainCommand::GroupV2ChatListSessions
+            | DomainCommand::GroupV2ChatNewSession
+            | DomainCommand::GroupV2ChatSwitchSession
+            | DomainCommand::GroupV2ChatDeleteSession
             | DomainCommand::GroupV2CharterRead
             | DomainCommand::GroupV2CharterWrite
             | DomainCommand::GroupV2HomeList
@@ -728,6 +733,14 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(result)
         }
+        DomainCommand::BotV2ChatDeleteSession => {
+            let input: BotChatSwitchSessionArgs = parse_args(args)?;
+            let result = bots
+                .delete_bot_chat_session(&input.bot_id, &input.conversation_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
         DomainCommand::BotV2MigrationStatus => {
             let status = bots.migration_status().await.map_err(map_bot_error)?;
             to_json(status)
@@ -843,6 +856,38 @@ pub async fn dispatch(
                     input.images,
                     input.file_refs,
                 )
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::GroupV2ChatListSessions => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let sessions = bots
+                .list_group_chat_sessions(&input.group_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(sessions)
+        }
+        DomainCommand::GroupV2ChatNewSession => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let result = bots
+                .new_group_chat_session(&input.group_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::GroupV2ChatSwitchSession => {
+            let input: GroupChatSwitchSessionArgs = parse_args(args)?;
+            let result = bots
+                .switch_group_chat_session(&input.group_id, &input.session_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::GroupV2ChatDeleteSession => {
+            let input: GroupChatSwitchSessionArgs = parse_args(args)?;
+            let result = bots
+                .delete_group_chat_session(&input.group_id, &input.session_id)
                 .await
                 .map_err(map_bot_error)?;
             to_json(result)
@@ -1310,6 +1355,15 @@ struct GroupChatSendArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct GroupChatSwitchSessionArgs {
+    #[serde(alias = "group_id")]
+    group_id: String,
+    #[serde(alias = "session_id", alias = "conversationId", alias = "conversation_id")]
+    session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GroupCharterWriteArgs {
     #[serde(alias = "group_id")]
     group_id: String,
@@ -1381,7 +1435,7 @@ mod tests {
     use crate::bot_runtime::test_support::build_bot_host_test_harness;
 
     #[test]
-    fn handles_covers_all_57_bot_v2_and_group_v2_domain_commands() {
+    fn handles_covers_all_60_bot_v2_and_group_v2_domain_commands() {
         let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
             .iter()
             .copied()
@@ -1392,8 +1446,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            57,
-            "expected exactly 57 bot_v2.* + group_v2.* DomainCommands"
+            60,
+            "expected exactly 60 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -2500,6 +2554,243 @@ mod tests {
         );
         assert!(ids_after_group.contains(&"user-rule-group-b"));
         assert!(ids_after_group.contains(&"user-rule-bot-b"));
+    }
+
+    #[tokio::test]
+    async fn bot_v2_delete_removes_bot_from_all_groups_promotes_lead_and_blocks_reuse() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        let bot_a = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Removable Bot A",
+                    "slug": "removable-bot-a",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("create bot_a");
+        let bot_a_id = bot_a.data["id"].as_str().expect("bot_a id").to_string();
+
+        let bot_b = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Surviving Bot B",
+                    "slug": "surviving-bot-b",
+                    "skipBootstrapGreeting": true
+                }),
+            )
+            .await
+            .expect("create bot_b");
+        let bot_b_id = bot_b.data["id"].as_str().expect("bot_b id").to_string();
+
+        let group_1 = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Alpha Squad",
+                    "governanceMode": "lead_coordinated",
+                    "members": [
+                        { "botId": bot_a_id, "role": "lead" },
+                        { "botId": bot_b_id, "role": "member" }
+                    ]
+                }),
+            )
+            .await
+            .expect("create group_1");
+        let group_1_id = group_1.data["group"]["id"]
+            .as_str()
+            .expect("group_1 id")
+            .to_string();
+        let group_1_home = group_1.data["group"]["homePath"]
+            .as_str()
+            .expect("group_1 homePath")
+            .to_string();
+
+        let group_2 = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Solo Squad",
+                    "governanceMode": "peer_round_robin",
+                    "members": [
+                        { "botId": bot_a_id, "role": "member" }
+                    ]
+                }),
+            )
+            .await
+            .expect("create group_2");
+        let group_2_id = group_2.data["group"]["id"]
+            .as_str()
+            .expect("group_2 id")
+            .to_string();
+        let group_2_home = group_2.data["group"]["homePath"]
+            .as_str()
+            .expect("group_2 homePath")
+            .to_string();
+
+        let mut event_rx = harness.events.subscribe();
+
+        // Delete bot_a.
+        let deleted = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.delete",
+                OperationId::new(),
+                json!({ "botId": bot_a_id }),
+            )
+            .await
+            .expect("bot_v2.delete");
+        assert_eq!(deleted.data, json!(true));
+
+        // 1. bot_v2.list must no longer contain bot_a.
+        let bot_list = harness
+            .commands
+            .execute_name(&principal, "bot_v2.list", OperationId::new(), json!({}))
+            .await
+            .expect("bot_v2.list");
+        let bot_ids: Vec<&str> = bot_list
+            .data
+            .as_array()
+            .expect("bot list array")
+            .iter()
+            .filter_map(|b| b["id"].as_str())
+            .collect();
+        assert!(!bot_ids.contains(&bot_a_id.as_str()));
+        assert!(bot_ids.contains(&bot_b_id.as_str()));
+
+        // 2. group_1 must have removed bot_a, promoted bot_b to lead, and synced group.json.
+        let g1_after = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.get",
+                OperationId::new(),
+                json!({ "groupId": group_1_id }),
+            )
+            .await
+            .expect("group_v2.get group_1");
+        let g1_members = g1_after.data["memberships"]
+            .as_array()
+            .expect("group_1 memberships");
+        assert_eq!(g1_members.len(), 1);
+        assert_eq!(g1_members[0]["botId"], bot_b_id);
+        assert_eq!(g1_members[0]["role"], "lead");
+
+        let g1_manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(std::path::Path::new(&group_1_home).join("group.json"))
+                .expect("read group_1 group.json"),
+        )
+        .expect("parse group_1 group.json");
+        assert_eq!(g1_manifest["members"].as_array().map(Vec::len), Some(1));
+        assert_eq!(g1_manifest["members"][0]["botId"], bot_b_id);
+        assert_eq!(g1_manifest["members"][0]["role"], "lead");
+
+        // 3. group_2 must have no remaining members and synced group.json.
+        let g2_after = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.get",
+                OperationId::new(),
+                json!({ "groupId": group_2_id }),
+            )
+            .await
+            .expect("group_v2.get group_2");
+        assert_eq!(
+            g2_after.data["memberships"].as_array().map(Vec::len),
+            Some(0)
+        );
+        let g2_manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(std::path::Path::new(&group_2_home).join("group.json"))
+                .expect("read group_2 group.json"),
+        )
+        .expect("parse group_2 group.json");
+        assert_eq!(g2_manifest["members"].as_array().map(Vec::len), Some(0));
+
+        // 4. Attempting to create or update a group with the deleted bot ID must fail.
+        let create_err = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.create",
+                OperationId::new(),
+                json!({
+                    "name": "Ghost Group",
+                    "governanceMode": "lead_coordinated",
+                    "members": [{ "botId": bot_a_id, "role": "lead" }]
+                }),
+            )
+            .await;
+        assert!(
+            create_err.is_err(),
+            "creating a group with a deleted bot must be rejected"
+        );
+
+        let update_err = harness
+            .commands
+            .execute_name(
+                &principal,
+                "group_v2.update",
+                OperationId::new(),
+                json!({
+                    "groupId": group_1_id,
+                    "members": [
+                        { "botId": bot_b_id, "role": "lead" },
+                        { "botId": bot_a_id, "role": "member" }
+                    ]
+                }),
+            )
+            .await;
+        assert!(
+            update_err.is_err(),
+            "updating a group to include a deleted bot must be rejected"
+        );
+
+        // 5. Verify GroupSpaceChanged & BotDeleted events were broadcast.
+        let mut saw_g1_changed = false;
+        let mut saw_g2_changed = false;
+        let mut saw_bot_deleted = false;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !(saw_g1_changed && saw_g2_changed && saw_bot_deleted) {
+                match event_rx.recv().await {
+                    Ok(ev) if ev.channel == crate::host::events::BOT_V2_HOST_EVENT => {
+                        let s = ev.payload.to_string();
+                        if s.contains("group_space_changed") && s.contains(&group_1_id) {
+                            saw_g1_changed = true;
+                        }
+                        if s.contains("group_space_changed") && s.contains(&group_2_id) {
+                            saw_g2_changed = true;
+                        }
+                        if s.contains("bot_deleted") && s.contains(&bot_a_id) {
+                            saw_bot_deleted = true;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+        })
+        .await;
+        assert!(saw_g1_changed, "expected group_space_changed for group_1");
+        assert!(saw_g2_changed, "expected group_space_changed for group_2");
+        assert!(saw_bot_deleted, "expected bot_deleted for bot_a");
     }
 }
 

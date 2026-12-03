@@ -357,6 +357,20 @@ async fn companion(
     Json(mut message): Json<BrokerMessage>,
 ) -> Result<Json<delegation_proto::BrokerResponse>, StatusCode> {
     let bearer = extract_bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // 1. Registered per-session bearer token (e.g. Bot Coordinator / Bot Worker / injected stdio companion).
+    if let Some(entry) = state.tokens.lookup(bearer) {
+        if let Some(header_conv) = extract_conversation_id(&headers)
+            && header_conv != entry.parent_conversation_id
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        rewrite_token(&mut message, bearer, &entry.parent_connection_id);
+        let response = state.listener.handle_message(message).await;
+        return Ok(Json(response));
+    }
+
+    // 2. Shared product token + X-Dimo-Conversation-Id (never allowed to impersonate a Bot session).
     let product = headers
         .get("x-dimo-product")
         .and_then(|value| value.to_str().ok())
@@ -366,10 +380,16 @@ async fn companion(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let conversation_id = headers
-        .get("x-dimo-conversation-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| Uuid::parse_str(value).ok());
+    let conversation_id = extract_conversation_id(&headers);
+    if let Some(conversation_id) = conversation_id
+        && state
+            .bot_sessions
+            .lookup_conversation(conversation_id)
+            .is_some()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     if let Some(conversation_id) = conversation_id
         && let Some((connection_id, working_root)) = state.sessions.resolve(conversation_id).await
     {
@@ -1965,5 +1985,132 @@ mod mcp_http_tests {
                     .as_str()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn companion_endpoint_accepts_bound_bot_session_token_and_rejects_spoofing_or_invalid_token()
+    {
+        let fx = crate::bot_mcp_tools::tests::setup_fixture().await;
+        let tokens = Arc::new(TokenRegistry::new());
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(plugins::OfficialMcpBinding {
+            plugin_id: "dimo.delegation".into(),
+            binary_id: "dimo-mcp".into(),
+            product: "superagent".into(),
+            features: plugins::SESSION_FEAT_ALL,
+            token: "shared-product-token".into(),
+        });
+        let bot_tools = BotMcpToolsHost::default();
+        bot_tools.attach(Arc::new(fx.ctx.clone())).await;
+        let bot_sessions = Arc::new(BotSessionTokenRegistry::new());
+
+        let coord_conv = Uuid::new_v4();
+        let coord_token = "bound-coord-companion-token";
+        tokens.register_with_permissions(
+            coord_token.to_string(),
+            TokenEntry {
+                parent_connection_id: "conn-coord".into(),
+                parent_conversation_id: coord_conv,
+                working_root: PathBuf::from(&fx.bot_a.home_path),
+            },
+            bot_coordinator_token_permissions(),
+        );
+        bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+        bot_sessions
+            .register_conversation(coord_conv, BotMcpCallerClaims::coordinator(&fx.bot_a.id));
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_bot_tools(
+            listener,
+            tokens,
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            bot_tools,
+            bot_sessions,
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let feedback_msg = BrokerMessage::Feedback(delegation_proto::BrokerFeedbackRequest {
+            token: coord_token.to_string(),
+        });
+
+        // 1. Bound Bot Coordinator session token succeeds on /internal/companion (HTTP 200).
+        let ok_resp = client
+            .post(format!("{base}/internal/companion"))
+            .bearer_auth(coord_token)
+            .header("x-dimo-product", "bot-coordinator")
+            .header("x-dimo-conversation-id", coord_conv.to_string())
+            .json(&feedback_msg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let parsed: delegation_proto::BrokerResponse = ok_resp.json().await.unwrap();
+        assert!(
+            !matches!(parsed, delegation_proto::BrokerResponse::Error { ref code, .. } if code == "missing_conversation" || code == "unauthorized"),
+            "bound session token must reach broker without missing_conversation/unauthorized: {parsed:?}"
+        );
+
+        // 2. Bound Bot Coordinator token with mismatched X-Dimo-Conversation-Id -> 403.
+        let mismatch_resp = client
+            .post(format!("{base}/internal/companion"))
+            .bearer_auth(coord_token)
+            .header("x-dimo-product", "bot-coordinator")
+            .header("x-dimo-conversation-id", Uuid::new_v4().to_string())
+            .json(&feedback_msg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch_resp.status(), StatusCode::FORBIDDEN);
+
+        // 3. Shared product token spoofing a Bot session conversation ID -> 403.
+        let spoof_resp = client
+            .post(format!("{base}/internal/companion"))
+            .bearer_auth("shared-product-token")
+            .header("x-dimo-product", "bot-coordinator")
+            .header("x-dimo-conversation-id", coord_conv.to_string())
+            .json(&feedback_msg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof_resp.status(), StatusCode::FORBIDDEN);
+
+        // 4. Missing or unknown bearer token -> 401.
+        let unauth_resp = client
+            .post(format!("{base}/internal/companion"))
+            .header("x-dimo-product", "bot-coordinator")
+            .json(&feedback_msg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let bad_token_resp = client
+            .post(format!("{base}/internal/companion"))
+            .bearer_auth("not-a-valid-token")
+            .header("x-dimo-product", "bot-coordinator")
+            .json(&feedback_msg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_token_resp.status(), StatusCode::UNAUTHORIZED);
     }
 }

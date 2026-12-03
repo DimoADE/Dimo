@@ -15,6 +15,7 @@ import {
 } from '@/components/tasks/follow-up/SessionConfigOptionSelectors';
 import {
   SessionSettingsSummary,
+  type SessionAgentRailConfig,
   type SessionProviderInstanceConfig,
 } from '@/components/tasks/follow-up/SessionSettingsSummary';
 import { useComposerProviderInstances } from '@/components/tasks/follow-up/useComposerProviderInstances';
@@ -38,17 +39,44 @@ import {
 } from '@/lib/sessionQueryCache';
 import { useUpdateBotMutation } from '../api';
 
+export interface BotV2SessionControlsState {
+  hasAgents: boolean;
+  effectiveAgentId: string;
+  currentAgentIcons: {
+    iconLight?: string | null;
+    iconDark?: string | null;
+    iconSvg?: string | null;
+  } | null;
+  displaySessionModes: {
+    current: string | null;
+    modes: Array<{
+      id: string;
+      label: string;
+      description?: string | null;
+    }>;
+  };
+  selectedMode: string | null;
+  onSelectMode: (modeId: string) => void;
+  displaySessionConfigOptions: ReturnType<typeof visibleSessionConfigOptions>;
+  effectiveConfigOverrides: Record<string, string>;
+  onSelectConfigOption: (key: string, value: string) => void;
+  agentRail: SessionAgentRailConfig;
+  providerInstanceConfig: SessionProviderInstanceConfig | null;
+  controlsLoading: boolean;
+}
+
 export interface BotV2SessionSettingsProps {
   bot: BotRecord;
   conversationId?: string | null;
   disabled?: boolean;
+  controls?: BotV2SessionControlsState;
 }
 
-export const BotV2SessionSettings = memo(function BotV2SessionSettings({
+export function useBotV2SessionControls({
   bot,
   conversationId = null,
   disabled = false,
-}: BotV2SessionSettingsProps) {
+}: Omit<BotV2SessionSettingsProps, 'controls'>): BotV2SessionControlsState {
   const optionalUserSystem = useOptionalUserSystem();
   const profiles = useMemo(
     () => optionalUserSystem?.profiles ?? {},
@@ -614,32 +642,109 @@ export const BotV2SessionSettings = memo(function BotV2SessionSettings({
     ]
   );
 
-  if (!effectiveAgentId && selectableAgents.length === 0) {
+  const controlsLoading =
+    catalogQuery.isLoading ||
+    ((isChangingAgent || isChangingInstance || handoffPending) &&
+      displaySessionModes.modes.length === 0 &&
+      displaySessionConfigOptions.length === 0);
+
+  return useMemo(
+    () => ({
+      hasAgents: Boolean(effectiveAgentId || selectableAgents.length > 0),
+      effectiveAgentId,
+      currentAgentIcons,
+      displaySessionModes,
+      selectedMode,
+      onSelectMode: handleSelectMode,
+      displaySessionConfigOptions,
+      effectiveConfigOverrides,
+      onSelectConfigOption: handleSelectConfigOption,
+      agentRail,
+      providerInstanceConfig,
+      controlsLoading,
+    }),
+    [
+      agentRail,
+      controlsLoading,
+      currentAgentIcons,
+      displaySessionConfigOptions,
+      displaySessionModes,
+      effectiveAgentId,
+      effectiveConfigOverrides,
+      handleSelectConfigOption,
+      handleSelectMode,
+      providerInstanceConfig,
+      selectableAgents.length,
+      selectedMode,
+    ]
+  );
+}
+
+const BotV2SessionSettingsView = memo(function BotV2SessionSettingsView({
+  controls,
+  disabled = false,
+}: {
+  controls: BotV2SessionControlsState;
+  disabled?: boolean;
+}) {
+  if (!controls.hasAgents) {
     return null;
   }
 
   return (
     <SessionSettingsSummary
-      sessionModes={displaySessionModes}
-      selectedMode={selectedMode}
-      onSelectMode={handleSelectMode}
-      options={displaySessionConfigOptions}
-      pending={effectiveConfigOverrides}
-      onSelectConfigOption={handleSelectConfigOption}
+      sessionModes={controls.displaySessionModes}
+      selectedMode={controls.selectedMode}
+      onSelectMode={controls.onSelectMode}
+      options={controls.displaySessionConfigOptions}
+      pending={controls.effectiveConfigOverrides}
+      onSelectConfigOption={controls.onSelectConfigOption}
       disabled={disabled}
       dropdownAlign="end"
-      agentIcon={effectiveAgentId || null}
-      agentIconLight={currentAgentIcons?.iconLight ?? null}
-      agentIconDark={currentAgentIcons?.iconDark ?? null}
-      agentIconSvg={currentAgentIcons?.iconSvg ?? null}
-      agentRail={agentRail}
-      providerInstanceConfig={providerInstanceConfig}
-      controlsLoading={
-        catalogQuery.isLoading ||
-        ((isChangingAgent || isChangingInstance || handoffPending) &&
-          displaySessionModes.modes.length === 0 &&
-          displaySessionConfigOptions.length === 0)
-      }
+      agentIcon={controls.effectiveAgentId || null}
+      agentIconLight={controls.currentAgentIcons?.iconLight ?? null}
+      agentIconDark={controls.currentAgentIcons?.iconDark ?? null}
+      agentIconSvg={controls.currentAgentIcons?.iconSvg ?? null}
+      agentRail={controls.agentRail}
+      providerInstanceConfig={controls.providerInstanceConfig}
+      controlsLoading={controls.controlsLoading}
+    />
+  );
+});
+
+const StandaloneBotV2SessionSettings = memo(
+  function StandaloneBotV2SessionSettings({
+    bot,
+    conversationId = null,
+    disabled = false,
+  }: Omit<BotV2SessionSettingsProps, 'controls'>) {
+    const controls = useBotV2SessionControls({
+      bot,
+      conversationId,
+      disabled,
+    });
+    return (
+      <BotV2SessionSettingsView controls={controls} disabled={disabled} />
+    );
+  }
+);
+
+export const BotV2SessionSettings = memo(function BotV2SessionSettings({
+  bot,
+  conversationId = null,
+  disabled = false,
+  controls,
+}: BotV2SessionSettingsProps) {
+  if (controls) {
+    return (
+      <BotV2SessionSettingsView controls={controls} disabled={disabled} />
+    );
+  }
+  return (
+    <StandaloneBotV2SessionSettings
+      bot={bot}
+      conversationId={conversationId}
+      disabled={disabled}
     />
   );
 });

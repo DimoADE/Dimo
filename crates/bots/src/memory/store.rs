@@ -272,7 +272,7 @@ pub struct MemorySearchHit {
     pub score: usize,
 }
 
-/// Scoped file-first memory store rooted at a Bot Home directory (`~/.dimo/bots/<slug>/`).
+/// Scoped file-first memory store rooted at a Bot Home directory (`<data_dir>/bots/<bot_id>/`).
 #[derive(Debug, Clone)]
 pub struct BotMemoryStore {
     home_dir: PathBuf,

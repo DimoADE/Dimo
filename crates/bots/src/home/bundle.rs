@@ -12,6 +12,7 @@ use api_types::bot_v2::{
 };
 use db::models::bot_v2::{
     BotConnectorBindingDb, BotDb, ConnectorAccountDb, NewBotRow, UpsertBotConnectorBindingRow,
+    bot_home_dir_name,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -370,16 +371,10 @@ async fn finalize_imported_bot(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(name.as_str());
 
-    let slug = resolve_unique_slug(
-        pool,
-        bots_root,
-        request.override_slug.as_deref(),
-        preferred_slug,
-    )
-    .await?;
+    let slug = resolve_unique_slug(pool, request.override_slug.as_deref(), preferred_slug).await?;
 
     let new_bot_id = Uuid::new_v4().to_string();
-    let final_home_dir = bots_root.join(&slug);
+    let final_home_dir = bots_root.join(bot_home_dir_name(&new_bot_id));
     if final_home_dir.exists() {
         return Err(BotError::InvalidInput(format!(
             "target bot home directory `{}` already exists",

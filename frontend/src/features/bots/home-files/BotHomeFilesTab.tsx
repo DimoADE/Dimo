@@ -48,7 +48,7 @@ import {
   useSaveBotHomeFile,
 } from './useBotHomeFiles';
 
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const BINARY_INSPECTION_SAMPLE_BYTES = 8192;
 
 const BLOCKED_BINARY_EXTENSIONS = new Set([
@@ -291,7 +291,9 @@ function containsBinaryBytes(bytes: Uint8Array): boolean {
   return suspiciousControlCount / sampleLen > 0.1;
 }
 
-async function readValidatedUtf8TextFile(file: File): Promise<string | null> {
+export async function readValidatedUtf8TextFile(
+  file: File
+): Promise<string | null> {
   if (isBlockedBinaryMetadata(file)) {
     return null;
   }
@@ -316,7 +318,7 @@ async function readValidatedUtf8TextFile(file: File): Promise<string | null> {
   return text;
 }
 
-function sanitizeUploadedFileName(rawName: string): string {
+export function sanitizeUploadedFileName(rawName: string): string {
   const leaf = rawName.replaceAll('\\', '/').split('/').pop() ?? rawName;
   const cleaned = leaf.replace(/^\.+/, '').trim();
   return cleaned || `upload-${Date.now()}.txt`;
@@ -444,9 +446,7 @@ export function BotHomeFilesTab({
     }
   }, [commitSelectedPath, fileListQuery.data, selectedPath]);
 
-  const resolvedHomePath =
-    homePath ??
-    (botSlug ? `~/.dimo/bots/${botSlug}/` : `~/.dimo/bots/${botId}/`);
+  const resolvedHomePath = homePath?.trim() ?? '';
 
   const handleRefresh = () => {
     void fileListQuery.refetch();
@@ -456,6 +456,10 @@ export function BotHomeFilesTab({
   };
 
   const handleOpenFolder = async () => {
+    if (!resolvedHomePath) {
+      setOpenFolderError(t('homeFiles.openFolderError'));
+      return;
+    }
     setOpenFolderError(null);
     try {
       await transport.call('reveal_in_file_manager', {
@@ -649,7 +653,10 @@ export function BotHomeFilesTab({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void handleOpenFolder()}>
+              <DropdownMenuItem
+                disabled={!resolvedHomePath}
+                onSelect={() => void handleOpenFolder()}
+              >
                 <FolderOpen className="size-3.5" aria-hidden="true" />
                 {t('homeFiles.openFolder')}
               </DropdownMenuItem>

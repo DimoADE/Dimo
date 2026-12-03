@@ -258,4 +258,35 @@ describe('collaboration contact row chrome', () => {
     expect(age.flex?.value).toBe('0 0 auto');
     expect(age['white-space']?.value).toBe('nowrap');
   });
+
+  it('shifts sidebar nested sessions slightly left, caps height at ~6 rows, and hides scrollbars', () => {
+    const nested = declarationsFor('.collaboration-space-nested-sessions');
+    expect(nested['padding-left']?.value).toBe('0.5rem');
+
+    const nestedList = declarationsFor('.collaboration-space-nested-sessions ul');
+    expect(nestedList['max-height']?.value).toBe('11.75rem');
+    expect(nestedList['overflow-y']?.value).toBe('auto');
+    expect(nestedList['scrollbar-width']?.value).toBe('none');
+
+    const nestedScrollbar = declarationsFor(
+      '.collaboration-space-nested-sessions ul::-webkit-scrollbar, .collaboration-space-nested-sessions ul::-webkit-scrollbar-track, .collaboration-space-nested-sessions ul::-webkit-scrollbar-thumb'
+    );
+    expect(nestedScrollbar.display?.value).toBe('none');
+    expect(nestedScrollbar.width?.value).toBe('0');
+    expect(nestedScrollbar.background?.value).toBe('transparent');
+  });
+
+  it('caps session history popover list at ~12 rows with hidden scrollbars', () => {
+    const historyList = declarationsFor('.bot-chat-session-history-list');
+    expect(historyList['max-height']?.value).toBe('23.75rem');
+    expect(historyList['overflow-y']?.value).toBe('auto');
+    expect(historyList['scrollbar-width']?.value).toBe('none');
+
+    const historyScrollbar = declarationsFor(
+      '.bot-chat-session-history-list::-webkit-scrollbar, .bot-chat-session-history-list::-webkit-scrollbar-track, .bot-chat-session-history-list::-webkit-scrollbar-thumb'
+    );
+    expect(historyScrollbar.display?.value).toBe('none');
+    expect(historyScrollbar.width?.value).toBe('0');
+    expect(historyScrollbar.background?.value).toBe('transparent');
+  });
 });
