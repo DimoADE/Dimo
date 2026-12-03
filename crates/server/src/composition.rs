@@ -1177,6 +1177,13 @@ async fn initialize_plugins_and_runtime(
     {
         tracing::warn!(%error, "official product runtime sync failed");
     }
+    // Projections of Plugins uninstalled while the Host was not running are
+    // invisible to every later refresh, so sweep them once per boot. Desktop
+    // runs this inside the deferred startup task; headless runs it here.
+    crate::host::plugin_projections::reconcile_disabled_and_uninstalled_plugin_projections(
+        &ctx.plugin_control_plane,
+    )
+    .await;
     Ok(())
 }
 

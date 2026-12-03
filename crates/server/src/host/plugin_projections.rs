@@ -568,11 +568,19 @@ async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, ena
         Some(&http_base),
         Some(&token),
     );
+    // Every assignable Agent except Cline takes the companion through
+    // `session/new.mcpServers` (ACP) or the native engine's per-session
+    // `mcp_servers` config, and only that path can carry `--conversation-id`.
+    // A config-file copy cannot bind a conversation, so a globally projected one
+    // both competes with the per-session entry of the same name and leaves
+    // Codex without a ready client for threads Dimo did not launch. Target only
+    // Cline, which never mounts session MCP; `set_targets` removes the entry
+    // from every other Agent config written by older Hosts.
     if let Err(error) = services::services::mcp::upsert_local_server(
         plugins::SUPERAGENT_MCP_NAME.to_string(),
         spec,
-        true,
-        Vec::new(),
+        false,
+        vec![services::services::mcp::McpAppType::Cline],
     )
     .await
     {
@@ -801,6 +809,21 @@ pub async fn reconcile_disabled_and_uninstalled_plugin_projections(
         }
     }
 
+    // An uninstalled Plugin leaves its Agent-config entry pointing at runtime
+    // files that no longer exist, and no later refresh revisits it: the local
+    // store stops listing it, so only the Agent config files still carry it.
+    // A dead path is the one signal that survives the uninstall, so sweep it
+    // without touching a projection whose files are still there.
+    for server in &local_servers {
+        if spec_plugin_id(&server.spec).is_some() && !spec_runtime_paths_exist(&server.spec) {
+            tracing::info!(
+                mcp_server_id = %server.id,
+                "removing Plugin MCP projection whose runtime files are gone"
+            );
+            stale_mcp_server_ids.insert(server.id.clone());
+        }
+    }
+
     for server_id in stale_mcp_server_ids {
         if local_server_ids.contains(&server_id)
             && let Err(error) = services::services::mcp::uninstall_server(server_id.clone()).await
@@ -812,6 +835,52 @@ pub async fn reconcile_disabled_and_uninstalled_plugin_projections(
             );
         }
     }
+}
+
+/// Whether every filesystem path a projected MCP spec points at still exists.
+///
+/// Bare executable names (`npx`, `node`) resolve through `PATH` and are skipped;
+/// only entries that name a path are checked.
+fn spec_runtime_paths_exist(spec: &Value) -> bool {
+    fn is_path(value: &str) -> bool {
+        // Only absolute paths are checkable. A bare command resolves through
+        // `PATH`, and `@scope/package` or a relative argument is not a file we
+        // can judge from the projection alone.
+        let bytes = value.as_bytes();
+        let drive_rooted = bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/');
+        drive_rooted || value.starts_with("\\\\") || value.starts_with('/')
+    }
+    fn exists(value: &str) -> bool {
+        !value.is_empty() && std::path::Path::new(value).exists()
+    }
+
+    if let Some(command) = spec.get("command").and_then(Value::as_str)
+        && is_path(command)
+        && !exists(command)
+    {
+        return false;
+    }
+    if let Some(cwd) = spec.get("cwd").and_then(Value::as_str)
+        && !cwd.is_empty()
+        && !exists(cwd)
+    {
+        return false;
+    }
+    if let Some(args) = spec.get("args").and_then(Value::as_array) {
+        for arg in args.iter().filter_map(Value::as_str) {
+            // `--token`-style flags and bare values are not paths.
+            if arg.starts_with('-') || !is_path(arg) {
+                continue;
+            }
+            if !exists(arg) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 enum McpProjectionSelection<'a> {
@@ -1231,6 +1300,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn spec_runtime_paths_detect_a_missing_plugin_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = temp.path().join("computer-use.mjs");
+        std::fs::write(&entry, "//").unwrap();
+        let command = temp.path().join("node.exe");
+        std::fs::write(&command, "MZ").unwrap();
+
+        let live = json!({
+            "type": "stdio",
+            "command": command.to_string_lossy(),
+            "args": [entry.to_string_lossy()],
+            "cwd": temp.path().to_string_lossy(),
+        });
+        assert!(spec_runtime_paths_exist(&live));
+
+        let dead = json!({
+            "type": "stdio",
+            "command": command.to_string_lossy(),
+            "args": [temp.path().join("removed.mjs").to_string_lossy()],
+        });
+        assert!(
+            !spec_runtime_paths_exist(&dead),
+            "an uninstalled Plugin leaves an argument pointing at a deleted snapshot"
+        );
+    }
+
+    #[test]
+    fn spec_runtime_paths_ignore_bare_commands_and_flags() {
+        let spec = json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github", "--token", "value", "src/server.mjs"],
+        });
+        assert!(spec_runtime_paths_exist(&spec));
+    }
 
     #[tokio::test]
     async fn mcp_update_failure_preserves_each_servers_desired_agents() {
