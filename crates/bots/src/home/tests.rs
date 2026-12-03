@@ -1317,4 +1317,82 @@ fn default_bots_root_follows_configured_dimo_data_dir() {
     );
 }
 
+#[tokio::test]
+async fn skill_projection_dirs_are_hidden_from_listing_watcher_and_bundle_export() {
+    let (temp, _pool, service, _rx) = test_env().await;
 
+    let bot = service
+        .create_bot(CreateBotRequest {
+            name: "Skillful Bot".to_string(),
+            slug: Some("skillful-bot".to_string()),
+            default_agent_id: Some("claude_code".to_string()),
+            default_model: None,
+            soul_markdown: None,
+            memory_markdown: None,
+            avatar_json: None,
+            is_supervisor: None,
+            skip_bootstrap_greeting: false,
+        })
+        .await
+        .expect("create bot");
+    let home = PathBuf::from(&bot.home_path);
+
+    // Add a per-Bot custom skill and refresh bootstrap docs.
+    service
+        .write_home_file(
+            &bot.id,
+            "skills/code-audit/SKILL.md",
+            "---\nname: code-audit\ndescription: Audit PRs thoroughly.\n---\n\n# Audit\n",
+        )
+        .await
+        .unwrap();
+    let manifest: BotManifest =
+        serde_json::from_str(&fs::read_to_string(home.join(BOT_MANIFEST_FILE)).unwrap()).unwrap();
+    render_bootstrap_files(&home, &manifest, &[]).unwrap();
+
+    let agents_md = fs::read_to_string(home.join(AGENTS_BOOTSTRAP_FILE)).unwrap();
+    assert!(agents_md.contains("dimo-bot"));
+    assert!(agents_md.contains("code-audit"));
+    assert!(agents_md.contains("Audit PRs thoroughly."));
+    assert!(
+        !agents_md.contains("## Operating Rules"),
+        "bootstrap docs should delegate rules to dimo-bot Skill instead of duplicating Operating Rules"
+    );
+
+    // Simulate Host skill projection dirs inside Bot Home.
+    for dot in [".agents", ".claude"] {
+        let projected_skill = home.join(dot).join("skills/dimo-bot");
+        fs::create_dir_all(&projected_skill).unwrap();
+        fs::write(
+            home.join(dot).join(crate::home::BOT_SKILL_PROJECTION_MARKER),
+            "dimo-bot-home-skill-projection\n",
+        )
+        .unwrap();
+        fs::write(projected_skill.join("SKILL.md"), "# dimo-bot\n").unwrap();
+    }
+
+    // 1. list_home_files hides projected dot-dirs while keeping `skills/`.
+    let entries = service.list_home_files(&bot.id, None).await.unwrap();
+    let paths: Vec<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
+    assert!(paths.contains(&"skills"));
+    assert!(!paths.contains(&".agents"));
+    assert!(!paths.contains(&".claude"));
+
+    // 2. Watcher ignores projected dot-dirs.
+    assert!(is_ignored_watch_path(".agents/skills/dimo-bot/SKILL.md"));
+    assert!(is_ignored_watch_path(".claude/skills/dimo-bot/SKILL.md"));
+    assert!(!is_ignored_watch_path("skills/code-audit/SKILL.md"));
+
+    // 3. Bundle export includes `skills/code-audit/SKILL.md` and excludes `.agents` / `.claude`.
+    let zip_path = temp.path().join("skillful.dimo-bot.zip");
+    service.export_bundle(&bot.id, &zip_path).await.unwrap();
+    let file = fs::File::open(&zip_path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        names.push(archive.by_index(i).unwrap().name().to_string());
+    }
+    assert!(names.iter().any(|n| n == "skills/code-audit/SKILL.md"));
+    assert!(!names.iter().any(|n| n.starts_with(".agents/")));
+    assert!(!names.iter().any(|n| n.starts_with(".claude/")));
+}

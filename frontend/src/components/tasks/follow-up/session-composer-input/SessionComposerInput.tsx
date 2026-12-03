@@ -94,6 +94,7 @@ export function SessionComposerInput({
     commandsLoading = false,
     transport = configuredBackendTransport,
     spaceMembers,
+    includeWorkspaceSkillsInSlash = false,
   } = context ?? {};
   const composerHandleRef = useRef<ChatComposerInputHandle | null>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
@@ -315,6 +316,7 @@ export function SessionComposerInput({
     availableCommands: availableCommands ?? null,
     commandsLoading: commandsLoading ?? false,
     agentMentions,
+    includeWorkspaceSkillsInSlash,
   });
   const triggers = useMemo(
     () =>

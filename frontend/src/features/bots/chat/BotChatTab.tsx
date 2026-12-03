@@ -37,6 +37,7 @@ import type {
   ConversationPermissionView,
   ConversationQuestionRequest,
   DbConversationDetail,
+  ExecutorProfileId,
 } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
@@ -67,6 +68,7 @@ import { buildMessageBubbleMenuItems } from '@/features/collaboration/messageBub
 import { memberMessageClusters } from '@/features/collaboration/messageCluster';
 import type { MessageDeliveryTickStatus } from '@/features/collaboration/SpaceMessageBody';
 import '@/features/collaboration/collaboration.css';
+import { useConversationAvailableCommands } from '@/features/conversation/useConversationAvailableCommands';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
 import { sessionsApi } from '@/lib/api/sessions';
 import { useBackendTransport } from '@/lib/transport';
@@ -1426,6 +1428,16 @@ export function BotChatTab({
     conversationId: liveChat.conversationId,
     disabled: composerDisabled,
   });
+  const liveCommands = useConversationAvailableCommands(
+    liveChat.conversationId ?? undefined
+  );
+  const composerExecutorProfile = useMemo<ExecutorProfileId | null>(() => {
+    const agentId = botSessionControls.effectiveAgentId?.trim();
+    if (!agentId) return null;
+    return {
+      executor: agentId as ExecutorProfileId['executor'],
+    };
+  }, [botSessionControls.effectiveAgentId]);
 
   const onboardingSummary = bot.isSupervisor
     ? t('chat.onboarding.supervisorSummary', {
@@ -2142,6 +2154,11 @@ export function BotChatTab({
           <CollaborationV2Composer
             scopeKey={bot.id}
             sessionId={liveChat.conversationId ?? `bot-v2-chat-${bot.id}`}
+            workspacePath={bot.homePath}
+            executorProfile={composerExecutorProfile}
+            availableCommands={liveCommands.commands}
+            commandsLoading={liveCommands.loading}
+            includeWorkspaceSkillsInSlash
             placeholder={t('chat.composerPlaceholder', { name: bot.name })}
             sendLabel={t('chat.send')}
             stopLabel={t('chat.stop')}

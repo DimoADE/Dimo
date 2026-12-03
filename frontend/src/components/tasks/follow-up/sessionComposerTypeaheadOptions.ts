@@ -181,14 +181,20 @@ export function filterSlashCommands(
 export function slashCommandsToTypeaheadOptions(
   all: Array<SlashCommandDescription | ComposerSlashCommand>,
   query: string,
-  executor: string | null | undefined
+  executor: string | null | undefined,
+  options?: { allowSkillsWithoutExecutor?: boolean }
 ): ComposerTypeaheadOption[] {
   const available = executor
     ? all
-    : all.filter(
-        (command) =>
-          (command as Partial<ComposerSlashCommand>).sourceKind === 'plugin'
-      );
+    : all.filter((command) => {
+        const sourceKind = (command as Partial<ComposerSlashCommand>)
+          .sourceKind;
+        return (
+          sourceKind === 'plugin' ||
+          (Boolean(options?.allowSkillsWithoutExecutor) &&
+            (sourceKind === 'skill' || command.kind === 'SKILL'))
+        );
+      });
   if (available.length === 0) return [];
 
   const filtered = filterSlashCommands(available, query, executor);

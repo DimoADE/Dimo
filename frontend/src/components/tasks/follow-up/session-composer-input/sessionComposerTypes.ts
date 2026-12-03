@@ -23,6 +23,8 @@ export type SessionComposerInputContext = {
   commandsLoading?: boolean;
   transport?: BackendTransport;
   spaceMembers?: AtReferenceMember[];
+  /** Include project/workspace-scoped skills in `/` search (used by Bot Home composer). */
+  includeWorkspaceSkillsInSlash?: boolean;
 };
 
 export type SessionComposerInputProps = {

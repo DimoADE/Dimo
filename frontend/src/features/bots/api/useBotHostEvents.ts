@@ -207,6 +207,12 @@ export function applyBotHostEventToCache(
       void queryClient.invalidateQueries({
         queryKey: ['bot_v2', 'home_files', event.botId],
       });
+      const rel = (event.relativePath ?? '').replace(/\\/g, '/');
+      if (!rel || rel === 'skills' || rel.startsWith('skills/')) {
+        void queryClient.invalidateQueries({
+          queryKey: ['session-composer-agent-skills'],
+        });
+      }
       return;
     }
 

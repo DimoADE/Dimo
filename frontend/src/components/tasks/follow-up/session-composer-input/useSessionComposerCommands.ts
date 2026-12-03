@@ -45,6 +45,7 @@ export function useSessionComposerCommands({
   availableCommands,
   commandsLoading,
   agentMentions,
+  includeWorkspaceSkillsInSlash = false,
 }: {
   transport: BackendTransport;
   executor: string | null;
@@ -52,6 +53,7 @@ export function useSessionComposerCommands({
   availableCommands: AgentAvailableCommand[] | null;
   commandsLoading: boolean;
   agentMentions: ReturnType<typeof useAgentMentions>;
+  includeWorkspaceSkillsInSlash?: boolean;
 }) {
   const pluginApi = useMemo(() => createPluginApi(transport), [transport]);
   const pluginControlApi = useMemo(
@@ -71,6 +73,9 @@ export function useSessionComposerCommands({
   const composerSlashContributions =
     usePluginHostContributions('composer_slash');
   const sdkSlashCommands = useSlashCommands();
+  const canQueryAgentSkills =
+    Boolean(executor) ||
+    (includeWorkspaceSkillsInSlash && Boolean(workspacePath?.trim()));
   const agentSkillsQuery = useQuery({
     queryKey: [
       'session-composer-agent-skills',
@@ -80,21 +85,37 @@ export function useSessionComposerCommands({
     ],
     queryFn: () =>
       transport.call('list_agent_skills', {
-        agentType: executor!,
+        agentType: executor ?? '',
         workspacePath: workspacePath ?? null,
       }) as Promise<AgentSkillsListResult>,
-    enabled: Boolean(executor),
+    enabled: canQueryAgentSkills,
     staleTime: 0,
   });
   const agentSkills = agentSkillsQuery.data;
   const usesDollarSkills = agentUsesDollarSkillInvocation(executor);
-  const hostedPluginSkillIds = useMemo(
-    () => new Set(agentSkills?.skills.map((skill) => skill.id) ?? []),
+  const safeAgentSkills = useMemo(
+    () => (Array.isArray(agentSkills?.skills) ? agentSkills.skills : []),
     [agentSkills]
   );
+  const hostedPluginSkillIds = useMemo(
+    () => new Set(safeAgentSkills.map((skill) => skill.id)),
+    [safeAgentSkills]
+  );
+  const deduplicatedAgentSkills = useMemo(() => {
+    const byId = new Map<string, AgentSkillsListResult['skills'][number]>();
+    for (const skill of safeAgentSkills) {
+      const id = (skill.id ?? '').trim();
+      if (!id) continue;
+      const existing = byId.get(id);
+      if (!existing || skill.scope === 'project') {
+        byId.set(id, skill);
+      }
+    }
+    return Array.from(byId.values());
+  }, [safeAgentSkills]);
   const localSkills = useMemo<AgentLocalSkill[]>(
     () =>
-      (agentSkills?.skills ?? []).map((skill) => {
+      deduplicatedAgentSkills.map((skill) => {
         const id = (skill.id ?? '').trim();
         return {
           name: id,
@@ -103,8 +124,37 @@ export function useSessionComposerCommands({
           invocation: usesDollarSkills ? `$${id}` : `/${id}`,
         };
       }),
-    [agentSkills, usesDollarSkills]
+    [deduplicatedAgentSkills, usesDollarSkills]
   );
+  const slashLocalSkills = useMemo<AgentLocalSkill[]>(() => {
+    const runtimeNames = new Set(
+      (availableCommands ?? []).map((cmd) =>
+        cmd.name.trim().replace(/^\/+/, '').replace(/^\$/, '')
+      )
+    );
+    const candidates = usesDollarSkills
+      ? includeWorkspaceSkillsInSlash
+        ? deduplicatedAgentSkills
+            .filter((skill) => skill.scope === 'project')
+            .map((skill) => {
+              const id = (skill.id ?? '').trim();
+              return {
+                name: id,
+                description: skill.description,
+                path: skill.path,
+                invocation: `$${id}`,
+              };
+            })
+        : []
+      : localSkills;
+    return candidates.filter((skill) => !runtimeNames.has(skill.name.trim()));
+  }, [
+    availableCommands,
+    deduplicatedAgentSkills,
+    includeWorkspaceSkillsInSlash,
+    localSkills,
+    usesDollarSkills,
+  ]);
   const allSlashCommands = useMemo(
     () =>
       mergeComposerSlashCommands({
@@ -112,9 +162,7 @@ export function useSessionComposerCommands({
         runtimeCommands: agentAvailableCommandsToSlashCommands(
           availableCommands ?? []
         ),
-        skillCommands: usesDollarSkills
-          ? []
-          : localSkillsToSlashCommands(localSkills),
+        skillCommands: localSkillsToSlashCommands(slashLocalSkills),
         pluginCommands: [
           ...sdkSlashCommandsToComposerCommands(sdkSlashCommands),
           ...pluginInvocationsToSlashCommands(pluginControlCatalog),
@@ -124,10 +172,9 @@ export function useSessionComposerCommands({
     [
       availableCommands,
       composerSlashContributions,
-      localSkills,
       pluginControlCatalog,
       sdkSlashCommands,
-      usesDollarSkills,
+      slashLocalSkills,
     ]
   );
   const allDollarCommands = useMemo(
@@ -154,6 +201,10 @@ export function useSessionComposerCommands({
   allSlashCommandsRef.current = allSlashCommands;
   const executorRef = useRef(executor);
   executorRef.current = executor;
+  const includeWorkspaceSkillsInSlashRef = useRef(
+    includeWorkspaceSkillsInSlash
+  );
+  includeWorkspaceSkillsInSlashRef.current = includeWorkspaceSkillsInSlash;
   const liveCommandsWaitersRef = useRef<Array<() => void>>([]);
   useEffect(() => {
     if (!slashCatalogReady(slashMenuLoading, allSlashCommands)) return;
@@ -180,7 +231,11 @@ export function useSessionComposerCommands({
         return slashCommandsToTypeaheadOptions(
           allSlashCommandsRef.current,
           query,
-          executorRef.current
+          executorRef.current,
+          {
+            allowSkillsWithoutExecutor:
+              includeWorkspaceSkillsInSlashRef.current,
+          }
         ).map(toSearchableItem);
       },
       bootstrap: async () => {
@@ -192,7 +247,11 @@ export function useSessionComposerCommands({
         return slashCommandsToTypeaheadOptions(
           allSlashCommandsRef.current,
           '',
-          executorRef.current
+          executorRef.current,
+          {
+            allowSkillsWithoutExecutor:
+              includeWorkspaceSkillsInSlashRef.current,
+          }
         ).map(toSearchableItem);
       },
     }),

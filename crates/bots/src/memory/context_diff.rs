@@ -20,7 +20,10 @@ use super::{
 };
 use crate::{
     error::BotResult,
-    home::{CONNECTORS_FILE, MEMORY_FILE, RUNTIME_STATE_DIR, SOUL_FILE},
+    home::{
+        CONNECTORS_FILE, MEMORY_FILE, RUNTIME_STATE_DIR, SOUL_FILE, compute_bot_skills_hash,
+        discover_bot_home_skills,
+    },
 };
 
 pub const CONTEXT_STATE_FILE: &str = ".dimo/context-state.json";
@@ -42,6 +45,8 @@ pub struct ContextState {
     pub connectors_hash: String,
     #[serde(alias = "topologyHash")]
     pub topology_hash: String,
+    #[serde(default, alias = "skillsHash")]
+    pub skills_hash: String,
     #[serde(default, alias = "soulLines")]
     pub soul_lines: Vec<String>,
     #[serde(default, alias = "memoryLines")]
@@ -51,14 +56,18 @@ pub struct ContextState {
 impl ContextState {
     pub fn composite_hash(&self) -> String {
         let combined = format!(
-            "{}:{}:{}:{}",
-            self.soul_hash, self.memory_hash, self.connectors_hash, self.topology_hash
+            "{}:{}:{}:{}:{}",
+            self.soul_hash,
+            self.memory_hash,
+            self.connectors_hash,
+            self.topology_hash,
+            self.skills_hash
         );
         sha256_hex(combined.as_bytes())
     }
 }
 
-/// Tracks changes across `SOUL.md`, `MEMORY.md`, `connectors.json`, and topology
+/// Tracks changes across `SOUL.md`, `MEMORY.md`, `connectors.json`, `skills/`, and topology
 /// state for a Bot Home directory.
 #[derive(Debug, Clone)]
 pub struct LiveTurnContextTracker {
@@ -78,7 +87,7 @@ impl LiveTurnContextTracker {
             .join("context-state.json")
     }
 
-    /// Reads the current on-disk `SOUL.md`, `MEMORY.md`, `connectors.json`, and
+    /// Reads the current on-disk `SOUL.md`, `MEMORY.md`, `connectors.json`, `skills/`, and
     /// topology snapshot into a `ContextState`.
     pub fn capture_current(&self, topology_override: Option<&str>) -> BotResult<ContextState> {
         let soul = read_optional(&self.home_dir.join(SOUL_FILE))?;
@@ -88,12 +97,14 @@ impl LiveTurnContextTracker {
             Some(raw) => raw.to_string(),
             None => read_optional(&self.home_dir.join(TOPOLOGY_STATE_FILE))?,
         };
+        let skills = discover_bot_home_skills(&self.home_dir);
 
         Ok(ContextState {
             soul_hash: sha256_hex(soul.as_bytes()),
             memory_hash: sha256_hex(memory.as_bytes()),
             connectors_hash: sha256_hex(connectors.as_bytes()),
             topology_hash: sha256_hex(topology.as_bytes()),
+            skills_hash: compute_bot_skills_hash(&skills),
             soul_lines: soul.lines().map(ToString::to_string).collect(),
             memory_lines: memory.lines().map(ToString::to_string).collect(),
         })
@@ -130,7 +141,7 @@ impl LiveTurnContextTracker {
     ///
     /// - If no state exists yet, initializes `.dimo/context-state.json` (turn-1 baseline)
     ///   and returns `Ok(None)` (0 tokens).
-    /// - If all four hashes match, returns `Ok(None)` (0 tokens).
+    /// - If all tracked hashes match, returns `Ok(None)` (0 tokens).
     /// - If any section changed, updates `.dimo/context-state.json` and emits a compact
     ///   `<bot_context_delta>` XML payload.
     pub fn compute_turn_context_delta(&self, bot_id: &str) -> BotResult<Option<TurnContextDelta>> {
@@ -187,6 +198,33 @@ impl LiveTurnContextTracker {
             rendered_sections.push(format!(
                 "<section name=\"topology\">workspace topology updated (sha256:{short})</section>"
             ));
+        }
+
+        if current.skills_hash != previous.skills_hash {
+            changed_sections.push("skills".to_string());
+            let discovered = discover_bot_home_skills(&self.home_dir);
+            let summary = if discovered.is_empty() {
+                "per-Bot skills cleared (builtin `dimo-bot` Skill remains active)".to_string()
+            } else {
+                discovered
+                    .iter()
+                    .map(|skill| match skill.description.as_deref() {
+                        Some(desc) => format!(
+                            "- `{}`: {} (`{}`)",
+                            sanitize_delta_text(&skill.name),
+                            sanitize_delta_text(desc),
+                            skill.relative_path
+                        ),
+                        None => format!(
+                            "- `{}` (`{}`)",
+                            sanitize_delta_text(&skill.name),
+                            skill.relative_path
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            rendered_sections.push(format!("<section name=\"skills\">\n{summary}\n</section>"));
         }
 
         if changed_sections.is_empty() {

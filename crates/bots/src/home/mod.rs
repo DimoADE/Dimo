@@ -4,6 +4,7 @@ pub mod bootstrap;
 pub mod bundle;
 pub mod fs;
 pub mod path_safety;
+pub mod skills;
 pub mod watcher;
 
 #[cfg(test)]
@@ -31,6 +32,11 @@ pub use path_safety::{
     normalize_relative_posix, resolve_safe_dir, resolve_safe_path, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
+pub use skills::{
+    BOT_SKILL_MANAGED_MARKER, BOT_SKILL_PROJECTION_DIRS, BOT_SKILL_PROJECTION_MARKER,
+    BotHomeSkillSummary, compute_bot_skills_hash, discover_bot_home_skills,
+    is_bot_skill_projection_dir, is_bot_skill_projection_segment,
+};
 pub use watcher::{BotHomeWatcher, DEFAULT_WATCH_DEBOUNCE_MS, is_ignored_watch_path};
 
 use crate::error::BotResult;

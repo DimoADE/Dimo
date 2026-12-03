@@ -500,6 +500,9 @@ impl BotHomeService for FsBotHomeService {
             }
 
             let path = dir_entry.path();
+            if super::skills::is_bot_skill_projection_dir(&path) {
+                continue;
+            }
             let Some(relative_path) = to_posix_relative(&canonical_home, &path) else {
                 continue;
             };

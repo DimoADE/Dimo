@@ -2761,4 +2761,186 @@ describe('BotChatTab', () => {
       timelineSpy.mockRestore();
     }
   });
+
+  it('resolves skills from the current bot directory in composer slash commands and submits clean skill invocation', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const onSendMessage = vi.fn();
+
+    const call = vi.fn(async (command: string, args?: unknown) => {
+      if (command === 'list_agent_skills') {
+        const req = args as { agentType: string; workspacePath: string | null };
+        expect(req.agentType).toBe('claude_code');
+        expect(req.workspacePath).toBe('/Users/dev/.dimo/bots/bot-1');
+        return {
+          supported: true,
+          global_supported: true,
+          project_supported: true,
+          locations: [],
+          skills: [
+            {
+              id: 'release-check',
+              scope: 'project',
+              path: '/Users/dev/.dimo/bots/bot-1/skills/release-check',
+              description: 'Verify release checklist',
+              read_only: false,
+            },
+            {
+              id: 'dimo-bot',
+              scope: 'project',
+              path: '/Users/dev/.dimo/bots/bot-1/.agents/skills/dimo-bot',
+              description: 'Bot operating protocol',
+              read_only: true,
+            },
+          ],
+        };
+      }
+      if (command === 'plugin_action_catalog') return { actions: [] };
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [], runtimes: [] };
+      }
+      if (command === 'plugin_contribution_catalog') return { items: [] };
+      if (command === 'bot_v2.connector_offers_list') return [];
+      if (command === 'bot_v2.chat_ensure') {
+        return { conversationId: 'conv-bot-1', created: false };
+      }
+      if (command === 'bot_v2.chat_sessions') return [];
+      return [];
+    });
+    const transport: BackendTransport = { environment: 'desktop', call };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={{
+              ...BOT,
+              homePath: '/Users/dev/.dimo/bots/bot-1',
+              defaultAgentId: 'claude-code',
+            }}
+            messages={[]}
+            items={[]}
+            onSendMessage={onSendMessage}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const composer = screen.getByTestId('bot-chat-composer');
+    const editor = composer.querySelector<HTMLElement>(
+      '[role="combobox"][contenteditable="true"]'
+    )!;
+    expect(editor).toBeTruthy();
+
+    await user.click(editor);
+    await user.type(editor, '/release');
+
+    const option = await screen.findByRole('option', {
+      name: /release-check/i,
+    });
+    expect(option).toBeVisible();
+    await user.click(option);
+
+    const token = editor.querySelector<HTMLElement>('[data-astryx-token]');
+    expect(token).toHaveTextContent('/release-check');
+
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(onSendMessage).toHaveBeenCalledWith('/release-check');
+    });
+  });
+
+  it('resolves Bot directory skills in slash search for Codex bots and submits native $skill syntax', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const onSendMessage = vi.fn();
+
+    const call = vi.fn(async (command: string, args?: unknown) => {
+      if (command === 'list_agent_skills') {
+        const req = args as { agentType: string; workspacePath: string | null };
+        expect(req.agentType).toBe('codex');
+        expect(req.workspacePath).toBe('/Users/dev/.dimo/bots/bot-codex');
+        return {
+          supported: true,
+          global_supported: true,
+          project_supported: true,
+          locations: [],
+          skills: [
+            {
+              id: 'global-only',
+              scope: 'global',
+              path: '/Users/dev/.codex/skills/global-only',
+              description: 'Global Codex skill',
+              read_only: false,
+            },
+            {
+              id: 'bot-audit',
+              scope: 'project',
+              path: '/Users/dev/.dimo/bots/bot-codex/skills/bot-audit',
+              description: 'Audit this bot repo',
+              read_only: false,
+            },
+          ],
+        };
+      }
+      if (command === 'plugin_action_catalog') return { actions: [] };
+      if (command === 'plugin_control_catalog') {
+        return { plugins: [], runtimes: [] };
+      }
+      if (command === 'plugin_contribution_catalog') return { items: [] };
+      if (command === 'bot_v2.connector_offers_list') return [];
+      if (command === 'bot_v2.chat_ensure') {
+        return { conversationId: 'conv-bot-codex', created: false };
+      }
+      if (command === 'bot_v2.chat_sessions') return [];
+      return [];
+    });
+    const transport: BackendTransport = { environment: 'desktop', call };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={{
+              ...BOT,
+              id: 'bot-codex',
+              homePath: '/Users/dev/.dimo/bots/bot-codex',
+              defaultAgentId: 'codex',
+            }}
+            messages={[]}
+            items={[]}
+            onSendMessage={onSendMessage}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const composer = screen.getByTestId('bot-chat-composer');
+    const editor = composer.querySelector<HTMLElement>(
+      '[role="combobox"][contenteditable="true"]'
+    )!;
+
+    await user.click(editor);
+    await user.type(editor, '/bot-au');
+
+    const option = await screen.findByRole('option', {
+      name: /\$bot-audit/i,
+    });
+    expect(option).toBeVisible();
+    await user.click(option);
+
+    const token = editor.querySelector<HTMLElement>('[data-astryx-token]');
+    expect(token).toHaveTextContent('$bot-audit');
+
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(onSendMessage).toHaveBeenCalledWith('$bot-audit');
+    });
+  });
 });

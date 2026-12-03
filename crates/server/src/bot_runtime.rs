@@ -2959,6 +2959,16 @@ impl BotRuntime {
                 %err,
                 "failed to ensure bot home directory before creating coordinator workspace"
             );
+        } else if let Err(err) = agents::skills::sync_bot_home_skills(
+            Path::new(&home_path),
+            bot.default_agent_id.as_deref(),
+        ) {
+            tracing::warn!(
+                bot_id = %bot.id,
+                path = %home_path,
+                %err,
+                "failed to project dimo-bot and per-bot skills into bot home"
+            );
         }
 
         let project = if let Some(existing) =
@@ -3084,6 +3094,19 @@ impl BotRuntime {
         let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
+        if let Err(err) =
+            agents::skills::sync_bot_home_skills(
+                Path::new(&bot.home_path),
+                Some(agent_id.as_str()),
+            )
+        {
+            tracing::warn!(
+                bot_id = %bot.id,
+                agent_id = %agent_id,
+                %err,
+                "failed to sync bot home skills before direct coordinator turn"
+            );
+        }
 
         register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
 
@@ -3280,6 +3303,20 @@ impl BotRuntime {
         let mode_override = Some(self.resolve_group_highest_permission_mode(&agent_id).await);
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
+        if let Err(err) =
+            agents::skills::sync_bot_home_skills(
+                Path::new(&bot.home_path),
+                Some(agent_id.as_str()),
+            )
+        {
+            tracing::warn!(
+                bot_id = %bot.id,
+                group_id = %group_id,
+                agent_id = %agent_id,
+                %err,
+                "failed to sync bot home skills before group coordinator turn"
+            );
+        }
 
         register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
 
@@ -6195,7 +6232,7 @@ fn format_group_turn_prompt(
         ));
     }
     sections.push(
-        "Sequential turn rules: reply with `[PASS]` if you have nothing incremental to add; mention another member with `@slug` to hand off after your turn."
+        "Follow `dimo-bot` Skill (`SPACE-RULES.md`): reply `[PASS]` alone if nothing new to add; use bare `@BotName ` or `@slug ` to hand off."
             .to_string(),
     );
     sections.join("\n\n")

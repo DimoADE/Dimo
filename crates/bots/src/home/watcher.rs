@@ -152,7 +152,11 @@ pub fn is_ignored_watch_path(relative_path: &str) -> bool {
         if segment.is_empty() {
             continue;
         }
-        if segment == RUNTIME_STATE_DIR || segment == ".git" || is_temp_file_name(segment) {
+        if segment == RUNTIME_STATE_DIR
+            || segment == ".git"
+            || is_temp_file_name(segment)
+            || super::skills::is_bot_skill_projection_segment(segment)
+        {
             return true;
         }
     }

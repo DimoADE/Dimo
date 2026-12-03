@@ -23,9 +23,14 @@ import {
   SessionComposerAttachmentDrawer,
   SessionComposerInput,
 } from '@/components/tasks/follow-up/SessionComposerInput';
-import { getSessionComposerFileRefs } from '@/components/tasks/follow-up/sessionComposerStructuredTokens';
+import type { ExecutorProfileId } from 'shared/types';
+import {
+  getSessionComposerFileRefs,
+  serializeSessionComposerBackendMessage,
+} from '@/components/tasks/follow-up/sessionComposerStructuredTokens';
 import { useSessionComposerPromptEnhancement } from '@/components/tasks/follow-up/useSessionComposerPromptEnhancement';
 import { Button } from '@/components/ui/button';
+import type { AgentAvailableCommand } from '@/features/agents/types';
 import {
   beginCollaborationComposerSend,
   restoreCollaborationComposerAfterSendFailure,
@@ -60,6 +65,16 @@ export interface CollaborationV2ComposerProps {
   error?: string | null;
   onErrorChange?: (error: string | null) => void;
   spaceMembers?: AtReferenceMember[];
+  /** Working directory (e.g. Bot Home path) for resolving local skills in `/` and `$` triggers. */
+  workspacePath?: string | null;
+  /** Active Agent executor profile for resolving agent slash commands and skills. */
+  executorProfile?: ExecutorProfileId | null;
+  /** Live runtime slash commands advertised by the active Agent session. */
+  availableCommands?: AgentAvailableCommand[] | null;
+  /** Whether the active Agent session is still loading its slash command catalog. */
+  commandsLoading?: boolean;
+  /** Include project/Bot-directory skills in `/` search even for `$`-skill agents. */
+  includeWorkspaceSkillsInSlash?: boolean;
   contextMessages?: PromptEnhancementContextMessage[];
   /** Optional ref exposed so parent actions (e.g. quick member mention chips, quote selection) can replace draft text. */
   externalReplaceDraftRef?: React.MutableRefObject<
@@ -100,6 +115,11 @@ export function CollaborationV2Composer({
   error = null,
   onErrorChange,
   spaceMembers,
+  workspacePath = null,
+  executorProfile = null,
+  availableCommands = null,
+  commandsLoading = false,
+  includeWorkspaceSkillsInSlash = false,
   contextMessages = [],
   externalReplaceDraftRef,
   onDraftChange,
@@ -343,7 +363,9 @@ export function CollaborationV2Composer({
     async (rawText?: string) => {
       const sourceText = rawText ?? draftRef.current;
       const sendingAttachments = attachedImagesRef.current;
-      const textPart = sourceText.replace(/\u00a0/g, ' ').trim();
+      const textPart = serializeSessionComposerBackendMessage(sourceText)
+        .replace(/\u00a0/g, ' ')
+        .trim();
       const imagePaths = sendingAttachments
         .map((image) => image.path)
         .filter(Boolean);
@@ -464,6 +486,13 @@ export function CollaborationV2Composer({
           context={{
             sessionId,
             transport,
+            ...(workspacePath ? { workspacePath } : {}),
+            ...(executorProfile ? { executorProfile } : {}),
+            ...(availableCommands !== null ? { availableCommands } : {}),
+            ...(commandsLoading ? { commandsLoading } : {}),
+            ...(includeWorkspaceSkillsInSlash
+              ? { includeWorkspaceSkillsInSlash: true }
+              : {}),
             ...(spaceMembers ? { spaceMembers } : {}),
           }}
           onChange={setDraft}

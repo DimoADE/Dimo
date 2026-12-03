@@ -705,7 +705,10 @@ fn should_skip_bundle_entry(rel_path: &Path) -> bool {
     for component in rel_path.components() {
         if let std::path::Component::Normal(seg) = component
             && let Some(name) = seg.to_str()
-            && (name == RUNTIME_STATE_DIR || name == ".git" || is_temp_file_name(name))
+            && (name == RUNTIME_STATE_DIR
+                || name == ".git"
+                || is_temp_file_name(name)
+                || super::skills::is_bot_skill_projection_segment(name))
         {
             return true;
         }
@@ -738,6 +741,9 @@ fn collect_export_entries(
         }
 
         let path = entry.path();
+        if file_type.is_dir() && super::skills::is_bot_skill_projection_dir(&path) {
+            continue;
+        }
         let Some(rel_posix) = to_posix_relative(root, &path) else {
             continue;
         };

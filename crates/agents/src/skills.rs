@@ -1002,23 +1002,65 @@ fn workspace_dir(workspace_path: Option<String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn is_bot_home_workspace(workspace: &Path) -> bool {
+    workspace.join("bot.json").is_file()
+}
+
+fn augment_bot_home_skill_dirs(dirs: &mut Vec<SkillDir>, workspace: Option<&Path>) {
+    let Some(ws) = workspace.filter(|path| is_bot_home_workspace(path)) else {
+        return;
+    };
+
+    let bot_skills_dir = ws.join("skills");
+    if !dirs.iter().any(|dir| dir.path == bot_skills_dir) {
+        let insert_at = dirs
+            .iter()
+            .position(|dir| dir.scope == AgentSkillScope::Project)
+            .unwrap_or(dirs.len());
+        dirs.insert(
+            insert_at,
+            SkillDir {
+                scope: AgentSkillScope::Project,
+                path: bot_skills_dir,
+                read_only: false,
+            },
+        );
+    }
+
+    let projected_agents_dir = ws.join(".agents").join("skills");
+    if !dirs.iter().any(|dir| dir.path == projected_agents_dir) {
+        dirs.push(SkillDir {
+            scope: AgentSkillScope::Project,
+            path: projected_agents_dir,
+            read_only: true,
+        });
+    }
+}
+
 pub async fn list_agent_skills_with_storage(
     agent_type: String,
     workspace_path: Option<String>,
     storage: Option<CustomAgentSkillStorage>,
 ) -> Result<AgentSkillsListResult, SkillError> {
     let workspace = workspace_dir(workspace_path);
-    let Some((dirs, allow_md)) =
-        resolved_skill_dirs(&agent_type, storage.as_ref(), workspace.as_deref()).ok()
-    else {
-        return Ok(AgentSkillsListResult {
-            supported: false,
-            global_supported: false,
-            project_supported: false,
-            locations: Vec::new(),
-            skills: Vec::new(),
-        });
-    };
+    let is_bot_home = workspace
+        .as_deref()
+        .is_some_and(is_bot_home_workspace);
+    let (mut dirs, allow_md, resolved_known_agent) =
+        match resolved_skill_dirs(&agent_type, storage.as_ref(), workspace.as_deref()) {
+            Ok((dirs, allow_md)) => (dirs, allow_md, true),
+            Err(_) if is_bot_home => (Vec::new(), false, false),
+            Err(_) => {
+                return Ok(AgentSkillsListResult {
+                    supported: false,
+                    global_supported: false,
+                    project_supported: false,
+                    locations: Vec::new(),
+                    skills: Vec::new(),
+                });
+            }
+        };
+    augment_bot_home_skill_dirs(&mut dirs, workspace.as_deref());
 
     let locations = dirs
         .iter()
@@ -1045,17 +1087,18 @@ pub async fn list_agent_skills_with_storage(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let (global_supported, project_supported) =
-        if let Some(agent) = AgentKind::from_lenient(&agent_type) {
-            let surface = skills_surface(agent);
-            (surface.global_supported, surface.project_supported)
-        } else {
-            let storage = storage.as_ref().expect("resolved custom storage");
-            (
-                storage.directory.is_some() || storage.shared_store,
-                storage.shared_store,
-            )
-        };
+    let (global_supported, project_supported) = if !resolved_known_agent {
+        (false, is_bot_home)
+    } else if let Some(agent) = AgentKind::from_lenient(&agent_type) {
+        let surface = skills_surface(agent);
+        (surface.global_supported, surface.project_supported || is_bot_home)
+    } else {
+        let storage = storage.as_ref().expect("resolved custom storage");
+        (
+            storage.directory.is_some() || storage.shared_store,
+            storage.shared_store || is_bot_home,
+        )
+    };
     Ok(AgentSkillsListResult {
         supported: true,
         global_supported,
@@ -1089,8 +1132,16 @@ pub async fn read_agent_skill_with_storage(
 ) -> Result<AgentSkillContent, SkillError> {
     let id = validate_skill_id(&skill_id)?;
     let workspace = workspace_dir(workspace_path);
-    let (dirs, allow_md) =
-        resolved_skill_dirs(&agent_type, storage.as_ref(), workspace.as_deref())?;
+    let is_bot_home = workspace
+        .as_deref()
+        .is_some_and(is_bot_home_workspace);
+    let (mut dirs, allow_md) =
+        match resolved_skill_dirs(&agent_type, storage.as_ref(), workspace.as_deref()) {
+            Ok(resolved) => resolved,
+            Err(_) if is_bot_home => (Vec::new(), false),
+            Err(err) => return Err(err),
+        };
+    augment_bot_home_skill_dirs(&mut dirs, workspace.as_deref());
 
     for dir in dirs.into_iter().filter(|dir| dir.scope == scope) {
         if let Some(entry) = resolve_skill_entry(&dir, &id, allow_md) {
@@ -1907,6 +1958,223 @@ fn sync_host_multi_agent_skill_with_layout(
         })?;
     }
     Ok(())
+}
+
+pub const BOT_SKILL_PROJECTION_MARKER: &str = ".dimo-bot-skill-projection";
+pub const BOT_SKILL_MANAGED_MARKER: &str = ".dimo-bot-skill-managed";
+
+/// Projects the host `dimo-bot` Skill and any per-Bot skills under `<bot_home>/skills/`
+/// into `<bot_home>`'s native Agent workspace skill directories (`.agents/skills`,
+/// `.claude/skills`, plus any dot-prefixed workspace skill directory required by `agent_id`).
+///
+/// Ordinary non-Bot workspaces are never touched; `dimo-bot` stays isolated to Bot Homes.
+pub fn sync_bot_home_skills(bot_home: &Path, agent_id: Option<&str>) -> Result<(), SkillError> {
+    let host_skill_dir = dimo_bot_skill_dir();
+    if !host_skill_dir.join("SKILL.md").is_file() {
+        sync_host_multi_agent_skill(true)?;
+    }
+    sync_bot_home_skills_with_host_dir(bot_home, agent_id, &host_skill_dir)
+}
+
+fn sync_bot_home_skills_with_host_dir(
+    bot_home: &Path,
+    agent_id: Option<&str>,
+    host_bot_skill_dir: &Path,
+) -> Result<(), SkillError> {
+    if !bot_home.is_dir() {
+        return Ok(());
+    }
+
+    let mut desired: BTreeMap<String, PathBuf> = BTreeMap::new();
+    if host_bot_skill_dir.join("SKILL.md").is_file() {
+        desired.insert(
+            HOST_MULTI_AGENT_SKILL_ID.to_owned(),
+            host_bot_skill_dir.to_path_buf(),
+        );
+    }
+
+    let custom_skills_root = bot_home.join("skills");
+    if let Ok(entries) = std::fs::read_dir(&custom_skills_root) {
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() || file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().trim().to_string();
+            if name.is_empty()
+                || name.starts_with('.')
+                || name == HOST_MULTI_AGENT_SKILL_ID
+                || !entry.path().join("SKILL.md").is_file()
+            {
+                continue;
+            }
+            desired.insert(name, entry.path());
+        }
+    }
+
+    let target_roots = bot_home_skill_projection_roots(bot_home, agent_id);
+    for (top_dot_dir, skills_root) in target_roots {
+        std::fs::create_dir_all(&skills_root).map_err(|error| {
+            SkillError::Other(format!(
+                "创建 {} 失败: {error}",
+                display_path(&skills_root)
+            ))
+        })?;
+        let marker = top_dot_dir.join(BOT_SKILL_PROJECTION_MARKER);
+        if !marker.is_file() {
+            let _ = std::fs::write(&marker, "dimo-bot-home-skill-projection\n");
+        }
+
+        if let Ok(existing) = std::fs::read_dir(&skills_root) {
+            for entry in existing.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if desired.contains_key(&name) {
+                    continue;
+                }
+                let entry_path = entry.path();
+                let is_managed = entry
+                    .file_type()
+                    .map(|ft| ft.is_symlink())
+                    .unwrap_or(false)
+                    || entry_path.join(BOT_SKILL_MANAGED_MARKER).is_file();
+                if is_managed {
+                    let _ = remove_if_exists(&entry_path);
+                }
+            }
+        }
+
+        for (skill_id, src_dir) in &desired {
+            let dest = skills_root.join(skill_id);
+            sync_single_bot_skill_entry(src_dir, &dest)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn bot_home_skill_projection_roots(
+    bot_home: &Path,
+    agent_id: Option<&str>,
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut roots: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    for top in [".agents", ".claude"] {
+        let dot_dir = bot_home.join(top);
+        roots.insert(dot_dir.join("skills"), dot_dir);
+    }
+
+    if let Some(agent) = agent_id.and_then(AgentKind::from_lenient) {
+        for dir in skill_dirs(agent, Some(bot_home)) {
+            if dir.scope != AgentSkillScope::Project {
+                continue;
+            }
+            let Ok(rel) = dir.path.strip_prefix(bot_home) else {
+                continue;
+            };
+            let Some(std::path::Component::Normal(first)) = rel.components().next() else {
+                continue;
+            };
+            let Some(first_str) = first.to_str() else {
+                continue;
+            };
+            // Only project into dot-prefixed Agent directories; never mirror into `<bot_home>/skills/`.
+            if !first_str.starts_with('.') {
+                continue;
+            }
+            let dot_dir = bot_home.join(first_str);
+            roots.insert(dir.path, dot_dir);
+        }
+    }
+
+    roots
+        .into_iter()
+        .map(|(skills_root, dot_dir)| (dot_dir, skills_root))
+        .collect()
+}
+
+fn sync_single_bot_skill_entry(src: &Path, dest: &Path) -> Result<(), SkillError> {
+    if let Ok(meta) = std::fs::symlink_metadata(dest) {
+        if meta.file_type().is_symlink() {
+            if std::fs::read_link(dest).ok().as_deref() == Some(src) {
+                return Ok(());
+            }
+            remove_if_exists(dest)?;
+        } else if meta.file_type().is_dir() {
+            if dest.join(BOT_SKILL_MANAGED_MARKER).is_file()
+                && dirs_match_ignoring_marker(src, dest)
+            {
+                return Ok(());
+            }
+            if dest.join(BOT_SKILL_MANAGED_MARKER).is_file() {
+                remove_if_exists(dest)?;
+            } else {
+                // Respect unmanaged user-created entries inside `.agents/skills` or `.claude/skills`.
+                return Ok(());
+            }
+        } else {
+            return Ok(());
+        }
+    }
+
+    if symlink_dir(src, dest).is_ok() {
+        return Ok(());
+    }
+    copy_dir_all(src, dest).map_err(|error| {
+        SkillError::Other(format!("复制技能到 {} 失败: {error}", display_path(dest)))
+    })?;
+    let _ = std::fs::write(dest.join(BOT_SKILL_MANAGED_MARKER), "managed\n");
+    Ok(())
+}
+
+fn dirs_match_ignoring_marker(src: &Path, dest: &Path) -> bool {
+    let Ok(src_entries) = std::fs::read_dir(src) else {
+        return false;
+    };
+    let Ok(dest_entries) = std::fs::read_dir(dest) else {
+        return false;
+    };
+
+    let mut src_map = BTreeMap::new();
+    for entry in src_entries.flatten() {
+        let name = entry.file_name();
+        if name == BOT_SKILL_MANAGED_MARKER {
+            continue;
+        }
+        src_map.insert(name, entry.path());
+    }
+
+    let mut dest_map = BTreeMap::new();
+    for entry in dest_entries.flatten() {
+        let name = entry.file_name();
+        if name == BOT_SKILL_MANAGED_MARKER {
+            continue;
+        }
+        dest_map.insert(name, entry.path());
+    }
+
+    if src_map.len() != dest_map.len() {
+        return false;
+    }
+
+    for (name, src_path) in src_map {
+        let Some(dest_path) = dest_map.get(&name) else {
+            return false;
+        };
+        if src_path.is_dir() && dest_path.is_dir() {
+            if !dirs_match_ignoring_marker(&src_path, dest_path) {
+                return false;
+            }
+        } else if src_path.is_file() && dest_path.is_file() {
+            if std::fs::read(&src_path).ok() != std::fs::read(dest_path).ok() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    true
 }
 
 const BUILTIN_WORKFLOW_PULSE_OWNER: &str = "host.workflow-pulse";
@@ -3701,6 +3969,73 @@ mod tests {
     }
 
     #[test]
+    fn sync_bot_home_skills_projects_builtin_and_custom_skills_and_prunes_stale_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let host_skill_dir = temp.path().join("host-dimo-bot");
+        let layout = SkillHostingLayout {
+            store: temp.path().join("store"),
+            agent_dirs: BTreeMap::new(),
+        };
+        sync_host_multi_agent_skill_with_layout(true, &layout, &host_skill_dir).unwrap();
+
+        let bot_home = temp.path().join("bot-home");
+        let custom_skill = bot_home.join("skills/deploy-guard");
+        std::fs::create_dir_all(&custom_skill).unwrap();
+        std::fs::write(
+            custom_skill.join("SKILL.md"),
+            "---\nname: deploy-guard\ndescription: Guard production rollouts\n---\n\n# v1\n",
+        )
+        .unwrap();
+
+        // Preserve any unmanaged user-created entry in .agents/skills.
+        let unmanaged = bot_home.join(".agents/skills/manual-skill");
+        std::fs::create_dir_all(&unmanaged).unwrap();
+        std::fs::write(unmanaged.join("SKILL.md"), "# manual\n").unwrap();
+
+        sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+
+        for dot_root in [".agents", ".claude", ".codex"] {
+            let dot_dir = bot_home.join(dot_root);
+            assert!(
+                dot_dir.join(BOT_SKILL_PROJECTION_MARKER).is_file(),
+                "{dot_root} must carry projection marker"
+            );
+            assert!(
+                dot_dir.join("skills/dimo-bot/SKILL.md").is_file(),
+                "{dot_root} must project dimo-bot SKILL.md"
+            );
+            assert!(
+                dot_dir.join("skills/dimo-bot/SPACE-RULES.md").is_file(),
+                "{dot_root} must project dimo-bot SPACE-RULES.md"
+            );
+            let projected_custom =
+                std::fs::read_to_string(dot_dir.join("skills/deploy-guard/SKILL.md")).unwrap();
+            assert!(projected_custom.contains("# v1"));
+        }
+        assert!(unmanaged.join("SKILL.md").is_file());
+
+        // Update custom skill and re-sync.
+        std::fs::write(
+            custom_skill.join("SKILL.md"),
+            "---\nname: deploy-guard\ndescription: Guard production rollouts\n---\n\n# v2\n",
+        )
+        .unwrap();
+        sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+        let updated =
+            std::fs::read_to_string(bot_home.join(".claude/skills/deploy-guard/SKILL.md")).unwrap();
+        assert!(updated.contains("# v2"));
+
+        // Delete custom skill and verify stale managed projection is pruned while dimo-bot & unmanaged stay.
+        std::fs::remove_dir_all(&custom_skill).unwrap();
+        sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+        assert!(!bot_home.join(".agents/skills/deploy-guard").exists());
+        assert!(!bot_home.join(".claude/skills/deploy-guard").exists());
+        assert!(!bot_home.join(".codex/skills/deploy-guard").exists());
+        assert!(bot_home.join(".agents/skills/dimo-bot/SKILL.md").is_file());
+        assert!(unmanaged.join("SKILL.md").is_file());
+    }
+
+    #[test]
     fn remove_skill_entry_handles_directory_symlinks_and_readonly_directories() {
         let temp = tempfile::tempdir().unwrap();
         let target_dir = temp.path().join("target-skill");
@@ -3847,5 +4182,117 @@ mod tests {
             enrich_codex_skills_traversal_error_with_limits("random rpc error", &[], 4, 10, 6)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn list_agent_skills_discovers_bot_home_skills_directory_directly() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot_home = temp.path().join("bot-123");
+        std::fs::create_dir_all(bot_home.join("skills/release-check")).unwrap();
+        std::fs::write(bot_home.join("bot.json"), r#"{"id":"bot-123"}"#).unwrap();
+        std::fs::write(
+            bot_home.join("skills/release-check/SKILL.md"),
+            "---\nname: release-check\ndescription: Verify release checklist.\n---\n\n# Release\n",
+        )
+        .unwrap();
+        // Projected dimo-bot skill in `.agents/skills` should also be visible even for ClaudeCode.
+        std::fs::create_dir_all(bot_home.join(".agents/skills/dimo-bot")).unwrap();
+        std::fs::write(
+            bot_home.join(".agents/skills/dimo-bot/SKILL.md"),
+            "---\nname: dimo-bot\ndescription: Bot operating protocol.\n---\n",
+        )
+        .unwrap();
+
+        let bot_home_str = bot_home.to_string_lossy().to_string();
+
+        // ClaudeCode discovers `<bot_home>/skills/release-check` directly (even before `.claude/skills` sync)
+        // AND projected `.agents/skills/dimo-bot`.
+        let claude = list_agent_skills_with_storage(
+            "claude_code".to_string(),
+            Some(bot_home_str.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(claude.supported);
+        assert!(claude.project_supported);
+        let project_ids: Vec<&str> = claude
+            .skills
+            .iter()
+            .filter(|s| s.scope == AgentSkillScope::Project)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert!(project_ids.contains(&"release-check"));
+        assert!(project_ids.contains(&"dimo-bot"));
+        let release_skill = claude
+            .skills
+            .iter()
+            .find(|s| s.scope == AgentSkillScope::Project && s.id == "release-check")
+            .unwrap();
+        assert_eq!(
+            release_skill.description.as_deref(),
+            Some("Verify release checklist.")
+        );
+        assert!(!release_skill.read_only);
+
+        // Reading the Bot Home skill works through `read_agent_skill_with_storage` as well.
+        let content = read_agent_skill_with_storage(
+            "claude_code".to_string(),
+            AgentSkillScope::Project,
+            "release-check".to_string(),
+            Some(bot_home_str.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(content.content.contains("# Release"));
+
+        // Hermes (no native project skill dirs) & unknown agents still discover Bot Home skills.
+        let hermes = list_agent_skills_with_storage(
+            "hermes".to_string(),
+            Some(bot_home_str.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(hermes.project_supported);
+        assert!(hermes
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "release-check"));
+
+        let unknown = list_agent_skills_with_storage(
+            "custom-unregistered-bot-agent".to_string(),
+            Some(bot_home_str),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(unknown.supported);
+        assert!(unknown.project_supported);
+        assert!(unknown
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "release-check"));
+
+        // Ordinary workspace without `bot.json` must NOT scan `<workspace>/skills/` for ClaudeCode.
+        let plain_workspace = temp.path().join("plain-repo");
+        std::fs::create_dir_all(plain_workspace.join("skills/not-a-claude-skill")).unwrap();
+        std::fs::write(
+            plain_workspace.join("skills/not-a-claude-skill/SKILL.md"),
+            "---\nname: not-a-claude-skill\n---\n",
+        )
+        .unwrap();
+        let plain = list_agent_skills_with_storage(
+            "claude_code".to_string(),
+            Some(plain_workspace.to_string_lossy().to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!plain
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "not-a-claude-skill"));
     }
 }
