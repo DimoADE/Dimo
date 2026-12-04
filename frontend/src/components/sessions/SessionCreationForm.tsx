@@ -2,13 +2,31 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
-import { Check, ChevronDown, History, LoaderCircle } from 'lucide-react';
-import type { ExecutorConfigs, ExecutorProfileId } from 'shared/types';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  FolderGit2,
+  History,
+  LoaderCircle,
+} from 'lucide-react';
+import type {
+  BundlePreflightIssue,
+  ExecutorConfigs,
+  ExecutorProfileId,
+} from 'shared/types';
 import type { RepoBranchConfig } from '@/hooks';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { TerminalProfileControls } from '@/components/tasks/TerminalProfileControls';
 import {
   advertisedSessionConfigValues,
@@ -36,6 +54,7 @@ import {
   formatSessionControlsError,
 } from './SessionCreationStatusCard';
 import { SessionInstanceSelector } from './SessionInstanceSelector';
+import type { LinkedWorktreeOption } from './useLinkedWorktreeSelection';
 import { WorkspaceSelector } from './WorkspaceSelector';
 import { useAgentProviderInstanceOptions } from '@/hooks/useAgentProviderInstanceOptions';
 import {
@@ -117,6 +136,11 @@ interface SessionCreationFormProps {
   title?: string;
   gitInitIncomplete?: boolean;
   isGitProject?: boolean;
+  linkedWorktreeItems?: LinkedWorktreeOption[];
+  onToggleLinkedWorktree?: (projectId: string) => void;
+  onToggleAllLinkedWorktrees?: () => void;
+  onLinkedWorktreeBranchChange?: (projectId: string, branch: string) => void;
+  linkedWorktreeIssues?: BundlePreflightIssue[];
 }
 
 export function SessionCreationForm({
@@ -146,6 +170,11 @@ export function SessionCreationForm({
   title,
   gitInitIncomplete = false,
   isGitProject = true,
+  linkedWorktreeItems,
+  onToggleLinkedWorktree,
+  onToggleAllLinkedWorktrees,
+  onLinkedWorktreeBranchChange,
+  linkedWorktreeIssues,
 }: SessionCreationFormProps) {
   const { t } = useTranslation(['tasks', 'common']);
   const [includeUncommitted, setIncludeUncommitted] = useState(false);
@@ -628,6 +657,15 @@ export function SessionCreationForm({
                 className="space-y-2"
                 dropdownSide={dropdownSide}
               />
+              <LinkedWorktreeReposSection
+                items={linkedWorktreeItems}
+                issues={linkedWorktreeIssues}
+                disabled={isSubmitting}
+                dropdownSide={dropdownSide}
+                onToggleItem={onToggleLinkedWorktree}
+                onToggleAll={onToggleAllLinkedWorktrees}
+                onBranchChange={onLinkedWorktreeBranchChange}
+              />
               <label className="flex items-center gap-2 pt-1 text-[11px] text-foreground">
                 <Checkbox
                   checked={includeUncommitted}
@@ -913,3 +951,244 @@ export function SessionCreationForm({
     </form>
   );
 }
+
+function LinkedWorktreeReposSection({
+  items,
+  issues,
+  disabled,
+  dropdownSide,
+  onToggleItem,
+  onToggleAll,
+  onBranchChange,
+}: {
+  items?: LinkedWorktreeOption[];
+  issues?: BundlePreflightIssue[];
+  disabled: boolean;
+  dropdownSide: 'top' | 'bottom';
+  onToggleItem?: (projectId: string) => void;
+  onToggleAll?: () => void;
+  onBranchChange?: (projectId: string, branch: string) => void;
+}) {
+  const { t } = useTranslation(['tasks']);
+  const linkedItems = items ?? [];
+  const allIssues = issues ?? [];
+
+  const matchedIssueIndices = new Set<number>();
+  const issuesByProjectId = new Map<string, BundlePreflightIssue[]>();
+
+  for (const item of linkedItems) {
+    const matched: BundlePreflightIssue[] = [];
+    allIssues.forEach((issue, index) => {
+      const matchesProject =
+        Boolean(issue.project_id) && issue.project_id === item.projectId;
+      const matchesRepo =
+        Boolean(item.repoId && issue.repo_id) && issue.repo_id === item.repoId;
+      if (matchesProject || matchesRepo) {
+        matched.push(issue);
+        matchedIssueIndices.add(index);
+      }
+    });
+    if (matched.length > 0) {
+      issuesByProjectId.set(item.projectId, matched);
+    }
+  }
+
+  const unmatchedIssues = allIssues.filter(
+    (_, index) => !matchedIssueIndices.has(index)
+  );
+
+  if (linkedItems.length === 0 && unmatchedIssues.length === 0) {
+    return null;
+  }
+
+  const selectedCount = linkedItems.filter((item) => item.selected).length;
+  const allSelected =
+    linkedItems.length > 0 && selectedCount === linkedItems.length;
+
+  return (
+    <div className="space-y-1.5 pt-1" data-testid="linked-worktree-repos-section">
+      {linkedItems.length > 0 ? (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-sm font-medium text-foreground">
+                {t('sessionCreation.linkedReposTitle')}
+              </span>
+              <span
+                className="shrink-0 tabular-nums text-xs text-muted-foreground"
+                data-testid="linked-worktree-repos-count"
+              >
+                {selectedCount} / {linkedItems.length}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 shrink-0 px-2 text-xs"
+              disabled={disabled}
+              onClick={onToggleAll}
+              data-testid="linked-worktree-toggle-all"
+            >
+              {allSelected
+                ? t('sessionCreation.deselectAll')
+                : t('sessionCreation.selectAll')}
+            </Button>
+          </div>
+
+          <div
+            className="max-h-44 overflow-y-auto rounded-lg border border-border p-1.5"
+            data-testid="linked-worktree-repos-list"
+          >
+            {linkedItems.map((item) => {
+              const checkboxId = `linked-worktree-checkbox-${item.projectId}`;
+              const rowIssues = issuesByProjectId.get(item.projectId) ?? [];
+              const branchNames = Array.from(
+                new Set([
+                  ...item.branches.map((branch) => branch.name),
+                  ...(item.baseBranch ? [item.baseBranch] : []),
+                ])
+              );
+
+              return (
+                <div
+                  key={item.projectId}
+                  data-testid={`linked-worktree-row-${item.projectId}`}
+                >
+                  <div className="flex min-h-9 items-center gap-2 rounded-md px-2 py-1 hover:bg-muted/60">
+                    <Checkbox
+                      id={checkboxId}
+                      checked={item.selected}
+                      onCheckedChange={() => onToggleItem?.(item.projectId)}
+                      disabled={disabled}
+                    />
+                    <FolderGit2
+                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <label
+                      htmlFor={checkboxId}
+                      title={item.displayName}
+                      className={cn(
+                        'min-w-0 flex-1 cursor-pointer truncate text-sm',
+                        item.selected
+                          ? 'text-foreground'
+                          : 'text-muted-foreground'
+                      )}
+                    >
+                      {item.displayName}
+                    </label>
+                    <Select
+                      value={item.baseBranch ?? ''}
+                      onValueChange={(value) =>
+                        onBranchChange?.(item.projectId, value)
+                      }
+                      disabled={
+                        disabled ||
+                        !item.selected ||
+                        item.isLoadingBranches ||
+                        branchNames.length === 0
+                      }
+                    >
+                      <SelectTrigger
+                        className={cn(
+                          'raised-control h-7 w-36 shrink-0 font-mono text-xs',
+                          !item.selected && 'opacity-50'
+                        )}
+                        data-testid={`linked-worktree-branch-${item.projectId}`}
+                        aria-label={t('sessionCreation.linkedRepoBranchAria', {
+                          name: item.displayName,
+                        })}
+                      >
+                        <SelectValue
+                          placeholder={
+                            item.isLoadingBranches
+                              ? t('repoBranchSelector.loadingBranches')
+                              : t('repoBranchSelector.selectBranch')
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent side={dropdownSide}>
+                        {branchNames.map((branchName) => (
+                          <SelectItem
+                            key={branchName}
+                            value={branchName}
+                            className="font-mono text-xs"
+                          >
+                            {branchName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {rowIssues.map((issue, idx) => (
+                    <div
+                      key={`${issue.code}-${idx}`}
+                      role={issue.severity === 'error' ? 'alert' : 'status'}
+                      data-testid={`linked-worktree-issue-${item.projectId}`}
+                      className={cn(
+                        'flex items-center gap-1.5 px-2 pb-1 text-xs',
+                        issue.severity === 'error'
+                          ? 'text-destructive'
+                          : 'text-[var(--status-warning-text)]'
+                      )}
+                    >
+                      <AlertCircle
+                        className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate" title={issue.message}>
+                        {issue.message}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+
+      {unmatchedIssues.length > 0 ? (
+        <div
+          className="space-y-1 pt-0.5"
+          data-testid="linked-worktree-unmatched-issues"
+        >
+          {unmatchedIssues.map((issue, idx) => {
+            const label = issue.display_name
+              ? `${issue.display_name}: ${issue.message}`
+              : issue.message;
+            return (
+              <div
+                key={`${issue.code}-${issue.display_name}-${idx}`}
+                role={issue.severity === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'flex items-center gap-1.5 px-1 text-xs',
+                  issue.severity === 'error'
+                    ? 'text-destructive'
+                    : 'text-[var(--status-warning-text)]'
+                )}
+              >
+                <AlertCircle
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate" title={label}>
+                  {label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {linkedItems.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t('sessionCreation.sharedBranchHint')}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+

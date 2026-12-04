@@ -164,6 +164,8 @@ struct AgentResetCheckpointArgs {
     ordinal: i64,
     perform_git_reset: Option<bool>,
     force_when_dirty: Option<bool>,
+    #[serde(default, alias = "repo_ids")]
+    repo_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -875,7 +877,7 @@ impl ServerApplicationDomains {
             .map_err(internal_error)?;
         let working_dir = PathBuf::from(&args.working_dir);
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, None)
             .await?;
         let launch = self
             .conversations
@@ -907,7 +909,7 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, Some(session_id.0))
             .await?;
         let launch = self
             .conversations
@@ -988,7 +990,7 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, Some(session_id.0))
             .await?;
         let launch = self
             .conversations
@@ -1159,7 +1161,7 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, None)
             .await?;
         let launch = self
             .conversations
@@ -1282,11 +1284,12 @@ impl ServerApplicationDomains {
         let session_id = parse_uuid("session_id", &args.session_id)?;
         self.deployment
             .container()
-            .reset_agent_session_to_checkpoint(
+            .reset_agent_session_to_checkpoint_repos(
                 session_id,
                 args.ordinal,
                 args.perform_git_reset.unwrap_or(true),
                 args.force_when_dirty.unwrap_or(false),
+                args.repo_ids.as_deref(),
             )
             .await
             .map_err(internal_error)?;
@@ -1654,6 +1657,7 @@ impl ServerApplicationDomains {
         &self,
         workspace: &db::models::workspace::Workspace,
         working_dir: &Path,
+        session_id: Option<Uuid>,
     ) -> Result<Vec<PathBuf>, ApplicationError> {
         let container = self
             .deployment
@@ -1661,15 +1665,36 @@ impl ServerApplicationDomains {
             .ensure_container_exists(workspace)
             .await
             .map_err(internal_error)?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
-            .await
-            .map_err(internal_error)?;
-        Ok(self.conversations.host.resolve_additional_directories(
-            workspace,
-            &container,
-            &repos,
-            &working_dir.to_string_lossy(),
-        ))
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.pool,
+            workspace.id,
+        )
+        .await
+        .map_err(internal_error)?;
+        let working_dir_str = working_dir.to_string_lossy();
+        if let Some(conversation_id) = session_id {
+            let (sandbox_roots, _) = self
+                .conversations
+                .resolve_session_linked_directories_for_members(
+                    Some(workspace),
+                    Some(&container),
+                    &members,
+                    &working_dir_str,
+                    conversation_id,
+                )
+                .await;
+            Ok(sandbox_roots)
+        } else {
+            Ok(self
+                .conversations
+                .host
+                .resolve_additional_directories_for_members(
+                    workspace,
+                    &container,
+                    &members,
+                    &working_dir_str,
+                ))
+        }
     }
 
     async fn workspace_working_dir(
@@ -1682,14 +1707,20 @@ impl ServerApplicationDomains {
             .ensure_container_exists(workspace)
             .await
             .map_err(internal_error)?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
-            .await
-            .map_err(internal_error)?;
-        Ok(
-            conversations::resolve_workspace_agent_working_dir(workspace, &container, &repos)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(&container)),
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.pool,
+            workspace.id,
         )
+        .await
+        .map_err(internal_error)?;
+        let resolved = conversations::resolve_absolute_workspace_agent_working_dir_for_members(
+            workspace, &container, &members,
+        );
+        if resolved.trim().is_empty() {
+            Ok(PathBuf::from(&container))
+        } else {
+            Ok(PathBuf::from(resolved))
+        }
     }
 
     fn management(&self) -> AgentManagementApplicationService {

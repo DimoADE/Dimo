@@ -1,6 +1,6 @@
 # 跨项目关联与 Agent 沙箱放行规格（P0）
 
-状态：规划中（可执行规格）  
+状态：已实现  
 范围：核心数据模型、Host Command Registry、Agent 引擎沙箱放行、项目导入/设置/会话/权限拦截 UI。  
 前置原则：严格保留 Dimo 现有「1 Project = 1 目录（0 或 1 个 Git 仓库）」的清爽项目模型（不回退 `ProjectError::MultiRepoRetired`），通过**显式关联引用（Project Links）**与**会话临时挂载目录（Session Extra Directories）**解决跨项目协同被沙箱拦截的问题。
 

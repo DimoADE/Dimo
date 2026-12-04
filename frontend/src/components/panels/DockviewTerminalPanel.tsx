@@ -7,7 +7,7 @@ import type { IDockviewPanelProps } from 'dockview-react';
 import { useParams } from 'react-router-dom';
 import { toast } from '@/components/ui/toast';
 import { AstryxSelect } from '@/components/ui/astryx-select';
-import { useTauriTerminal } from '@/hooks/useTauriTerminal';
+import { useHostTerminal } from '@/hooks/useHostTerminal';
 import { usePreviewSettings } from '@/hooks/usePreviewSettings';
 import { detectDevserverUrl } from '@/hooks/useDevserverUrl';
 import {
@@ -583,7 +583,7 @@ function TerminalTabContent({
     }
   }, [hasConnected, isActive, isPanelVisible]);
   const shouldConnectTerminal = hasConnected || (isActive && isPanelVisible);
-  const { containerRef, error, refit } = useTauriTerminal({
+  const { containerRef, error, refit } = useHostTerminal({
     workspaceId,
     tabId,
     sessionId,

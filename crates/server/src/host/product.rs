@@ -13,7 +13,7 @@ use db::models::{
     tag::{CreateTag, Tag, UpdateTag},
     task::{CreateTask, Task, TaskStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::WorkspaceRepo,
 };
 use deployment::Deployment;
 use serde::Deserialize;
@@ -1002,21 +1002,36 @@ impl ServerApplicationDomains {
             .await
             .map_err(internal_error)?
             .ok_or_else(|| ApplicationError::not_found("task not found"))?;
-        let agent_working_dir = if args.repos.len() == 1 {
-            let repo = Repo::find_by_id(&self.pool, args.repos[0].repo_id)
+        let mut resolved_repos = Vec::with_capacity(args.repos.len());
+        for repo_input in &args.repos {
+            let repo = Repo::find_by_id(&self.pool, repo_input.repo_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| ApplicationError::not_found("repository not found"))?;
-            Some(match repo.default_working_dir {
-                Some(subdir) => PathBuf::from(&repo.name)
-                    .join(subdir)
-                    .to_string_lossy()
-                    .into_owned(),
-                None => repo.name,
-            })
+            resolved_repos.push((repo, repo_input.target_branch.clone()));
+        }
+        let dir_names = if resolved_repos.len() > 1 {
+            let inputs: Vec<(Uuid, PathBuf, String)> = resolved_repos
+                .iter()
+                .map(|(repo, _)| (repo.id, repo.path.clone(), repo.name.clone()))
+                .collect();
+            Some(services::services::workspace_bundle::disambiguate_member_dir_names(&inputs))
         } else {
             None
         };
+        let primary_repo = &resolved_repos[0].0;
+        let primary_dir_name = dir_names
+            .as_ref()
+            .and_then(|map| map.get(&primary_repo.id))
+            .cloned()
+            .unwrap_or_else(|| primary_repo.name.clone());
+        let agent_working_dir = Some(match primary_repo.default_working_dir.as_deref() {
+            Some(subdir) if !subdir.trim().is_empty() => PathBuf::from(&primary_dir_name)
+                .join(subdir)
+                .to_string_lossy()
+                .into_owned(),
+            _ => primary_dir_name,
+        });
         let attempt_id = Uuid::new_v4();
         let branch = self
             .deployment
@@ -1047,15 +1062,23 @@ impl ServerApplicationDomains {
         )
         .await
         .map_err(internal_error)?;
-        let workspace_repos = args
-            .repos
+        let workspace_repos = resolved_repos
             .iter()
-            .map(|repo| CreateWorkspaceRepo {
-                repo_id: repo.repo_id,
-                target_branch: repo.target_branch.clone(),
-            })
+            .enumerate()
+            .map(
+                |(idx, (repo, target_branch))| db::models::workspace_repo::CreateWorkspaceRepoMember {
+                    repo_id: repo.id,
+                    target_branch: target_branch.clone(),
+                    member_dir_name: dir_names
+                        .as_ref()
+                        .and_then(|map| map.get(&repo.id))
+                        .cloned(),
+                    source_project_id: Some(task.project_id),
+                    is_primary: idx == 0,
+                },
+            )
             .collect::<Vec<_>>();
-        WorkspaceRepo::create_many(&self.pool, workspace.id, &workspace_repos)
+        WorkspaceRepo::create_many_members(&self.pool, workspace.id, &workspace_repos)
             .await
             .map_err(internal_error)?;
         let _ = self
@@ -1242,21 +1265,18 @@ impl ServerApplicationDomains {
         command: DomainCommand,
         args: Value,
     ) -> Result<Value, ApplicationError> {
-        let path = self.primary_worktree_from_value(&args).await?;
-        let workspace_id = workspace_id_from_value(&args)?;
-        let workspace = self.require_workspace(workspace_id).await?;
-        let repo = self.primary_repo(workspace_id).await?;
+        if command == DomainCommand::WorkspaceBranchStatus {
+            return self.workspace_branch_status_all(args).await;
+        }
+        let (workspace, repo, target, path) = self.resolve_workspace_git_context(&args).await?;
         match command {
-            DomainCommand::WorkspaceBranchStatus => self.workspace_branch_status_all(args).await,
             DomainCommand::WorkspaceCommitHistory => {
-                let target = self.workspace_repo_target(&workspace, &repo).await?;
                 self.git_read(repo.path.clone(), move |git, path| {
                     git.get_branch_commit_messages(path, &workspace.branch, &target)
                 })
                 .await
             }
             DomainCommand::WorkspaceCommitGraph => {
-                let target = self.workspace_repo_target(&workspace, &repo).await?;
                 let max_commits = args
                     .get("maxCommits")
                     .or_else(|| args.get("max_commits"))
@@ -1301,27 +1321,7 @@ impl ServerApplicationDomains {
         + Send
         + 'static,
     ) -> Result<Value, ApplicationError> {
-        let workspace_id = workspace_id_from_value(&args)?;
-        let repo_id = args
-            .get("repoId")
-            .or_else(|| args.get("repo_id"))
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok());
-        let workspace = self.require_workspace(workspace_id).await?;
-        let repo = match repo_id {
-            Some(repo_id) => Repo::find_by_id(&self.pool, repo_id)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(|| ApplicationError::not_found("repository not found"))?,
-            None => self.primary_repo(workspace_id).await?,
-        };
-        let target = self.workspace_repo_target(&workspace, &repo).await?;
-        let path = self
-            .worktree_path(WorkspaceRepoArgs {
-                workspace_id,
-                repo_id: repo.id,
-            })
-            .await?;
+        let (workspace, repo, target, path) = self.resolve_workspace_git_context(&args).await?;
         let git = self.deployment.git().clone();
         tokio::task::spawn_blocking(move || op(&git, &path, &workspace, &repo, &target))
             .await
@@ -1340,13 +1340,36 @@ impl ServerApplicationDomains {
             .or_else(|| args.get("repo_id"))
             .and_then(Value::as_str)
             .and_then(|value| Uuid::parse_str(value).ok());
-        let workspace = self.require_workspace(workspace_id).await?;
+        let mut workspace = self.require_workspace(workspace_id).await?;
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.pool,
+            workspace_id,
+        )
+        .await
+        .map_err(internal_error)?;
+        let matched_member = match repo_id {
+            Some(repo_id) => members.into_iter().find(|member| member.repo.id == repo_id),
+            None => members.into_iter().next(),
+        };
+        if let Some(member) = matched_member {
+            let container = self
+                .deployment
+                .container()
+                .ensure_container_exists(&workspace)
+                .await
+                .map_err(internal_error)?;
+            workspace.container_ref = Some(container.clone());
+            let path = workspace
+                .repo_path_for_workspace_repo(&member)
+                .unwrap_or_else(|| PathBuf::from(container));
+            return Ok((workspace, member.repo, member.target_branch, path));
+        }
         let repo = match repo_id {
             Some(repo_id) => Repo::find_by_id(&self.pool, repo_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| ApplicationError::not_found("repository not found"))?,
-            None => self.primary_repo(workspace_id).await?,
+            None => return Err(ApplicationError::not_found("workspace has no repository")),
         };
         let target = self.workspace_repo_target(&workspace, &repo).await?;
         let path = self
@@ -1613,11 +1636,12 @@ impl ServerApplicationDomains {
     }
 
     async fn primary_repo(&self, workspace_id: Uuid) -> Result<Repo, ApplicationError> {
-        WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace_id)
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.pool, workspace_id)
             .await
             .map_err(internal_error)?
             .into_iter()
             .next()
+            .map(|member| member.repo)
             .ok_or_else(|| ApplicationError::not_found("workspace has no repository"))
     }
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BackendTransport, RemoteEvent } from '@/lib/transport';
 import { mountBackendTransport } from '@/lib/transport/transportRegistry';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 
 describe('usePatchStream', () => {
   afterEach(() => {

@@ -231,8 +231,23 @@ async fn workspace_path_test_pool() -> SqlitePool {
             workspace_id BLOB NOT NULL,
             repo_id BLOB NOT NULL,
             target_branch TEXT NOT NULL,
+            member_dir_name TEXT,
+            source_project_id BLOB,
+            is_primary INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+        )
+        "#,
+        r#"
+        CREATE TABLE workspace_bundle_intents (
+            id BLOB PRIMARY KEY,
+            workspace_id BLOB NOT NULL,
+            operation TEXT NOT NULL CHECK (operation IN ('create', 'add_member', 'delete')),
+            status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'failed', 'rolled_back')),
+            manifest_json TEXT NOT NULL,
+            last_error TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
         "#,
         r#"

@@ -1,16 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import type { AgentManagementView } from 'shared/types';
+import type {
+  AgentManagementView,
+  BundlePreflightIssue,
+  ProjectLinkView,
+} from 'shared/types';
+import { attemptsApi, projectsApi, repoApi } from '@/lib/api';
 import { providerInstancesApi } from '@/lib/providerInstancesApi';
 import type { WorkspaceBranchOption } from '@/lib/workspaceBranchOptions';
 import {
   SessionCreationForm,
   type SessionControlsPreset,
 } from './SessionCreationForm';
+import {
+  useLinkedWorktreeSelection,
+  type LinkedWorktreeOption,
+} from './useLinkedWorktreeSelection';
 import { publishLiveSessionControls } from '@/features/agents/sessionControlsQuery';
 
 const capabilityCatalog = vi.fn();
@@ -26,6 +42,7 @@ const agentManagementBar = vi.fn();
 const openAgentDiagnostics = vi.hoisted(() => vi.fn());
 const userSystemConfig = vi.hoisted(() => ({
   previousSessionContinuationEnabled: false,
+  autoSelectLinkedRepoLimit: 8 as number | null | undefined,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -34,6 +51,7 @@ vi.mock('react-i18next', () => ({
       if (typeof options?.error === 'string') return `${key}: ${options.error}`;
       if (typeof options?.title === 'string') return `${key}: ${options.title}`;
       if (typeof options?.agent === 'string') return `${key}: ${options.agent}`;
+      if (typeof options?.name === 'string') return `${key}: ${options.name}`;
       return key;
     },
   }),
@@ -47,6 +65,10 @@ vi.mock('@/components/ConfigProvider', () => ({
     config: {
       previous_session_continuation_enabled:
         userSystemConfig.previousSessionContinuationEnabled,
+      worktree_settings: {
+        auto_select_linked_repo_limit:
+          userSystemConfig.autoSelectLinkedRepoLimit,
+      },
     },
   }),
 }));
@@ -1509,5 +1531,560 @@ describe('SessionCreationForm provider instance selector', () => {
         providerInstanceId: 'claude-work',
       });
     });
+  });
+});
+
+function makeProjectLink(
+  overrides: Partial<ProjectLinkView> & { id: string }
+): ProjectLinkView {
+  return {
+    project_id: 'proj-main',
+    target_project_id: 'proj-linked-1',
+    resolved_path: '/workspace/linked-1',
+    display_name: 'Linked Repo 1',
+    is_git: true,
+    path_exists: true,
+    access_mode: 'read_write',
+    sort_order: 0n,
+    ...overrides,
+  };
+}
+
+describe('useLinkedWorktreeSelection & SessionCreationForm linked repos', () => {
+  const createWrapper = () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        </MemoryRouter>
+      );
+    };
+  };
+
+  let localSpies: Array<{ mockRestore: () => void }> = [];
+
+  beforeEach(() => {
+    localSpies = [];
+    userSystemConfig.autoSelectLinkedRepoLimit = 8;
+    agentManagementBar.mockResolvedValue([]);
+    capabilityCatalog.mockResolvedValue(CONTROLS);
+    capabilityCatalogFresh.mockResolvedValue(true);
+    refreshCapabilityCatalog.mockResolvedValue(true);
+    sessionDefaults.mockResolvedValue({ values: {}, staleIds: [] });
+    listRemoteSessions.mockResolvedValue({
+      sessions: [],
+      next_cursor: null,
+      meta: null,
+    });
+    listLocalHistory.mockResolvedValue({
+      sessions: [],
+      next_cursor: null,
+      meta: { source: 'local_history' },
+    });
+    localSpies.push(
+      vi.spyOn(projectsApi, 'listLinks').mockResolvedValue([
+        makeProjectLink({
+          id: 'link-1',
+          target_project_id: 'proj-api',
+          display_name: 'Backend API',
+          resolved_path: '/workspace/api',
+        }),
+        makeProjectLink({
+          id: 'link-2',
+          target_project_id: 'proj-web',
+          display_name: 'Web App',
+          resolved_path: '/workspace/web',
+        }),
+        makeProjectLink({
+          id: 'link-non-git',
+          target_project_id: 'proj-docs',
+          display_name: 'Docs',
+          is_git: false,
+        }),
+        makeProjectLink({
+          id: 'link-missing',
+          target_project_id: 'proj-missing',
+          display_name: 'Missing Repo',
+          path_exists: false,
+        }),
+      ]),
+      vi
+        .spyOn(projectsApi, 'getRepositories')
+        .mockImplementation(async (pid: string) => [
+          {
+            id: `repo-${pid}`,
+            path: `/workspace/${pid}`,
+            name: pid,
+            display_name: pid,
+            setup_script: null,
+            cleanup_script: null,
+            archive_script: null,
+            copy_files: null,
+            parallel_setup_script: false,
+            dev_server_script: null,
+            default_target_branch: pid === 'proj-api' ? 'develop' : null,
+            default_working_dir: null,
+            created_at: new Date('2026-01-01T00:00:00Z'),
+            updated_at: new Date('2026-01-01T00:00:00Z'),
+          },
+        ]),
+      vi
+        .spyOn(repoApi, 'getBranches')
+        .mockImplementation(async (repoId: string) =>
+          repoId === 'repo-proj-api'
+            ? [
+                {
+                  name: 'main',
+                  is_current: false,
+                  is_remote: false,
+                  is_worktree: false,
+                  worktree_path: null,
+                  last_commit_date: new Date('2026-01-01T00:00:00Z'),
+                },
+                {
+                  name: 'develop',
+                  is_current: true,
+                  is_remote: false,
+                  is_worktree: false,
+                  worktree_path: null,
+                  last_commit_date: new Date('2026-01-02T00:00:00Z'),
+                },
+              ]
+            : [
+                {
+                  name: 'main',
+                  is_current: true,
+                  is_remote: false,
+                  is_worktree: false,
+                  worktree_path: null,
+                  last_commit_date: new Date('2026-01-01T00:00:00Z'),
+                },
+                {
+                  name: 'release',
+                  is_current: false,
+                  is_remote: false,
+                  is_worktree: false,
+                  worktree_path: null,
+                  last_commit_date: new Date('2026-01-02T00:00:00Z'),
+                },
+              ]
+        ),
+      vi.spyOn(attemptsApi, 'preflightBundle').mockResolvedValue({
+        ok: true,
+        branch: 'vk/test',
+        issues: [],
+      })
+    );
+  });
+
+  afterEach(() => {
+    localSpies.forEach((spy) => spy.mockRestore());
+    localSpies = [];
+  });
+
+  it('auto-selects all eligible linked git projects when count is within auto_select_linked_repo_limit', async () => {
+    const { result } = renderHook(
+      () =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled: true,
+        }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(2);
+      expect(result.current.items[0].branches).toHaveLength(2);
+      expect(result.current.items[1].branches).toHaveLength(2);
+    });
+
+    expect(result.current.selectedCount).toBe(2);
+    expect(result.current.allSelected).toBe(true);
+    expect(result.current.items[0]).toMatchObject({
+      projectId: 'proj-api',
+      selected: true,
+      baseBranch: 'develop',
+    });
+    expect(result.current.items[1]).toMatchObject({
+      projectId: 'proj-web',
+      selected: true,
+      baseBranch: 'main',
+    });
+    expect(result.current.toPayload(true)).toEqual([
+      {
+        project_id: 'proj-api',
+        base_branch: 'develop',
+        include_uncommitted: true,
+      },
+      {
+        project_id: 'proj-web',
+        base_branch: 'main',
+        include_uncommitted: true,
+      },
+    ]);
+  });
+
+  it('does not auto-select when eligible count exceeds limit or limit is null', async () => {
+    userSystemConfig.autoSelectLinkedRepoLimit = 1;
+    const overLimit = renderHook(
+      () =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled: true,
+        }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => {
+      expect(overLimit.result.current.items).toHaveLength(2);
+    });
+    expect(overLimit.result.current.selectedCount).toBe(0);
+    expect(overLimit.result.current.allSelected).toBe(false);
+    overLimit.unmount();
+
+    userSystemConfig.autoSelectLinkedRepoLimit = null;
+    const manualOnly = renderHook(
+      () =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled: true,
+        }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => {
+      expect(manualOnly.result.current.items).toHaveLength(2);
+    });
+    expect(manualOnly.result.current.selectedCount).toBe(0);
+  });
+
+  it('toggles items, changes base branch, runs preflight, and clears failing project issue on edit', async () => {
+    const preflightIssue: BundlePreflightIssue = {
+      project_id: 'proj-api',
+      repo_id: 'repo-proj-api',
+      display_name: 'Backend API',
+      code: 'base_branch_missing',
+      severity: 'error',
+      message: 'Branch develop is missing locally',
+    };
+    vi.mocked(attemptsApi.preflightBundle).mockResolvedValueOnce({
+      ok: false,
+      branch: 'vk/test',
+      issues: [preflightIssue],
+    });
+
+    const { result } = renderHook(
+      () =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled: true,
+        }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(2);
+      expect(result.current.items[0].branches).toHaveLength(2);
+    });
+
+    const preflightRes = await act(async () =>
+      result.current.runPreflight({
+        includeUncommitted: false,
+        repos: [{ repo_id: 'repo-main', target_branch: 'main' }],
+      })
+    );
+
+    expect(preflightRes.ok).toBe(false);
+    expect(result.current.preflightIssues).toEqual([preflightIssue]);
+
+    act(() => {
+      result.current.setBaseBranch('proj-api', 'main');
+    });
+    expect(result.current.items[0].baseBranch).toBe('main');
+    expect(result.current.preflightIssues).toEqual([]);
+
+    act(() => {
+      result.current.toggleItem('proj-web');
+    });
+    expect(result.current.selectedCount).toBe(1);
+
+    act(() => {
+      result.current.toggleAll();
+    });
+    expect(result.current.selectedCount).toBe(2);
+
+    act(() => {
+      result.current.toggleAll();
+    });
+    expect(result.current.selectedCount).toBe(0);
+  });
+
+  it('ignores stale overlapping runPreflight responses and clears preflightIssues when disabled', async () => {
+    let resolveFirst:
+      | ((value: {
+          ok: boolean;
+          branch: string;
+          issues: BundlePreflightIssue[];
+        }) => void)
+      | null = null;
+    let resolveSecond:
+      | ((value: {
+          ok: boolean;
+          branch: string;
+          issues: BundlePreflightIssue[];
+        }) => void)
+      | null = null;
+
+    vi.mocked(attemptsApi.preflightBundle)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled,
+        }),
+      {
+        initialProps: { enabled: true },
+        wrapper: createWrapper(),
+      }
+    );
+
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(2);
+    });
+
+    let firstPromise!: Promise<{ ok: boolean }>;
+    let secondPromise!: Promise<{ ok: boolean }>;
+    act(() => {
+      firstPromise = result.current.runPreflight({
+        includeUncommitted: false,
+        repos: [{ repo_id: 'repo-main', target_branch: 'main' }],
+      });
+      secondPromise = result.current.runPreflight({
+        includeUncommitted: false,
+        repos: [{ repo_id: 'repo-main', target_branch: 'main' }],
+      });
+    });
+
+    expect(result.current.isPreflighting).toBe(true);
+
+    // Resolve the first (stale) preflight with an error while the second is still in flight
+    await act(async () => {
+      resolveFirst?.({
+        ok: false,
+        branch: 'vk/test',
+        issues: [
+          {
+            project_id: 'proj-api',
+            repo_id: 'repo-proj-api',
+            display_name: 'Backend API',
+            code: 'base_branch_missing',
+            severity: 'error',
+            message: 'Stale error',
+          },
+        ],
+      });
+      await firstPromise;
+    });
+
+    // Stale response must NOT clear isPreflighting or commit stale issues
+    expect(result.current.isPreflighting).toBe(true);
+    expect(result.current.preflightIssues).toEqual([]);
+
+    const freshIssue: BundlePreflightIssue = {
+      project_id: 'proj-api',
+      repo_id: 'repo-proj-api',
+      display_name: 'Backend API',
+      code: 'uncommitted_patch_unsupported',
+      severity: 'error',
+      message: 'Fresh error',
+    };
+
+    await act(async () => {
+      resolveSecond?.({ ok: false, branch: 'vk/test', issues: [freshIssue] });
+      await secondPromise;
+    });
+
+    expect(result.current.isPreflighting).toBe(false);
+    expect(result.current.preflightIssues).toEqual([freshIssue]);
+
+    // Switching enabled -> false must clear preflightIssues
+    rerender({ enabled: false });
+    await waitFor(() => {
+      expect(result.current.preflightIssues).toEqual([]);
+    });
+  });
+
+  it('renders linked repos section in new_workspace mode with toggle, disabled select, and inline preflight errors', async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+    const onToggleAll = vi.fn();
+    const onBranchChange = vi.fn();
+
+    const items: LinkedWorktreeOption[] = [
+      {
+        projectId: 'proj-api',
+        displayName: 'Backend API',
+        repoId: 'repo-api',
+        branches: [
+          {
+            name: 'main',
+            is_current: true,
+            is_remote: false,
+            is_worktree: false,
+            worktree_path: null,
+            last_commit_date: new Date('2026-01-01T00:00:00Z'),
+          },
+          {
+            name: 'develop',
+            is_current: false,
+            is_remote: false,
+            is_worktree: false,
+            worktree_path: null,
+            last_commit_date: new Date('2026-01-02T00:00:00Z'),
+          },
+        ],
+        selected: true,
+        baseBranch: 'main',
+        isLoadingBranches: false,
+      },
+      {
+        projectId: 'proj-web',
+        displayName: 'Web App',
+        repoId: 'repo-web',
+        branches: [
+          {
+            name: 'main',
+            is_current: true,
+            is_remote: false,
+            is_worktree: false,
+            worktree_path: null,
+            last_commit_date: new Date('2026-01-01T00:00:00Z'),
+          },
+        ],
+        selected: false,
+        baseBranch: 'main',
+        isLoadingBranches: false,
+      },
+    ];
+
+    const issues: BundlePreflightIssue[] = [
+      {
+        project_id: 'proj-api',
+        repo_id: 'repo-api',
+        display_name: 'Backend API',
+        code: 'branch_already_exists',
+        severity: 'error',
+        message: 'Branch already exists in Backend API',
+      },
+      {
+        project_id: null,
+        repo_id: null,
+        display_name: 'Primary',
+        code: 'uncommitted_patch_unsupported',
+        severity: 'error',
+        message: 'Primary repo has uncommitted conflicts',
+      },
+    ];
+
+    const Wrapper = createWrapper();
+    const { rerender } = render(
+      <SessionCreationForm
+        isGitProject={true}
+        mode="new_workspace"
+        onModeChange={() => {}}
+        workspaceBranchOptions={[WORKSPACE_OPTION]}
+        selectedWorkspaceValue={WORKSPACE_OPTION.value}
+        onSelectedWorkspaceValueChange={() => {}}
+        profiles={{}}
+        selectedExecutorProfile={{ executor: 'claude_code', variant: null }}
+        onSelectedExecutorProfileChange={() => {}}
+        repoBranchConfigs={[]}
+        onRepoBranchChange={() => {}}
+        isLoadingBranches={false}
+        linkedWorktreeItems={items}
+        onToggleLinkedWorktree={onToggle}
+        onToggleAllLinkedWorktrees={onToggleAll}
+        onLinkedWorktreeBranchChange={onBranchChange}
+        linkedWorktreeIssues={issues}
+        canSubmit={true}
+        isSubmitting={false}
+        onSubmit={() => {}}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    expect(
+      screen.getByTestId('linked-worktree-repos-section')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('linked-worktree-repos-count')).toHaveTextContent(
+      '1 / 2'
+    );
+
+    // Checked repo branch trigger is enabled; unchecked repo trigger is disabled
+    expect(
+      screen.getByTestId('linked-worktree-branch-proj-api')
+    ).not.toBeDisabled();
+    expect(
+      screen.getByTestId('linked-worktree-branch-proj-web')
+    ).toBeDisabled();
+
+    // Row-matched inline error and unmatched primary error both render
+    expect(
+      screen.getByTestId('linked-worktree-issue-proj-api')
+    ).toHaveTextContent('Branch already exists in Backend API');
+    expect(
+      screen.getByTestId('linked-worktree-unmatched-issues')
+    ).toHaveTextContent('Primary repo has uncommitted conflicts');
+
+    await user.click(screen.getByTestId('linked-worktree-toggle-all'));
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByLabelText('Backend API'));
+    expect(onToggle).toHaveBeenCalledWith('proj-api');
+
+    // Hidden in existing_workspace mode
+    rerender(
+      <SessionCreationForm
+        isGitProject={true}
+        mode="existing_workspace"
+        onModeChange={() => {}}
+        workspaceBranchOptions={[WORKSPACE_OPTION]}
+        selectedWorkspaceValue={WORKSPACE_OPTION.value}
+        onSelectedWorkspaceValueChange={() => {}}
+        profiles={{}}
+        selectedExecutorProfile={{ executor: 'claude_code', variant: null }}
+        onSelectedExecutorProfileChange={() => {}}
+        repoBranchConfigs={[]}
+        onRepoBranchChange={() => {}}
+        isLoadingBranches={false}
+        linkedWorktreeItems={items}
+        onToggleLinkedWorktree={onToggle}
+        onToggleAllLinkedWorktrees={onToggleAll}
+        onLinkedWorktreeBranchChange={onBranchChange}
+        linkedWorktreeIssues={issues}
+        canSubmit={true}
+        isSubmitting={false}
+        onSubmit={() => {}}
+      />
+    );
+    expect(
+      screen.queryByTestId('linked-worktree-repos-section')
+    ).not.toBeInTheDocument();
   });
 });

@@ -1459,6 +1459,7 @@ export function TaskFollowUpSection({
           footer={
             <ComposerContextFooter
               useWorktree={isWorktreeWorkspace}
+              workspaceId={workspaceId ?? null}
               sessionId={sessionId ?? null}
               projectId={composerWorkspace.effectiveProjectId ?? null}
               additionalDirectoriesSupported={

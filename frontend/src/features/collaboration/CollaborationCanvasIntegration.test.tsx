@@ -52,6 +52,10 @@ vi.mock('@/features/conversation/useConversationTimeline', () => ({
     currentTurnId: null,
     respondPermission: vi.fn(),
   }),
+  useConversationTimelineSelector: <T,>(
+    id: string | null,
+    selector: (conversationId: string | null) => T
+  ) => selector(id),
   useConversationSessionFacts: () => ({
     sessionId: 'conv-1',
     hasDetail: true,

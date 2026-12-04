@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 import type { ExecutionProcess } from 'shared/types';
 import { dateTimestamp } from '@/utils/date';
 
@@ -17,7 +17,7 @@ interface UseExecutionProcessesResult {
 }
 
 /**
- * Stream execution processes for a session via Tauri events (JSON Patch) and expose as array + map.
+ * Stream execution processes for a session via host events (JSON Patch) and expose as array + map.
  * Server sends initial snapshot: replace /execution_processes with an object keyed by id.
  * Live updates arrive at /execution_processes/<id> via add/replace/remove operations.
  */

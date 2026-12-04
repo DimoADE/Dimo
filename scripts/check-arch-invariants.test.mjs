@@ -40,7 +40,7 @@ function messages(entries) {
 const HOST_API = "packages/plugin-contract/catalog/host-api.v1.json";
 const HOST_BINDINGS =
   "packages/plugin-contract/catalog/host-bindings.v1.json";
-const BROKER = "crates/plugins/src/host_capability_broker.rs";
+const BROKER = "crates/plugins/src/host_capability_broker/mod.rs";
 
 test("I1 hits a missing op and both capability drift directions", () => {
   const api = `{

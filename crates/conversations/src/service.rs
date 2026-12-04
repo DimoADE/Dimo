@@ -6,8 +6,12 @@ use agents::{
     conversation::{ConversationError, ConversationEvent, ConversationWorkflowRef},
 };
 use db::models::{
-    conversation::ConversationRecord, conversation_event::AppendConversationEvent,
-    conversation_turn::ConversationTurnRecord, repo::Repo, workspace::Workspace,
+    conversation::ConversationRecord,
+    conversation_event::AppendConversationEvent,
+    conversation_turn::ConversationTurnRecord,
+    repo::Repo,
+    workspace::Workspace,
+    workspace_repo::{RepoWithTargetBranch, WorkspaceRepo},
 };
 use deployment::Deployment;
 use executors::profile::ExecutorProfileId;
@@ -216,12 +220,30 @@ impl From<services::services::container::ContainerError> for ConversationService
 /// workspace, agent launch settings). Implemented in the shell (`AppState`).
 #[async_trait::async_trait]
 pub trait ConversationHost: Send + Sync {
+    /// Whether worktree sessions are explicitly allowed to access member
+    /// repositories' original primary checkouts (`worktree_settings.allow_primary_checkout_access`).
+    /// Defaults to `false` (strict isolation).
+    fn allow_primary_checkout_access(&self) -> bool {
+        false
+    }
+
     fn resolve_working_dir(
         &self,
         workspace: &Workspace,
         container_ref: &str,
         repos: &[Repo],
     ) -> Option<String>;
+
+    fn resolve_working_dir_for_members(
+        &self,
+        workspace: &Workspace,
+        container_ref: &str,
+        members: &[RepoWithTargetBranch],
+    ) -> Option<String> {
+        let repos: Vec<Repo> = members.iter().map(|member| member.repo.clone()).collect();
+        self.resolve_working_dir(workspace, container_ref, &repos)
+    }
+
     fn resolve_additional_directories(
         &self,
         workspace: &Workspace,
@@ -229,6 +251,17 @@ pub trait ConversationHost: Send + Sync {
         repos: &[Repo],
         working_dir: &str,
     ) -> Vec<PathBuf>;
+
+    fn resolve_additional_directories_for_members(
+        &self,
+        workspace: &Workspace,
+        container_ref: &str,
+        members: &[RepoWithTargetBranch],
+        working_dir: &str,
+    ) -> Vec<PathBuf> {
+        let repos: Vec<Repo> = members.iter().map(|member| member.repo.clone()).collect();
+        self.resolve_additional_directories(workspace, container_ref, &repos, working_dir)
+    }
     async fn build_prompt_blocks(
         &self,
         working_dir: &str,
@@ -389,6 +422,39 @@ impl ConversationContext {
     ) -> Result<usize, ConversationServiceError> {
         ConversationSessionService::new(self.clone())
             .refresh_project_sessions_additional_directories(project_id)
+            .await
+    }
+
+    /// Re-resolve and push effective linked directories for every session bound
+    /// to `workspace_id` (including isolated member-session workspaces), clearing
+    /// `<linked_projects>` fingerprints so the next turn re-injects updated
+    /// isolated member metadata. Returns the count of live sessions synced.
+    pub async fn refresh_workspace_sessions_additional_directories(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<usize, ConversationServiceError> {
+        ConversationSessionService::new(self.clone())
+            .refresh_workspace_sessions_additional_directories(workspace_id)
+            .await
+    }
+
+    /// Member-aware linked directory resolution with strict worktree isolation.
+    pub async fn resolve_session_linked_directories_for_members(
+        &self,
+        workspace: Option<&Workspace>,
+        container_ref: Option<&str>,
+        members: &[RepoWithTargetBranch],
+        working_dir: &str,
+        conversation_id: Uuid,
+    ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
+        ConversationSessionService::new(self.clone())
+            .resolve_session_linked_directories_for_members(
+                workspace,
+                container_ref,
+                members,
+                working_dir,
+                conversation_id,
+            )
             .await
     }
 }
@@ -585,37 +651,110 @@ impl ConversationSessionService {
         working_dir: &str,
         conversation_id: Uuid,
     ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
+        let read_pool = self.ctx.deployment.db().reader().as_pool();
+        let members = match workspace {
+            Some(ws) => match WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+                read_pool, ws.id,
+            )
+            .await
+            {
+                Ok(found) if !found.is_empty() || repos.is_empty() => found,
+                Ok(_) => repos
+                    .iter()
+                    .cloned()
+                    .map(|repo| RepoWithTargetBranch {
+                        repo,
+                        target_branch: String::new(),
+                        member_dir_name: None,
+                        source_project_id: None,
+                        is_primary: false,
+                    })
+                    .collect(),
+                Err(error) => {
+                    tracing::warn!(
+                        workspace_id = %ws.id,
+                        %error,
+                        "failed to load workspace repo members; falling back to plain repos"
+                    );
+                    repos
+                        .iter()
+                        .cloned()
+                        .map(|repo| RepoWithTargetBranch {
+                            repo,
+                            target_branch: String::new(),
+                            member_dir_name: None,
+                            source_project_id: None,
+                            is_primary: false,
+                        })
+                        .collect()
+                }
+            },
+            None => Vec::new(),
+        };
+        self.resolve_session_linked_directories_for_members(
+            workspace,
+            container_ref,
+            &members,
+            working_dir,
+            conversation_id,
+        )
+        .await
+    }
+
+    /// Member-aware variant of [`Self::resolve_session_linked_directories`] that
+    /// applies strict worktree isolation when `workspace.use_worktree == true`.
+    pub async fn resolve_session_linked_directories_for_members(
+        &self,
+        workspace: Option<&Workspace>,
+        container_ref: Option<&str>,
+        members: &[RepoWithTargetBranch],
+        working_dir: &str,
+        conversation_id: Uuid,
+    ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
         let workspace_roots = match (workspace, container_ref) {
             (Some(ws), Some(container)) => self
                 .ctx
                 .host
-                .resolve_additional_directories(ws, container, repos, working_dir),
+                .resolve_additional_directories_for_members(ws, container, members, working_dir),
             _ => Vec::new(),
+        };
+        let worktree_isolation = match workspace {
+            Some(ws) if ws.use_worktree => {
+                Some(crate::linked_directories::WorktreeIsolationContext {
+                    workspace: ws,
+                    container_ref,
+                    members,
+                    allow_primary_checkout_access: self.ctx.host.allow_primary_checkout_access(),
+                })
+            }
+            _ => None,
         };
         let project_id = workspace.map(|ws| ws.project_id);
         let read_pool = self.ctx.deployment.db().reader().as_pool();
-        let linked_dirs = match services::services::project_link::resolve_effective_session_extra_directories(
-            read_pool,
-            project_id,
-            Some(conversation_id),
-        )
-        .await
-        {
-            Ok(dirs) => dirs,
-            Err(error) => {
-                tracing::warn!(
-                    %conversation_id,
-                    ?project_id,
-                    %error,
-                    "failed to resolve session extra directories; continuing with workspace roots"
-                );
-                Vec::new()
-            }
-        };
-        crate::linked_directories::expand_dual_sandbox_roots(
+        let linked_dirs =
+            match services::services::project_link::resolve_effective_session_extra_directories(
+                read_pool,
+                project_id,
+                Some(conversation_id),
+            )
+            .await
+            {
+                Ok(dirs) => dirs,
+                Err(error) => {
+                    tracing::warn!(
+                        %conversation_id,
+                        ?project_id,
+                        %error,
+                        "failed to resolve session extra directories; continuing with workspace roots"
+                    );
+                    Vec::new()
+                }
+            };
+        crate::linked_directories::expand_dual_sandbox_roots_with_worktree_isolation(
             working_dir,
             workspace_roots,
             &linked_dirs,
+            worktree_isolation.as_ref(),
         )
     }
 
@@ -654,19 +793,20 @@ impl ConversationSessionService {
             )
             .await?;
 
-        let (workspace_roots, working_dir, project_id) = match workspace.as_ref() {
+        let (container_ref, members, working_dir) = match workspace.as_ref() {
             Some(ws) => {
-                let repos =
-                    db::models::workspace_repo::WorkspaceRepo::find_repos_for_workspace(
-                        read_pool, ws.id,
-                    )
-                    .await?;
+                let members =
+                    WorkspaceRepo::find_repos_with_target_branch_for_workspace(read_pool, ws.id)
+                        .await?;
                 let container_ref = match ws.container_ref.as_deref() {
                     Some(path) if !path.trim().is_empty() => Some(path.to_string()),
-                    _ => db::models::project::Project::find_by_id(read_pool, ws.project_id)
-                        .await?
-                        .map(|project| project.root_path)
-                        .filter(|path| !path.trim().is_empty()),
+                    _ if !ws.use_worktree => {
+                        db::models::project::Project::find_by_id(read_pool, ws.project_id)
+                            .await?
+                            .map(|project| project.root_path)
+                            .filter(|path| !path.trim().is_empty())
+                    }
+                    _ => None,
                 };
                 let working_dir = active_binding
                     .as_ref()
@@ -675,40 +815,32 @@ impl ConversationSessionService {
                     .map(ToOwned::to_owned)
                     .or_else(|| {
                         container_ref.as_deref().and_then(|container| {
-                            self.ctx.host.resolve_working_dir(ws, container, &repos)
+                            self.ctx
+                                .host
+                                .resolve_working_dir_for_members(ws, container, &members)
                         })
                     })
                     .or_else(|| container_ref.clone())
                     .unwrap_or_default();
-                let roots = match container_ref.as_deref() {
-                    Some(container) => self
-                        .ctx
-                        .host
-                        .resolve_additional_directories(ws, container, &repos, &working_dir),
-                    None => Vec::new(),
-                };
-                (roots, working_dir, Some(ws.project_id))
+                (container_ref, members, working_dir)
             }
             None => {
                 let working_dir = active_binding
                     .map(|binding| binding.working_dir)
                     .unwrap_or_default();
-                (Vec::new(), working_dir, None)
+                (None, Vec::new(), working_dir)
             }
         };
 
-        let linked_dirs =
-            services::services::project_link::resolve_effective_session_extra_directories(
-                read_pool,
-                project_id,
-                Some(conversation_id),
+        let (sandbox_roots, _) = self
+            .resolve_session_linked_directories_for_members(
+                workspace.as_ref(),
+                container_ref.as_deref(),
+                &members,
+                &working_dir,
+                conversation_id,
             )
-            .await?;
-        let (sandbox_roots, _) = crate::linked_directories::expand_dual_sandbox_roots(
-            &working_dir,
-            workspace_roots,
-            &linked_dirs,
-        );
+            .await;
 
         let runtime_session_id = AgentSessionId(conversation_id);
         if self
@@ -769,6 +901,63 @@ impl ConversationSessionService {
                         %session_id,
                         %error,
                         "failed to refresh additional_directories for live project session"
+                    );
+                }
+            }
+        }
+        Ok(synced)
+    }
+
+    /// Re-resolve and push effective linked directories for every session bound
+    /// to `workspace_id` (both direct `sessions.workspace_id` bindings and
+    /// isolated member-session workspaces), clearing each session's
+    /// `<linked_projects>` fingerprint so the next turn re-injects updated
+    /// isolated member metadata. Returns the number of live sessions synced.
+    pub async fn refresh_workspace_sessions_additional_directories(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<usize, ConversationServiceError> {
+        let read_pool = self.ctx.deployment.db().reader().as_pool();
+        let mut session_ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM sessions WHERE workspace_id = ?")
+                .bind(workspace_id)
+                .fetch_all(read_pool)
+                .await?;
+        let isolated_session_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT conversation_id FROM member_session_workspaces WHERE isolated_workspace_id = ?",
+        )
+        .bind(workspace_id.to_string())
+        .fetch_all(read_pool)
+        .await
+        .unwrap_or_default();
+        for raw in isolated_session_ids {
+            if let Ok(session_id) = Uuid::parse_str(&raw)
+                && !session_ids.contains(&session_id)
+            {
+                session_ids.push(session_id);
+            }
+        }
+
+        let mut synced = 0usize;
+        for session_id in session_ids {
+            crate::linked_directories::clear_linked_projects_fingerprint(session_id);
+            if self
+                .ctx
+                .agent_runtime
+                .live_connection_id(AgentSessionId(session_id))
+                .await
+                .is_none()
+            {
+                continue;
+            }
+            match self.refresh_session_additional_directories(session_id).await {
+                Ok(_) => synced += 1,
+                Err(error) => {
+                    tracing::warn!(
+                        %workspace_id,
+                        %session_id,
+                        %error,
+                        "failed to refresh additional_directories for live workspace session"
                     );
                 }
             }

@@ -11,7 +11,6 @@ pub(crate) enum DownloadSource {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct GithubRelease {
-    #[allow(dead_code)]
     pub tag_name: String,
     pub assets: Vec<GithubReleaseAsset>,
 }

@@ -61,8 +61,9 @@ impl LocalContainerService {
                 "Cannot delete workspace while turns, processes, or terminals are running. Stop them first."
             )));
         }
-        let repositories =
-            WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
         for process in
             ExecutionProcess::find_running_dev_servers_by_workspace(&self.db.pool, workspace.id)
                 .await?
@@ -75,21 +76,55 @@ impl LocalContainerService {
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
         if let Some(delete_branches) = remove_records {
             if delete_branches && workspace.use_worktree {
+                let keep_unmerged_branches = self
+                    .config
+                    .read()
+                    .await
+                    .worktree_settings
+                    .keep_unmerged_branches_on_cleanup;
                 let git = self.git.clone();
                 let branch = workspace.branch.clone();
                 tokio::task::spawn_blocking(move || {
                     let mut errors = Vec::new();
-                    for repo in repositories {
-                        match git.check_branch_exists(&repo.path, &branch) {
+                    for member in members {
+                        let repo = &member.repo;
+                        let label = member.effective_dir_name();
+                        match git.local_branch_exists(&repo.path, &branch) {
                             Ok(false) => continue,
                             Err(error) => {
-                                errors.push(format!("{}: {error}", repo.name));
+                                errors.push(format!("{label}: {error}"));
                                 continue;
                             }
                             Ok(true) => {}
                         }
-                        if let Err(error) = git.delete_branch(&repo.path, &branch) {
-                            errors.push(format!("{}: {error}", repo.name));
+                        if keep_unmerged_branches {
+                            match git.has_unmerged_commits(
+                                &repo.path,
+                                &branch,
+                                &member.target_branch,
+                            ) {
+                                Ok(true) => {
+                                    tracing::info!(
+                                        "Keeping unmerged branch '{}' in repo '{}' per worktree_settings",
+                                        branch,
+                                        label
+                                    );
+                                    continue;
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        "Failed to check unmerged commits for branch '{}' in repo '{}': {}; keeping branch",
+                                        branch,
+                                        label,
+                                        error
+                                    );
+                                    continue;
+                                }
+                                Ok(false) => {}
+                            }
+                        }
+                        if let Err(error) = git.delete_local_branch(&repo.path, &branch, true) {
+                            errors.push(format!("{label}: {error}"));
                         }
                     }
                     if errors.is_empty() {

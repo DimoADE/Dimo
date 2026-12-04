@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { Diff, PatchType } from 'shared/types';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 
 interface DiffEntries {
   [filePath: string]: PatchType;

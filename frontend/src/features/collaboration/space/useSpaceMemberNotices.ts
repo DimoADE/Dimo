@@ -693,10 +693,11 @@ export function useSpaceMemberNotices({
             requestPhase != null && !isRequestTerminal(requestPhase);
           // Idle ACP reap leaves `closed` until the next turn. Surface it only
           // when a turn is in flight or the connection itself failed.
+          const connection = runtimeStatus.connection;
           const connectionFailed =
-            runtimeStatus.connection?.status === 'error' ||
-            (runtimeStatus.connection?.status === 'closed' && turnInFlight);
-          if (connectionFailed) {
+            connection?.status === 'error' ||
+            (connection?.status === 'closed' && turnInFlight);
+          if (connection && connectionFailed) {
             const connRow = [...sideRows]
               .reverse()
               .find(
@@ -712,8 +713,8 @@ export function useSpaceMemberNotices({
                 notice: {
                   severity: 'error',
                   title: '',
-                  message: runtimeStatus.connection.message ?? null,
-                  connection_status: runtimeStatus.connection,
+                  message: connection.message ?? null,
+                  connection_status: connection,
                 },
                 actor,
                 onReload: () => handleReloadMember(conversationId),

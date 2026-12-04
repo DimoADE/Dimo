@@ -139,7 +139,7 @@ use remote_protocol::{
     SubscriptionRequest, SubscriptionResource, SubscriptionSnapshot,
 };
 use server::{
-    ProjectLinksChanged, SessionExtraDirectoriesChanged,
+    ProjectLinksChanged, SessionExtraDirectoriesChanged, WorkspaceReposChanged,
     dto::{
         AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
         ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
@@ -150,7 +150,7 @@ use server::{
 use services::services::{
     config::{
         CommitReminderMode, Config, LinkOpenBehavior, McpExposureMode, MessageSendMode,
-        MultiAgentAgentDefault, NotificationConfig, NotificationWhen,
+        MultiAgentAgentDefault, MultiRepoWorktreeSettings, NotificationConfig, NotificationWhen,
     },
     project_link::ProjectLinkValidationViolation,
     usage::{
@@ -159,6 +159,11 @@ use services::services::{
         ProjectUsageSourcedTokens, ProjectUsageStatistics, ProjectUsageTokenCounts,
         ProjectUsageTrends, ProjectUsageUsageData, ProjectUsageWeekData,
         ProjectUsageWeeklyComparison,
+    },
+    workspace_bundle::{
+        BundleDeleteResult, BundlePreflightIssue, BundlePreflightIssueCode,
+        BundlePreflightRepoSpec, BundlePreflightResult, BundlePreflightSeverity,
+        LinkedWorktreeRepoInput, WorkspaceRepoMemberStatus,
     },
 };
 use ts_rs::TS;
@@ -608,6 +613,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<SessionCollaborationMemberRef>(&mut decls);
     insert_declaration::<SessionSummary>(&mut decls);
     insert_declaration::<Config>(&mut decls);
+    insert_declaration::<MultiRepoWorktreeSettings>(&mut decls);
     insert_declaration::<MultiAgentAgentDefault>(&mut decls);
     insert_declaration::<NotificationConfig>(&mut decls);
     insert_declaration::<NotificationWhen>(&mut decls);
@@ -816,6 +822,15 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<ProjectLinkValidationViolation>(&mut decls);
     insert_declaration::<ProjectLinksChanged>(&mut decls);
     insert_declaration::<SessionExtraDirectoriesChanged>(&mut decls);
+    insert_declaration::<WorkspaceReposChanged>(&mut decls);
+    insert_declaration::<LinkedWorktreeRepoInput>(&mut decls);
+    insert_declaration::<BundlePreflightRepoSpec>(&mut decls);
+    insert_declaration::<BundlePreflightIssueCode>(&mut decls);
+    insert_declaration::<BundlePreflightSeverity>(&mut decls);
+    insert_declaration::<BundlePreflightIssue>(&mut decls);
+    insert_declaration::<BundlePreflightResult>(&mut decls);
+    insert_declaration::<WorkspaceRepoMemberStatus>(&mut decls);
+    insert_declaration::<BundleDeleteResult>(&mut decls);
     insert_declaration::<AgentListedSession>(&mut decls);
     insert_declaration::<AgentSessionListPage>(&mut decls);
     insert_declaration::<AgentSessionMode>(&mut decls);

@@ -3,7 +3,12 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Project, SessionExtraDirectoryView } from 'shared/types';
+import type {
+  Project,
+  ProjectLinkView,
+  RepoWithTargetBranch,
+  SessionExtraDirectoryView,
+} from 'shared/types';
 import {
   normalizePathKey,
   resolveAdditionalDirectoriesSupported,
@@ -15,11 +20,16 @@ const mocks = vi.hoisted(() => ({
   addExtraDirectory: vi.fn(),
   removeExtraDirectory: vi.fn(),
   getAllProjects: vi.fn(),
+  listProjectLinks: vi.fn(),
+  getAttemptRepos: vi.fn(),
+  addLinkedRepo: vi.fn(),
   openSettingsSurface: vi.fn(),
   folderPickerShow: vi.fn(),
   conversationDetail: vi.fn(),
   listen: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock('@/lib/api', () => ({
@@ -32,9 +42,21 @@ vi.mock('@/lib/api', () => ({
   },
   projectsApi: {
     getAll: (...args: unknown[]) => mocks.getAllProjects(...args),
+    listLinks: (...args: unknown[]) => mocks.listProjectLinks(...args),
+  },
+  attemptsApi: {
+    getRepos: (...args: unknown[]) => mocks.getAttemptRepos(...args),
+    addLinkedRepo: (...args: unknown[]) => mocks.addLinkedRepo(...args),
   },
   openSettingsSurface: (...args: unknown[]) =>
     mocks.openSettingsSurface(...args),
+}));
+
+vi.mock('@/components/ui/toast', () => ({
+  toast: {
+    success: (...args: unknown[]) => mocks.toastSuccess(...args),
+    error: (...args: unknown[]) => mocks.toastError(...args),
+  },
 }));
 
 vi.mock('@/features/conversation/conversationApi', () => ({
@@ -122,9 +144,14 @@ describe('SessionLinkedDirectoriesPopover', () => {
     mocks.addExtraDirectory.mockReset();
     mocks.removeExtraDirectory.mockReset();
     mocks.getAllProjects.mockReset();
+    mocks.listProjectLinks.mockReset();
+    mocks.getAttemptRepos.mockReset();
+    mocks.addLinkedRepo.mockReset();
     mocks.openSettingsSurface.mockReset();
     mocks.folderPickerShow.mockReset();
     mocks.conversationDetail.mockReset();
+    mocks.toastSuccess.mockReset();
+    mocks.toastError.mockReset();
     mocks.listeners.clear();
     mocks.listen.mockImplementation(
       async (eventName: string, handler: (payload: unknown) => void) => {
@@ -517,5 +544,231 @@ describe('SessionLinkedDirectoriesPopover', () => {
         },
       })
     ).toBeNull();
+  });
+
+  it('shows isolated members and allows adding unisolated linked git projects to worktree at runtime', async () => {
+    const user = userEvent.setup();
+    const primaryRepo: RepoWithTargetBranch = {
+      id: 'repo-main',
+      name: 'main-app',
+      display_name: 'Main App',
+      path: '/workspace/main',
+      target_branch: 'main',
+      member_dir_name: 'main-app',
+      source_project_id: 'proj-1',
+      is_primary: true,
+      setup_script: null,
+      cleanup_script: null,
+      archive_script: null,
+      copy_files: null,
+      parallel_setup_script: false,
+      dev_server_script: null,
+      default_target_branch: 'main',
+      default_working_dir: null,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+    };
+    const joinedRepo: RepoWithTargetBranch = {
+      ...primaryRepo,
+      id: 'repo-backend',
+      name: 'backend-api',
+      display_name: 'Backend API',
+      path: '/workspace/backend',
+      target_branch: 'develop',
+      member_dir_name: 'backend-api',
+      source_project_id: 'proj-2',
+      is_primary: false,
+    };
+
+    const projectLinkViews: ProjectLinkView[] = [
+      {
+        id: 'plink-1',
+        project_id: 'proj-1',
+        target_project_id: 'proj-2',
+        resolved_path: '/workspace/backend',
+        display_name: 'Backend API',
+        is_git: true,
+        path_exists: true,
+        access_mode: 'read_write',
+        sort_order: 0n,
+      },
+      {
+        id: 'plink-docs',
+        project_id: 'proj-1',
+        target_project_id: 'proj-docs',
+        resolved_path: '/workspace/docs',
+        display_name: 'Docs',
+        is_git: false,
+        path_exists: true,
+        access_mode: 'read_write',
+        sort_order: 1n,
+      },
+    ];
+
+    mocks.listExtraDirectories.mockResolvedValue([
+      makeDir({
+        id: 'dir-docs',
+        target_project_id: 'proj-docs',
+        path: '/workspace/docs',
+        display_name: 'Docs',
+        is_git: false,
+        source: 'project_link',
+      }),
+    ]);
+    mocks.listProjectLinks.mockResolvedValue(projectLinkViews);
+    mocks.getAttemptRepos
+      .mockResolvedValueOnce([primaryRepo])
+      .mockResolvedValueOnce([primaryRepo, joinedRepo]);
+
+    let resolveJoin: ((value: RepoWithTargetBranch) => void) | null = null;
+    mocks.addLinkedRepo.mockImplementation(
+      () =>
+        new Promise<RepoWithTargetBranch>((resolve) => {
+          resolveJoin = resolve;
+        })
+    );
+
+    renderPopover({
+      useWorktree: true,
+      workspaceId: 'ws-1',
+    });
+
+    await user.click(await screen.findByTestId('composer-footer-linked-dirs'));
+
+    expect(
+      await screen.findByTestId('linked-dirs-isolated-section')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('linked-dir-isolated-repo-main')
+    ).toHaveTextContent('Main App');
+    expect(
+      screen.getByTestId('linked-dirs-unisolated-section')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('linked-dir-unisolated-proj-2')
+    ).toHaveTextContent('Backend API');
+    // Non-git project link remains visible under From Project
+    expect(
+      screen.getByTestId('linked-dirs-project-section')
+    ).toHaveTextContent('Docs');
+
+    const joinBtn = screen.getByTestId('linked-dir-join-isolation-proj-2');
+    await user.click(joinBtn);
+
+    expect(mocks.addLinkedRepo).toHaveBeenCalledWith(
+      'ws-1',
+      'proj-2',
+      undefined,
+      'sess-1'
+    );
+    expect(joinBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveJoin?.(joinedRepo);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('linked-dir-isolated-repo-backend')
+      ).toHaveTextContent('Backend API');
+      expect(
+        screen.queryByTestId('linked-dir-unisolated-proj-2')
+      ).not.toBeInTheDocument();
+    });
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows toast error and restores button state when addLinkedRepo fails', async () => {
+    const user = userEvent.setup();
+    mocks.listExtraDirectories.mockResolvedValue([]);
+    mocks.getAttemptRepos.mockResolvedValue([]);
+    mocks.listProjectLinks.mockResolvedValue([
+      {
+        id: 'plink-1',
+        project_id: 'proj-1',
+        target_project_id: 'proj-2',
+        resolved_path: '/workspace/backend',
+        display_name: 'Backend API',
+        is_git: true,
+        path_exists: true,
+        access_mode: 'read_write',
+        sort_order: 0n,
+      },
+    ]);
+    mocks.addLinkedRepo.mockRejectedValueOnce(new Error('Branch conflict'));
+
+    renderPopover({
+      useWorktree: true,
+      workspaceId: 'ws-1',
+    });
+
+    await user.click(await screen.findByTestId('composer-footer-linked-dirs'));
+    const joinBtn = await screen.findByTestId(
+      'linked-dir-join-isolation-proj-2'
+    );
+    await user.click(joinBtn);
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+      expect(joinBtn).not.toBeDisabled();
+    });
+  });
+
+  it('displays workspaceBranch on Isolated Members and falls back to repo.target_branch when omitted', async () => {
+    const user = userEvent.setup();
+    const isolatedRepo: RepoWithTargetBranch = {
+      id: 'repo-main',
+      name: 'main-app',
+      display_name: 'Main App',
+      path: '/workspace/main',
+      target_branch: 'main',
+      member_dir_name: 'main-app',
+      source_project_id: 'proj-1',
+      is_primary: true,
+      setup_script: null,
+      cleanup_script: null,
+      archive_script: null,
+      copy_files: null,
+      parallel_setup_script: false,
+      dev_server_script: null,
+      default_target_branch: 'main',
+      default_working_dir: null,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+    };
+    mocks.listExtraDirectories.mockResolvedValue([]);
+    mocks.listProjectLinks.mockResolvedValue([]);
+    mocks.getAttemptRepos.mockResolvedValue([isolatedRepo]);
+
+    const { rerender, queryClient } = renderPopover({
+      useWorktree: true,
+      workspaceId: 'ws-1',
+      workspaceBranch: 'dimo/feat-bundle',
+    });
+
+    await user.click(await screen.findByTestId('composer-footer-linked-dirs'));
+
+    const row = await screen.findByTestId('linked-dir-isolated-repo-main');
+    expect(row).toHaveTextContent('dimo/feat-bundle');
+    expect(row).not.toHaveTextContent(/\bmain\b/);
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <SessionLinkedDirectoriesPopover
+            sessionId="sess-1"
+            projectId="proj-1"
+            workspaceId="ws-1"
+            workspaceBranch={null}
+            useWorktree={true}
+            additionalDirectoriesSupported={true}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(
+      screen.getByTestId('linked-dir-isolated-repo-main')
+    ).toHaveTextContent('main');
   });
 });

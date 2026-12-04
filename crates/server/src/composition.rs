@@ -191,6 +191,14 @@ impl HeadlessServer {
         let application_deployment: Arc<dyn Deployment> = deployment.clone();
         let row_projectors = Arc::new(Mutex::new(HashMap::new()));
         let events = Arc::new(crate::HostEventBus::new());
+        let allow_primary_checkout_access = Arc::new(std::sync::atomic::AtomicBool::new(
+            deployment
+                .config()
+                .read()
+                .await
+                .worktree_settings
+                .allow_primary_checkout_access,
+        ));
         let conversation_context = ConversationContext {
             deployment: application_deployment,
             agent_runtime: agent_runtime.clone(),
@@ -198,10 +206,24 @@ impl HeadlessServer {
             runtime_states: Arc::new(Mutex::new(HashMap::new())),
             row_projectors: row_projectors.clone(),
             input_edit_locks: Default::default(),
-            host: Arc::new(DefaultConversationHost::with_product_mcp_server_names({
-                let gate = plugin_control_plane.official_product_mcp_gate();
-                std::sync::Arc::new(move || gate.product_mcp_names())
-            })),
+            host: Arc::new(
+                DefaultConversationHost::with_product_mcp_server_names({
+                    let gate = plugin_control_plane.official_product_mcp_gate();
+                    std::sync::Arc::new(move || gate.product_mcp_names())
+                })
+                .with_primary_checkout_access_provider({
+                    let config = deployment.config().clone();
+                    let cached = allow_primary_checkout_access.clone();
+                    Arc::new(move || match config.try_read() {
+                        Ok(guard) => {
+                            let allowed = guard.worktree_settings.allow_primary_checkout_access;
+                            cached.store(allowed, std::sync::atomic::Ordering::Relaxed);
+                            allowed
+                        }
+                        Err(_) => cached.load(std::sync::atomic::Ordering::Relaxed),
+                    })
+                }),
+            ),
             event_publisher: Arc::new(crate::chat_notify::ChatDeliveryPublisher::new(Arc::new(
                 crate::host::HostRowOpPublisher::new(pool.clone(), row_projectors, events.clone()),
             ))),

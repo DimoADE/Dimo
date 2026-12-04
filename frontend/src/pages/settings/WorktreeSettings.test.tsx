@@ -46,6 +46,9 @@ vi.mock('@/components/dialogs/shared/FolderPickerDialog', () => ({
 
 describe('WorktreeSettings', () => {
   beforeEach(() => {
+    HTMLElement.prototype.hasPointerCapture = vi.fn(() => false);
+    HTMLElement.prototype.setPointerCapture = vi.fn();
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     Object.values(api).forEach((mock) => mock.mockReset());
     configMocks.updateAndSaveConfig.mockReset();
     configMocks.updateAndSaveConfig.mockResolvedValue(true);
@@ -253,5 +256,85 @@ describe('WorktreeSettings', () => {
       });
     });
     await waitFor(() => expect(command).toHaveValue('second'));
+  });
+
+  it('renders multi-project worktree isolation defaults and saves limit and switches', async () => {
+    const user = userEvent.setup();
+    render(<WorktreeSettings />);
+
+    expect(
+      screen.getByRole('heading', {
+        name: /跨项目 Worktree 隔离|Multi-Project Worktree Isolation/i,
+      })
+    ).toBeInTheDocument();
+
+    const limitTrigger = screen.getByRole('combobox', {
+      name: /默认勾选关联仓库上限|Auto-Select Linked Repo Limit/i,
+    });
+    expect(limitTrigger).toHaveTextContent(/8（默认）|8 \(Default\)/);
+
+    const allowPrimarySwitch = screen.getByRole('switch', {
+      name: /允许隔离工作区访问主工作区|Allow Worktree Access to Primary Checkout/i,
+    });
+    const keepUnmergedSwitch = screen.getByRole('switch', {
+      name: /清理时保留未合并分支|Keep Unmerged Branches on Cleanup/i,
+    });
+    expect(allowPrimarySwitch).not.toBeChecked();
+    expect(keepUnmergedSwitch).toBeChecked();
+
+    await user.click(limitTrigger);
+    await user.click(
+      await screen.findByRole('option', { name: /不自动勾选|Manual only/i })
+    );
+
+    await waitFor(() =>
+      expect(configMocks.updateAndSaveConfig).toHaveBeenCalledWith({
+        worktree_settings: {
+          auto_select_linked_repo_limit: null,
+          allow_primary_checkout_access: false,
+          keep_unmerged_branches_on_cleanup: true,
+        },
+      })
+    );
+
+    await user.click(allowPrimarySwitch);
+    await waitFor(() =>
+      expect(configMocks.updateAndSaveConfig).toHaveBeenCalledWith({
+        worktree_settings: {
+          auto_select_linked_repo_limit: null,
+          allow_primary_checkout_access: true,
+          keep_unmerged_branches_on_cleanup: true,
+        },
+      })
+    );
+
+    await user.click(keepUnmergedSwitch);
+    await waitFor(() =>
+      expect(configMocks.updateAndSaveConfig).toHaveBeenCalledWith({
+        worktree_settings: {
+          auto_select_linked_repo_limit: null,
+          allow_primary_checkout_access: true,
+          keep_unmerged_branches_on_cleanup: false,
+        },
+      })
+    );
+  });
+
+  it('rolls back multi-project worktree switch state when saving fails', async () => {
+    const user = userEvent.setup();
+    configMocks.updateAndSaveConfig.mockResolvedValueOnce(false);
+    render(<WorktreeSettings />);
+
+    const allowPrimarySwitch = screen.getByRole('switch', {
+      name: /允许隔离工作区访问主工作区|Allow Worktree Access to Primary Checkout/i,
+    });
+    expect(allowPrimarySwitch).not.toBeChecked();
+
+    await user.click(allowPrimarySwitch);
+
+    await waitFor(() =>
+      expect(configMocks.updateAndSaveConfig).toHaveBeenCalledTimes(1)
+    );
+    await waitFor(() => expect(allowPrimarySwitch).not.toBeChecked());
   });
 });

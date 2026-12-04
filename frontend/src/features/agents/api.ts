@@ -299,12 +299,14 @@ export const agentsApi = {
     sessionId: string,
     ordinal: number,
     performGitReset = true,
-    forceWhenDirty = false
+    forceWhenDirty = false,
+    repoIds?: string[]
   ): Promise<void> =>
     backendCall('agent_reset_to_checkpoint', {
       sessionId,
       ordinal,
       performGitReset,
       forceWhenDirty,
+      ...(repoIds ? { repoIds } : {}),
     }),
 };

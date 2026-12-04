@@ -492,7 +492,7 @@ async fn mcp_jsonrpc(
 /// Authenticated remote Streamable HTTP MCP handler mounted at `/mcp` and
 /// `/api/v1/mcp` for cross-machine `environment_id` forwarding and external
 /// OAuth 2.1 MCP clients.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, payload: Json<Value>) -> Response {
     remote_mcp_jsonrpc_with_auth(headers, payload, None).await
 }

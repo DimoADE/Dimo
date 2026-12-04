@@ -6,7 +6,7 @@ import type { RemoteEvent } from '@/lib/transport/backendTransport';
 import { randomUUID } from '@/utils/randomUUID';
 import type { JsonValue } from 'shared/types';
 
-type TauriLogMsg =
+type HostLogMsg =
   | { JsonPatch: Operation[] }
   | 'Ready'
   | 'Finished'
@@ -36,7 +36,7 @@ const SNAPSHOT_READY_COMMANDS = new Set<string>([
 
 const INITIAL_SNAPSHOT_TIMEOUT_MS = 8_000;
 
-export interface TauriPatchStreamOptions<T> {
+export interface HostPatchStreamOptions<T> {
   subscribeCommand: string;
   subscribeArgs?: Record<string, unknown>;
   eventChannel: string;
@@ -46,7 +46,7 @@ export interface TauriPatchStreamOptions<T> {
   injectInitialEntry?: (data: T) => void;
 }
 
-export interface TauriPatchStreamResult<T> {
+export interface HostPatchStreamResult<T> {
   data: T | undefined;
   isConnected: boolean;
   isInitialized: boolean;
@@ -56,12 +56,12 @@ export interface TauriPatchStreamResult<T> {
   retry: () => void;
 }
 
-function asLogMsg(payload: unknown): TauriLogMsg | null {
+function asLogMsg(payload: unknown): HostLogMsg | null {
   if (payload === 'Ready' || payload === 'Finished') {
     return payload;
   }
   if (typeof payload === 'object' && payload !== null) {
-    return payload as TauriLogMsg;
+    return payload as HostLogMsg;
   }
   return null;
 }
@@ -86,8 +86,8 @@ function extractStreamErrorMessage(err: unknown): string {
 }
 
 export const usePatchStream = <T extends object>(
-  options: TauriPatchStreamOptions<T>
-): TauriPatchStreamResult<T> => {
+  options: HostPatchStreamOptions<T>
+): HostPatchStreamResult<T> => {
   const {
     subscribeCommand,
     subscribeArgs,

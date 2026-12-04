@@ -465,6 +465,105 @@ impl GitService {
         }
         Ok(None)
     }
+
+    /// Delete a local branch from `repo_path`.
+    ///
+    /// When `force` is `true`, runs `git branch -D`; when `false`, runs `git branch -d`
+    /// so Git refuses to delete branches with unmerged commits.
+    pub fn delete_local_branch(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+        force: bool,
+    ) -> Result<(), GitServiceError> {
+        let branch =
+            crate::validation::validate_branch_name(branch).map_err(GitServiceError::from_cli)?;
+        if !self.local_branch_exists(repo_path, branch)? {
+            return Err(GitServiceError::BranchNotFound(branch.to_string()));
+        }
+        let git = GitCli::new();
+        let flag = if force { "-D" } else { "-d" };
+        git.git(repo_path, ["branch", flag, "--", branch])
+            .map_err(GitServiceError::from_cli)?;
+        Ok(())
+    }
+
+    /// Non-mutating preflight check verifying that uncommitted changes in
+    /// `source_repo_path` can be exported and applied onto a worktree created
+    /// from `base_branch`.
+    ///
+    /// - If `source_repo_path` has no uncommitted tracked or untracked changes,
+    ///   returns `Ok(())`.
+    /// - If uncommitted changes exist, verifies that there are no unresolved
+    ///   conflicts, that `base_branch` resolves to the exact same commit OID as
+    ///   `HEAD`, and that both the binary diff and untracked files can be read.
+    pub fn preflight_copy_uncommitted_changes(
+        &self,
+        source_repo_path: &Path,
+        base_branch: &str,
+    ) -> Result<(), GitServiceError> {
+        let status = self.get_worktree_status(source_repo_path)?;
+        if status.uncommitted_tracked == 0 && status.untracked == 0 {
+            return Ok(());
+        }
+
+        let conflicted: Vec<String> = status
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    (entry.staged, entry.unstaged),
+                    ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+                )
+            })
+            .filter_map(|entry| std::str::from_utf8(&entry.path).ok().map(str::to_string))
+            .collect();
+        if !conflicted.is_empty() {
+            return Err(GitServiceError::MergeConflicts {
+                message: "Cannot export uncommitted changes while repository has unresolved merge conflicts".to_string(),
+                conflicted_files: conflicted,
+            });
+        }
+
+        let head = self.get_head_info(source_repo_path)?;
+        let base_oid = self.get_branch_oid(source_repo_path, base_branch)?;
+        if head.oid != base_oid {
+            return Err(GitServiceError::BranchesDiverged(format!(
+                "Including uncommitted changes requires base branch '{base_branch}' to match current HEAD ('{}')",
+                head.branch
+            )));
+        }
+
+        let git = GitCli::new();
+        if status.uncommitted_tracked > 0 {
+            let _diff = git
+                .diff_binary_vs_head(source_repo_path)
+                .map_err(GitServiceError::from_cli)?;
+        }
+
+        if status.untracked > 0 {
+            let untracked = git
+                .list_untracked_z(source_repo_path)
+                .map_err(GitServiceError::from_cli)?;
+            for relative in untracked.split(|byte| *byte == 0) {
+                if relative.is_empty() {
+                    continue;
+                }
+                let Ok(relative) = std::str::from_utf8(relative) else {
+                    continue;
+                };
+                let Some(relative_path) = safe_untracked_path(relative) else {
+                    continue;
+                };
+                let from = source_repo_path.join(relative_path);
+                if from.is_file() {
+                    std::fs::File::open(&from)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
 }
 
 fn safe_untracked_path(path: &str) -> Option<&Path> {
@@ -477,4 +576,136 @@ fn safe_untracked_path(path: &str) -> Option<&Path> {
         return None;
     }
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use git2::Repository;
+    use tempfile::TempDir;
+
+    use crate::{GitCli, GitService, GitServiceError};
+
+    fn configure_identity(repo_path: &std::path::Path) {
+        let repo = Repository::open(repo_path).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "Test User").unwrap();
+        cfg.set_str("user.email", "test@example.com").unwrap();
+    }
+
+    #[test]
+    fn delete_local_branch_respects_force_flag_and_missing_branch() {
+        let td = TempDir::new().unwrap();
+        let repo_path = td.path().join("repo");
+        let service = GitService::new();
+        service
+            .initialize_repo_with_main_branch(&repo_path)
+            .unwrap();
+        configure_identity(&repo_path);
+
+        let cli = GitCli::new();
+        // Create an unmerged branch with a new commit, then return to main.
+        cli.git(&repo_path, ["checkout", "-b", "feature/unmerged"])
+            .unwrap();
+        std::fs::write(repo_path.join("a.txt"), "unmerged\n").unwrap();
+        service.commit(&repo_path, "unmerged commit").unwrap();
+        cli.git(&repo_path, ["checkout", "main"]).unwrap();
+
+        // Safe delete (-d) refuses to delete unmerged branch.
+        assert!(
+            service
+                .delete_local_branch(&repo_path, "feature/unmerged", false)
+                .is_err()
+        );
+        assert!(
+            service
+                .local_branch_exists(&repo_path, "feature/unmerged")
+                .unwrap()
+        );
+
+        // Force delete (-D) removes unmerged branch.
+        service
+            .delete_local_branch(&repo_path, "feature/unmerged", true)
+            .unwrap();
+        assert!(
+            !service
+                .local_branch_exists(&repo_path, "feature/unmerged")
+                .unwrap()
+        );
+
+        // Safe delete (-d) succeeds on a merged branch.
+        cli.git(&repo_path, ["branch", "feature/merged", "main"])
+            .unwrap();
+        service
+            .delete_local_branch(&repo_path, "feature/merged", false)
+            .unwrap();
+        assert!(
+            !service
+                .local_branch_exists(&repo_path, "feature/merged")
+                .unwrap()
+        );
+
+        // Missing branch returns BranchNotFound.
+        assert!(matches!(
+            service.delete_local_branch(&repo_path, "nonexistent", true),
+            Err(GitServiceError::BranchNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn preflight_copy_uncommitted_changes_checks_clean_head_match_and_divergence() {
+        let td = TempDir::new().unwrap();
+        let repo_path = td.path().join("repo");
+        let service = GitService::new();
+        service
+            .initialize_repo_with_main_branch(&repo_path)
+            .unwrap();
+        configure_identity(&repo_path);
+
+        std::fs::write(repo_path.join("tracked.txt"), "v1\n").unwrap();
+        service.commit(&repo_path, "initial tracked file").unwrap();
+
+        // Create a second branch with a divergent commit, then return to main.
+        let cli = GitCli::new();
+        cli.git(&repo_path, ["checkout", "-b", "other"]).unwrap();
+        std::fs::write(repo_path.join("other.txt"), "other\n").unwrap();
+        service.commit(&repo_path, "other commit").unwrap();
+        cli.git(&repo_path, ["checkout", "main"]).unwrap();
+
+        // Clean worktree succeeds even when base_branch points to a different commit.
+        service
+            .preflight_copy_uncommitted_changes(&repo_path, "other")
+            .unwrap();
+        service
+            .preflight_copy_uncommitted_changes(&repo_path, "main")
+            .unwrap();
+
+        // Dirty tracked + untracked worktree succeeds when base_branch matches HEAD.
+        std::fs::write(repo_path.join("tracked.txt"), "v2\n").unwrap();
+        std::fs::write(repo_path.join("untracked.txt"), "new\n").unwrap();
+        service
+            .preflight_copy_uncommitted_changes(&repo_path, "main")
+            .unwrap();
+
+        // Dirty worktree fails clearly when base_branch differs from HEAD.
+        assert!(matches!(
+            service.preflight_copy_uncommitted_changes(&repo_path, "other"),
+            Err(GitServiceError::BranchesDiverged(_))
+        ));
+
+        // Dirty worktree with missing base_branch returns BranchNotFound.
+        assert!(matches!(
+            service.preflight_copy_uncommitted_changes(&repo_path, "does-not-exist"),
+            Err(GitServiceError::BranchNotFound(_))
+        ));
+
+        // Preflight must remain strictly non-mutating: uncommitted edits stay intact.
+        assert_eq!(
+            std::fs::read_to_string(repo_path.join("tracked.txt")).unwrap(),
+            "v2\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo_path.join("untracked.txt")).unwrap(),
+            "new\n"
+        );
+    }
 }

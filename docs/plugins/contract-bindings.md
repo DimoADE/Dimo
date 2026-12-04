@@ -17,7 +17,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 - host.call capabilities: **32** (22 registered in host-api.v1.json, 10 absent)
 - binding entries: 189 (157 op, 32 capability)
 - host-api ops with `reaches_core=true`: **19 / 157**
-- implementation files containing `sqlx::`: **5** (`crates/server/src/host/plugin_conversation.rs` 6, `crates/server/src/host/provider_bind.rs` 2, `crates/plugins/src/control_plane.rs` 3, `crates/plugins/src/host_capability_broker.rs` 1, `crates/server/src/host/collaboration.rs` 25)
+- implementation files containing `sqlx::`: **4** (`crates/server/src/host/plugin_conversation.rs` 6, `crates/server/src/host/provider_bind.rs` 2, `crates/plugins/src/control_plane.rs` 3, `crates/server/src/host/collaboration.rs` 25)
 - contribution kinds: 23 catalogued, 14 used by official plugins
 - official plugins scanned: 14
 
@@ -53,29 +53,29 @@ failure by itself — some are host-side only):
 | `remote` | `crates/server/src/host/remote_profiles.rs` | `crates/plugins/src/remote_profiles.rs:RemoteProfileHost` | 6 |
 | `artifact.preview` | `crates/plugins/src/process_preview_host.rs` | `crates/plugins/src/preview_host.rs:PluginPreviewHost` | 3 |
 | `artifact` | `crates/plugins/src/app_surface.rs` | `—` | 3 |
-| `storage` | `crates/plugins/src/package.rs`, `crates/plugins/src/host_capability_broker.rs` | `—` | 5 |
-| `storage.kv` | `crates/plugins/src/control_plane.rs`, `crates/plugins/src/host_capability_broker.rs` | `—` | 5 |
-| `secrets` | `crates/plugins/src/host_capability_broker.rs` | `—` | 4 |
-| `files` | `crates/plugins/src/host_capability_broker.rs` | `—` | 5 |
-| `network` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `log` | `crates/plugins/src/host_capability_broker.rs` | `—` | 5 |
-| `events` | `crates/plugins/src/host_capability_broker.rs` | `—` | 3 |
-| `agent` | `crates/plugins/src/host_capability_broker.rs` | `crates/plugins/src/host_capability_broker.rs:AgentInvocationHandler` | 2 |
-| `runtime.execute` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `app` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `plugin.self` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `runtime.lock` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `exec` | `crates/plugins/src/host_capability_broker.rs` | `—` | 2 |
-| `secret` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `secret.keep` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `fs` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `fs.read` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `fs.write` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `net` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `net.fetch` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `net.websocket` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `env` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
-| `env.read` | `crates/plugins/src/host_capability_broker.rs` | `—` | 1 |
+| `storage` | `crates/plugins/src/package.rs`, `crates/plugins/src/host_capability_broker/data.rs` | `—` | 5 |
+| `storage.kv` | `crates/plugins/src/control_plane.rs`, `crates/plugins/src/host_capability_broker/data.rs` | `—` | 5 |
+| `secrets` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 4 |
+| `files` | `crates/plugins/src/host_capability_broker/files.rs` | `—` | 5 |
+| `network` | `crates/plugins/src/host_capability_broker/network.rs` | `—` | 2 |
+| `log` | `crates/plugins/src/host_capability_broker/mod.rs` | `—` | 5 |
+| `events` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 3 |
+| `agent` | `crates/plugins/src/host_capability_broker/agent.rs` | `crates/plugins/src/host_capability_broker/agent.rs:AgentInvocationHandler` | 2 |
+| `runtime.execute` | `crates/plugins/src/host_capability_broker/runtime.rs` | `—` | 2 |
+| `app` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 2 |
+| `plugin.self` | `crates/plugins/src/host_capability_broker/runtime.rs` | `—` | 2 |
+| `runtime.lock` | `crates/plugins/src/host_capability_broker/runtime.rs` | `—` | 2 |
+| `exec` | `crates/plugins/src/host_capability_broker/exec.rs` | `—` | 2 |
+| `secret` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
+| `secret.keep` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
+| `fs` | `crates/plugins/src/host_capability_broker/files.rs` | `—` | 1 |
+| `fs.read` | `crates/plugins/src/host_capability_broker/files.rs` | `—` | 1 |
+| `fs.write` | `crates/plugins/src/host_capability_broker/files.rs` | `—` | 1 |
+| `net` | `crates/plugins/src/host_capability_broker/network.rs` | `—` | 1 |
+| `net.fetch` | `crates/plugins/src/host_capability_broker/network.rs` | `—` | 1 |
+| `net.websocket` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
+| `env` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
+| `env.read` | `crates/plugins/src/host_capability_broker/data.rs` | `—` | 1 |
 | `collaboration` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 58 |
 | `workspace` | `crates/server/src/host/collaboration.rs` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | 2 |
 | `browser` | `crates/browser-host/src/service.rs` | `crates/browser-host` | 38 |
@@ -129,26 +129,26 @@ failure by itself — some are host-side only):
 | `storage.kv.put` | `—` | `kv_put` | `crates/plugins/src/control_plane.rs:kv_put` | false | ready |
 | `storage.kv.delete` | `—` | `kv_delete` | `crates/plugins/src/control_plane.rs:kv_delete` | false | ready |
 | `storage.kv.list` | `—` | `kv_list_keys` | `crates/plugins/src/control_plane.rs:kv_list_keys` | false | ready |
-| `storage.database.execute` | `—` | `execute` | `crates/plugins/src/host_capability_broker.rs:call_plugin_data` | false | preview |
-| `storage.database.query` | `—` | `query` | `crates/plugins/src/host_capability_broker.rs:call_plugin_data` | false | preview |
-| `secrets.get` | `—` | `get` | `crates/plugins/src/host_capability_broker.rs:call_secrets` | false | ready |
-| `secrets.put` | `—` | `put` | `crates/plugins/src/host_capability_broker.rs:call_secrets` | false | ready |
-| `secrets.delete` | `—` | `delete` | `crates/plugins/src/host_capability_broker.rs:call_secrets` | false | ready |
-| `files.read` | `—` | `read` | `crates/plugins/src/host_capability_broker.rs:call_files` | false | ready |
-| `files.write` | `—` | `write` | `crates/plugins/src/host_capability_broker.rs:call_files` | false | ready |
-| `files.stat` | `—` | `stat` | `crates/plugins/src/host_capability_broker.rs:call_files` | false | ready |
-| `files.list` | `—` | `list` | `crates/plugins/src/host_capability_broker.rs:call_files` | false | ready |
-| `network.fetch` | `—` | `fetch` | `crates/plugins/src/host_capability_broker.rs:execute_network_fetch` | false | ready |
-| `log.debug` | `—` | `debug` | `crates/plugins/src/host_capability_broker.rs:call` | false | preview |
-| `log.info` | `—` | `info` | `crates/plugins/src/host_capability_broker.rs:call` | false | preview |
-| `log.warn` | `—` | `warn` | `crates/plugins/src/host_capability_broker.rs:call` | false | preview |
-| `log.error` | `—` | `error` | `crates/plugins/src/host_capability_broker.rs:call` | false | preview |
-| `events.subscribe` | `—` | `subscribe` | `crates/plugins/src/host_capability_broker.rs:call_events` | false | ready |
-| `events.ack` | `—` | `ack` | `crates/plugins/src/host_capability_broker.rs:call_events` | false | ready |
-| `agent.invoke` | `crates/plugins/src/host_capability_broker.rs:AgentInvocationHandler` | `invoke` | `crates/plugins/src/host_capability_broker.rs:call_agent_invoke` | false | ready |
-| `runtime.execute.run` | `—` | `—` | `crates/plugins/src/host_capability_broker.rs:execute_runtime` | false | ready |
-| `app.notify.toast` | `—` | `—` | `crates/plugins/src/host_capability_broker.rs:call_plugin_data` | false | ready |
-| `plugin.self.doctor` | `—` | `doctor` | `crates/plugins/src/host_capability_broker.rs:call_plugin_self` | false | ready |
+| `storage.database.execute` | `—` | `execute` | `crates/plugins/src/host_capability_broker/data.rs:call_plugin_data` | false | preview |
+| `storage.database.query` | `—` | `query` | `crates/plugins/src/host_capability_broker/data.rs:call_plugin_data` | false | preview |
+| `secrets.get` | `—` | `get` | `crates/plugins/src/host_capability_broker/data.rs:call_secrets` | false | ready |
+| `secrets.put` | `—` | `put` | `crates/plugins/src/host_capability_broker/data.rs:call_secrets` | false | ready |
+| `secrets.delete` | `—` | `delete` | `crates/plugins/src/host_capability_broker/data.rs:call_secrets` | false | ready |
+| `files.read` | `—` | `read` | `crates/plugins/src/host_capability_broker/files.rs:call_files` | false | ready |
+| `files.write` | `—` | `write` | `crates/plugins/src/host_capability_broker/files.rs:call_files` | false | ready |
+| `files.stat` | `—` | `stat` | `crates/plugins/src/host_capability_broker/files.rs:call_files` | false | ready |
+| `files.list` | `—` | `list` | `crates/plugins/src/host_capability_broker/files.rs:call_files` | false | ready |
+| `network.fetch` | `—` | `fetch` | `crates/plugins/src/host_capability_broker/network.rs:call_network_fetch` | false | ready |
+| `log.debug` | `—` | `debug` | `crates/plugins/src/host_capability_broker/mod.rs:call` | false | preview |
+| `log.info` | `—` | `info` | `crates/plugins/src/host_capability_broker/mod.rs:call` | false | preview |
+| `log.warn` | `—` | `warn` | `crates/plugins/src/host_capability_broker/mod.rs:call` | false | preview |
+| `log.error` | `—` | `error` | `crates/plugins/src/host_capability_broker/mod.rs:call` | false | preview |
+| `events.subscribe` | `—` | `subscribe` | `crates/plugins/src/host_capability_broker/data.rs:call_events` | false | ready |
+| `events.ack` | `—` | `ack` | `crates/plugins/src/host_capability_broker/data.rs:call_events` | false | ready |
+| `agent.invoke` | `crates/plugins/src/host_capability_broker/agent.rs:AgentInvocationHandler` | `invoke` | `crates/plugins/src/host_capability_broker/agent.rs:call_agent_invoke` | false | ready |
+| `runtime.execute.run` | `—` | `—` | `crates/plugins/src/host_capability_broker/runtime.rs:execute_runtime` | false | ready |
+| `app.notify.toast` | `—` | `—` | `crates/plugins/src/host_capability_broker/data.rs:call_plugin_data` | false | ready |
+| `plugin.self.doctor` | `—` | `doctor` | `crates/plugins/src/host_capability_broker/runtime.rs:call_plugin_self` | false | ready |
 | `collaboration.role.list` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.role.create` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
 | `collaboration.role.update` | `crates/plugins/src/collaboration_host.rs:CollaborationHost` | `call` | `crates/server/src/host/collaboration.rs:call` | false | ready |
@@ -250,5 +250,5 @@ failure by itself — some are host-side only):
 | `blob.stat` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
 | `blob.read` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
 | `blob.delete` | `—` | `dispatch` | `crates/plugins/src/blob_store.rs:dispatch` | false | ready |
-| `runtime.lock.get` | `—` | `get` | `crates/plugins/src/host_capability_broker.rs:get_runtime_lock` | false | ready |
-| `exec.run` | `—` | `run` | `crates/plugins/src/host_capability_broker.rs:call_exec` | false | preview |
+| `runtime.lock.get` | `—` | `get` | `crates/plugins/src/host_capability_broker/runtime.rs:get_runtime_lock` | false | ready |
+| `exec.run` | `—` | `run` | `crates/plugins/src/host_capability_broker/exec.rs:call_exec` | false | preview |

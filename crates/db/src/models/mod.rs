@@ -41,4 +41,5 @@ pub mod tag;
 pub mod task;
 pub mod vendor_usage;
 pub mod workspace;
+pub mod workspace_bundle_intent;
 pub mod workspace_repo;

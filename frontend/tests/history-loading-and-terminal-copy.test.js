@@ -13,14 +13,14 @@ function readFile(relativePath) {
 }
 
 test('历史消息流兼容 LogMsg::Finished 字符串完成事件', () => {
-  const source = readFile('src/hooks/useTauriPatchStream.ts');
+  const source = readFile('src/hooks/useHostPatchStream.ts');
 
   assert.match(source, /msg === 'Finished'/);
   assert.match(source, /finishedRef\.current = true/);
 });
 
 test('terminal fit and writes are guarded by the live xterm instance', () => {
-  const source = readFile('src/hooks/useTauriTerminal.ts');
+  const source = readFile('src/hooks/useHostTerminal.ts');
 
   assert.match(source, /function fitTerminalIfReady/);
   assert.match(source, /hasUsableTerminalContainer\(container\)/);
@@ -30,7 +30,7 @@ test('terminal fit and writes are guarded by the live xterm instance', () => {
 });
 
 test('终端在有选区时拦截 Ctrl\/Cmd\+C 做复制', () => {
-  const source = readFile('src/hooks/useTauriTerminal.ts');
+  const source = readFile('src/hooks/useHostTerminal.ts');
 
   assert.match(source, /attachCustomKeyEventHandler/);
   assert.match(source, /hasSelection\(\)/);
@@ -38,7 +38,7 @@ test('终端在有选区时拦截 Ctrl\/Cmd\+C 做复制', () => {
 });
 
 test('终端在无选区时放行 Ctrl\/Cmd\+C 到 PTY', () => {
-  const source = readFile('src/hooks/useTauriTerminal.ts');
+  const source = readFile('src/hooks/useHostTerminal.ts');
 
   assert.match(source, /return true/);
 });

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ScratchType,
   type ExecutorProfileId,
+  type LinkedWorktreeRepoInput,
   type Session,
 } from 'shared/types';
 import { scratchApi, sessionsApi } from '@/lib/api';
@@ -20,6 +21,7 @@ export interface CreateKanbanSessionMutationInput {
   /** ACP control picks made in the create form, applied to the new Session. */
   sessionControls?: SessionControlsPreset | null;
   includeUncommitted?: boolean;
+  linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
 }
 
 export interface RenameKanbanSessionMutationInput {
@@ -62,6 +64,7 @@ export function useKanbanSessionMutations({
       mode,
       sessionControls,
       includeUncommitted,
+      linkedWorktreeRepos,
     }: CreateKanbanSessionMutationInput): Promise<Session> => {
       const session = await sessionsApi.createProject({
         ...getCreateProjectSessionRequest({
@@ -73,6 +76,7 @@ export function useKanbanSessionMutations({
           repoInputs:
             mode === 'new_workspace' ? getWorkspaceRepoInputs() : undefined,
           includeUncommitted,
+          linkedWorktreeRepos,
           projectRepoCount,
         }),
         mode_override: sessionControls?.modeOverride ?? null,

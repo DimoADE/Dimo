@@ -141,8 +141,46 @@ impl Workspace {
             .is_some_and(|segment| segment == repo.name)
     }
 
+    fn normalized_path_key(path: &Path) -> String {
+        let stripped = utils::path::normalize_windows_extended_path_prefix(path);
+        let raw = stripped.to_string_lossy();
+        #[cfg(windows)]
+        {
+            let unified = raw.replace('/', "\\");
+            let trimmed = unified.trim_end_matches('\\');
+            if trimmed.is_empty() && !unified.is_empty() {
+                "\\".to_string()
+            } else {
+                trimmed.to_ascii_lowercase()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let trimmed = raw.trim_end_matches('/');
+            if trimmed.is_empty() && !raw.is_empty() {
+                "/".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+
+    fn paths_equal(a: &Path, b: &Path) -> bool {
+        Self::normalized_path_key(a) == Self::normalized_path_key(b)
+    }
+
     fn container_points_to_direct_checkout(&self, container_path: &Path, repo: &Repo) -> bool {
         if !self.use_worktree {
+            return false;
+        }
+
+        if Self::paths_equal(container_path, &repo.path) {
+            return true;
+        }
+
+        if container_path.join(".dimo-workspace.json").exists()
+            || container_path.join(&repo.name).join(".git").exists()
+        {
             return false;
         }
 
@@ -154,33 +192,48 @@ impl Workspace {
             return false;
         }
 
-        self.agent_working_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .is_some()
-            || container_path
-                .file_name()
-                .and_then(|segment| segment.to_str())
-                .is_some_and(|segment| segment == repo.name)
+        container_path
+            .file_name()
+            .and_then(|segment| segment.to_str())
+            .is_some_and(|segment| segment == repo.name)
     }
 
     pub fn container_path(&self) -> Option<PathBuf> {
         self.container_ref.as_ref().map(PathBuf::from)
     }
 
-    pub fn repo_path(&self, repo: &Repo) -> Option<PathBuf> {
+    pub fn repo_path_for_member(
+        &self,
+        repo: &Repo,
+        member_dir_name: Option<&str>,
+    ) -> Option<PathBuf> {
         self.container_path().map(|container_path| {
-            if self.use_worktree {
-                if self.container_points_to_direct_checkout(&container_path, repo) {
-                    container_path
-                } else {
-                    container_path.join(&repo.name)
-                }
+            if !self.use_worktree {
+                return repo.path.clone();
+            }
+
+            if Self::paths_equal(&container_path, &repo.path) {
+                return container_path;
+            }
+
+            if let Some(dir_name) = member_dir_name.map(str::trim).filter(|dir| !dir.is_empty()) {
+                return container_path.join(dir_name);
+            }
+
+            if self.container_points_to_direct_checkout(&container_path, repo) {
+                container_path
             } else {
-                repo.path.clone()
+                container_path.join(&repo.name)
             }
         })
+    }
+
+    pub fn repo_path_for_workspace_repo(&self, repo: &RepoWithTargetBranch) -> Option<PathBuf> {
+        self.repo_path_for_member(&repo.repo, repo.member_dir_name.as_deref())
+    }
+
+    pub fn repo_path(&self, repo: &Repo) -> Option<PathBuf> {
+        self.repo_path_for_member(repo, None)
     }
 
     pub async fn parent_task(&self, pool: &SqlitePool) -> Result<Option<Task>, sqlx::Error> {
@@ -960,14 +1013,16 @@ mod tests {
 
     #[test]
     fn repo_path_uses_direct_checkout_for_external_single_repo_worktree() {
-        let workspace =
-            sample_workspace(Some("C:/worktrees/repo-feature-b"), true, Some("frontend"));
+        let root = std::env::temp_dir().join(format!("dimo-direct-wt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+
+        let workspace = sample_workspace(Some(&root.to_string_lossy()), true, Some("frontend"));
         let repo = sample_repo("repo-feature-a", "C:/worktrees/repo-feature-a");
 
-        assert_eq!(
-            workspace.repo_path(&repo),
-            Some(PathBuf::from("C:/worktrees/repo-feature-b"))
-        );
+        assert_eq!(workspace.repo_path(&repo), Some(root.clone()));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1004,5 +1059,113 @@ mod tests {
         assert_eq!(workspace.container_ref, Some(expected));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repo_path_for_member_resolves_primary_and_secondary_bundle_members() {
+        let workspace = sample_workspace(
+            Some("C:/Users/test/.dimo/worktrees/team-a-api/ws-123"),
+            true,
+            Some("team-a-api"),
+        );
+        let primary_repo = sample_repo("api", "C:/repos/team-a/api");
+        let secondary_repo = sample_repo("api", "C:/repos/team-b/api");
+        let shared_repo = sample_repo("shared-lib", "C:/repos/shared-lib");
+
+        assert_eq!(
+            workspace.repo_path_for_member(&primary_repo, Some("team-a-api")),
+            Some(PathBuf::from(
+                "C:/Users/test/.dimo/worktrees/team-a-api/ws-123/team-a-api"
+            ))
+        );
+        assert_eq!(
+            workspace.repo_path_for_member(&secondary_repo, Some("team-b-api")),
+            Some(PathBuf::from(
+                "C:/Users/test/.dimo/worktrees/team-a-api/ws-123/team-b-api"
+            ))
+        );
+        assert_eq!(
+            workspace.repo_path_for_member(&shared_repo, Some("shared-lib")),
+            Some(PathBuf::from(
+                "C:/Users/test/.dimo/worktrees/team-a-api/ws-123/shared-lib"
+            ))
+        );
+    }
+
+    #[test]
+    fn repo_path_does_not_misfire_for_secondary_repo_when_bundle_marker_exists() {
+        let root = std::env::temp_dir().join(format!("dimo-bundle-ws-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".dimo-workspace.json"), "{}").unwrap();
+
+        let workspace = sample_workspace(Some(&root.to_string_lossy()), true, Some("app-primary"));
+        let secondary_repo = sample_repo("shared-lib", "C:/repos/shared-lib");
+
+        assert_eq!(
+            workspace.repo_path(&secondary_repo),
+            Some(root.join("shared-lib"))
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repo_path_for_member_respects_non_worktree_and_direct_container_equality() {
+        let non_worktree = sample_workspace(Some("C:/repos/app"), false, None);
+        let repo = sample_repo("shared-lib", "C:/repos/shared-lib");
+        assert_eq!(
+            non_worktree.repo_path_for_member(&repo, Some("shared-lib")),
+            Some(PathBuf::from("C:/repos/shared-lib"))
+        );
+
+        let direct_worktree = sample_workspace(Some("C:/repos/app"), true, Some("frontend"));
+        let app_repo = sample_repo("app", "C:/repos/app");
+        assert_eq!(
+            direct_worktree.repo_path_for_member(&app_repo, Some("app")),
+            Some(PathBuf::from("C:/repos/app"))
+        );
+    }
+
+    #[test]
+    fn repo_path_does_not_misfire_for_unmaterialized_secondary_repo_with_agent_working_dir() {
+        let container_ref = std::env::temp_dir()
+            .join(format!("dimo-unmaterialized-{}", Uuid::new_v4()))
+            .join("primary-slug")
+            .join("ws-123");
+        let workspace = sample_workspace(
+            Some(&container_ref.to_string_lossy()),
+            true,
+            Some("primary-slug"),
+        );
+        let secondary_repo = sample_repo("secondary-lib", "C:/repos/secondary-lib");
+
+        assert_eq!(
+            workspace.repo_path(&secondary_repo),
+            Some(container_ref.join("secondary-lib"))
+        );
+    }
+
+    #[test]
+    fn repo_path_for_member_normalizes_path_equality_across_prefixes_and_separators() {
+        #[cfg(windows)]
+        {
+            let direct_worktree =
+                sample_workspace(Some(r"\\?\C:\Repos\App\"), true, Some("frontend"));
+            let app_repo = sample_repo("app", "c:/repos/app");
+            assert_eq!(
+                direct_worktree.repo_path_for_member(&app_repo, Some("app")),
+                Some(PathBuf::from(r"\\?\C:\Repos\App\"))
+            );
+        }
+
+        #[cfg(not(windows))]
+        {
+            let direct_worktree = sample_workspace(Some("/repos/app/"), true, Some("frontend"));
+            let app_repo = sample_repo("app", "/repos/app");
+            assert_eq!(
+                direct_worktree.repo_path_for_member(&app_repo, Some("app")),
+                Some(PathBuf::from("/repos/app/"))
+            );
+        }
     }
 }

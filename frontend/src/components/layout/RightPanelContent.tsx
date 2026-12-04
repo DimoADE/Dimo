@@ -64,10 +64,16 @@ import {
   type SessionCreationMode,
 } from '@/components/sessions/SessionCreationForm';
 import {
+  useLinkedWorktreeSelection,
+  type LinkedWorktreeOption,
+} from '@/components/sessions/useLinkedWorktreeSelection';
+import {
   ScratchType,
   type AgentId,
+  type BundlePreflightIssue,
   type ExecutorProfileId,
   type GitBranch,
+  type LinkedWorktreeRepoInput,
   type Repo,
   type Workspace,
 } from 'shared/types';
@@ -129,6 +135,11 @@ function CreateSessionOverlay({
   onClose,
   dismissible = true,
   onSessionControlsPresetChange,
+  linkedWorktreeItems,
+  onToggleLinkedWorktree,
+  onToggleAllLinkedWorktrees,
+  onLinkedWorktreeBranchChange,
+  linkedWorktreeIssues,
 }: {
   createMode: SessionCreationMode;
   setCreateMode: (value: SessionCreationMode) => void;
@@ -152,6 +163,11 @@ function CreateSessionOverlay({
   onSessionControlsPresetChange?: (
     preset: SessionControlsPreset | null
   ) => void;
+  linkedWorktreeItems?: LinkedWorktreeOption[];
+  onToggleLinkedWorktree?: (projectId: string) => void;
+  onToggleAllLinkedWorktrees?: () => void;
+  onLinkedWorktreeBranchChange?: (projectId: string, branch: string) => void;
+  linkedWorktreeIssues?: BundlePreflightIssue[];
 }) {
   const { t } = useTranslation(['panels', 'common']);
 
@@ -213,6 +229,11 @@ function CreateSessionOverlay({
           onRepoBranchChange={setRepoBranch}
           isLoadingBranches={isLoadingRepoBranches}
           onSessionControlsPresetChange={onSessionControlsPresetChange}
+          linkedWorktreeItems={linkedWorktreeItems}
+          onToggleLinkedWorktree={onToggleLinkedWorktree}
+          onToggleAllLinkedWorktrees={onToggleAllLinkedWorktrees}
+          onLinkedWorktreeBranchChange={onLinkedWorktreeBranchChange}
+          linkedWorktreeIssues={linkedWorktreeIssues}
           canSubmit={canCreateSession}
           isSubmitting={isCreatePending}
           errorMessage={
@@ -456,6 +477,26 @@ export function RightPanelContent() {
     enabled:
       isCreateOverlayVisible || (isSlotSurfaceAttached && showEmptyCreateForm),
   });
+  const linkedWorktreeSelection = useLinkedWorktreeSelection({
+    projectId: effectiveProjectId,
+    enabled:
+      (isCreateOverlayVisible ||
+        (isSlotSurfaceAttached && showEmptyCreateForm)) &&
+      isGitProject &&
+      createMode === 'new_workspace',
+  });
+  const {
+    clearPreflightIssues: clearLinkedWorktreeIssues,
+    reset: resetLinkedWorktreeSelection,
+    runPreflight: runLinkedWorktreePreflight,
+  } = linkedWorktreeSelection;
+  const handleRepoBranchChange = useCallback(
+    (repoId: string, branch: string) => {
+      setRepoBranch(repoId, branch);
+      clearLinkedWorktreeIssues();
+    },
+    [clearLinkedWorktreeIssues, setRepoBranch]
+  );
 
   useEffect(() => {
     if (
@@ -617,6 +658,7 @@ export function RightPanelContent() {
     onMutate: (input?: {
       includeUncommitted?: boolean;
       executorProfile?: ExecutorProfileId;
+      linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
     }) => ({
       originProjectId: effectiveProjectId,
       originPrimaryRepoId: primaryRepo?.id ?? null,
@@ -628,6 +670,7 @@ export function RightPanelContent() {
     mutationFn: async (input?: {
       includeUncommitted?: boolean;
       executorProfile?: ExecutorProfileId;
+      linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
     }) => {
       if (!effectiveProjectId) {
         throw new Error('Project is required');
@@ -644,27 +687,24 @@ export function RightPanelContent() {
         : { workspaceId: null, branch: null };
 
       const sessionControls = sessionControlsPresetRef.current;
+      const isCreatingWorktree =
+        isGitProject &&
+        createMode === 'new_workspace' &&
+        !input?.executorProfile;
       return sessionsApi.createProject({
         project_id: effectiveProjectId,
         workspace_id: workspaceSelection.workspaceId,
         branch: workspaceSelection.branch,
         executor: activeProfile?.executor ?? undefined,
         name: null,
-        create_workspace:
-          isGitProject &&
-          createMode === 'new_workspace' &&
-          !input?.executorProfile,
-        include_uncommitted:
-          isGitProject &&
-          createMode === 'new_workspace' &&
-          !input?.executorProfile
-            ? Boolean(input?.includeUncommitted)
-            : undefined,
-        repos:
-          isGitProject &&
-          createMode === 'new_workspace' &&
-          !input?.executorProfile
-            ? getWorkspaceRepoInputs()
+        create_workspace: isCreatingWorktree,
+        include_uncommitted: isCreatingWorktree
+          ? Boolean(input?.includeUncommitted)
+          : undefined,
+        repos: isCreatingWorktree ? getWorkspaceRepoInputs() : undefined,
+        linkedWorktreeRepos:
+          isCreatingWorktree && input?.linkedWorktreeRepos?.length
+            ? input.linkedWorktreeRepos
             : undefined,
         mode_override: sessionControls?.modeOverride ?? null,
         config_overrides: sessionControls?.configOverrides ?? null,
@@ -770,10 +810,12 @@ export function RightPanelContent() {
     setUserCreateMode(null);
     setUserSelectedExecutorProfile(null);
     resetRepoBranchSelection();
+    resetLinkedWorktreeSelection();
     resetCreateSessionMutation();
   }, [
     effectiveProjectId,
     resetCreateSessionMutation,
+    resetLinkedWorktreeSelection,
     resetRepoBranchSelection,
   ]);
 
@@ -791,10 +833,12 @@ export function RightPanelContent() {
         setUserSelectedExecutorProfile(null);
         setUserCreateMode(null);
         resetRepoBranchSelection();
+        resetLinkedWorktreeSelection();
         return;
       }
 
       pendingTargetGroupIdRef.current = null;
+      resetLinkedWorktreeSelection();
       resetCreateSessionMutation();
     },
     [
@@ -803,6 +847,7 @@ export function RightPanelContent() {
       defaultWorkspaceValue,
       effectiveProjectId,
       resetCreateSessionMutation,
+      resetLinkedWorktreeSelection,
       resetRepoBranchSelection,
     ]
   );
@@ -1025,9 +1070,18 @@ export function RightPanelContent() {
     []
   );
 
+  const isSubmittingCreateRef = useRef(false);
+  const handleCreateModeChange = useCallback(
+    (nextMode: SessionCreationMode) => {
+      setUserCreateMode(nextMode);
+      clearLinkedWorktreeIssues();
+    },
+    [clearLinkedWorktreeIssues]
+  );
+
   const overlayProps = {
     createMode,
-    setCreateMode: setUserCreateMode,
+    setCreateMode: handleCreateModeChange,
     workspaceBranchOptions,
     createWorkspaceValue,
     setCreateWorkspaceValue,
@@ -1035,22 +1089,60 @@ export function RightPanelContent() {
     selectedExecutorProfile,
     setSelectedExecutorProfile: setUserSelectedExecutorProfile,
     repoBranchConfigs,
-    setRepoBranch,
+    setRepoBranch: handleRepoBranchChange,
     isLoadingRepoBranches,
     gitInitIncomplete: isGitInitIncomplete,
     isGitProject,
+    linkedWorktreeItems: linkedWorktreeSelection.items,
+    onToggleLinkedWorktree: linkedWorktreeSelection.toggleItem,
+    onToggleAllLinkedWorktrees: linkedWorktreeSelection.toggleAll,
+    onLinkedWorktreeBranchChange: linkedWorktreeSelection.setBaseBranch,
+    linkedWorktreeIssues: linkedWorktreeSelection.preflightIssues,
     canCreateSession,
-    isCreatePending: createSessionMutation.isPending,
+    isCreatePending:
+      linkedWorktreeSelection.isPreflighting || createSessionMutation.isPending,
     createError: createSessionMutation.error,
     onSubmitCreate: async (input?: { includeUncommitted?: boolean }) => {
-      if (
-        createMode === 'new_workspace' &&
-        effectiveProjectId &&
-        !(await confirmWorktreeCreation(effectiveProjectId, t))
-      ) {
+      if (isSubmittingCreateRef.current || createSessionMutation.isPending) {
         return;
       }
-      createSessionMutation.mutate(input);
+      isSubmittingCreateRef.current = true;
+      const originProjectId = effectiveProjectIdRef.current;
+      try {
+        if (createMode === 'new_workspace' && originProjectId) {
+          const confirmed = await confirmWorktreeCreation(originProjectId, t);
+          if (!confirmed || effectiveProjectIdRef.current !== originProjectId) {
+            return;
+          }
+        }
+        if (isGitProject && createMode === 'new_workspace') {
+          const preflight = await runLinkedWorktreePreflight({
+            includeUncommitted: Boolean(input?.includeUncommitted),
+            repos: getWorkspaceRepoInputs(),
+            fallbackErrorMessage: CREATE_SESSION_ERROR_FALLBACK,
+          });
+          if (
+            !preflight.ok ||
+            effectiveProjectIdRef.current !== originProjectId
+          ) {
+            return;
+          }
+          createSessionMutation.mutate({
+            ...input,
+            linkedWorktreeRepos:
+              preflight.linkedWorktreeRepos.length > 0
+                ? preflight.linkedWorktreeRepos
+                : undefined,
+          });
+          return;
+        }
+        if (effectiveProjectIdRef.current !== originProjectId) {
+          return;
+        }
+        createSessionMutation.mutate(input);
+      } finally {
+        isSubmittingCreateRef.current = false;
+      }
     },
     onClose: () => handleCreateOverlayOpenChange(false),
     dismissible: !showEmptyCreateForm,

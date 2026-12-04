@@ -194,9 +194,9 @@ describe('buildConversationResourceMenuItems', () => {
     const openBrowser = items.find(
       (item) => item.id === 'open-in-default-browser'
     );
-    if (copyAbsolute && 'onSelect' in copyAbsolute) copyAbsolute.onSelect();
-    if (copyRelative && 'onSelect' in copyRelative) copyRelative.onSelect();
-    if (openBrowser && 'onSelect' in openBrowser) openBrowser.onSelect();
+    if (copyAbsolute && 'onSelect' in copyAbsolute) copyAbsolute.onSelect?.();
+    if (copyRelative && 'onSelect' in copyRelative) copyRelative.onSelect?.();
+    if (openBrowser && 'onSelect' in openBrowser) openBrowser.onSelect?.();
 
     expect(onCopy).toHaveBeenCalledWith('https://example.com/docs');
     expect(onCopy).toHaveBeenCalledWith('/docs');

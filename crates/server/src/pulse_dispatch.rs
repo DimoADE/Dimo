@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use agents::{AgentId, AgentSessionConfigOverride, ConversationInputPayload};
 use api_types::pulse::{
-    BotConversationScope, EventEnvelope, GroupDispatchMode, PulseTargetSpec, PulseTemporalSpec,
+    EventEnvelope, GroupDispatchMode, PulseTargetSpec, PulseTemporalSpec,
     PulseWorkspaceIsolation, SessionDeliveryStrategy, SessionTargetMode,
 };
 use application::{

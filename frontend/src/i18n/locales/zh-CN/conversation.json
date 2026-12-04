@@ -809,7 +809,13 @@
     "noAvailableProjects": "暂无可关联的其他项目",
     "back": "返回",
     "pathMissing": "路径不存在",
-    "removeDirectory": "移除 {{name}}"
+    "removeDirectory": "移除 {{name}}",
+    "isolatedMembers": "当前隔离成员",
+    "unisolatedLinkedProjects": "未加入隔离的关联项目",
+    "joinIsolation": "加入隔离",
+    "joinedSuccess": "已将 {{name}} 加入当前隔离工作区",
+    "joinFailed": "无法将 {{name}} 加入隔离工作区：{{error}}",
+    "primaryBadge": "主"
   },
   "sandboxBlocked": {
     "message": "沙箱阻止了访问工作区外目录「{{name}}」。",

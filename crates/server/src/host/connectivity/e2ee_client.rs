@@ -199,14 +199,6 @@ fn verify_handshake_response_headers(
     })
 }
 
-#[allow(dead_code)]
-pub async fn handshake(
-    client: &reqwest::Client,
-    base_url: &str,
-) -> Result<E2eeClientSession, String> {
-    handshake_with_options(client, base_url, E2eeHandshakeOptions::default()).await
-}
-
 pub async fn handshake_with_options(
     client: &reqwest::Client,
     base_url: &str,

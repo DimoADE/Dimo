@@ -143,6 +143,10 @@ const useConversationTimeline = vi.hoisted(() =>
 
 vi.mock('@/features/conversation/useConversationTimeline', () => ({
   useConversationTimeline,
+  useConversationTimelineSelector: <T,>(
+    id: string | null,
+    selector: (conversationId: string | null) => T
+  ) => selector(id),
   useConversationSessionFacts: () => ({
     sessionId: 'conv-1',
     hasDetail: true,
@@ -4347,9 +4351,7 @@ describe('CollaborationSpacePage', () => {
       within(panel).queryByRole('combobox', { name: '选择 Agent' })
     ).toBeNull();
     await waitFor(() => {
-      expect(within(panel).getByLabelText('人设（可选）')).toHaveValue(
-        '你是小A'
-      );
+      expect(within(panel).getByLabelText('人设')).toHaveValue('你是小A');
     });
   });
 

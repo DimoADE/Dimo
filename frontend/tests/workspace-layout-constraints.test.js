@@ -42,7 +42,16 @@ test('终端拖拽与终端栏拖入在 DnD guard 中被禁止', () => {
 });
 
 test('中2列显隐逻辑使用显式 center-2 group', () => {
-  const source = readFile('src/contexts/PanelActionsContext.tsx');
+  const dir = path.join(frontendRoot, 'src/contexts/panel-actions');
+  const subfiles = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+    .sort()
+    .map((name) => readFile(`src/contexts/panel-actions/${name}`));
+  const source = [
+    readFile('src/contexts/PanelActionsContext.tsx'),
+    ...subfiles,
+  ].join('\n');
 
   assert.match(source, /id:\s*GROUP_IDS\.CENTER_2/);
   assert.match(source, /referenceGroup:\s*center2Group|referenceGroup:\s*targetGroup|direction:\s*'within'/);

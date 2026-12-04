@@ -296,98 +296,72 @@ impl ConversationSessionService {
         }
 
         if restore_files {
-            let workspace_root = if let Some(ws) =
-                db::models::workspace::Workspace::find_by_id(pool, workspace_id).await?
-                && let Some(container_ref) = ws
-                    .container_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                Some(std::path::PathBuf::from(container_ref))
-            } else {
-                ConversationAgentBindingRecord::latest_for_conversation(pool, conversation_id)
-                    .await?
-                    .map(|b| b.working_dir)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(std::path::PathBuf::from)
+            let worktrees =
+                resolve_checkpoint_worktrees(pool, conversation_id, workspace_id).await?;
+            let cp = agents::checkpoint_ref::CheckpointRef::new();
+            let map_diff_err = |err| match err {
+                agents::checkpoint_ref::CheckpointRefError::NotAGitRepository(path) => {
+                    ConversationServiceError::BadRequest(format!(
+                        "`{}` is not inside a Git repository",
+                        path.display()
+                    ))
+                }
+                agents::checkpoint_ref::CheckpointRefError::CheckpointNotFound(name) => {
+                    ConversationServiceError::NotFound(format!(
+                        "Checkpoint `{name}` was not found"
+                    ))
+                }
+                other => ConversationServiceError::Internal(other.to_string()),
             };
 
-            let worktree = workspace_root.ok_or_else(|| {
-                ConversationServiceError::BadRequest(
-                    "Cannot restore files: conversation has no bound workspace directory".into(),
-                )
-            })?;
-
-            let cp = agents::checkpoint_ref::CheckpointRef::new();
-            let resolved_handle = if let Some(explicit) = checkpoint_handle {
-                explicit.clone()
+            if let Some(explicit) = checkpoint_handle {
+                let mut last_err = None;
+                let mut verified = false;
+                for (_, worktree) in &worktrees {
+                    match cp.diff_summary(worktree, explicit).await {
+                        Ok(_) => {
+                            verified = true;
+                            break;
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                if !verified && let Some(err) = last_err {
+                    return Err(map_diff_err(err));
+                }
             } else {
                 let target_ord = i32::try_from(user_ordinal).map_err(|_| {
                     ConversationServiceError::BadRequest(format!(
                         "Checkpoint ordinal {user_ordinal} out of range"
                     ))
                 })?;
-                let handles = cp
-                    .list_checkpoints(&worktree, conversation_id)
-                    .await
-                    .map_err(|err| match err {
-                        agents::checkpoint_ref::CheckpointRefError::NotAGitRepository(path) => {
-                            ConversationServiceError::BadRequest(format!(
-                                "`{}` is not inside a Git repository",
-                                path.display()
-                            ))
-                        }
-                        other => ConversationServiceError::Internal(other.to_string()),
-                    })?;
-                if let Some(found) = handles.into_iter().find(|h| h.turn_ordinal == target_ord) {
-                    found
-                } else {
-                    let stored_commit: Option<String> = sqlx::query_scalar(
-                        "SELECT COALESCE(NULLIF(commit_oid, ''), before_head_commit) \
-                         FROM session_checkpoints \
-                         WHERE session_id = ? AND ordinal = ? \
-                         LIMIT 1",
-                    )
-                    .bind(conversation_id)
-                    .bind(user_ordinal)
-                    .fetch_optional(pool)
-                    .await?
-                    .flatten();
-                    let Some(commit_oid) = stored_commit.filter(|s| !s.trim().is_empty()) else {
-                        return Err(ConversationServiceError::NotFound(format!(
-                            "Checkpoint ref for ordinal {user_ordinal} not found"
-                        )));
-                    };
-                    agents::checkpoint_ref::CheckpointRefHandle {
+                let allow_unscoped_fallback = worktrees.len() == 1;
+                let mut verified_count = 0usize;
+                for (repo_id, worktree) in &worktrees {
+                    let Some(resolved_handle) = resolve_worktree_checkpoint_handle(
+                        pool,
+                        &cp,
+                        worktree,
+                        *repo_id,
                         conversation_id,
-                        turn_ordinal: target_ord,
-                        ref_name: agents::checkpoint_ref::CheckpointRef::ref_name(
-                            conversation_id,
-                            target_ord,
-                        ),
-                        commit_oid,
-                        head_commit_oid: None,
-                    }
+                        target_ord,
+                        allow_unscoped_fallback,
+                    )
+                    .await?
+                    else {
+                        continue;
+                    };
+                    cp.diff_summary(worktree, &resolved_handle)
+                        .await
+                        .map_err(map_diff_err)?;
+                    verified_count += 1;
                 }
-            };
-
-            cp.diff_summary(&worktree, &resolved_handle)
-                .await
-                .map_err(|err| match err {
-                    agents::checkpoint_ref::CheckpointRefError::NotAGitRepository(path) => {
-                        ConversationServiceError::BadRequest(format!(
-                            "`{}` is not inside a Git repository",
-                            path.display()
-                        ))
-                    }
-                    agents::checkpoint_ref::CheckpointRefError::CheckpointNotFound(name) => {
-                        ConversationServiceError::NotFound(format!(
-                            "Checkpoint `{name}` was not found"
-                        ))
-                    }
-                    other => ConversationServiceError::Internal(other.to_string()),
-                })?;
+                if verified_count == 0 {
+                    return Err(ConversationServiceError::NotFound(format!(
+                        "Checkpoint ref for ordinal {user_ordinal} not found"
+                    )));
+                }
+            }
         }
 
         Ok(())
@@ -428,34 +402,63 @@ impl ConversationSessionService {
                 .ok_or_else(|| {
                     ConversationServiceError::NotFound("Conversation not found".into())
                 })?;
-            let worktree = if let Some(ws) =
-                db::models::workspace::Workspace::find_by_id(pool, workspace_id).await?
-                && let Some(container_ref) = ws
-                    .container_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                std::path::PathBuf::from(container_ref)
-            } else {
-                ConversationAgentBindingRecord::latest_for_conversation(pool, conversation_id)
-                    .await?
-                    .map(|b| std::path::PathBuf::from(b.working_dir))
-                    .ok_or_else(|| {
-                        ConversationServiceError::BadRequest(
-                            "Cannot restore files: conversation has no bound workspace directory"
-                                .into(),
-                        )
-                    })?
-            };
+            let worktrees =
+                resolve_checkpoint_worktrees(pool, conversation_id, workspace_id).await?;
             let cp = agents::checkpoint_ref::CheckpointRef::new();
             let diff = if let Some(ref handle) = checkpoint_handle {
-                cp.restore(&worktree, handle).await
-            } else {
-                cp.restore_by_ordinal(&worktree, conversation_id, user_ordinal as i32)
+                let mut target_worktree = &worktrees[0].1;
+                if worktrees.len() > 1 {
+                    for (_, worktree) in &worktrees {
+                        if cp.diff_summary(worktree, handle).await.is_ok() {
+                            target_worktree = worktree;
+                            break;
+                        }
+                    }
+                }
+                cp.restore(target_worktree, handle)
                     .await
-            }
-            .map_err(|err| ConversationServiceError::Internal(err.to_string()))?;
+                    .map_err(|err| ConversationServiceError::Internal(err.to_string()))?
+            } else {
+                let target_ord = i32::try_from(user_ordinal).map_err(|_| {
+                    ConversationServiceError::BadRequest(format!(
+                        "Checkpoint ordinal {user_ordinal} out of range"
+                    ))
+                })?;
+                let allow_unscoped_fallback = worktrees.len() == 1;
+                let mut combined = agents::checkpoint_ref::GitDiffSummary::default();
+                let mut restored_any = false;
+                for (repo_id, worktree) in &worktrees {
+                    let Some(resolved_handle) = resolve_worktree_checkpoint_handle(
+                        pool,
+                        &cp,
+                        worktree,
+                        *repo_id,
+                        conversation_id,
+                        target_ord,
+                        allow_unscoped_fallback,
+                    )
+                    .await?
+                    else {
+                        continue;
+                    };
+                    let member_diff = cp
+                        .restore(worktree, &resolved_handle)
+                        .await
+                        .map_err(|err| ConversationServiceError::Internal(err.to_string()))?;
+                    combined.files_changed += member_diff.files_changed;
+                    combined.insertions += member_diff.insertions;
+                    combined.deletions += member_diff.deletions;
+                    combined.restored_files.extend(member_diff.restored_files);
+                    combined.removed_files.extend(member_diff.removed_files);
+                    restored_any = true;
+                }
+                if !restored_any {
+                    return Err(ConversationServiceError::NotFound(format!(
+                        "Checkpoint ref for ordinal {user_ordinal} not found"
+                    )));
+                }
+                combined
+            };
             Some(diff)
         } else {
             None
@@ -1602,4 +1605,252 @@ where
         }
     }
     Ok(closed_count)
+}
+
+async fn resolve_checkpoint_worktrees(
+    pool: &sqlx::SqlitePool,
+    conversation_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<(Option<Uuid>, std::path::PathBuf)>, ConversationServiceError> {
+    if let Some(ws) = db::models::workspace::Workspace::find_by_id(pool, workspace_id).await? {
+        let container_path = ws
+            .container_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        let members =
+            db::models::workspace_repo::WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+                pool, ws.id,
+            )
+            .await?;
+        if let Some(ref container) = container_path
+            && (members.is_empty() || (members.len() == 1 && container.join(".git").exists()))
+        {
+            let repo_id = members.first().map(|m| m.repo.id);
+            return Ok(vec![(repo_id, container.clone())]);
+        }
+        if !members.is_empty() {
+            let mut resolved = Vec::new();
+            for member in &members {
+                if let Some(path) = ws.repo_path_for_workspace_repo(member)
+                    && !resolved.iter().any(|(_, existing)| existing == &path)
+                {
+                    resolved.push((Some(member.repo.id), path));
+                }
+            }
+            if !resolved.is_empty() {
+                return Ok(resolved);
+            }
+        }
+        if let Some(container) = container_path {
+            return Ok(vec![(None, container)]);
+        }
+    }
+    if let Some(working_dir) =
+        ConversationAgentBindingRecord::latest_for_conversation(pool, conversation_id)
+            .await?
+            .map(|b| b.working_dir)
+            .filter(|s| !s.trim().is_empty())
+    {
+        return Ok(vec![(None, std::path::PathBuf::from(working_dir))]);
+    }
+    Err(ConversationServiceError::BadRequest(
+        "Cannot restore files: conversation has no bound workspace directory".into(),
+    ))
+}
+
+async fn resolve_worktree_checkpoint_handle(
+    pool: &sqlx::SqlitePool,
+    cp: &agents::checkpoint_ref::CheckpointRef,
+    worktree: &std::path::Path,
+    repo_id: Option<Uuid>,
+    conversation_id: Uuid,
+    target_ord: i32,
+    allow_unscoped_fallback: bool,
+) -> Result<Option<agents::checkpoint_ref::CheckpointRefHandle>, ConversationServiceError> {
+    let handles = cp
+        .list_checkpoints(worktree, conversation_id)
+        .await
+        .map_err(|err| match err {
+            agents::checkpoint_ref::CheckpointRefError::NotAGitRepository(path) => {
+                ConversationServiceError::BadRequest(format!(
+                    "`{}` is not inside a Git repository",
+                    path.display()
+                ))
+            }
+            other => ConversationServiceError::Internal(other.to_string()),
+        })?;
+    if let Some(found) = handles.into_iter().find(|h| h.turn_ordinal == target_ord) {
+        return Ok(Some(found));
+    }
+    let user_ordinal = i64::from(target_ord);
+    let mut stored_commit: Option<String> = if let Some(repo_id) = repo_id {
+        sqlx::query_scalar(
+            "SELECT COALESCE(NULLIF(commit_oid, ''), before_head_commit) \
+             FROM session_checkpoints \
+             WHERE session_id = ? AND ordinal = ? AND repo_id = ? \
+             LIMIT 1",
+        )
+        .bind(conversation_id)
+        .bind(user_ordinal)
+        .bind(repo_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+    if stored_commit.as_deref().is_none_or(|s| s.trim().is_empty()) && allow_unscoped_fallback {
+        stored_commit = sqlx::query_scalar(
+            "SELECT COALESCE(NULLIF(commit_oid, ''), before_head_commit) \
+             FROM session_checkpoints \
+             WHERE session_id = ? AND ordinal = ? \
+             LIMIT 1",
+        )
+        .bind(conversation_id)
+        .bind(user_ordinal)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+    }
+    let Some(commit_oid) = stored_commit.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(agents::checkpoint_ref::CheckpointRefHandle {
+        conversation_id,
+        turn_ordinal: target_ord,
+        ref_name: agents::checkpoint_ref::CheckpointRef::ref_name(conversation_id, target_ord),
+        commit_oid,
+        head_commit_oid: None,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use db::models::{
+        project::{CreateProject, Project},
+        project_repo::ProjectRepo,
+        task::{CreateTask, Task, TaskStatus},
+        workspace::{CreateWorkspace, Workspace},
+        workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
+    };
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_checkpoint_worktrees_resolves_disambiguated_bundle_members() {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrate");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let container = tmp.path().join("bundle");
+        let member_a = container.join("team-a-api");
+        let member_b = container.join("team-b-api");
+        let primary_a = tmp.path().join("primary-a");
+        let primary_b = tmp.path().join("primary-b");
+        for dir in [&member_a, &member_b, &primary_a, &primary_b] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+        }
+
+        let project = Project::create(
+            &pool,
+            &CreateProject {
+                name: "Primary".into(),
+                repositories: Vec::new(),
+                parent_project_id: None,
+                root_path: primary_a.to_string_lossy().into_owned(),
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("project");
+        let repo_a = ProjectRepo::add_repo_to_project(
+            &pool,
+            project.id,
+            &primary_a.to_string_lossy(),
+            "api",
+        )
+        .await
+        .expect("repo_a");
+        let repo_b = ProjectRepo::add_repo_to_project(
+            &pool,
+            project.id,
+            &primary_b.to_string_lossy(),
+            "api-b",
+        )
+        .await
+        .expect("repo_b");
+        let task = Task::create(
+            &pool,
+            &CreateTask {
+                project_id: project.id,
+                title: "Bundle".into(),
+                description: None,
+                status: Some(TaskStatus::Todo),
+                parent_workspace_id: None,
+                image_ids: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("task");
+        let workspace = Workspace::create(
+            &pool,
+            &CreateWorkspace {
+                project_id: project.id,
+                parent_workspace_id: None,
+                branch: "feat/bundle".into(),
+                container_ref: Some(container.to_string_lossy().into_owned()),
+                use_worktree: true,
+                agent_working_dir: Some("team-a-api".into()),
+            },
+            Uuid::new_v4(),
+            task.id,
+        )
+        .await
+        .expect("workspace");
+        WorkspaceRepo::create_many_members(
+            &pool,
+            workspace.id,
+            &[
+                CreateWorkspaceRepoMember {
+                    repo_id: repo_a.id,
+                    target_branch: "main".into(),
+                    member_dir_name: Some("team-a-api".into()),
+                    source_project_id: Some(project.id),
+                    is_primary: true,
+                },
+                CreateWorkspaceRepoMember {
+                    repo_id: repo_b.id,
+                    target_branch: "main".into(),
+                    member_dir_name: Some("team-b-api".into()),
+                    source_project_id: None,
+                    is_primary: false,
+                },
+            ],
+        )
+        .await
+        .expect("members");
+
+        let resolved = resolve_checkpoint_worktrees(&pool, Uuid::new_v4(), workspace.id)
+            .await
+            .expect("resolved");
+        assert_eq!(resolved.len(), 2);
+        assert!(resolved.contains(&(Some(repo_a.id), member_a)));
+        assert!(resolved.contains(&(Some(repo_b.id), member_b)));
+    }
 }

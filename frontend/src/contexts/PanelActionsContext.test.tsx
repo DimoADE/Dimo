@@ -1101,15 +1101,21 @@ describe('PanelActionsContext editor placement', () => {
     ]);
     expect(actions?.isPanelOpen(PANEL_IDS.GIT)).toBe(true);
     expect(actions?.isPanelOpen(PANEL_IDS.FILE_TREE)).toBe(true);
-    const totalDockWidth = api.groups
-      .filter(
-        (group) =>
-          group.api.isVisible &&
-          group.element?.getAttribute('data-left-dock') === 'true' &&
-          group.element.getAttribute('data-shell-nav-side') !== 'right'
-      )
-      .reduce((total, group) => total + group.api.width, 0);
-    expect(totalDockWidth).toBeLessThanOrEqual(api.width * 0.34 + 2);
+    // `placeLeftDockPanel(..., 'bottom')` stacks both groups vertically in one
+    // column, so the horizontal dock footprint is the column width (max), not
+    // the sum of stacked groups.
+    const leftDockColumnWidth = Math.max(
+      0,
+      ...api.groups
+        .filter(
+          (group) =>
+            group.api.isVisible &&
+            group.element?.getAttribute('data-left-dock') === 'true' &&
+            group.element.getAttribute('data-shell-nav-side') !== 'right'
+        )
+        .map((group) => group.api.width)
+    );
+    expect(leftDockColumnWidth).toBeLessThanOrEqual(api.width * 0.34 + 2);
 
     api.dispose();
     container.remove();

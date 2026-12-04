@@ -76,10 +76,15 @@ pub use handoff::{
     latest_agent_handoff_sequence,
 };
 pub use host::{
-    DefaultConversationHost, persist_agent_auto_approve_mode,
-    resolve_absolute_workspace_agent_working_dir, resolve_agent_runtime_launch_settings,
+    DefaultConversationHost, PrimaryCheckoutAccessProvider, persist_agent_auto_approve_mode,
+    resolve_absolute_workspace_agent_working_dir,
+    resolve_absolute_workspace_agent_working_dir_for_members,
+    resolve_agent_runtime_launch_settings,
     resolve_agent_runtime_launch_settings_for_provider_instance,
-    resolve_workspace_agent_working_dir, session_launch_rejection_from_pool,
+    resolve_workspace_additional_directories,
+    resolve_workspace_additional_directories_for_members,
+    resolve_workspace_additional_directories_with_policy, resolve_workspace_agent_working_dir,
+    resolve_workspace_agent_working_dir_for_members, session_launch_rejection_from_pool,
     workspace_prompt_blocks, workspace_prompt_blocks_with_additional_directories,
 };
 pub use host_isolation::resolve_effective_provider_instance_id;
@@ -98,9 +103,10 @@ pub use isolated_workspace::{
     validate_existing_worktree_path,
 };
 pub use linked_directories::{
-    MAX_LINKED_PROJECTS_CONTEXT_BYTES, ResolvedLinkedDirectory, clear_linked_projects_fingerprint,
-    commit_linked_projects_fingerprint, expand_dual_sandbox_roots, format_linked_projects_context,
-    linked_projects_fingerprint, should_inject_linked_projects,
+    MAX_LINKED_PROJECTS_CONTEXT_BYTES, ResolvedLinkedDirectory, WorktreeIsolationContext,
+    clear_linked_projects_fingerprint, commit_linked_projects_fingerprint,
+    expand_dual_sandbox_roots, expand_dual_sandbox_roots_with_worktree_isolation,
+    format_linked_projects_context, linked_projects_fingerprint, should_inject_linked_projects,
 };
 pub use live_coalescer::{COALESCE_WINDOW, LiveRowOpCoalescer, MAX_PENDING_UPDATES};
 pub use live_pipeline::{

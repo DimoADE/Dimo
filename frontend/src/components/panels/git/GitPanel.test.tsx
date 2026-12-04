@@ -1,12 +1,365 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import type { GitFileStatusEntry, GitLogEntry } from 'shared/types';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import React from 'react';
+import { HotkeysProvider } from 'react-hotkeys-hook';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  GitFileStatusEntry,
+  GitLogEntry,
+  RepoWithTargetBranch,
+  WorkspaceRepoMemberStatus,
+} from 'shared/types';
+import { BundleCreatePrDialog } from './BundleCreatePrDialog';
 import { GitChangeStats } from './GitChangeStats';
 import { GitCommitBox } from './GitCommitBox';
 import { GitFileRow } from './GitFileRow';
 import { GitLogView } from './GitLogView';
+import { GitPanel } from './GitPanel';
 import { GitStagingArea } from './GitStagingArea';
 import { GitStatusBadge } from './GitStatusBadge';
+
+const gitPanelMocks = vi.hoisted(() => ({
+  activeWorktreeId: 'ws-1' as string | null,
+  workspaceRepos: [] as RepoWithTargetBranch[],
+  selectedRepoId: null as string | null,
+  setSelectedRepoId: vi.fn(),
+  projectRepos: [
+    {
+      id: 'repo-primary',
+      name: 'frontend',
+      display_name: 'frontend',
+      default_target_branch: 'main',
+    },
+  ],
+  repoStatuses: [] as WorkspaceRepoMemberStatus[],
+  refetchRepoStatuses: vi.fn(),
+  useGitStatusSpy: vi.fn(),
+  pushMock: vi.fn(),
+  createPrMock: vi.fn(),
+  getRepoStatusesMock: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+  toastInfo: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('@/components/ui/toast', () => ({
+  toast: {
+    success: gitPanelMocks.toastSuccess,
+    warning: gitPanelMocks.toastWarning,
+    info: gitPanelMocks.toastInfo,
+    error: gitPanelMocks.toastError,
+  },
+}));
+
+vi.mock('react-router-dom', () => ({
+  useParams: () => ({ projectId: 'proj-1' }),
+}));
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useQuery: (options: { queryKey?: unknown[] }) => {
+      if (options.queryKey?.[0] === 'workspaceRepoStatuses') {
+        return {
+          data: gitPanelMocks.repoStatuses,
+          isLoading: false,
+          isSuccess: true,
+          refetch: gitPanelMocks.refetchRepoStatuses,
+        };
+      }
+      return {
+        data: [],
+        isLoading: false,
+        isSuccess: true,
+        refetch: vi.fn(async () => ({ data: [] })),
+      };
+    },
+    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  };
+});
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return {
+    ...actual,
+    attemptsApi: {
+      ...actual.attemptsApi,
+      getRepoStatuses: gitPanelMocks.getRepoStatusesMock,
+      push: gitPanelMocks.pushMock,
+      createPR: gitPanelMocks.createPrMock,
+    },
+  };
+});
+
+vi.mock('@/contexts/WorktreeContext', () => ({
+  useWorktree: () => ({ activeWorktreeId: gitPanelMocks.activeWorktreeId }),
+}));
+
+vi.mock('@/hooks/useAttempt', () => ({
+  useAttempt: () => ({
+    data: gitPanelMocks.activeWorktreeId
+      ? { id: gitPanelMocks.activeWorktreeId, branch: 'feat/multi' }
+      : null,
+  }),
+}));
+
+vi.mock('@/hooks/useAttemptRepo', () => ({
+  useAttemptRepo: () => ({
+    repos: gitPanelMocks.workspaceRepos,
+    selectedRepoId: gitPanelMocks.selectedRepoId,
+    setSelectedRepoId: gitPanelMocks.setSelectedRepoId,
+    isLoading: false,
+  }),
+}));
+
+vi.mock('@/hooks', () => ({
+  useProjectRepos: () => ({
+    data: gitPanelMocks.projectRepos,
+    isLoading: false,
+    isSuccess: true,
+  }),
+}));
+
+vi.mock('@/hooks/useProjectWorktrees', () => ({
+  useProjectWorktrees: () => ({ worktrees: [], isLoading: false }),
+}));
+
+vi.mock('@/hooks/useBranchStatus', () => ({
+  useBranchStatus: () => ({ data: undefined }),
+}));
+
+vi.mock('@/hooks/useAttemptConflicts', () => ({
+  useAttemptConflicts: () => ({ abortConflicts: vi.fn() }),
+}));
+
+vi.mock('@/hooks/usePanelActions', () => ({
+  usePanelActions: () => ({
+    openDiffPreview: vi.fn(),
+    openMergePanel: vi.fn(),
+  }),
+}));
+
+vi.mock('@/components/context-menu', () => ({
+  useAppContextMenu: () => ({ openSurfaceMenu: vi.fn() }),
+}));
+
+vi.mock('@/components/layout/ShellNavPanelDragHandle', () => ({
+  ShellNavPanelDragHandle: () => <div data-testid="drag-handle" />,
+}));
+
+vi.mock('@/components/ui/select', () => {
+  const SelectContext = React.createContext<{
+    value?: string;
+    onValueChange?: (value: string) => void;
+  }>({});
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      onValueChange?: (value: string) => void;
+      children: React.ReactNode;
+    }) => (
+      <SelectContext.Provider value={{ value, onValueChange }}>
+        <div data-select-value={value}>{children}</div>
+      </SelectContext.Provider>
+    ),
+    SelectTrigger: ({
+      children,
+      ...props
+    }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+      <button type="button" {...props}>
+        {children}
+      </button>
+    ),
+    SelectValue: () => {
+      const { value } = React.useContext(SelectContext);
+      return <span>{value}</span>;
+    },
+    SelectContent: ({ children }: { children: React.ReactNode }) => (
+      <div role="listbox">{children}</div>
+    ),
+    SelectItem: ({
+      value,
+      children,
+      ...props
+    }: {
+      value: string;
+      children: React.ReactNode;
+    } & React.HTMLAttributes<HTMLButtonElement>) => {
+      const { onValueChange } = React.useContext(SelectContext);
+      return (
+        <button
+          type="button"
+          role="option"
+          onClick={() => onValueChange?.(value)}
+          {...props}
+        >
+          {children}
+        </button>
+      );
+    },
+  };
+});
+
+vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: { children: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+  DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => (
+    <>{children}</>
+  ),
+  DropdownMenuContent: ({ children }: { children: React.ReactNode }) => (
+    <div role="menu">{children}</div>
+  ),
+  DropdownMenuItem: ({
+    children,
+    onSelect,
+    disabled,
+    ...props
+  }: {
+    children: React.ReactNode;
+    onSelect?: () => void;
+    disabled?: boolean;
+  } & React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={() => onSelect?.()}
+      {...props}
+    >
+      {children}
+    </button>
+  ),
+}));
+
+vi.mock('@astryxdesign/core/Selector', () => ({
+  Selector: ({
+    value,
+    onChange,
+    'data-testid': dataTestId,
+  }: {
+    value: string;
+    onChange: (value: string) => void;
+    'data-testid'?: string;
+  }) => (
+    <select
+      data-testid={dataTestId ?? 'git-mode-select'}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="diff">Diff</option>
+    </select>
+  ),
+  SelectorOption: ({ label }: { label: React.ReactNode }) => <>{label}</>,
+}));
+
+vi.mock('@/hooks/git', () => ({
+  useGitPanelController: () => ({
+    mode: 'diff',
+    diffListView: 'flat',
+    logViewMode: 'graph',
+    setMode: vi.fn(),
+    toggleDiffListView: vi.fn(),
+    toggleLogViewMode: vi.fn(),
+    selectedDiffPath: null,
+    setSelectedDiffPath: vi.fn(),
+  }),
+  useRepoWorktrees: () => ({
+    worktrees: [],
+    isLoading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
+  useBranchDiffs: () => ({
+    diffs: [],
+    files: [],
+    totalAdditions: 0,
+    totalDeletions: 0,
+    isLoading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
+  useGitStatus: (...args: unknown[]) => {
+    gitPanelMocks.useGitStatusSpy(...args);
+    return {
+      branchName: 'feat/multi',
+      stagedFiles: [],
+      unstagedFiles: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      isLoading: false,
+      refresh: vi.fn(),
+    };
+  },
+  useGitDiffs: () => ({ diffs: [] }),
+  shouldAutoPreloadDiffs: () => false,
+  useGitActions: () => ({
+    stageFile: vi.fn(),
+    unstageFile: vi.fn(),
+    revertFile: vi.fn(),
+    stageAll: vi.fn(),
+    revertAll: vi.fn(),
+    error: null,
+  }),
+  useGitCommit: () => ({
+    commitMessage: '',
+    setCommitMessage: vi.fn(),
+    commitLoading: false,
+    pushLoading: false,
+    pullLoading: false,
+    fetchLoading: false,
+    commitError: null,
+    operationError: null,
+    onCommit: vi.fn(),
+    onCommitAndPush: vi.fn(),
+    onPush: vi.fn(),
+    onPull: vi.fn(),
+    onFetch: vi.fn(),
+  }),
+  useGitLog: () => ({
+    entries: [],
+    total: 0,
+    ahead: 0,
+    behind: 0,
+    upstream: null,
+    branchName: 'feat/multi',
+    isLoading: false,
+    refresh: vi.fn(),
+  }),
+  useGitBranches: () => ({
+    branches: [],
+    remotes: [],
+    isLoading: false,
+    error: null,
+    checkoutBranch: vi.fn(),
+    createBranch: vi.fn(),
+    deleteBranch: vi.fn(),
+    refresh: vi.fn(),
+  }),
+  useGitHubData: () => ({
+    issues: [],
+    issuesLoading: false,
+    issuesError: null,
+    issueFilter: 'open',
+    setIssueFilter: vi.fn(),
+    refreshIssues: vi.fn(),
+    prs: [],
+    prsLoading: false,
+    prsError: null,
+    refreshPrs: vi.fn(),
+  }),
+}));
 
 vi.mock('@/utils/clipboard', () => ({
   writeTextToClipboard: vi.fn(async () => true),
@@ -573,5 +926,360 @@ describe('GitBranchList', () => {
     expect(css).toMatch(
       /\.legacy-design \[popover\]:has\(\[role='listbox'\]\) \[role='listbox'\][\s\S]*?\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*gap:\s*6px;/
     );
+  });
+});
+
+function makeMemberRepo(
+  id: string,
+  displayName: string,
+  isPrimary = false
+): RepoWithTargetBranch {
+  return {
+    id,
+    path: `/worktrees/ws-1/${displayName}`,
+    name: displayName,
+    display_name: displayName,
+    setup_script: null,
+    cleanup_script: null,
+    archive_script: null,
+    copy_files: null,
+    parallel_setup_script: false,
+    dev_server_script: null,
+    default_target_branch: 'main',
+    default_working_dir: null,
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    updated_at: new Date('2026-01-01T00:00:00Z'),
+    target_branch: 'main',
+    member_dir_name: displayName,
+    source_project_id: isPrimary ? 'proj-1' : 'proj-2',
+    is_primary: isPrimary,
+  };
+}
+
+function makeMemberStatus(
+  repoId: string,
+  displayName: string,
+  overrides: Partial<WorkspaceRepoMemberStatus> = {}
+): WorkspaceRepoMemberStatus {
+  return {
+    repo_id: repoId,
+    source_project_id: overrides.is_primary ? 'proj-1' : 'proj-2',
+    display_name: displayName,
+    member_dir_name: displayName,
+    worktree_path: `/worktrees/ws-1/${displayName}`,
+    primary_repo_path: `/repos/${displayName}`,
+    branch: 'feat/multi',
+    target_branch: 'main',
+    changed_files: 0,
+    untracked_files: 0,
+    conflict_files: 0,
+    ahead: 0,
+    behind: 0,
+    has_uncommitted_changes: false,
+    has_unmerged_commits: false,
+    exists: true,
+    is_primary: false,
+    ...overrides,
+  };
+}
+
+describe('GitPanel multi-repo bundle', () => {
+  beforeEach(() => {
+    gitPanelMocks.activeWorktreeId = 'ws-1';
+    gitPanelMocks.workspaceRepos = [];
+    gitPanelMocks.selectedRepoId = null;
+    gitPanelMocks.setSelectedRepoId.mockReset();
+    gitPanelMocks.repoStatuses = [];
+    gitPanelMocks.refetchRepoStatuses.mockReset();
+    gitPanelMocks.refetchRepoStatuses.mockResolvedValue({
+      data: gitPanelMocks.repoStatuses,
+    });
+    gitPanelMocks.useGitStatusSpy.mockReset();
+    gitPanelMocks.pushMock.mockReset();
+    gitPanelMocks.createPrMock.mockReset();
+    gitPanelMocks.toastSuccess.mockReset();
+    gitPanelMocks.toastWarning.mockReset();
+    gitPanelMocks.toastInfo.mockReset();
+    gitPanelMocks.toastError.mockReset();
+  });
+
+  it('hides the multi-repo toolbar in single-repo workspaces', () => {
+    gitPanelMocks.workspaceRepos = [
+      makeMemberRepo('repo-primary', 'frontend', true),
+    ];
+    gitPanelMocks.selectedRepoId = 'repo-primary';
+
+    render(<GitPanel />);
+
+    expect(screen.queryByTestId('git-panel-multi-repo-toolbar')).toBeNull();
+  });
+
+  it('shows member repo selector with file counts, conflict badge, and switches to linked repos resolved from workspaceRepos', () => {
+    gitPanelMocks.workspaceRepos = [
+      makeMemberRepo('repo-primary', 'frontend', true),
+      makeMemberRepo('repo-linked', 'backend', false),
+    ];
+    gitPanelMocks.selectedRepoId = 'repo-linked';
+    gitPanelMocks.repoStatuses = [
+      makeMemberStatus('repo-primary', 'frontend', {
+        is_primary: true,
+        changed_files: 2,
+        untracked_files: 1,
+        conflict_files: 0,
+        ahead: 1,
+      }),
+      makeMemberStatus('repo-linked', 'backend', {
+        changed_files: 4,
+        untracked_files: 2,
+        conflict_files: 2,
+        ahead: 2,
+      }),
+    ];
+
+    render(<GitPanel />);
+
+    expect(
+      screen.getByTestId('git-panel-multi-repo-toolbar')
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('git-member-repo-selector')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('git-repo-changed-count-repo-primary')
+    ).toHaveTextContent('3');
+    expect(
+      screen.getByTestId('git-repo-changed-count-repo-linked')
+    ).toHaveTextContent('6');
+    expect(screen.queryByTestId('git-repo-conflict-icon-repo-primary')).toBeNull();
+    expect(
+      screen.getByTestId('git-repo-conflict-icon-repo-linked')
+    ).toBeInTheDocument();
+
+    // Verify linked repo ID is passed down to useGitStatus even though projectRepos only contains repo-primary
+    expect(gitPanelMocks.useGitStatusSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: 'ws-1',
+        repoId: 'repo-linked',
+      })
+    );
+
+    fireEvent.click(screen.getByTestId('git-member-repo-option-repo-primary'));
+    expect(gitPanelMocks.setSelectedRepoId).toHaveBeenCalledWith('repo-primary');
+  });
+
+  it('pushes all committed repos sequentially without aborting when one repo fails', async () => {
+    const statuses = [
+      makeMemberStatus('repo-primary', 'frontend', {
+        is_primary: true,
+        ahead: 2,
+      }),
+      makeMemberStatus('repo-linked', 'backend', {
+        ahead: 1,
+      }),
+      makeMemberStatus('repo-clean', 'shared', {
+        ahead: 0,
+      }),
+    ];
+    gitPanelMocks.workspaceRepos = [
+      makeMemberRepo('repo-primary', 'frontend', true),
+      makeMemberRepo('repo-linked', 'backend', false),
+      makeMemberRepo('repo-clean', 'shared', false),
+    ];
+    gitPanelMocks.selectedRepoId = 'repo-primary';
+    gitPanelMocks.repoStatuses = statuses;
+    gitPanelMocks.refetchRepoStatuses.mockResolvedValue({ data: statuses });
+    gitPanelMocks.getRepoStatusesMock.mockResolvedValue(statuses);
+
+    gitPanelMocks.pushMock
+      .mockResolvedValueOnce({
+        success: false,
+        message: 'rejected non-fast-forward',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: undefined,
+      });
+
+    render(<GitPanel />);
+
+    fireEvent.click(screen.getByTestId('git-bundle-push-all-item'));
+
+    await waitFor(() => {
+      expect(gitPanelMocks.pushMock).toHaveBeenCalledTimes(2);
+    });
+    expect(gitPanelMocks.pushMock).toHaveBeenNthCalledWith(1, 'ws-1', {
+      repo_id: 'repo-primary',
+    });
+    expect(gitPanelMocks.pushMock).toHaveBeenNthCalledWith(2, 'ws-1', {
+      repo_id: 'repo-linked',
+    });
+    await waitFor(() => {
+      expect(gitPanelMocks.toastError).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('BundleCreatePrDialog', () => {
+  beforeEach(() => {
+    gitPanelMocks.createPrMock.mockReset();
+  });
+
+  it('lists committed repos and creates PRs sequentially without aborting on a single-repo failure', async () => {
+    const statuses = [
+      makeMemberStatus('repo-primary', 'frontend', {
+        is_primary: true,
+        ahead: 2,
+        branch: 'feat/multi',
+        target_branch: 'main',
+      }),
+      makeMemberStatus('repo-linked', 'backend', {
+        ahead: 1,
+        branch: 'feat/multi',
+        target_branch: 'develop',
+      }),
+      makeMemberStatus('repo-clean', 'shared', {
+        ahead: 0,
+      }),
+    ];
+
+    gitPanelMocks.createPrMock
+      .mockResolvedValueOnce({
+        success: false,
+        message: 'gh auth required',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: 'https://github.com/org/backend/pull/42',
+      });
+
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BundleCreatePrDialog
+          open={true}
+          onOpenChange={vi.fn()}
+          workspaceId="ws-1"
+          defaultTitle="feat: multi-repo bundle"
+          repoStatuses={statuses}
+        />
+      </HotkeysProvider>
+    );
+
+    expect(
+      screen.getByTestId('bundle-pr-repo-row-repo-primary')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bundle-pr-repo-row-repo-linked')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bundle-pr-repo-row-repo-clean')
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId('bundle-create-pr-submit'));
+
+    await waitFor(() => {
+      expect(gitPanelMocks.createPrMock).toHaveBeenCalledTimes(2);
+    });
+    expect(gitPanelMocks.createPrMock).toHaveBeenNthCalledWith(1, 'ws-1', {
+      repo_id: 'repo-primary',
+      title: 'feat: multi-repo bundle',
+      body: null,
+      target_branch: 'main',
+      draft: false,
+      auto_generate_description: false,
+    });
+    expect(gitPanelMocks.createPrMock).toHaveBeenNthCalledWith(2, 'ws-1', {
+      repo_id: 'repo-linked',
+      title: 'feat: multi-repo bundle',
+      body: null,
+      target_branch: 'develop',
+      draft: false,
+      auto_generate_description: false,
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('bundle-pr-repo-row-repo-primary')
+      ).toHaveTextContent('gh auth required');
+    });
+    const linkedLink = within(
+      screen.getByTestId('bundle-pr-repo-row-repo-linked')
+    ).getByRole('link');
+    expect(linkedLink).toHaveAttribute(
+      'href',
+      'https://github.com/org/backend/pull/42'
+    );
+  });
+
+  it('preserves created PR links and error statuses when repoStatuses rerenders with a new array reference', async () => {
+    const initialStatuses = [
+      makeMemberStatus('repo-primary', 'frontend', {
+        is_primary: true,
+        ahead: 2,
+        branch: 'feat/multi',
+        target_branch: 'main',
+      }),
+      makeMemberStatus('repo-linked', 'backend', {
+        ahead: 1,
+        branch: 'feat/multi',
+        target_branch: 'develop',
+      }),
+    ];
+
+    gitPanelMocks.createPrMock
+      .mockResolvedValueOnce({
+        success: false,
+        message: 'gh auth required',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: 'https://github.com/org/backend/pull/99',
+      });
+
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BundleCreatePrDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          workspaceId="ws-1"
+          defaultTitle="feat: multi-repo bundle"
+          repoStatuses={initialStatuses}
+        />
+      </HotkeysProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('bundle-create-pr-submit'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('bundle-pr-repo-row-repo-primary')
+      ).toHaveTextContent('gh auth required');
+      expect(
+        within(
+          screen.getByTestId('bundle-pr-repo-row-repo-linked')
+        ).getByRole('link')
+      ).toHaveAttribute('href', 'https://github.com/org/backend/pull/99');
+    });
+
+    // Simulate parent refetchRepoStatuses() returning a brand-new array identity
+    const refetchedStatuses = initialStatuses.map((status) => ({ ...status }));
+    rerender(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BundleCreatePrDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          workspaceId="ws-1"
+          defaultTitle="feat: multi-repo bundle"
+          repoStatuses={refetchedStatuses}
+        />
+      </HotkeysProvider>
+    );
+
+    expect(
+      screen.getByTestId('bundle-pr-repo-row-repo-primary')
+    ).toHaveTextContent('gh auth required');
+    expect(
+      within(screen.getByTestId('bundle-pr-repo-row-repo-linked')).getByRole(
+        'link'
+      )
+    ).toHaveAttribute('href', 'https://github.com/org/backend/pull/99');
   });
 });

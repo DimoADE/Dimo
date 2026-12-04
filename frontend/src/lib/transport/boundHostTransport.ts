@@ -19,6 +19,7 @@ const HOST_PUSH_EVENT_PREFIXES = [
   'session-workspace-switched',
   'project-links-changed',
   'session-extra-directories-changed',
+  'workspace-repos-changed',
   'workspace-focus-conversation',
   'agent-management-event',
   'agent-management-snapshot-invalidated',

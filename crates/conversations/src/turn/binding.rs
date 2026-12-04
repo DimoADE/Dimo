@@ -996,7 +996,8 @@ impl ConversationSessionService {
             .container()
             .ensure_container_exists(&workspace)
             .await?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         let working_dir = working_dir_override
             .map(|path| {
                 utils::path::normalize_windows_extended_path_prefix(path)
@@ -1006,14 +1007,14 @@ impl ConversationSessionService {
             .or_else(|| {
                 self.ctx
                     .host
-                    .resolve_working_dir(&workspace, &container_ref, &repos)
+                    .resolve_working_dir_for_members(&workspace, &container_ref, &members)
             })
             .unwrap_or_else(|| container_ref.clone());
         let (additional_directories, _) = self
-            .resolve_session_linked_directories(
+            .resolve_session_linked_directories_for_members(
                 Some(&workspace),
                 Some(&container_ref),
-                &repos,
+                &members,
                 &working_dir,
                 conversation_id,
             )
@@ -1330,11 +1331,12 @@ impl ConversationSessionService {
             .container()
             .ensure_container_exists(&workspace)
             .await?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         Ok(self
             .ctx
             .host
-            .resolve_working_dir(&workspace, &container_ref, &repos)
+            .resolve_working_dir_for_members(&workspace, &container_ref, &members)
             .unwrap_or(container_ref))
     }
 }

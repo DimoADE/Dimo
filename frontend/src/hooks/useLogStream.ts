@@ -11,8 +11,8 @@ interface UseLogStreamResult {
   error: string | null;
 }
 
-// Tauri event payload shape (matches Rust LogMsg enum with serde default tagging)
-type TauriLogMsg =
+// Host log stream event payload shape (matches Rust LogMsg enum with serde default tagging)
+type HostLogMsg =
   | { Stdout: string }
   | { Stderr: string }
   | { JsonPatch: Array<{ value?: PatchType }> }
@@ -80,7 +80,7 @@ export const useLogStream = (processId: string): UseLogStreamResult => {
 
     const applyMessage = (raw: unknown) => {
       if (cancelled || currentProcessIdRef.current !== processId) return;
-      const msg = raw as TauriLogMsg;
+      const msg = raw as HostLogMsg;
       try {
         if (typeof msg === 'object' && msg !== null && 'Stdout' in msg) {
           enqueueEntries([{ type: 'STDOUT', content: msg.Stdout }]);

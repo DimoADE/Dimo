@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 import { scratchApi } from '@/lib/api';
 import {
   ScratchType,
@@ -34,7 +34,7 @@ interface UseScratchOptions {
 }
 
 /**
- * Stream a single scratch item via Tauri events (JSON Patch).
+ * Stream a single scratch item via host events (JSON Patch).
  * Server sends the scratch object directly at /scratch.
  */
 export const useScratch = (

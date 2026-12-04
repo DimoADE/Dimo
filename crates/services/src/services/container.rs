@@ -336,13 +336,27 @@ pub trait ContainerService: Send + Sync {
     async fn record_after_head_commits(&self, ctx: &ExecutionContext) {
         let workspace_root = self.workspace_to_current_dir(&ctx.workspace, &ctx.repos);
         let workspace_root_is_git_checkout = workspace_root.join(".git").exists();
+        let member_dir_by_repo_id: HashMap<Uuid, Option<String>> =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+                &self.db().pool,
+                ctx.workspace.id,
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|member| (member.repo.id, member.member_dir_name))
+            .collect();
 
         for repo in &ctx.repos {
-            let repo_path = workspace_paths::workspace_repo_path(
+            let member_dir_name = member_dir_by_repo_id
+                .get(&repo.id)
+                .and_then(|dir| dir.as_deref());
+            let repo_path = workspace_paths::workspace_member_repo_path(
                 &workspace_root,
                 ctx.workspace.use_worktree,
                 ctx.workspace.agent_working_dir.as_deref(),
                 &repo.name,
+                member_dir_name,
                 workspace_root_is_git_checkout,
             );
             let git = self.git().clone();
@@ -554,7 +568,8 @@ pub trait ContainerService: Send + Sync {
             .await?
             .ok_or_else(|| ContainerError::Other(anyhow!("Workspace not found")))?;
 
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         let repo_states =
             ExecutionProcessRepoState::find_by_execution_process_id(pool, target_process_id)
                 .await?;
@@ -568,15 +583,15 @@ pub trait ContainerService: Send + Sync {
             .map(|is_clean| !is_clean)
             .unwrap_or(false);
 
-        for repo in &repos {
-            let repo_state = repo_states.iter().find(|s| s.repo_id == repo.id);
+        for member in &members {
+            let repo_state = repo_states.iter().find(|s| s.repo_id == member.repo.id);
             let before_head_commit = repo_state.and_then(|s| s.before_head_commit.as_deref());
             let previous_after_head_commit = if before_head_commit.is_none() {
                 ExecutionProcess::find_prev_after_head_commit(
                     pool,
                     session_id,
                     target_process_id,
-                    repo.id,
+                    member.repo.id,
                 )
                 .await?
             } else {
@@ -587,7 +602,7 @@ pub trait ContainerService: Send + Sync {
                 previous_after_head_commit.as_deref(),
             );
             let worktree_path = workspace
-                .repo_path(repo)
+                .repo_path_for_workspace_repo(member)
                 .unwrap_or_else(|| workspace_dir.clone());
             if let Some(oid) = target_oid {
                 let git = self.git().clone();
@@ -634,7 +649,8 @@ pub trait ContainerService: Send + Sync {
         let mut workspace = Workspace::find_by_id(pool, session.workspace_id)
             .await?
             .ok_or_else(|| ContainerError::Other(anyhow!("Workspace not found")))?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
 
         let ordinal = SessionCheckpoint::next_ordinal(pool, session_id).await?;
         let container_ref = self.ensure_container_exists(&workspace).await?;
@@ -642,9 +658,9 @@ pub trait ContainerService: Send + Sync {
         let workspace_dir = std::path::PathBuf::from(container_ref);
 
         let checkpoint_ref = agents::checkpoint_ref::CheckpointRef::new();
-        for repo in &repos {
+        for member in &members {
             let worktree_path = workspace
-                .repo_path(repo)
+                .repo_path_for_workspace_repo(member)
                 .unwrap_or_else(|| workspace_dir.clone());
             let git = self.git().clone();
             let worktree_for_head = worktree_path.clone();
@@ -660,7 +676,7 @@ pub trait ContainerService: Send + Sync {
                     Uuid::new_v4(),
                     session_id,
                     ordinal,
-                    repo.id,
+                    member.repo.id,
                     &head.oid,
                     captured.as_ref().map(|h| h.ref_name.as_str()),
                     captured.as_ref().map(|h| h.commit_oid.as_str()),
@@ -671,15 +687,16 @@ pub trait ContainerService: Send + Sync {
         Ok(ordinal)
     }
 
-    /// Restore every repo's worktree to the checkpoint recorded at `ordinal`
-    /// (the state before the Nth user message). Destructive when `perform_git_reset`
+    /// Restore every repo's worktree (or a selected subset when `repo_ids` is `Some`)
+    /// to the checkpoint recorded at `ordinal`. Destructive when `perform_git_reset`
     /// is set; the ACP transcript itself is append-only and is not truncated.
-    async fn reset_agent_session_to_checkpoint(
+    async fn reset_agent_session_to_checkpoint_repos(
         &self,
         session_id: Uuid,
         ordinal: i64,
         perform_git_reset: bool,
         force_when_dirty: bool,
+        repo_ids: Option<&[Uuid]>,
     ) -> Result<(), ContainerError> {
         let pool = &self.db().pool;
         let session = Session::find_by_id(pool, session_id)
@@ -688,7 +705,8 @@ pub trait ContainerService: Send + Sync {
         let mut workspace = Workspace::find_by_id(pool, session.workspace_id)
             .await?
             .ok_or_else(|| ContainerError::Other(anyhow!("Workspace not found")))?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         let checkpoints = SessionCheckpoint::find_by_ordinal(pool, session_id, ordinal).await?;
         if checkpoints.is_empty() {
             return Err(ContainerError::Other(anyhow!(
@@ -706,16 +724,42 @@ pub trait ContainerService: Send + Sync {
             .unwrap_or(false);
 
         let checkpoint_ref = agents::checkpoint_ref::CheckpointRef::new();
-        for repo in &repos {
-            let Some(checkpoint) = checkpoints.iter().find(|state| state.repo_id == repo.id) else {
+        for member in &members {
+            if let Some(selected_ids) = repo_ids
+                && !selected_ids.contains(&member.repo.id)
+            {
+                continue;
+            }
+            let Some(checkpoint) = checkpoints
+                .iter()
+                .find(|state| state.repo_id == member.repo.id)
+            else {
                 continue;
             };
             let worktree_path = workspace
-                .repo_path(repo)
+                .repo_path_for_workspace_repo(member)
                 .unwrap_or_else(|| workspace_dir.clone());
+            let member_is_dirty = if repo_ids.is_some() {
+                let git = self.git().clone();
+                let path_for_clean = worktree_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    if path_for_clean.exists() {
+                        git.is_worktree_clean(&path_for_clean).map(|clean| !clean)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(is_dirty)
+            } else {
+                is_dirty
+            };
+
             let mut restored_via_hidden_ref = false;
             if perform_git_reset
-                && (force_when_dirty || !is_dirty)
+                && (force_when_dirty || !member_is_dirty)
                 && let Some(ref_name) = checkpoint
                     .git_ref_name
                     .as_deref()
@@ -743,7 +787,7 @@ pub trait ContainerService: Send + Sync {
                 let options = container_workflow::reset_options(
                     perform_git_reset,
                     force_when_dirty,
-                    is_dirty,
+                    member_is_dirty,
                 );
                 tokio::task::spawn_blocking(move || {
                     git.reconcile_worktree_to_commit(
@@ -760,6 +804,26 @@ pub trait ContainerService: Send + Sync {
                 .await;
         }
         Ok(())
+    }
+
+    /// Restore every repo's worktree to the checkpoint recorded at `ordinal`
+    /// (the state before the Nth user message). Destructive when `perform_git_reset`
+    /// is set; the ACP transcript itself is append-only and is not truncated.
+    async fn reset_agent_session_to_checkpoint(
+        &self,
+        session_id: Uuid,
+        ordinal: i64,
+        perform_git_reset: bool,
+        force_when_dirty: bool,
+    ) -> Result<(), ContainerError> {
+        self.reset_agent_session_to_checkpoint_repos(
+            session_id,
+            ordinal,
+            perform_git_reset,
+            force_when_dirty,
+            None,
+        )
+        .await
     }
 
     async fn try_stop(&self, workspace: &Workspace, include_dev_server: bool) {
@@ -812,9 +876,12 @@ pub trait ContainerService: Send + Sync {
         executor_action: &ExecutorAction,
         run_reason: &ExecutionProcessRunReason,
     ) -> Result<ExecutionProcess, ContainerError> {
-        let repositories =
-            WorkspaceRepo::find_repos_for_workspace(&self.db().pool, workspace.id).await?;
-        if repositories.is_empty() && workspace.use_worktree {
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.db().pool,
+            workspace.id,
+        )
+        .await?;
+        if members.is_empty() && workspace.use_worktree {
             return Err(ContainerError::Other(anyhow!(
                 "Workspace has no repositories configured"
             )));
@@ -826,10 +893,10 @@ pub trait ContainerService: Send + Sync {
             .map(PathBuf::from)
             .ok_or_else(|| ContainerError::Other(anyhow!("Container ref not found")))?;
 
-        let mut repo_states = Vec::with_capacity(repositories.len());
-        for repo in &repositories {
+        let mut repo_states = Vec::with_capacity(members.len());
+        for member in &members {
             let repo_path = workspace
-                .repo_path(repo)
+                .repo_path_for_workspace_repo(member)
                 .unwrap_or_else(|| workspace_root.clone());
             let git = self.git().clone();
             let repo_path_for_git = repo_path.clone();
@@ -857,7 +924,7 @@ pub trait ContainerService: Send + Sync {
                 }
             };
             repo_states.push(CreateExecutionProcessRepoState {
-                repo_id: repo.id,
+                repo_id: member.repo.id,
                 before_head_commit,
                 after_head_commit: None,
                 merge_commit: None,

@@ -1,5 +1,6 @@
 import type {
   LinkedDirectoryAccessMode,
+  LinkedWorktreeRepoInput,
   ResetProcessRequest,
   Session,
   SessionExtraDirectoryView,
@@ -82,10 +83,14 @@ export const sessionsApi = {
     create_workspace?: boolean;
     include_uncommitted?: boolean;
     repos?: Array<{ repo_id: string; target_branch: string }>;
+    linked_worktree_repos?: LinkedWorktreeRepoInput[];
+    linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
     mode_override?: string | null;
     config_overrides?: Record<string, string> | null;
     provider_instance_id?: string | null;
   }): Promise<Session> => {
+    const linkedWorktreeRepos =
+      data.linkedWorktreeRepos ?? data.linked_worktree_repos;
     return backendCall<Session>('create_project_session', {
       payload: {
         sessionId: data.session_id ?? null,
@@ -102,6 +107,7 @@ export const sessionsApi = {
             repoId: repo.repo_id,
             targetBranch: repo.target_branch,
           })) ?? null,
+        ...(linkedWorktreeRepos ? { linkedWorktreeRepos } : {}),
         modeOverride: data.mode_override ?? null,
         configOverrides: data.config_overrides ?? null,
         ...(data.provider_instance_id

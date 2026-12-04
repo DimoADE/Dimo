@@ -276,3 +276,160 @@ async fn prompt_blocks_reject_files_and_images_outside_workspace_and_linked_dire
         ConversationServiceError::BadRequest(_)
     ));
 }
+
+fn sample_test_repo(name: &str, path: &str) -> Repo {
+    let now = chrono::Utc::now();
+    Repo {
+        id: uuid::Uuid::new_v4(),
+        path: PathBuf::from(path),
+        name: name.to_string(),
+        display_name: name.to_string(),
+        setup_script: None,
+        cleanup_script: None,
+        archive_script: None,
+        copy_files: None,
+        parallel_setup_script: false,
+        dev_server_script: None,
+        default_target_branch: Some("main".to_string()),
+        default_working_dir: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn sample_test_member(
+    name: &str,
+    path: &str,
+    member_dir_name: Option<&str>,
+    is_primary: bool,
+) -> RepoWithTargetBranch {
+    RepoWithTargetBranch {
+        repo: sample_test_repo(name, path),
+        target_branch: "main".to_string(),
+        member_dir_name: member_dir_name.map(ToOwned::to_owned),
+        source_project_id: Some(uuid::Uuid::new_v4()),
+        is_primary,
+    }
+}
+
+fn sample_test_workspace(use_worktree: bool, agent_working_dir: Option<&str>) -> Workspace {
+    let now = chrono::Utc::now();
+    Workspace {
+        id: uuid::Uuid::new_v4(),
+        project_id: uuid::Uuid::new_v4(),
+        task_id: uuid::Uuid::new_v4(),
+        parent_workspace_id: None,
+        container_ref: None,
+        branch: "feat/isolation".to_string(),
+        use_worktree,
+        agent_working_dir: agent_working_dir.map(ToOwned::to_owned),
+        setup_completed_at: None,
+        created_at: now,
+        updated_at: now,
+        archived: false,
+        pinned: false,
+        name: None,
+    }
+}
+
+#[test]
+fn host_default_disallows_primary_checkout_access_and_provider_controls_it() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let default_host = DefaultConversationHost::default();
+    assert!(!default_host.allow_primary_checkout_access());
+    assert!(!ConversationHost::allow_primary_checkout_access(&default_host));
+
+    let enabled = Arc::new(AtomicBool::new(false));
+    let provider_flag = Arc::clone(&enabled);
+    let host = DefaultConversationHost::default()
+        .with_primary_checkout_access_provider(Arc::new(move || {
+            provider_flag.load(Ordering::Relaxed)
+        }));
+
+    assert!(!host.allow_primary_checkout_access());
+    enabled.store(true, Ordering::Relaxed);
+    assert!(host.allow_primary_checkout_access());
+    assert!(ConversationHost::allow_primary_checkout_access(&host));
+}
+
+#[test]
+fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_checkouts() {
+    use std::sync::Arc;
+
+    let container = "/Users/dev/.dimo/worktrees/bundle-1";
+    let primary_member =
+        sample_test_member("api", "/Users/dev/repos/team-a/api", Some("team-a-api"), true);
+    let sibling_member =
+        sample_test_member("api", "/Users/dev/repos/team-b/api", Some("team-b-api"), false);
+    let members = vec![primary_member.clone(), sibling_member.clone()];
+
+    // Both explicit agent_working_dir and None fallback resolve to <container>/<primary_member_dir_name>.
+    let explicit_ws = sample_test_workspace(true, Some("team-a-api"));
+    let fallback_ws = sample_test_workspace(true, None);
+    let expected_cwd = Path::new(container)
+        .join("team-a-api")
+        .to_string_lossy()
+        .into_owned();
+    let expected_sibling = Path::new(container).join("team-b-api");
+
+    let strict_host = DefaultConversationHost::default();
+    assert_eq!(
+        strict_host
+            .resolve_working_dir_for_members(&explicit_ws, container, &members)
+            .as_deref(),
+        Some(expected_cwd.as_str())
+    );
+    assert_eq!(
+        strict_host
+            .resolve_working_dir_for_members(&fallback_ws, container, &members)
+            .as_deref(),
+        Some(expected_cwd.as_str())
+    );
+
+    // Default (strict isolation): includes ONLY sibling member worktree, NEVER primary checkouts.
+    let strict_dirs = strict_host.resolve_additional_directories_for_members(
+        &explicit_ws,
+        container,
+        &members,
+        &expected_cwd,
+    );
+    assert_eq!(strict_dirs, vec![expected_sibling.clone()]);
+    assert!(!strict_dirs.contains(&primary_member.repo.path));
+    assert!(!strict_dirs.contains(&sibling_member.repo.path));
+
+    // Single-repo worktree with strict default has no additional directories.
+    let single_ws = sample_test_workspace(true, Some("team-a-api"));
+    let strict_single = strict_host.resolve_additional_directories_for_members(
+        &single_ws,
+        container,
+        std::slice::from_ref(&primary_member),
+        &expected_cwd,
+    );
+    assert!(strict_single.is_empty());
+
+    // Explicit opt-in: includes sibling member worktree AND both members' primary checkouts.
+    let opt_in_host = DefaultConversationHost::default()
+        .with_primary_checkout_access_provider(Arc::new(|| true));
+    let opt_in_dirs = opt_in_host.resolve_additional_directories_for_members(
+        &explicit_ws,
+        container,
+        &members,
+        &expected_cwd,
+    );
+    assert!(opt_in_dirs.contains(&expected_sibling));
+    assert!(opt_in_dirs.contains(&primary_member.repo.path));
+    assert!(opt_in_dirs.contains(&sibling_member.repo.path));
+    assert_eq!(opt_in_dirs.len(), 3);
+
+    let opt_in_single = opt_in_host.resolve_additional_directories_for_members(
+        &single_ws,
+        container,
+        std::slice::from_ref(&primary_member),
+        &expected_cwd,
+    );
+    assert_eq!(opt_in_single, vec![primary_member.repo.path]);
+}

@@ -9,6 +9,98 @@ use services::services::{
 
 use super::*;
 impl LocalContainerService {
+    pub(super) fn workspace_member_path(
+        workspace: &Workspace,
+        workspace_root: &Path,
+        member: &RepoWithTargetBranch,
+    ) -> PathBuf {
+        Self::workspace_with_container_ref(workspace, workspace_root)
+            .repo_path_for_workspace_repo(member)
+            .unwrap_or_else(|| {
+                Self::workspace_repo_path(workspace, workspace_root, member.effective_dir_name())
+            })
+    }
+
+    pub(super) fn is_direct_external_worktree(
+        workspace: &Workspace,
+        workspace_root: &Path,
+        repositories: &[Repo],
+    ) -> bool {
+        if !workspace.use_worktree || WorkspaceManager::is_app_owned_workspace_dir(workspace_root) {
+            return false;
+        }
+
+        let [repo] = repositories else {
+            return false;
+        };
+
+        if Self::workspace_with_container_ref(workspace, workspace_root)
+            .repo_path(repo)
+            .is_some_and(|repo_path| repo_path == workspace_root)
+        {
+            return true;
+        }
+
+        !workspace_root.join(".dimo-workspace.json").exists()
+            && !workspace_root.join(&repo.name).join(".git").exists()
+            && Self::workspace_repo_path(workspace, workspace_root, &repo.name) == workspace_root
+    }
+
+    async fn discover_workspace_dir_from_existing_worktree(
+        &self,
+        members: &[RepoWithTargetBranch],
+        branch_name: &str,
+    ) -> Option<PathBuf> {
+        let git = self.git().clone();
+        let members = members.to_vec();
+        let branch_name = branch_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            for member in &members {
+                let repo = &member.repo;
+                let effective_dir = member.effective_dir_name();
+                let worktree_path =
+                    match git.find_worktree_path_for_branch(&repo.path, &branch_name) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            tracing::debug!(
+                                "Failed to discover worktree for branch '{}' in repo '{}': {}",
+                                branch_name,
+                                effective_dir,
+                                err
+                            );
+                            continue;
+                        }
+                    };
+
+                let Some(found_worktree_path) = worktree_path else {
+                    continue;
+                };
+
+                let workspace_root = if found_worktree_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == effective_dir || name == repo.name)
+                {
+                    found_worktree_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or(found_worktree_path.clone())
+                } else {
+                    found_worktree_path
+                };
+
+                if workspace_root.exists() {
+                    return Some(workspace_root);
+                }
+            }
+
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub(super) async fn prepare_workspace(
         &self,
         workspace: &Workspace,
@@ -22,10 +114,10 @@ impl LocalContainerService {
             .await?
             .ok_or(sqlx::Error::RowNotFound)?;
         Workspace::touch(&self.db.pool, workspace.id).await?;
-        let workspace_repos =
-            WorkspaceRepo::find_by_workspace_id(&self.db.pool, workspace.id).await?;
-        let repositories =
-            WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
+        let repositories: Vec<Repo> = members.iter().map(|m| m.repo.clone()).collect();
 
         if repositories.is_empty() {
             if !workspace.use_worktree
@@ -83,7 +175,7 @@ impl LocalContainerService {
         let workspace_dir = if let Some(container_ref) = &workspace.container_ref {
             PathBuf::from(container_ref)
         } else if let Some(discovered_workspace_dir) = self
-            .discover_workspace_dir_from_existing_worktree(&repositories, &workspace.branch)
+            .discover_workspace_dir_from_existing_worktree(&members, &workspace.branch)
             .await
         {
             discovered_workspace_dir
@@ -116,32 +208,29 @@ impl LocalContainerService {
             return Ok(workspace_dir.to_string_lossy().to_string());
         }
 
-        let target_branches: HashMap<_, _> = workspace_repos
+        let workspace_inputs: Vec<RepoWorkspaceInput> = members
             .iter()
-            .map(|wr| (wr.repo_id, wr.target_branch.clone()))
-            .collect();
-
-        let workspace_inputs: Vec<RepoWorkspaceInput> = repositories
-            .iter()
-            .map(|repo| {
-                let target_branch = target_branches.get(&repo.id).cloned().unwrap_or_default();
-                RepoWorkspaceInput::new(repo.clone(), target_branch)
+            .map(|member| {
+                RepoWorkspaceInput::new(member.repo.clone(), member.target_branch.clone())
+                    .with_member_dir_name(member.member_dir_name.clone())
             })
             .collect();
 
         WorkspaceManager::validate_workspace_container_path(&workspace_dir)?;
         let mut available_repos = std::collections::HashSet::new();
-        for repo in &repositories {
+        for member in &members {
+            let member_worktree_path =
+                Self::workspace_member_path(&workspace, &workspace_dir, member);
             if services::services::worktree_manager::WorktreeManager::is_worktree_available(
-                &repo.path,
-                &workspace_dir.join(&repo.name),
+                &member.repo.path,
+                &member_worktree_path,
             )
             .await?
             {
-                available_repos.insert(repo.id);
+                available_repos.insert(member.repo.id);
             }
         }
-        let previously_complete = available_repos.len() == repositories.len();
+        let previously_complete = available_repos.len() == members.len();
         let journal_path = workspace_dir.join(".dimo-initialization.json");
         let mut initialization: Initialization = read_section(&journal_path, "initialization")
             .await
@@ -192,16 +281,16 @@ impl LocalContainerService {
             .await?;
             if initialize {
                 if initialization.include_uncommitted {
-                    for repo in &repositories {
-                        if initialization.copied_repos.contains(&repo.id) {
+                    for (member, input) in members.iter().zip(workspace_inputs.iter()) {
+                        if initialization.copied_repos.contains(&member.repo.id) {
                             continue;
                         }
-                        WorkspaceManager::copy_uncommitted_changes(
+                        WorkspaceManager::copy_uncommitted_changes_for_members(
                             &workspace_dir,
-                            std::slice::from_ref(repo),
+                            std::slice::from_ref(input),
                         )
                         .await?;
-                        initialization.copied_repos.push(repo.id);
+                        initialization.copied_repos.push(member.repo.id);
                         write_section(&journal_path, "initialization", &initialization)
                             .await
                             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
@@ -211,28 +300,30 @@ impl LocalContainerService {
                     .await?;
                 Self::create_workspace_config_files(
                     &workspace_dir,
-                    &repositories,
+                    &members,
                     workspace.use_worktree,
                 )
                 .await?;
-                for repo in &repositories {
-                    if initialization.completed_repos.contains(&repo.id) {
+                for member in &members {
+                    if initialization.completed_repos.contains(&member.repo.id) {
                         continue;
                     }
                     initialization.phase = "running".into();
                     write_section(&journal_path, "initialization", &initialization)
                         .await
                         .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+                    let mut repo_for_hook = member.repo.clone();
+                    repo_for_hook.name = member.effective_dir_name().to_string();
                     run_project_workspace_create_command(
                         &self.settings_path,
-                        workspace.project_id,
+                        member.source_project_id.unwrap_or(workspace.project_id),
                         workspace.id,
                         &workspace_dir,
-                        std::slice::from_ref(repo),
+                        std::slice::from_ref(&repo_for_hook),
                     )
                     .await
                     .map_err(|e| ContainerError::Other(anyhow!(e)))?;
-                    initialization.completed_repos.push(repo.id);
+                    initialization.completed_repos.push(member.repo.id);
                     initialization.phase = "preparing".into();
                     write_section(&journal_path, "initialization", &initialization)
                         .await

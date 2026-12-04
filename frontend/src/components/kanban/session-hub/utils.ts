@@ -1,4 +1,7 @@
-import type { ExecutorProfileId } from 'shared/types';
+import type {
+  ExecutorProfileId,
+  LinkedWorktreeRepoInput,
+} from 'shared/types';
 import type { SessionStatus } from '@/lib/api';
 import { getAgentName } from '@/components/agents/AgentIcon';
 import type { KanbanProjectSessionRecord } from '@/hooks/useKanbanProjectSessions';
@@ -383,6 +386,7 @@ export interface CreateProjectSessionRequest {
   create_workspace: boolean;
   include_uncommitted?: boolean;
   repos?: Array<{ repo_id: string; target_branch: string }>;
+  linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
 }
 
 export function getCanCreateKanbanSession({
@@ -429,6 +433,7 @@ export function getCreateProjectSessionRequest({
   workspaceBranchOptions,
   repoInputs,
   includeUncommitted,
+  linkedWorktreeRepos,
   projectRepoCount = 1,
 }: {
   projectId: string | null | undefined;
@@ -438,6 +443,7 @@ export function getCreateProjectSessionRequest({
   workspaceBranchOptions: WorkspaceBranchOption[];
   repoInputs?: Array<{ repo_id: string; target_branch: string }>;
   includeUncommitted?: boolean;
+  linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
   projectRepoCount?: number;
 }): CreateProjectSessionRequest {
   if (!projectId) {
@@ -480,6 +486,11 @@ export function getCreateProjectSessionRequest({
       ? { include_uncommitted: Boolean(includeUncommitted) }
       : {}),
     repos: mode === 'new_workspace' ? repoInputs : undefined,
+    ...(mode === 'new_workspace' &&
+    linkedWorktreeRepos &&
+    linkedWorktreeRepos.length > 0
+      ? { linkedWorktreeRepos }
+      : {}),
   };
 }
 

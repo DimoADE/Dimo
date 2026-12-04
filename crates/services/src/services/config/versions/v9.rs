@@ -149,6 +149,42 @@ impl MessageSendMode {
     }
 }
 
+fn default_auto_select_linked_repo_limit() -> Option<u32> {
+    Some(8)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Global settings controlling multi-project worktree isolation and cleanup.
+#[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct MultiRepoWorktreeSettings {
+    /// Max number of linked git projects to auto-select when creating a new worktree session.
+    /// `None` means never auto-select (manual selection only). Default: `Some(8)`.
+    #[serde(default = "default_auto_select_linked_repo_limit")]
+    pub auto_select_linked_repo_limit: Option<u32>,
+    /// When false (default), worktree sessions do NOT implicitly grant access to member repos'
+    /// original primary checkouts.
+    #[serde(default)]
+    pub allow_primary_checkout_access: bool,
+    /// When true (default), deleting a worktree bundle preserves local branches that still have
+    /// unmerged commits relative to their base branch.
+    #[serde(default = "default_true")]
+    pub keep_unmerged_branches_on_cleanup: bool,
+}
+
+impl Default for MultiRepoWorktreeSettings {
+    fn default() -> Self {
+        Self {
+            auto_select_linked_repo_limit: default_auto_select_linked_repo_limit(),
+            allow_primary_checkout_access: false,
+            keep_unmerged_branches_on_cleanup: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct Config {
     pub config_version: String,
@@ -252,6 +288,9 @@ pub struct Config {
     /// When `None`, follows `message_send_mode`.
     #[serde(default)]
     pub collaboration_message_send_mode: Option<MessageSendMode>,
+    /// Global settings controlling multi-project worktree isolation and cleanup.
+    #[serde(default)]
+    pub worktree_settings: MultiRepoWorktreeSettings,
 }
 
 impl Config {
@@ -305,6 +344,7 @@ impl Config {
             mcp_exposure_mode: McpExposureMode::default(),
             message_send_mode: MessageSendMode::default(),
             collaboration_message_send_mode: None,
+            worktree_settings: MultiRepoWorktreeSettings::default(),
         }
     }
 
@@ -408,6 +448,7 @@ impl Default for Config {
             mcp_exposure_mode: McpExposureMode::default(),
             message_send_mode: MessageSendMode::default(),
             collaboration_message_send_mode: None,
+            worktree_settings: MultiRepoWorktreeSettings::default(),
         }
     }
 }
@@ -636,6 +677,77 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&super::MessageSendMode::Insert).expect("serialize insert"),
             "\"insert\""
+        );
+    }
+
+    #[test]
+    fn multi_repo_worktree_settings_defaults_and_null_vs_omitted_roundtrip() {
+        let defaults = Config::default();
+        assert_eq!(
+            defaults.worktree_settings,
+            super::MultiRepoWorktreeSettings {
+                auto_select_linked_repo_limit: Some(8),
+                allow_primary_checkout_access: false,
+                keep_unmerged_branches_on_cleanup: true,
+            }
+        );
+
+        // Older v9 config without `worktree_settings` receives defaults.
+        let mut saved = serde_json::to_value(&defaults).expect("serialize config");
+        saved
+            .as_object_mut()
+            .expect("config object")
+            .remove("worktree_settings");
+        let loaded_missing_section: Config =
+            serde_json::from_value(saved).expect("load older v9 config");
+        assert_eq!(
+            loaded_missing_section.worktree_settings,
+            super::MultiRepoWorktreeSettings::default()
+        );
+
+        // Empty `worktree_settings` object applies each field's default.
+        let from_empty_obj: super::MultiRepoWorktreeSettings =
+            serde_json::from_str("{}").expect("deserialize empty object");
+        assert_eq!(from_empty_obj.auto_select_linked_repo_limit, Some(8));
+        assert!(!from_empty_obj.allow_primary_checkout_access);
+        assert!(from_empty_obj.keep_unmerged_branches_on_cleanup);
+
+        // Explicit `null` for `auto_select_linked_repo_limit` MUST produce `None`, NOT `Some(8)`.
+        let from_explicit_null: super::MultiRepoWorktreeSettings =
+            serde_json::from_str(r#"{"auto_select_linked_repo_limit": null}"#)
+                .expect("deserialize explicit null");
+        assert_eq!(from_explicit_null.auto_select_linked_repo_limit, None);
+        assert!(!from_explicit_null.allow_primary_checkout_access);
+        assert!(from_explicit_null.keep_unmerged_branches_on_cleanup);
+
+        // Full JSON round-trip preserves both `None` and explicit custom values.
+        let custom_none = Config {
+            worktree_settings: super::MultiRepoWorktreeSettings {
+                auto_select_linked_repo_limit: None,
+                allow_primary_checkout_access: true,
+                keep_unmerged_branches_on_cleanup: false,
+            },
+            ..Config::default()
+        };
+        let raw_none = serde_json::to_string(&custom_none).expect("serialize custom_none");
+        let roundtripped_none: Config =
+            serde_json::from_str(&raw_none).expect("deserialize custom_none");
+        assert_eq!(roundtripped_none.worktree_settings, custom_none.worktree_settings);
+
+        let custom_limit = Config {
+            worktree_settings: super::MultiRepoWorktreeSettings {
+                auto_select_linked_repo_limit: Some(16),
+                allow_primary_checkout_access: false,
+                keep_unmerged_branches_on_cleanup: true,
+            },
+            ..Config::default()
+        };
+        let raw_limit = serde_json::to_string(&custom_limit).expect("serialize custom_limit");
+        let roundtripped_limit: Config =
+            serde_json::from_str(&raw_limit).expect("deserialize custom_limit");
+        assert_eq!(
+            roundtripped_limit.worktree_settings,
+            custom_limit.worktree_settings
         );
     }
 }

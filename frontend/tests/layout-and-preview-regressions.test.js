@@ -12,8 +12,20 @@ function readFile(relativePath) {
   return fs.readFileSync(path.join(frontendRoot, relativePath), 'utf8');
 }
 
+function readPanelActionsSource() {
+  const dir = path.join(frontendRoot, 'src/contexts/panel-actions');
+  const subfiles = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+    .sort()
+    .map((name) => readFile(`src/contexts/panel-actions/${name}`));
+  return [readFile('src/contexts/PanelActionsContext.tsx'), ...subfiles].join(
+    '\n'
+  );
+}
+
 test('layout actions choose editor groups from stable editor-group helpers', () => {
-  const source = readFile('src/contexts/PanelActionsContext.tsx');
+  const source = readPanelActionsSource();
 
   assert.match(source, /const\s+getEditorGroups\s*=\s*useCallback/);
   assert.match(source, /compareEditorGroups/);
@@ -29,7 +41,7 @@ test('default workspace layout keeps explicit group ids and current left width',
 });
 
 test('new panels open in the active editor group without first-group fallback', () => {
-  const source = readFile('src/contexts/PanelActionsContext.tsx');
+  const source = readPanelActionsSource();
 
   assert.match(source, /getActiveEditorGroup/);
   assert.match(
@@ -48,7 +60,7 @@ test('left sidebar width remains user-resizable instead of being forced back to 
 });
 
 test('git manager toggle shares the stable left-sidebar switching path', () => {
-  const source = readFile('src/contexts/PanelActionsContext.tsx');
+  const source = readPanelActionsSource();
   const layoutSource = readFile('src/components/layout/IDELayout.tsx');
   const activityRail = readFile(
     'src/components/layout/WorkspaceActivityRail.tsx'

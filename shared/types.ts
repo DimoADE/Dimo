@@ -85,11 +85,11 @@ export type ProjectRepo = { id: string; project_id: string; repo_id: string };
 
 export type CreateProjectRepo = { display_name: string; git_repo_path: string };
 
-export type WorkspaceRepo = { id: string, workspace_id: string, repo_id: string, target_branch: string, created_at: Date, updated_at: Date, };
+export type WorkspaceRepo = { id: string, workspace_id: string, repo_id: string, target_branch: string, member_dir_name?: string | null, source_project_id?: string | null, is_primary: boolean, created_at: Date, updated_at: Date, };
 
 export type CreateWorkspaceRepo = { repo_id: string; target_branch: string };
 
-export type RepoWithTargetBranch = { target_branch: string, id: string, path: string, name: string, display_name: string, setup_script: string | null, cleanup_script: string | null, archive_script: string | null, copy_files: string | null, parallel_setup_script: boolean, dev_server_script: string | null, default_target_branch: string | null, default_working_dir: string | null, created_at: Date, updated_at: Date, };
+export type RepoWithTargetBranch = { target_branch: string, member_dir_name?: string | null, source_project_id?: string | null, is_primary: boolean, id: string, path: string, name: string, display_name: string, setup_script: string | null, cleanup_script: string | null, archive_script: string | null, copy_files: string | null, parallel_setup_script: boolean, dev_server_script: string | null, default_target_branch: string | null, default_working_dir: string | null, created_at: Date, updated_at: Date, };
 
 export type Tag = {
   id: string;
@@ -824,7 +824,11 @@ message_send_mode: MessageSendMode,
  * Optional override for collaboration spaces (Bot DMs and group chats).
  * When `None`, follows `message_send_mode`.
  */
-collaboration_message_send_mode: MessageSendMode | null, };
+collaboration_message_send_mode: MessageSendMode | null,
+/**
+ * Global settings controlling multi-project worktree isolation and cleanup.
+ */
+worktree_settings: MultiRepoWorktreeSettings, };
 
 export type NotificationConfig = { sound_enabled: boolean, push_enabled: boolean, sound_file: SoundFile, notify_when: NotificationWhen, };
 
@@ -1605,7 +1609,7 @@ export type ConversationFeedbackRequest = { feedback_id: string, prompt: string,
 
 export type ConversationFeedbackResponse = { rating: string, comment?: string | null, };
 
-export type ConversationFileChange = { path: string, change_kind: string, additions?: bigint | null, deletions?: bigint | null, old_path?: string | null, };
+export type ConversationFileChange = { path: string, change_kind: string, additions?: bigint | null, deletions?: bigint | null, old_path?: string | null, repo_id?: string | null, repo_name?: string | null, };
 
 export type ConversationFileChangeSummary = { source: string, files: Array<ConversationFileChange>, summary?: string | null, };
 
@@ -2610,3 +2614,38 @@ export type SessionExtraDirectoryView = { id: string, session_id: string, target
  * `project_link` comes from the project's persistent links; `session_override` comes from a session-scoped mount.
  */
 source: SessionDirectorySource, };
+
+export type BundleDeleteResult = { workspace_id: string, removed_worktrees: Array<string>, deleted_branches: Array<string>, kept_unmerged_branches: Array<string>, };
+
+export type BundlePreflightIssue = { project_id?: string | null, repo_id?: string | null, display_name: string, code: BundlePreflightIssueCode, severity: BundlePreflightSeverity, message: string, };
+
+export type BundlePreflightIssueCode = "directory_missing" | "not_a_git_repo" | "base_branch_missing" | "branch_already_checked_out" | "branch_already_exists" | "uncommitted_patch_unsupported" | "duplicate_repo" | "invalid_branch_name";
+
+export type BundlePreflightRepoSpec = { project_id?: string | null, repo_id?: string | null, display_name: string, repo_path: string, base_branch: string, include_uncommitted: boolean, is_primary: boolean, };
+
+export type BundlePreflightResult = { ok: boolean, branch: string, issues: Array<BundlePreflightIssue>, };
+
+export type BundlePreflightSeverity = "error" | "warning";
+
+export type LinkedWorktreeRepoInput = { project_id: string, base_branch?: string | null, include_uncommitted: boolean, };
+
+export type MultiRepoWorktreeSettings = {
+/**
+ * Max number of linked git projects to auto-select when creating a new worktree session.
+ * `None` means never auto-select (manual selection only). Default: `Some(8)`.
+ */
+auto_select_linked_repo_limit: number | null,
+/**
+ * When false (default), worktree sessions do NOT implicitly grant access to member repos'
+ * original primary checkouts.
+ */
+allow_primary_checkout_access: boolean,
+/**
+ * When true (default), deleting a worktree bundle preserves local branches that still have
+ * unmerged commits relative to their base branch.
+ */
+keep_unmerged_branches_on_cleanup: boolean, };
+
+export type WorkspaceRepoMemberStatus = { repo_id: string, source_project_id?: string | null, display_name: string, member_dir_name: string, worktree_path: string, primary_repo_path: string, branch: string, target_branch: string, is_primary: boolean, exists: boolean, changed_files: number, untracked_files: number, conflict_files: number, ahead: number, behind: number, has_uncommitted_changes: boolean, has_unmerged_commits: boolean, };
+
+export type WorkspaceReposChanged = { workspace_id: string, project_id?: string | null, repo_id?: string | null, };

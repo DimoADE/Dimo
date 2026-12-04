@@ -1,11 +1,16 @@
 import { useTranslation } from 'react-i18next';
-import type { ExecutorConfigs, ExecutorProfileId } from 'shared/types';
+import type {
+  BundlePreflightIssue,
+  ExecutorConfigs,
+  ExecutorProfileId,
+} from 'shared/types';
 import type { RepoBranchConfig } from '@/hooks';
 import {
   SessionCreationForm,
   type SessionControlsPreset,
   type SessionCreationMode,
 } from '@/components/sessions/SessionCreationForm';
+import type { LinkedWorktreeOption } from '@/components/sessions/useLinkedWorktreeSelection';
 import { getSessionUiErrorMessage } from '@/lib/sessionUiErrors';
 import type { WorkspaceBranchOption } from '@/lib/workspaceBranchOptions';
 import { cn } from '@/lib/utils';
@@ -31,6 +36,11 @@ interface CanvasCreateSessionPanelProps {
     preset: SessionControlsPreset | null
   ) => void;
   isGitProject?: boolean;
+  linkedWorktreeItems?: LinkedWorktreeOption[];
+  onToggleLinkedWorktree?: (projectId: string) => void;
+  onToggleAllLinkedWorktrees?: () => void;
+  onLinkedWorktreeBranchChange?: (projectId: string, branch: string) => void;
+  linkedWorktreeIssues?: BundlePreflightIssue[];
 }
 
 export function CanvasCreateSessionPanel({
@@ -52,6 +62,11 @@ export function CanvasCreateSessionPanel({
   onClose,
   onSessionControlsPresetChange,
   isGitProject = true,
+  linkedWorktreeItems,
+  onToggleLinkedWorktree,
+  onToggleAllLinkedWorktrees,
+  onLinkedWorktreeBranchChange,
+  linkedWorktreeIssues,
 }: CanvasCreateSessionPanelProps) {
   const { t } = useTranslation(['tasks', 'common']);
 
@@ -81,6 +96,11 @@ export function CanvasCreateSessionPanel({
           isLoadingBranches={isLoadingRepoBranches}
           onSessionControlsPresetChange={onSessionControlsPresetChange}
           isGitProject={isGitProject}
+          linkedWorktreeItems={linkedWorktreeItems}
+          onToggleLinkedWorktree={onToggleLinkedWorktree}
+          onToggleAllLinkedWorktrees={onToggleAllLinkedWorktrees}
+          onLinkedWorktreeBranchChange={onLinkedWorktreeBranchChange}
+          linkedWorktreeIssues={linkedWorktreeIssues}
           canSubmit={canCreateSession}
           isSubmitting={isCreatePending}
           errorMessage={

@@ -223,6 +223,7 @@ export function resolveComposerPermissionControl({
 
 export interface ComposerContextFooterProps {
   useWorktree: boolean;
+  workspaceId?: string | null;
   sessionId?: string | null;
   projectId?: string | null;
   additionalDirectoriesSupported?: boolean | null;
@@ -242,6 +243,7 @@ export interface ComposerContextFooterProps {
 
 export function ComposerContextFooter({
   useWorktree,
+  workspaceId = null,
   sessionId = null,
   projectId = null,
   additionalDirectoriesSupported,
@@ -680,6 +682,9 @@ export function ComposerContextFooter({
           <SessionLinkedDirectoriesPopover
             sessionId={sessionId}
             projectId={projectId}
+            workspaceId={workspaceId}
+            workspaceBranch={normalizedBranch}
+            useWorktree={useWorktree}
             additionalDirectoriesSupported={additionalDirectoriesSupported}
             disabled={disabled}
             align="start"

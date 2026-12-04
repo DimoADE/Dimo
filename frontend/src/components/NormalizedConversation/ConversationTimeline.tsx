@@ -790,17 +790,59 @@ const AgentTimelineConversation = forwardRef<
       const ordinal = userOrdinalByTurnId.get(turnId);
       if (!session || ordinal === undefined) return;
 
-      const choice = await ConfirmDialog.show({
-        title: t('conversation:turnFileChanges.undoConfirmTitle'),
-        message: t('conversation:turnFileChanges.undoConfirmMessage'),
-        confirmText: t('conversation:turnFileChanges.undoConfirm'),
-        cancelText: t('common:cancel'),
-        variant: 'destructive',
-      });
-      if (choice !== 'confirmed') return;
+      let previewFiles: ConversationFileChange[] = [];
+      try {
+        const preview = await loadResendCheckpointPreview(() =>
+          conversationApi.previewCheckpointFileChanges({
+            conversationId: session.id,
+            ordinal,
+          })
+        );
+        previewFiles = preview.files;
+      } catch {
+        // Fall back to standard confirmation dialog when preview is unavailable.
+      }
+
+      const distinctRepoIds = new Set(
+        previewFiles.map((file) => file.repo_id).filter(Boolean)
+      );
+      let selectedRepoIds: string[] | undefined;
+
+      if (distinctRepoIds.size > 1) {
+        const choice = await ResendCheckpointDialog.show({
+          title: t('timeline.undoTurnTitle'),
+          files: previewFiles,
+          mode: 'undo',
+          onRestoreRepoIds: (repoIds) => {
+            if (repoIds.length < distinctRepoIds.size) {
+              selectedRepoIds = repoIds;
+            }
+          },
+        });
+        if (choice !== 'restore') return;
+      } else {
+        const choice = await ConfirmDialog.show({
+          title: t('conversation:turnFileChanges.undoConfirmTitle'),
+          message: t('conversation:turnFileChanges.undoConfirmMessage'),
+          confirmText: t('conversation:turnFileChanges.undoConfirm'),
+          cancelText: t('common:cancel'),
+          variant: 'destructive',
+        });
+        if (choice !== 'confirmed') return;
+      }
 
       try {
-        await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+        if (selectedRepoIds) {
+          await agentsApi.resetToCheckpoint(
+            session.id,
+            ordinal,
+            true,
+            false,
+            selectedRepoIds
+          );
+        } else {
+          await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+        }
       } catch (error) {
         toast.error(getErrorMessage(error));
       }
@@ -867,6 +909,7 @@ const AgentTimelineConversation = forwardRef<
       }
 
       let restoreFiles = false;
+      let selectedRepoIds: string[] | undefined;
       if (
         shouldConfirmResendCheckpoint({
           files: rollbackFiles,
@@ -874,11 +917,22 @@ const AgentTimelineConversation = forwardRef<
           safetyReport,
         })
       ) {
+        const distinctRepoIds = new Set(
+          rollbackFiles.map((file) => file.repo_id).filter(Boolean)
+        );
         const choice = await ResendCheckpointDialog.show({
           title: t('timeline.resendMessageTitle'),
           files: rollbackFiles,
           previewUnavailable,
           safetyReport,
+          onRestoreRepoIds: (repoIds) => {
+            if (
+              distinctRepoIds.size > 1 &&
+              repoIds.length < distinctRepoIds.size
+            ) {
+              selectedRepoIds = repoIds;
+            }
+          },
         });
         if (choice === 'dismissed') return false;
         restoreFiles = choice === 'restore';
@@ -887,7 +941,22 @@ const AgentTimelineConversation = forwardRef<
       try {
         if (restoreFiles) {
           try {
-            await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+            if (selectedRepoIds) {
+              await agentsApi.resetToCheckpoint(
+                session.id,
+                ordinal,
+                true,
+                false,
+                selectedRepoIds
+              );
+            } else {
+              await agentsApi.resetToCheckpoint(
+                session.id,
+                ordinal,
+                true,
+                false
+              );
+            }
           } catch (error) {
             console.warn('checkpoint restore skipped', error);
           }

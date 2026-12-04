@@ -227,16 +227,10 @@ impl ServerApplicationDomains {
     ) -> Result<Value, ApplicationError> {
         let args: WorkspaceIdArgs = parse(args)?;
         let mut workspace = self.require_workspace(args.workspace_id).await?;
-        let repositories = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
-            .await
-            .map_err(internal_error)?;
-        let workspace_repos = WorkspaceRepo::find_by_workspace_id(&self.pool, workspace.id)
-            .await
-            .map_err(internal_error)?;
-        let target_branches: HashMap<_, _> = workspace_repos
-            .iter()
-            .map(|row| (row.repo_id, row.target_branch.clone()))
-            .collect();
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.pool, workspace.id)
+                .await
+                .map_err(internal_error)?;
         let container_ref = self
             .deployment
             .container()
@@ -257,14 +251,13 @@ impl ServerApplicationDomains {
             merges_by_repo.entry(repo_id).or_default().push(merge);
         }
 
-        let mut results = Vec::with_capacity(repositories.len());
-        for repo in repositories {
-            let Some(target_branch) = target_branches.get(&repo.id).cloned() else {
-                continue;
-            };
+        let mut results = Vec::with_capacity(members.len());
+        for member in members {
+            let repo = member.repo.clone();
+            let target_branch = member.target_branch.clone();
             let repo_merges = merges_by_repo.get(&repo.id).cloned().unwrap_or_default();
             let worktree_path = workspace
-                .repo_path(&repo)
+                .repo_path_for_workspace_repo(&member)
                 .unwrap_or_else(|| workspace_dir.clone());
             let git = self.deployment.git().clone();
             let workspace_clone = workspace.clone();
@@ -381,7 +374,7 @@ impl ServerApplicationDomains {
         workspace.container_ref = Some(container_ref.clone());
         let workspace_path = PathBuf::from(&container_ref);
         let worktree_path = workspace
-            .repo_path(&repo)
+            .repo_path_for_member(&repo, workspace_repo.member_dir_name.as_deref())
             .unwrap_or_else(|| workspace_path.clone());
         let git = self.deployment.git().clone();
         let repo_path_for_git = repo.path.clone();

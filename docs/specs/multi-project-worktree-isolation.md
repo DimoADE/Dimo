@@ -1,6 +1,6 @@
 # 跨项目联合 Worktree 隔离与多仓 Review 规格（P1）
 
-状态：规划中（可执行规格）  
+状态：已实现  
 依赖：[`cross-project-links-and-sandbox-access.md`](cross-project-links-and-sandbox-access.md)（P0 项目关联模型与 `additional_directories` 热更新管道）。  
 范围：多项目联合 Worktree 编排、崩溃安全生命周期、严格隔离安全边界、多仓 Diff / Git / Checkpoint 交互与 Worktree 设置 UI。
 

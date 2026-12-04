@@ -188,7 +188,7 @@ function extractTerminalCwd(rawText: string): string | null {
   return null;
 }
 
-interface UseTauriTerminalOptions {
+export interface UseHostTerminalOptions {
   /** Workspace UUID to create the PTY in */
   workspaceId: string | undefined;
   /** Frontend terminal tab id */
@@ -213,7 +213,7 @@ interface UseTauriTerminalOptions {
   onCwdChange?: (cwd: string) => void;
 }
 
-interface UseTauriTerminalResult {
+export interface UseHostTerminalResult {
   /** Ref to attach to the container div element */
   containerRef: React.RefCallback<HTMLDivElement>;
   /** Error message if connection failed */
@@ -366,7 +366,7 @@ function observeTerminalFit(
   }
 }
 
-export function useTauriTerminal({
+export function useHostTerminal({
   workspaceId,
   tabId,
   sessionId,
@@ -378,7 +378,7 @@ export function useTauriTerminal({
   onIo,
   onCwdChange,
   readOnly = false,
-}: UseTauriTerminalOptions): UseTauriTerminalResult {
+}: UseHostTerminalOptions): UseHostTerminalResult {
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const webglAddonRef = useRef<PooledWebglAddon | null>(null);

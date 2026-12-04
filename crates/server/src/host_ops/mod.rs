@@ -2,6 +2,7 @@ mod file_listing;
 mod file_move;
 mod file_search;
 mod project_links;
+mod workspace_bundle;
 mod workspace_creation;
 
 use std::{
@@ -26,7 +27,7 @@ use db::models::{
     session::{CreateSession, Session, SessionStatus, untitled_fallback_numbers},
     task::{CreateTask, Task, TaskStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::{CreateWorkspaceRepo, CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use deployment::Deployment;
 use file_listing::{build_git_status_map, list_directory_children_at_path, walk_file_tree};
@@ -256,6 +257,10 @@ impl ServerApplicationDomains {
                     .map_err(internal_error)?,
             ),
             DomainCommand::WorkspaceRepos => self.workspace_repos(args).await,
+            DomainCommand::WorkspacePreflightBundle => self.preflight_workspace_bundle(args).await,
+            DomainCommand::WorkspaceAddLinkedRepo => self.add_workspace_linked_repo(args).await,
+            DomainCommand::WorkspaceRepoStatuses => self.get_workspace_repo_statuses(args).await,
+            DomainCommand::WorkspaceBundleDelete => self.delete_workspace_bundle(args).await,
             DomainCommand::WorkspaceGitStatus => {
                 self.git_read(
                     self.worktree_path(parse(args)?).await?,
@@ -1030,13 +1035,14 @@ impl ServerApplicationDomains {
 
     async fn workspace_repos(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: WorkspaceIdArgs = parse(args)?;
-        let workspace = self.require_workspace(args.workspace_id).await?;
+        let mut workspace = self.require_workspace(args.workspace_id).await?;
         let container_ref = self
             .deployment
             .container()
             .ensure_container_exists(&workspace)
             .await
             .map_err(internal_error)?;
+        workspace.container_ref = Some(container_ref.clone());
         let workspace_root = PathBuf::from(container_ref);
         let repos = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
             &self.pool,
@@ -1049,7 +1055,7 @@ impl ServerApplicationDomains {
                 .into_iter()
                 .map(|mut repo| {
                     repo.repo.path = workspace
-                        .repo_path(&repo.repo)
+                        .repo_path_for_workspace_repo(&repo)
                         .unwrap_or_else(|| workspace_root.clone());
                     repo
                 })
@@ -1284,6 +1290,7 @@ impl ServerApplicationDomains {
                 payload.initial_prompt.as_deref(),
                 payload.repos.as_deref().unwrap_or(&[]),
                 payload.include_uncommitted.unwrap_or(false),
+                payload.linked_worktree_repos.as_deref().unwrap_or(&[]),
             )
             .await?
         } else if let Some(workspace_id) = payload.workspace_id {
@@ -1318,57 +1325,95 @@ impl ServerApplicationDomains {
                 .map_err(map_workspace_git_error)?;
         }
         let session_id = payload.session_id.unwrap_or_else(Uuid::new_v4);
-        let prepared_identity = if payload.session_id.is_some() {
-            let agent_id = prepared_session_agent_id(payload.executor.as_deref())?;
-            let prepared = self
-                .conversations
-                .agent_runtime
-                .claim_prepared_session(AgentSessionId(session_id), workspace.id, agent_id.clone())
-                .await
-                .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
-            Some((agent_id, prepared))
-        } else {
-            None
-        };
-        let resolved_agent_id = prepared_identity
-            .as_ref()
-            .map(|(agent_id, _)| agent_id.clone())
-            .or_else(|| session_agent_id_from_executor(payload.executor.as_deref()));
-        let provider_instance_id = self
-            .resolve_session_provider_instance_id(
-                resolved_agent_id.as_ref(),
-                payload.provider_instance_id.as_deref(),
-            )
-            .await?;
-        let mut session = Session::create(
-            &self.pool,
-            &CreateSession {
-                executor: payload.executor.clone(),
-                agent_id: resolved_agent_id,
-                provider_instance_id,
-                task_id: Some(workspace.task_id),
-                name: payload.name,
-                initial_prompt: payload.initial_prompt,
-                status: Some(SessionStatus::Todo),
-            },
-            session_id,
-            workspace.id,
-        )
-        .await
-        .map_err(internal_error)?;
-        let has_prepared_session = prepared_identity.is_some();
-        if let Some((agent_id, prepared)) = prepared_identity {
-            Session::update_agent_metadata(
+        let session_setup: Result<(Session, bool), ApplicationError> = async {
+            let prepared_identity = if payload.session_id.is_some() {
+                let agent_id = prepared_session_agent_id(payload.executor.as_deref())?;
+                let prepared = self
+                    .conversations
+                    .agent_runtime
+                    .claim_prepared_session(
+                        AgentSessionId(session_id),
+                        workspace.id,
+                        agent_id.clone(),
+                    )
+                    .await
+                    .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
+                Some((agent_id, prepared))
+            } else {
+                None
+            };
+            let resolved_agent_id = prepared_identity
+                .as_ref()
+                .map(|(agent_id, _)| agent_id.clone())
+                .or_else(|| session_agent_id_from_executor(payload.executor.as_deref()));
+            let provider_instance_id = self
+                .resolve_session_provider_instance_id(
+                    resolved_agent_id.as_ref(),
+                    payload.provider_instance_id.as_deref(),
+                )
+                .await?;
+            let mut session = Session::create(
                 &self.pool,
-                session.id,
-                Some(&prepared.acp_session_id),
-                Some(&agent_id),
+                &CreateSession {
+                    executor: payload.executor.clone(),
+                    agent_id: resolved_agent_id,
+                    provider_instance_id,
+                    task_id: Some(workspace.task_id),
+                    name: payload.name,
+                    initial_prompt: payload.initial_prompt,
+                    status: Some(SessionStatus::Todo),
+                },
+                session_id,
+                workspace.id,
             )
             .await
             .map_err(internal_error)?;
-            session.external_session_id = Some(prepared.acp_session_id);
-            session.agent_id = Some(agent_id);
+            let has_prepared_session = prepared_identity.is_some();
+            if let Some((agent_id, prepared)) = prepared_identity {
+                Session::update_agent_metadata(
+                    &self.pool,
+                    session.id,
+                    Some(&prepared.acp_session_id),
+                    Some(&agent_id),
+                )
+                .await
+                .map_err(internal_error)?;
+                session.external_session_id = Some(prepared.acp_session_id);
+                session.agent_id = Some(agent_id);
+            }
+            Ok((session, has_prepared_session))
         }
+        .await;
+        let (session, has_prepared_session) = match session_setup {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if created_workspace {
+                    if workspace.use_worktree
+                        && let Err(cleanup_error) =
+                            services::services::workspace_bundle::WorkspaceBundleOrchestrator::delete_bundle(
+                                self.writer_pool(),
+                                self.deployment.git(),
+                                &workspace,
+                                true,
+                                false,
+                                true,
+                            )
+                            .await
+                    {
+                        tracing::warn!(
+                            workspace_id = %workspace.id,
+                            %cleanup_error,
+                            "best-effort bundle cleanup failed after create_project_session failure"
+                        );
+                    }
+                    let _ = Session::delete(&self.pool, session_id).await;
+                    let _ = Task::nullify_children_by_workspace_id(&self.pool, workspace.id).await;
+                    let _ = Workspace::delete(&self.pool, workspace.id).await;
+                    let _ = Task::delete(&self.pool, workspace.task_id).await;
+                }
+                return Err(error);
+            }
+        };
         let overrides = creation_config_overrides(payload.config_overrides.as_ref());
         if has_prepared_session {
             let runtime_session_id = AgentSessionId(session_id);
@@ -2160,21 +2205,32 @@ impl ServerApplicationDomains {
         &self,
         args: WorkspaceRepoArgs,
     ) -> Result<PathBuf, ApplicationError> {
-        let workspace = self.require_workspace(args.workspace_id).await?;
+        let mut workspace = self.require_workspace(args.workspace_id).await?;
         let repo = self
             .deployment
             .repo()
             .get_by_id(&self.pool, args.repo_id)
             .await
             .map_err(internal_error)?;
+        let ws_repo = WorkspaceRepo::find_by_workspace_and_repo_id(
+            &self.pool,
+            args.workspace_id,
+            args.repo_id,
+        )
+        .await
+        .map_err(internal_error)?;
         let container = self
             .deployment
             .container()
             .ensure_container_exists(&workspace)
             .await
             .map_err(internal_error)?;
+        workspace.container_ref = Some(container.clone());
         Ok(workspace
-            .repo_path(&repo)
+            .repo_path_for_member(
+                &repo,
+                ws_repo.as_ref().and_then(|r| r.member_dir_name.as_deref()),
+            )
             .unwrap_or_else(|| PathBuf::from(container)))
     }
 
@@ -3019,13 +3075,15 @@ struct CreateProjectSessionPayload {
     include_uncommitted: Option<bool>,
     #[serde(default)]
     repos: Option<Vec<ProjectSessionRepoInput>>,
+    #[serde(default, alias = "linked_worktree_repos")]
+    linked_worktree_repos: Option<Vec<workspace_bundle::LinkedWorktreeRepoArg>>,
     #[serde(default, alias = "mode_override")]
     mode_override: Option<String>,
     #[serde(default, alias = "config_overrides")]
     config_overrides: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectSessionRepoInput {
     #[serde(alias = "repo_id")]

@@ -186,6 +186,10 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
   ]),
   ...entriesFor('worktrees', [
     'worktrees.title',
+    'worktrees.multiRepoSection',
+    'worktrees.autoSelectLimit',
+    'worktrees.allowPrimaryCheckout',
+    'worktrees.keepUnmergedBranch',
     'worktrees.projectTitle',
     'worktrees.commandsTitle',
     'worktrees.createCommand',

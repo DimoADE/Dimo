@@ -13,3 +13,15 @@ pub enum McpError {
     #[error("Internal error: {0}")]
     Internal(String),
 }
+
+pub(super) fn bad(message: impl Into<String>) -> McpError {
+    McpError::BadRequest(message.into())
+}
+
+pub(super) fn not_found(message: impl Into<String>) -> McpError {
+    McpError::NotFound(message.into())
+}
+
+pub(super) fn internal(message: impl Into<String>) -> McpError {
+    McpError::Internal(message.into())
+}

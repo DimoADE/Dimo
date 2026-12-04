@@ -101,7 +101,8 @@ pub use host::{
     events::{
         COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS, PROJECT_LINKS_CHANGED_EVENT,
         ProjectLinksChanged, SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
-        SessionExtraDirectoriesChanged, TerminalBridgeRegistry, current_host_events,
+        SessionExtraDirectoriesChanged, TerminalBridgeRegistry, WORKSPACE_REPOS_CHANGED_EVENT,
+        WorkspaceReposChanged, current_host_events,
     },
     local_history::assemble_local_history_scan_page,
     native, patch_stream_channel, patch_stream_subscribe_command, patch_stream_task_key,

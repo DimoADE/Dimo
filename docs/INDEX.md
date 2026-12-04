@@ -74,6 +74,7 @@ Read only the smallest set of files matching your task:
 | :--- | :--- |
 | [`docs/specs/agent-driver-engine.md`](specs/agent-driver-engine.md) | Normative Agent Driver Engine v2.0 spec (dedicated engine adapters, ACP fallback, session lifecycle, error taxonomy). |
 | [`docs/specs/agent-orchestration-and-delegation.md`](specs/agent-orchestration-and-delegation.md) | Multi-agent orchestration, `&Agent` delegation, cross-project `thread_launch`, two-phase worktree launch, push completion wakeup, and unified HTTP `/mcp` contract. |
+| [`docs/specs/codebase-elegance-and-structural-refactoring.md`](specs/codebase-elegance-and-structural-refactoring.md) | Normative structural quality spec: 1,500-line module ceiling, architecture ratchet tightening, legacy naming cleanup, and topological refactoring waves. |
 | [`docs/specs/context-menu-surfaces.md`](specs/context-menu-surfaces.md) | Unified right-click context menu contract across Workbench surfaces. |
 | [`docs/specs/page-block-tab-strip.md`](specs/page-block-tab-strip.md) | Page-block tab width, close-preview pinning, and in-strip reorder. Excludes the tab bar from edge-split hit testing. |
 | [`docs/specs/cross-agent-continuation.md`](specs/cross-agent-continuation.md) | Deterministic cross-agent handoff, binding generations, history segments, and replay semantics. |

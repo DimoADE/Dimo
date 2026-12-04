@@ -13,17 +13,23 @@ use agents::{
     session_launch_rejection_message,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use db::models::{repo::Repo, workspace::Workspace};
+use db::models::{repo::Repo, workspace::Workspace, workspace_repo::RepoWithTargetBranch};
 use serde::Deserialize;
+use services::services::project_link::path_dedup_key;
 use sqlx::{Row, SqlitePool};
 
 use crate::{AgentRuntimeLaunchSettings, ConversationHost, ConversationServiceError};
+
+/// Callback returning whether worktree sessions are explicitly allowed to
+/// access member repositories' original primary checkouts.
+pub type PrimaryCheckoutAccessProvider = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Product-owned host behavior shared by the desktop and headless composition
 /// roots. Launch prefers a PATH-resolved ACP command, then the Installation lock.
 #[derive(Default)]
 pub struct DefaultConversationHost {
     product_mcp_server_names: Option<std::sync::Arc<dyn Fn() -> Vec<String> + Send + Sync>>,
+    primary_checkout_access: Option<PrimaryCheckoutAccessProvider>,
 }
 
 impl std::fmt::Debug for DefaultConversationHost {
@@ -38,12 +44,31 @@ impl DefaultConversationHost {
     ) -> Self {
         Self {
             product_mcp_server_names: Some(names),
+            primary_checkout_access: None,
         }
+    }
+
+    pub fn with_primary_checkout_access_provider(
+        mut self,
+        provider: PrimaryCheckoutAccessProvider,
+    ) -> Self {
+        self.primary_checkout_access = Some(provider);
+        self
+    }
+
+    pub fn allow_primary_checkout_access(&self) -> bool {
+        self.primary_checkout_access
+            .as_ref()
+            .is_some_and(|provider| provider())
     }
 }
 
 #[async_trait::async_trait]
 impl ConversationHost for DefaultConversationHost {
+    fn allow_primary_checkout_access(&self) -> bool {
+        DefaultConversationHost::allow_primary_checkout_access(self)
+    }
+
     fn resolve_working_dir(
         &self,
         workspace: &Workspace,
@@ -57,6 +82,19 @@ impl ConversationHost for DefaultConversationHost {
         ))
     }
 
+    fn resolve_working_dir_for_members(
+        &self,
+        workspace: &Workspace,
+        container_ref: &str,
+        members: &[RepoWithTargetBranch],
+    ) -> Option<String> {
+        Some(resolve_absolute_workspace_agent_working_dir_for_members(
+            workspace,
+            container_ref,
+            members,
+        ))
+    }
+
     fn resolve_additional_directories(
         &self,
         workspace: &Workspace,
@@ -64,7 +102,29 @@ impl ConversationHost for DefaultConversationHost {
         repos: &[Repo],
         working_dir: &str,
     ) -> Vec<PathBuf> {
-        resolve_workspace_additional_directories(workspace, container_ref, repos, working_dir)
+        resolve_workspace_additional_directories_with_policy(
+            workspace,
+            container_ref,
+            repos,
+            working_dir,
+            self.allow_primary_checkout_access(),
+        )
+    }
+
+    fn resolve_additional_directories_for_members(
+        &self,
+        workspace: &Workspace,
+        container_ref: &str,
+        members: &[RepoWithTargetBranch],
+        working_dir: &str,
+    ) -> Vec<PathBuf> {
+        resolve_workspace_additional_directories_for_members(
+            workspace,
+            container_ref,
+            members,
+            working_dir,
+            self.allow_primary_checkout_access(),
+        )
     }
 
     async fn build_prompt_blocks(
@@ -847,33 +907,68 @@ pub(crate) fn mime_type_for_agent_asset(path: &Path) -> &'static str {
     }
 }
 
+fn repos_as_members(repos: &[Repo]) -> Vec<RepoWithTargetBranch> {
+    repos
+        .iter()
+        .cloned()
+        .map(|repo| RepoWithTargetBranch {
+            repo,
+            target_branch: String::new(),
+            member_dir_name: None,
+            source_project_id: None,
+            is_primary: false,
+        })
+        .collect()
+}
+
 pub fn resolve_workspace_agent_working_dir(
     workspace: &Workspace,
     container_ref: &str,
     repos: &[Repo],
 ) -> Option<String> {
-    normalized_agent_working_dir(workspace, container_ref, repos)
-        .or_else(|| infer_single_repo_working_dir(workspace, container_ref, repos))
+    let members = repos_as_members(repos);
+    resolve_workspace_agent_working_dir_for_members(workspace, container_ref, &members)
 }
 
-fn workspace_base_path(workspace: &Workspace, container_ref: &str, repos: &[Repo]) -> PathBuf {
-    match repos {
-        [repo] if !workspace.use_worktree => repo.path.clone(),
+pub fn resolve_workspace_agent_working_dir_for_members(
+    workspace: &Workspace,
+    container_ref: &str,
+    members: &[RepoWithTargetBranch],
+) -> Option<String> {
+    normalized_agent_working_dir_for_members(workspace, container_ref, members)
+        .or_else(|| infer_member_working_dir(workspace, container_ref, members))
+}
+
+fn workspace_base_path_for_members(
+    workspace: &Workspace,
+    container_ref: &str,
+    members: &[RepoWithTargetBranch],
+) -> PathBuf {
+    match members {
+        [member] if !workspace.use_worktree => member.repo.path.clone(),
         _ => PathBuf::from(container_ref),
     }
 }
 
-fn workspace_repo_root(workspace: &Workspace, container_ref: &str, repos: &[Repo]) -> PathBuf {
-    let [repo] = repos else {
+fn workspace_repo_root_for_members(
+    workspace: &Workspace,
+    container_ref: &str,
+    members: &[RepoWithTargetBranch],
+) -> PathBuf {
+    let target = match members {
+        [member] => Some(member),
+        _ => members.iter().find(|member| member.is_primary),
+    };
+    let Some(member) = target else {
         return PathBuf::from(container_ref);
     };
     if !workspace.use_worktree {
-        return repo.path.clone();
+        return member.repo.path.clone();
     }
     let mut workspace = workspace.clone();
     workspace.container_ref = Some(container_ref.to_string());
     workspace
-        .repo_path(repo)
+        .repo_path_for_workspace_repo(member)
         .unwrap_or_else(|| PathBuf::from(container_ref))
 }
 
@@ -885,8 +980,18 @@ pub fn resolve_absolute_workspace_agent_working_dir(
     container_ref: &str,
     repos: &[Repo],
 ) -> String {
-    let base = workspace_base_path(workspace, container_ref, repos);
-    if let Some(working_dir) = resolve_workspace_agent_working_dir(workspace, container_ref, repos)
+    let members = repos_as_members(repos);
+    resolve_absolute_workspace_agent_working_dir_for_members(workspace, container_ref, &members)
+}
+
+pub fn resolve_absolute_workspace_agent_working_dir_for_members(
+    workspace: &Workspace,
+    container_ref: &str,
+    members: &[RepoWithTargetBranch],
+) -> String {
+    let base = workspace_base_path_for_members(workspace, container_ref, members);
+    if let Some(working_dir) =
+        resolve_workspace_agent_working_dir_for_members(workspace, container_ref, members)
     {
         let path = PathBuf::from(&working_dir);
         if path.is_absolute() {
@@ -894,7 +999,7 @@ pub fn resolve_absolute_workspace_agent_working_dir(
         }
         return base.join(path).to_string_lossy().into_owned();
     }
-    workspace_repo_root(workspace, container_ref, repos)
+    workspace_repo_root_for_members(workspace, container_ref, members)
         .to_string_lossy()
         .into_owned()
 }
@@ -905,33 +1010,71 @@ pub fn resolve_workspace_additional_directories(
     repos: &[Repo],
     working_dir: &str,
 ) -> Vec<PathBuf> {
+    resolve_workspace_additional_directories_with_policy(
+        workspace,
+        container_ref,
+        repos,
+        working_dir,
+        false,
+    )
+}
+
+pub fn resolve_workspace_additional_directories_with_policy(
+    workspace: &Workspace,
+    container_ref: &str,
+    repos: &[Repo],
+    working_dir: &str,
+    allow_primary_checkout_access: bool,
+) -> Vec<PathBuf> {
+    let members = repos_as_members(repos);
+    resolve_workspace_additional_directories_for_members(
+        workspace,
+        container_ref,
+        &members,
+        working_dir,
+        allow_primary_checkout_access,
+    )
+}
+
+pub fn resolve_workspace_additional_directories_for_members(
+    workspace: &Workspace,
+    container_ref: &str,
+    members: &[RepoWithTargetBranch],
+    working_dir: &str,
+    allow_primary_checkout_access: bool,
+) -> Vec<PathBuf> {
     let mut workspace = workspace.clone();
     workspace.container_ref = Some(container_ref.to_string());
-    let base = match repos {
-        [repo] if !workspace.use_worktree => repo.path.clone(),
-        _ => PathBuf::from(container_ref),
-    };
+    let base = workspace_base_path_for_members(&workspace, container_ref, members);
     let cwd = PathBuf::from(working_dir);
     let cwd = if cwd.is_absolute() {
         cwd
     } else {
         base.join(cwd)
     };
-    let mut roots = repos
+    let cwd_key = path_dedup_key(&cwd.to_string_lossy());
+    let mut roots = members
         .iter()
-        .filter_map(|repo| {
+        .filter_map(|member| {
             if workspace.use_worktree {
-                workspace.repo_path(repo)
+                workspace.repo_path_for_workspace_repo(member)
             } else {
-                Some(repo.path.clone())
+                Some(member.repo.path.clone())
             }
         })
-        .filter(|root| root != &cwd)
+        .filter(|root| root != &cwd && path_dedup_key(&root.to_string_lossy()) != cwd_key)
         .collect::<Vec<_>>();
-    if workspace.use_worktree {
-        for repo in repos {
-            if repo.path != cwd && !roots.iter().any(|root| root == &repo.path) {
-                roots.push(repo.path.clone());
+    if workspace.use_worktree && allow_primary_checkout_access {
+        for member in members {
+            let primary_key = path_dedup_key(&member.repo.path.to_string_lossy());
+            if member.repo.path != cwd
+                && primary_key != cwd_key
+                && !roots.iter().any(|root| {
+                    root == &member.repo.path
+                        || path_dedup_key(&root.to_string_lossy()) == primary_key
+                })
+            {
+                roots.push(member.repo.path.clone());
             }
         }
     }
@@ -940,20 +1083,22 @@ pub fn resolve_workspace_additional_directories(
     roots
 }
 
-fn normalized_agent_working_dir(
+fn normalized_agent_working_dir_for_members(
     workspace: &Workspace,
     container_ref: &str,
-    repos: &[Repo],
+    members: &[RepoWithTargetBranch],
 ) -> Option<String> {
     let raw = workspace
         .agent_working_dir
         .as_deref()
         .map(str::trim)
         .filter(|directory| !directory.is_empty())?;
-    let [repo] = repos else {
+    let [member] = members else {
         return Some(raw.to_string());
     };
-    let container_is_repo_root = single_repo_base_path_is_repo_root(workspace, container_ref, repo);
+    let dir_name = member.effective_dir_name();
+    let container_is_repo_root =
+        single_member_base_path_is_repo_root(workspace, container_ref, member);
     let mut segments = raw
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty())
@@ -962,62 +1107,86 @@ fn normalized_agent_working_dir(
     if container_is_repo_root
         && segments
             .first()
-            .is_some_and(|segment| segment == &repo.name)
+            .is_some_and(|segment| segment == dir_name || segment == &member.repo.name)
     {
         segments.remove(0);
         return rebuild_relative_path(&segments);
     }
     if workspace.use_worktree
         && !container_is_repo_root
-        && segments.first().is_none_or(|segment| segment != &repo.name)
+        && segments.first().is_none_or(|segment| segment != dir_name)
     {
-        segments.insert(0, repo.name.clone());
+        segments.insert(0, dir_name.to_string());
         return rebuild_relative_path(&segments);
     }
     Some(raw.to_string())
 }
 
-fn infer_single_repo_working_dir(
+fn infer_member_working_dir(
     workspace: &Workspace,
     container_ref: &str,
-    repos: &[Repo],
+    members: &[RepoWithTargetBranch],
 ) -> Option<String> {
-    let [repo] = repos else {
-        return None;
-    };
-    let default_working_dir = repo
-        .default_working_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|directory| !directory.is_empty());
-    if !workspace.use_worktree {
-        return default_working_dir.map(ToOwned::to_owned);
-    }
-    let container_is_repo_root = single_repo_base_path_is_repo_root(workspace, container_ref, repo);
-    match default_working_dir {
-        Some(subdirectory) if container_is_repo_root => Some(subdirectory.to_string()),
-        Some(subdirectory) => Some(
-            PathBuf::from(&repo.name)
-                .join(subdirectory)
-                .to_string_lossy()
-                .to_string(),
-        ),
-        None if container_is_repo_root => None,
-        None => Some(repo.name.clone()),
+    match members {
+        [member] => {
+            let default_working_dir = member
+                .repo
+                .default_working_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|directory| !directory.is_empty());
+            if !workspace.use_worktree {
+                return default_working_dir.map(ToOwned::to_owned);
+            }
+            let container_is_repo_root =
+                single_member_base_path_is_repo_root(workspace, container_ref, member);
+            let dir_name = member.effective_dir_name();
+            match default_working_dir {
+                Some(subdirectory) if container_is_repo_root => Some(subdirectory.to_string()),
+                Some(subdirectory) => Some(
+                    PathBuf::from(dir_name)
+                        .join(subdirectory)
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+                None if container_is_repo_root => None,
+                None => Some(dir_name.to_string()),
+            }
+        }
+        _ if workspace.use_worktree => {
+            let primary = members.iter().find(|member| member.is_primary)?;
+            let dir_name = primary.effective_dir_name();
+            let default_working_dir = primary
+                .repo
+                .default_working_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|directory| !directory.is_empty());
+            match default_working_dir {
+                Some(subdirectory) => Some(
+                    PathBuf::from(dir_name)
+                        .join(subdirectory)
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+                None => Some(dir_name.to_string()),
+            }
+        }
+        _ => None,
     }
 }
 
-fn single_repo_base_path_is_repo_root(
+fn single_member_base_path_is_repo_root(
     workspace: &Workspace,
     container_ref: &str,
-    repo: &Repo,
+    member: &RepoWithTargetBranch,
 ) -> bool {
     if !workspace.use_worktree {
         return true;
     }
     let mut next = workspace.clone();
     next.container_ref = Some(container_ref.to_string());
-    next.repo_path(repo)
+    next.repo_path_for_workspace_repo(member)
         .is_some_and(|path| path == Path::new(container_ref))
 }
 
@@ -1070,7 +1239,8 @@ mod working_dir_tests {
 
     use super::{
         DefaultConversationHost, resolve_absolute_workspace_agent_working_dir,
-        resolve_workspace_additional_directories, resolve_workspace_agent_working_dir,
+        resolve_workspace_additional_directories,
+        resolve_workspace_additional_directories_with_policy, resolve_workspace_agent_working_dir,
     };
     use crate::ConversationHost;
 
@@ -1159,20 +1329,32 @@ mod working_dir_tests {
     }
 
     #[test]
-    fn worktree_additional_directories_include_the_primary_checkout() {
+    fn worktree_additional_directories_exclude_primary_checkout_by_default_and_include_on_opt_in() {
         let workspace = sample_workspace(true, Some("Dimo"));
         let repo = sample_repo("Dimo", "/Users/mac/Projects/Dimo");
         let container = "/Users/mac/.dimo-workspaces/workflow-debug";
         let cwd = format!("{container}/Dimo");
 
-        let directories = resolve_workspace_additional_directories(
+        let default_directories = resolve_workspace_additional_directories(
             &workspace,
             container,
             std::slice::from_ref(&repo),
             &cwd,
         );
+        assert!(
+            default_directories.is_empty(),
+            "default worktree additional_directories must not leak primary checkout"
+        );
+
+        let opt_in_directories = resolve_workspace_additional_directories_with_policy(
+            &workspace,
+            container,
+            std::slice::from_ref(&repo),
+            &cwd,
+            true,
+        );
         assert_eq!(
-            directories,
+            opt_in_directories,
             vec![std::path::PathBuf::from("/Users/mac/Projects/Dimo")]
         );
     }

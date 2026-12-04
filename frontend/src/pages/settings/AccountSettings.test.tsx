@@ -90,6 +90,12 @@ function buildStubConfig(): Config {
     multi_agent_agent_defaults: {},
     message_send_mode: 'queue',
     collaboration_message_send_mode: null,
+    mcp_exposure_mode: 'auto',
+    worktree_settings: {
+      auto_select_linked_repo_limit: 8,
+      allow_primary_checkout_access: false,
+      keep_unmerged_branches_on_cleanup: true,
+    },
   };
 }
 

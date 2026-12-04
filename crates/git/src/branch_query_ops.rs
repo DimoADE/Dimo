@@ -232,11 +232,46 @@ impl GitService {
             .map(ToOwned::to_owned)
     }
 
-    fn local_branch_exists(repo_path: &Path, name: &str) -> bool {
-        let Ok(repo) = Repository::open(repo_path) else {
-            return false;
-        };
-        repo.find_branch(name, BranchType::Local).is_ok()
+    /// Return whether `path` is a valid Git repository (or linked worktree) root.
+    /// Does not search parent directories.
+    pub fn is_git_repo(&self, path: &Path) -> bool {
+        path.is_dir() && self.open_repo(path).is_ok()
+    }
+
+    /// Check whether `branch` exists as a local or remote-tracking branch in
+    /// `repo_path`, without falling back to `HEAD`.
+    pub fn branch_exists(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+    ) -> Result<bool, GitServiceError> {
+        self.check_branch_exists(repo_path, branch)
+    }
+
+    /// Check whether a local branch named `branch` exists in `repo_path`.
+    pub fn local_branch_exists(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+    ) -> Result<bool, GitServiceError> {
+        let repo = self.open_repo(repo_path)?;
+        Ok(repo.find_branch(branch, BranchType::Local).is_ok())
+    }
+
+    /// Return whether `branch` has any commits not reachable from `base_branch`.
+    pub fn has_unmerged_commits(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+        base_branch: &str,
+    ) -> Result<bool, GitServiceError> {
+        let repo = self.open_repo(repo_path)?;
+        let branch_ref = Self::find_branch(&repo, branch)?;
+        let base_ref = Self::find_branch(&repo, base_branch)?;
+        let branch_oid = branch_ref.get().peel_to_commit()?.id();
+        let base_oid = base_ref.get().peel_to_commit()?.id();
+        let (ahead, _) = repo.graph_ahead_behind(branch_oid, base_oid)?;
+        Ok(ahead > 0)
     }
 
     pub fn get_current_branch(&self, repo_path: &Path) -> Result<String, git2::Error> {
@@ -266,7 +301,7 @@ impl GitService {
         match requested {
             None => Ok(current),
             Some(name) if name == current => Ok(current),
-            Some(name) if Self::local_branch_exists(repo_path, name) => Ok(name.to_string()),
+            Some(name) if self.local_branch_exists(repo_path, name)? => Ok(name.to_string()),
             Some(name) => {
                 let repo = self.open_repo(repo_path)?;
                 if repo.find_branch(name, BranchType::Remote).is_ok() {
@@ -319,5 +354,99 @@ impl GitService {
                 Err(_) => Err(GitServiceError::BranchNotFound(branch_name.to_string())),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use git2::Repository;
+    use tempfile::TempDir;
+
+    use crate::{GitCli, GitService, GitServiceError};
+
+    fn configure_identity(repo_path: &std::path::Path) {
+        let repo = Repository::open(repo_path).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "Test User").unwrap();
+        cfg.set_str("user.email", "test@example.com").unwrap();
+    }
+
+    #[test]
+    fn is_git_repo_and_branch_exists_distinguish_valid_missing_and_subdirectories() {
+        let td = TempDir::new().unwrap();
+        let service = GitService::new();
+
+        let non_git = td.path().join("plain-dir");
+        std::fs::create_dir_all(&non_git).unwrap();
+        assert!(!service.is_git_repo(&non_git));
+        assert!(!service.is_git_repo(&td.path().join("does-not-exist")));
+
+        let repo_path = td.path().join("repo");
+        service
+            .initialize_repo_with_main_branch(&repo_path)
+            .unwrap();
+        assert!(service.is_git_repo(&repo_path));
+
+        // Subdirectory inside a git repo is not itself a repository root.
+        let nested = repo_path.join("subdir");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(!service.is_git_repo(&nested));
+
+        assert!(service.branch_exists(&repo_path, "main").unwrap());
+        assert!(service.local_branch_exists(&repo_path, "main").unwrap());
+        assert!(!service.branch_exists(&repo_path, "missing-branch").unwrap());
+        assert!(
+            !service
+                .local_branch_exists(&repo_path, "missing-branch")
+                .unwrap()
+        );
+        assert!(service.branch_exists(&non_git, "main").is_err());
+    }
+
+    #[test]
+    fn has_unmerged_commits_tracks_ahead_state_against_base() {
+        let td = TempDir::new().unwrap();
+        let repo_path = td.path().join("repo");
+        let service = GitService::new();
+        service
+            .initialize_repo_with_main_branch(&repo_path)
+            .unwrap();
+        configure_identity(&repo_path);
+
+        let cli = GitCli::new();
+        cli.git(&repo_path, ["checkout", "-b", "feature/test"])
+            .unwrap();
+
+        // Newly cut branch at same commit as main has no unmerged commits.
+        assert!(
+            !service
+                .has_unmerged_commits(&repo_path, "feature/test", "main")
+                .unwrap()
+        );
+
+        // Add a commit on feature/test -> now unmerged relative to main.
+        std::fs::write(repo_path.join("work.txt"), "hello\n").unwrap();
+        service.commit(&repo_path, "feature work").unwrap();
+        assert!(
+            service
+                .has_unmerged_commits(&repo_path, "feature/test", "main")
+                .unwrap()
+        );
+
+        // Fast-forward merge feature/test into main -> no longer unmerged.
+        cli.git(&repo_path, ["checkout", "main"]).unwrap();
+        cli.git(&repo_path, ["merge", "--ff-only", "feature/test"])
+            .unwrap();
+        assert!(
+            !service
+                .has_unmerged_commits(&repo_path, "feature/test", "main")
+                .unwrap()
+        );
+
+        // Missing branch returns BranchNotFound.
+        assert!(matches!(
+            service.has_unmerged_commits(&repo_path, "no-such-branch", "main"),
+            Err(GitServiceError::BranchNotFound(_))
+        ));
     }
 }

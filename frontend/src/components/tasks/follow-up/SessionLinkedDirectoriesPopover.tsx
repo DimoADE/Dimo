@@ -8,16 +8,21 @@ import {
   Folder,
   FolderGit2,
   FolderPlus,
+  GitBranch,
   Info,
   Link2,
+  LoaderCircle,
   X,
 } from 'lucide-react';
 import type {
   ConversationActiveBinding,
   Project,
   ProjectLinksChanged,
+  ProjectLinkView,
+  RepoWithTargetBranch,
   SessionExtraDirectoriesChanged,
   SessionExtraDirectoryView,
+  WorkspaceReposChanged,
 } from 'shared/types';
 import { FolderPickerDialog } from '@/components/dialogs';
 import {
@@ -29,7 +34,13 @@ import { toast } from '@/components/ui/toast';
 import { AGENT_EVENTS_CHANNEL } from '@/features/agents/events';
 import type { AgentEventEnvelope } from '@/features/agents/types';
 import { conversationApi } from '@/features/conversation/conversationApi';
-import { openSettingsSurface, projectsApi, sessionsApi } from '@/lib/api';
+import { useAttemptRepo } from '@/hooks/useAttemptRepo';
+import {
+  attemptsApi,
+  openSettingsSurface,
+  projectsApi,
+  sessionsApi,
+} from '@/lib/api';
 import { configuredBackendTransport } from '@/lib/backendTransport';
 import { getErrorMessage } from '@/lib/modals';
 import { cn } from '@/lib/utils';
@@ -40,6 +51,7 @@ export const SESSION_ADDITIONAL_DIRS_CAPABILITY_QUERY_KEY =
 const PROJECT_LINKS_CHANGED_EVENT = 'project-links-changed';
 const SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT =
   'session-extra-directories-changed';
+const WORKSPACE_REPOS_CHANGED_EVENT = 'workspace-repos-changed';
 
 const KNOWN_NATIVE_ADDITIONAL_DIRS_AGENTS = new Set([
   'claude_code',
@@ -99,6 +111,9 @@ export function resolveAdditionalDirectoriesSupported({
 export interface SessionLinkedDirectoriesPopoverProps {
   sessionId: string;
   projectId?: string | null;
+  workspaceId?: string | null;
+  workspaceBranch?: string | null;
+  useWorktree?: boolean;
   additionalDirectoriesSupported?: boolean | null;
   disabled?: boolean;
   align?: 'start' | 'center' | 'end';
@@ -191,6 +206,9 @@ function FallbackManageProjectLinksAction({
 export function SessionLinkedDirectoriesPopover({
   sessionId,
   projectId = null,
+  workspaceId = null,
+  workspaceBranch = null,
+  useWorktree = false,
   additionalDirectoriesSupported,
   disabled = false,
   align = 'start',
@@ -202,9 +220,44 @@ export function SessionLinkedDirectoriesPopover({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [joiningProjectIds, setJoiningProjectIds] = useState<string[]>([]);
+  const mountedRef = useRef(true);
   const activeSessionIdRef = useRef(sessionId);
   activeSessionIdRef.current = sessionId;
+  const activeWorkspaceIdRef = useRef(workspaceId);
+  activeWorkspaceIdRef.current = workspaceId;
+  const joiningProjectIdsRef = useRef(new Set<string>());
+  const busyActionRef = useRef<string | null>(null);
   const choosingFolderRef = useRef(false);
+
+  const isWorktreeMode = Boolean(useWorktree && workspaceId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceId) {
+      setJoiningProjectIds([]);
+      return;
+    }
+    const prefix = `${workspaceId}:`;
+    const activeIds: string[] = [];
+    joiningProjectIdsRef.current.forEach((key) => {
+      if (key.startsWith(prefix)) {
+        activeIds.push(key.slice(prefix.length));
+      }
+    });
+    setJoiningProjectIds(activeIds);
+  }, [workspaceId]);
+
+  useEffect(() => {
+    busyActionRef.current = null;
+    setBusyAction(null);
+  }, [sessionId]);
 
   const queryKey = useMemo(
     () => [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, sessionId] as const,
@@ -214,11 +267,27 @@ export function SessionLinkedDirectoriesPopover({
     () => [SESSION_ADDITIONAL_DIRS_CAPABILITY_QUERY_KEY, sessionId] as const,
     [sessionId]
   );
+  const projectLinksQueryKey = useMemo(
+    () => ['projectLinks', projectId] as const,
+    [projectId]
+  );
 
   const { data: directories = [] } = useQuery<SessionExtraDirectoryView[]>({
     queryKey,
     queryFn: () => sessionsApi.listExtraDirectories(sessionId),
     enabled: Boolean(sessionId),
+    staleTime: 15_000,
+  });
+
+  const { repos: workspaceRepos } = useAttemptRepo(
+    isWorktreeMode ? (workspaceId ?? undefined) : undefined,
+    { enabled: isWorktreeMode }
+  );
+
+  const { data: rawProjectLinks = [] } = useQuery<ProjectLinkView[]>({
+    queryKey: projectLinksQueryKey,
+    queryFn: () => projectsApi.listLinks(projectId!),
+    enabled: isWorktreeMode && Boolean(projectId),
     staleTime: 15_000,
   });
 
@@ -293,6 +362,11 @@ export function SessionLinkedDirectoriesPopover({
               void queryClient.invalidateQueries({
                 queryKey: capabilityQueryKey,
               });
+              if (projectId) {
+                void queryClient.invalidateQueries({
+                  queryKey: projectLinksQueryKey,
+                });
+              }
             }
           }
         );
@@ -301,6 +375,26 @@ export function SessionLinkedDirectoriesPopover({
           return;
         }
         unlisteners.push(unlistenProject);
+
+        if (isWorktreeMode && workspaceId) {
+          const unlistenWorkspaceRepos = await listen<WorkspaceReposChanged>(
+            WORKSPACE_REPOS_CHANGED_EVENT,
+            (payload) => {
+              if (!active) return;
+              if (
+                !payload?.workspace_id ||
+                payload.workspace_id === workspaceId
+              ) {
+                void queryClient.invalidateQueries({ queryKey });
+              }
+            }
+          );
+          if (!active) {
+            unlistenWorkspaceRepos();
+            return;
+          }
+          unlisteners.push(unlistenWorkspaceRepos);
+        }
 
         const unlistenAgent = await listen<AgentEventEnvelope>(
           AGENT_EVENTS_CHANNEL,
@@ -337,7 +431,16 @@ export function SessionLinkedDirectoriesPopover({
       active = false;
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [capabilityQueryKey, projectId, queryClient, queryKey, sessionId]);
+  }, [
+    capabilityQueryKey,
+    isWorktreeMode,
+    projectId,
+    projectLinksQueryKey,
+    queryClient,
+    queryKey,
+    sessionId,
+    workspaceId,
+  ]);
 
   const handleOpenChange = useCallback((nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -347,18 +450,122 @@ export function SessionLinkedDirectoriesPopover({
     }
   }, []);
 
+  const isolatedMembers = useMemo<RepoWithTargetBranch[]>(() => {
+    if (!isWorktreeMode) return [];
+    return [...workspaceRepos].sort(
+      (a, b) => Number(b.is_primary) - Number(a.is_primary)
+    );
+  }, [isWorktreeMode, workspaceRepos]);
+
+  const isolatedLookup = useMemo(() => {
+    const projectIds = new Set<string>();
+    const paths = new Set<string>();
+    for (const repo of isolatedMembers) {
+      if (repo.source_project_id) {
+        projectIds.add(repo.source_project_id);
+      }
+      const normalized = normalizePathKey(repo.path);
+      if (normalized) {
+        paths.add(normalized);
+      }
+    }
+    return { projectIds, paths };
+  }, [isolatedMembers]);
+
+  const unisolatedLinkedProjects = useMemo(() => {
+    if (!isWorktreeMode) return [];
+    const seen = new Set<string>();
+    const result: Array<ProjectLinkView & { target_project_id: string }> = [];
+    for (const link of rawProjectLinks) {
+      if (!link.is_git || !link.target_project_id || !link.path_exists) {
+        continue;
+      }
+      if (projectId && link.target_project_id === projectId) {
+        continue;
+      }
+      if (seen.has(link.target_project_id)) {
+        continue;
+      }
+      if (isolatedLookup.projectIds.has(link.target_project_id)) {
+        continue;
+      }
+      const normalizedLinkPath = normalizePathKey(link.resolved_path);
+      if (normalizedLinkPath && isolatedLookup.paths.has(normalizedLinkPath)) {
+        continue;
+      }
+      seen.add(link.target_project_id);
+      result.push(link as ProjectLinkView & { target_project_id: string });
+    }
+    return result;
+  }, [isWorktreeMode, isolatedLookup, projectId, rawProjectLinks]);
+
+  const unisolatedLookup = useMemo(() => {
+    const projectIds = new Set<string>();
+    const paths = new Set<string>();
+    for (const link of unisolatedLinkedProjects) {
+      projectIds.add(link.target_project_id);
+      const normalized = normalizePathKey(link.resolved_path);
+      if (normalized) {
+        paths.add(normalized);
+      }
+    }
+    return { projectIds, paths };
+  }, [unisolatedLinkedProjects]);
+
   const projectLinks = useMemo(
     () => directories.filter((entry) => entry.source === 'project_link'),
     [directories]
   );
+
+  const visibleProjectLinks = useMemo(() => {
+    if (!isWorktreeMode) return projectLinks;
+    return projectLinks.filter((entry) => {
+      if (
+        entry.target_project_id &&
+        (isolatedLookup.projectIds.has(entry.target_project_id) ||
+          unisolatedLookup.projectIds.has(entry.target_project_id))
+      ) {
+        return false;
+      }
+      const normalizedPath = normalizePathKey(entry.path);
+      if (
+        normalizedPath &&
+        (isolatedLookup.paths.has(normalizedPath) ||
+          unisolatedLookup.paths.has(normalizedPath))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [isWorktreeMode, isolatedLookup, projectLinks, unisolatedLookup]);
+
   const sessionOverrides = useMemo(
     () => directories.filter((entry) => entry.source === 'session_override'),
     [directories]
   );
 
-  const effectiveCount = directories.length;
+  const additionalIsolatedCount = useMemo(() => {
+    if (!isWorktreeMode || isolatedMembers.length === 0) return 0;
+    const hasPrimaryFlag = isolatedMembers.some((repo) => repo.is_primary);
+    return hasPrimaryFlag
+      ? isolatedMembers.filter((repo) => !repo.is_primary).length
+      : Math.max(0, isolatedMembers.length - 1);
+  }, [isWorktreeMode, isolatedMembers]);
+
+  const effectiveCount = isWorktreeMode
+    ? additionalIsolatedCount +
+      visibleProjectLinks.length +
+      sessionOverrides.length
+    : directories.length;
+
+  const hasVisibleEntries =
+    (isWorktreeMode &&
+      (isolatedMembers.length > 0 || unisolatedLinkedProjects.length > 0)) ||
+    visibleProjectLinks.length > 0 ||
+    sessionOverrides.length > 0;
+
   const showAcpUnsupportedNotice =
-    resolvedAdditionalDirsSupported === false && effectiveCount > 0;
+    resolvedAdditionalDirsSupported === false && directories.length > 0;
 
   const availableProjects = useMemo(() => {
     const mountedProjectIds = new Set(
@@ -369,6 +576,10 @@ export function SessionLinkedDirectoriesPopover({
     const mountedPaths = new Set(
       directories.map((entry) => normalizePathKey(entry.path))
     );
+    if (isWorktreeMode) {
+      isolatedLookup.projectIds.forEach((id) => mountedProjectIds.add(id));
+      isolatedLookup.paths.forEach((path) => mountedPaths.add(path));
+    }
     const needle = searchQuery.trim().toLowerCase();
 
     return allProjects.filter((project) => {
@@ -387,64 +598,197 @@ export function SessionLinkedDirectoriesPopover({
         project.root_path.toLowerCase().includes(needle)
       );
     });
-  }, [allProjects, directories, projectId, searchQuery]);
+  }, [
+    allProjects,
+    directories,
+    isWorktreeMode,
+    isolatedLookup,
+    projectId,
+    searchQuery,
+  ]);
+
+  const handleJoinIsolation = useCallback(
+    async (link: ProjectLinkView & { target_project_id: string }) => {
+      const targetWorkspaceId = workspaceId;
+      const targetSessionId = sessionId;
+      const targetProjectId = link.target_project_id;
+      if (!targetWorkspaceId || !targetProjectId) return;
+      const joinKey = `${targetWorkspaceId}:${targetProjectId}`;
+      if (joiningProjectIdsRef.current.has(joinKey)) return;
+
+      joiningProjectIdsRef.current.add(joinKey);
+      setJoiningProjectIds((prev) =>
+        prev.includes(targetProjectId) ? prev : [...prev, targetProjectId]
+      );
+      try {
+        await attemptsApi.addLinkedRepo(
+          targetWorkspaceId,
+          targetProjectId,
+          undefined,
+          targetSessionId
+        );
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ['attemptRepo', targetWorkspaceId],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['workspaceRepoStatuses', targetWorkspaceId],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, targetSessionId],
+          }),
+        ]);
+        if (
+          mountedRef.current &&
+          activeWorkspaceIdRef.current === targetWorkspaceId
+        ) {
+          toast.success(
+            t('conversation:linkedDirs.joinedSuccess', {
+              name: link.display_name,
+            })
+          );
+        }
+      } catch (error) {
+        if (
+          mountedRef.current &&
+          activeWorkspaceIdRef.current === targetWorkspaceId
+        ) {
+          toast.error(
+            t('conversation:linkedDirs.joinFailed', {
+              name: link.display_name,
+              error: getErrorMessage(error),
+            })
+          );
+        }
+      } finally {
+        joiningProjectIdsRef.current.delete(joinKey);
+        if (
+          mountedRef.current &&
+          activeWorkspaceIdRef.current === targetWorkspaceId
+        ) {
+          setJoiningProjectIds((prev) =>
+            prev.filter((id) => id !== targetProjectId)
+          );
+        }
+      }
+    },
+    [queryClient, sessionId, t, workspaceId]
+  );
 
   const handleRemoveEntry = useCallback(
     async (entryId: string) => {
+      const targetSessionId = sessionId;
+      if (!targetSessionId) return;
+      const actionKey = `${targetSessionId}:remove:${entryId}`;
+      if (busyActionRef.current) return;
+      busyActionRef.current = actionKey;
       setBusyAction(`remove:${entryId}`);
       try {
         const updated = await sessionsApi.removeExtraDirectory(
-          sessionId,
+          targetSessionId,
           entryId
         );
-        queryClient.setQueryData(queryKey, updated);
+        queryClient.setQueryData(
+          [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, targetSessionId],
+          updated
+        );
       } catch (error) {
-        toast.error(getErrorMessage(error));
+        if (
+          mountedRef.current &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          toast.error(getErrorMessage(error));
+        }
       } finally {
-        setBusyAction(null);
+        if (busyActionRef.current === actionKey) {
+          busyActionRef.current = null;
+        }
+        if (
+          mountedRef.current &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          setBusyAction((prev) => (prev === `remove:${entryId}` ? null : prev));
+        }
       }
     },
-    [queryClient, queryKey, sessionId]
+    [queryClient, sessionId]
   );
 
   const handleAddProject = useCallback(
     async (project: Project) => {
+      const targetSessionId = sessionId;
+      if (!targetSessionId) return;
+      const actionKey = `${targetSessionId}:add-project:${project.id}`;
+      if (busyActionRef.current) return;
+      busyActionRef.current = actionKey;
       setBusyAction(`add-project:${project.id}`);
       try {
-        const updated = await sessionsApi.addExtraDirectory(sessionId, {
+        const updated = await sessionsApi.addExtraDirectory(targetSessionId, {
           targetProjectId: project.id,
           persistToProject: false,
         });
-        queryClient.setQueryData(queryKey, updated);
-        setPickerOpen(false);
-        setSearchQuery('');
+        queryClient.setQueryData(
+          [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, targetSessionId],
+          updated
+        );
+        if (
+          mountedRef.current &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          setPickerOpen(false);
+          setSearchQuery('');
+        }
       } catch (error) {
-        toast.error(getErrorMessage(error));
+        if (
+          mountedRef.current &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          toast.error(getErrorMessage(error));
+        }
       } finally {
-        setBusyAction(null);
+        if (busyActionRef.current === actionKey) {
+          busyActionRef.current = null;
+        }
+        if (
+          mountedRef.current &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
+          setBusyAction((prev) =>
+            prev === `add-project:${project.id}` ? null : prev
+          );
+        }
       }
     },
-    [queryClient, queryKey, sessionId]
+    [queryClient, sessionId]
   );
 
   const handleChooseFolder = useCallback(async () => {
-    if (choosingFolderRef.current) return;
+    if (choosingFolderRef.current || busyActionRef.current) return;
     const targetSessionId = sessionId;
     if (!targetSessionId) return;
+    const actionKey = `${targetSessionId}:choose-folder`;
     choosingFolderRef.current = true;
+    busyActionRef.current = actionKey;
     setBusyAction('choose-folder');
     try {
       const selectedPath = await FolderPickerDialog.show({
         title: t('conversation:linkedDirs.chooseFolderTitle'),
       });
-      if (!selectedPath || activeSessionIdRef.current !== targetSessionId) {
+      if (
+        !selectedPath ||
+        !mountedRef.current ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
         return;
       }
       const updated = await sessionsApi.addExtraDirectory(targetSessionId, {
         path: selectedPath,
         persistToProject: false,
       });
-      if (activeSessionIdRef.current !== targetSessionId) {
+      if (
+        !mountedRef.current ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
         return;
       }
       queryClient.setQueryData(
@@ -452,19 +796,58 @@ export function SessionLinkedDirectoriesPopover({
         updated
       );
     } catch (error) {
-      if (activeSessionIdRef.current === targetSessionId) {
+      if (
+        mountedRef.current &&
+        activeSessionIdRef.current === targetSessionId
+      ) {
         toast.error(getErrorMessage(error));
       }
     } finally {
       choosingFolderRef.current = false;
-      setBusyAction(null);
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        activeSessionIdRef.current === targetSessionId
+      ) {
+        setBusyAction((prev) => (prev === 'choose-folder' ? null : prev));
+      }
     }
   }, [queryClient, sessionId, t]);
+
+  const renderManageProjectAction = () => {
+    if (!projectId) return null;
+    if (inRouterContext) {
+      return (
+        <ManageProjectLinksAction
+          projectId={projectId}
+          label={t('conversation:linkedDirs.manage')}
+          onAfterNavigate={() => setOpen(false)}
+        />
+      );
+    }
+    return (
+      <FallbackManageProjectLinksAction
+        projectId={projectId}
+        label={t('conversation:linkedDirs.manage')}
+        onAfterNavigate={() => setOpen(false)}
+      />
+    );
+  };
 
   const triggerAriaLabel =
     effectiveCount > 0
       ? t('conversation:linkedDirs.titleWithCount', { count: effectiveCount })
       : t('conversation:linkedDirs.title');
+
+  const showManageOnIsolated = isWorktreeMode && isolatedMembers.length > 0;
+  const showManageOnUnisolated =
+    isWorktreeMode &&
+    !showManageOnIsolated &&
+    unisolatedLinkedProjects.length > 0;
+  const showManageOnProjectLinks =
+    !showManageOnIsolated && !showManageOnUnisolated;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -583,33 +966,147 @@ export function SessionLinkedDirectoriesPopover({
           </div>
         ) : (
           <div>
-            {projectLinks.length > 0 ? (
+            {isWorktreeMode && isolatedMembers.length > 0 ? (
               <div
                 className="space-y-1.5"
+                data-testid="linked-dirs-isolated-section"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t('conversation:linkedDirs.isolatedMembers')}
+                  </span>
+                  {showManageOnIsolated ? renderManageProjectAction() : null}
+                </div>
+                <ul className="space-y-1">
+                  {isolatedMembers.map((repo) => {
+                    const displayBranch =
+                      workspaceBranch?.trim() || repo.target_branch;
+                    return (
+                      <li
+                        key={repo.id}
+                        className="flex items-center gap-2 rounded-md px-1.5 py-1"
+                        data-testid={`linked-dir-isolated-${repo.id}`}
+                      >
+                        <GitBranch
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span
+                            className="truncate text-sm text-foreground"
+                            title={repo.display_name}
+                          >
+                            {repo.display_name}
+                          </span>
+                          {repo.is_primary ? (
+                            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
+                              {t('conversation:linkedDirs.primaryBadge')}
+                            </span>
+                          ) : null}
+                        </div>
+                        {displayBranch ? (
+                          <span
+                            className="max-w-28 shrink-0 truncate rounded-sm border border-[var(--border-subtle)] bg-muted/50 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+                            title={displayBranch}
+                          >
+                            {displayBranch}
+                          </span>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
+            {isWorktreeMode && unisolatedLinkedProjects.length > 0 ? (
+              <div
+                className={cn(
+                  'space-y-1.5',
+                  isolatedMembers.length > 0 && 'mt-3'
+                )}
+                data-testid="linked-dirs-unisolated-section"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t('conversation:linkedDirs.unisolatedLinkedProjects')}
+                  </span>
+                  {showManageOnUnisolated ? renderManageProjectAction() : null}
+                </div>
+                <ul className="space-y-1">
+                  {unisolatedLinkedProjects.map((link) => {
+                    const isJoining = joiningProjectIds.includes(
+                      link.target_project_id
+                    );
+                    return (
+                      <li
+                        key={link.id}
+                        className="flex items-center gap-2 rounded-md px-1.5 py-1"
+                        data-testid={`linked-dir-unisolated-${link.target_project_id}`}
+                      >
+                        <FolderGit2
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-sm text-foreground"
+                            title={link.display_name}
+                          >
+                            {link.display_name}
+                          </div>
+                          <div
+                            className="truncate font-mono text-xs text-muted-foreground"
+                            title={link.resolved_path}
+                          >
+                            {link.resolved_path}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={disabled || isJoining}
+                          onClick={() => void handleJoinIsolation(link)}
+                          className="raised-control inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors disabled:opacity-50 motion-reduce:transition-none"
+                          data-testid={`linked-dir-join-isolation-${link.target_project_id}`}
+                        >
+                          {isJoining ? (
+                            <LoaderCircle
+                              className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <span>
+                            {t('conversation:linkedDirs.joinIsolation')}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
+            {visibleProjectLinks.length > 0 ? (
+              <div
+                className={cn(
+                  'space-y-1.5',
+                  isWorktreeMode &&
+                    (isolatedMembers.length > 0 ||
+                      unisolatedLinkedProjects.length > 0) &&
+                    'mt-3'
+                )}
                 data-testid="linked-dirs-project-section"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">
                     {t('conversation:linkedDirs.fromProject')}
                   </span>
-                  {projectId ? (
-                    inRouterContext ? (
-                      <ManageProjectLinksAction
-                        projectId={projectId}
-                        label={t('conversation:linkedDirs.manage')}
-                        onAfterNavigate={() => setOpen(false)}
-                      />
-                    ) : (
-                      <FallbackManageProjectLinksAction
-                        projectId={projectId}
-                        label={t('conversation:linkedDirs.manage')}
-                        onAfterNavigate={() => setOpen(false)}
-                      />
-                    )
-                  ) : null}
+                  {showManageOnProjectLinks
+                    ? renderManageProjectAction()
+                    : null}
                 </div>
                 <ul className="space-y-1">
-                  {projectLinks.map((entry) => (
+                  {visibleProjectLinks.map((entry) => (
                     <LinkedDirectoryRow key={entry.id} entry={entry} />
                   ))}
                 </ul>
@@ -620,7 +1117,11 @@ export function SessionLinkedDirectoriesPopover({
               <div
                 className={cn(
                   'space-y-1.5',
-                  projectLinks.length > 0 && 'mt-3'
+                  ((isWorktreeMode &&
+                    (isolatedMembers.length > 0 ||
+                      unisolatedLinkedProjects.length > 0)) ||
+                    visibleProjectLinks.length > 0) &&
+                    'mt-3'
                 )}
                 data-testid="linked-dirs-session-section"
               >
@@ -644,7 +1145,7 @@ export function SessionLinkedDirectoriesPopover({
               </div>
             ) : null}
 
-            {effectiveCount === 0 ? (
+            {!hasVisibleEntries ? (
               <p className="py-2 text-center text-xs text-muted-foreground">
                 {t('conversation:linkedDirs.empty')}
               </p>

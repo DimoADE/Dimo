@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 import type { Project } from 'shared/types';
 import { dateTimestamp } from '@/utils/date';
 import { listedImportedProjects } from '@/lib/importedProject';

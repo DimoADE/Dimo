@@ -258,17 +258,18 @@ impl ConversationSessionService {
             .container()
             .ensure_container_exists(&workspace)
             .await?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         let working_dir = self
             .ctx
             .host
-            .resolve_working_dir(&workspace, &container_ref, &repos)
+            .resolve_working_dir_for_members(&workspace, &container_ref, &members)
             .unwrap_or_else(|| container_ref.clone());
         let (additional_directories, _) = self
-            .resolve_session_linked_directories(
+            .resolve_session_linked_directories_for_members(
                 Some(&workspace),
                 Some(&container_ref),
-                &repos,
+                &members,
                 &working_dir,
                 effective_input.conversation_id,
             )

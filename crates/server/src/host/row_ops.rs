@@ -300,6 +300,8 @@ mod tests {
                         additions: Some(4),
                         deletions: Some(1),
                         old_path: None,
+                        repo_id: None,
+                        repo_name: None,
                     }],
                     summary: None,
                 },

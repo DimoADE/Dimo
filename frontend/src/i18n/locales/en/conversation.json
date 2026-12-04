@@ -809,7 +809,13 @@
     "noAvailableProjects": "No other projects available to link",
     "back": "Back",
     "pathMissing": "Path Missing",
-    "removeDirectory": "Remove {{name}}"
+    "removeDirectory": "Remove {{name}}",
+    "isolatedMembers": "Isolated Members",
+    "unisolatedLinkedProjects": "Linked Projects Not Yet Isolated",
+    "joinIsolation": "Add to Worktree",
+    "joinedSuccess": "Added {{name}} to worktree",
+    "joinFailed": "Failed to add {{name}} to worktree: {{error}}",
+    "primaryBadge": "Primary"
   },
   "sandboxBlocked": {
     "message": "Sandbox blocked access to \"{{name}}\" outside this workspace.",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitBranch,
   History,
@@ -13,6 +13,10 @@ import {
   FolderTree,
   GitGraph,
   Eye,
+  AlertTriangle,
+  FolderGit2,
+  MoreHorizontal,
+  Upload,
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { useWorktree } from '@/contexts/WorktreeContext';
@@ -39,6 +43,7 @@ import {
   SelectorOption,
   type SelectorOptionData,
 } from '@astryxdesign/core/Selector';
+import type { WorkspaceRepoMemberStatus } from 'shared/types';
 import { GitConflictSection } from './GitConflictSection';
 import { GitStagingArea } from './GitStagingArea';
 import { GitCommitBox } from './GitCommitBox';
@@ -47,6 +52,7 @@ import { GitLogView } from './GitLogView';
 import { GitBranchList } from './GitBranchList';
 import { GitIssuesView } from './GitIssuesView';
 import { GitPRsView } from './GitPRsView';
+import { BundleCreatePrDialog } from './BundleCreatePrDialog';
 import {
   GitWorktreeBranchSelector,
   buildDirectoryBranchGroups,
@@ -62,6 +68,12 @@ import { useAppContextMenu } from '@/components/context-menu';
 import { attemptsApi, projectsApi } from '@/lib/api';
 import { toast } from '@/components/ui/toast';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Select,
   SelectContent,
@@ -145,9 +157,12 @@ export function GitPanel() {
   }>();
   const effectiveWorkspaceId = activeWorktreeId ?? routeWorkspaceId ?? null;
   const { data: workspace } = useAttempt(effectiveWorkspaceId ?? undefined);
-  const { selectedRepoId, isLoading: attemptRepoLoading } = useAttemptRepo(
-    effectiveWorkspaceId ?? undefined
-  );
+  const {
+    repos: workspaceRepos = [],
+    selectedRepoId,
+    setSelectedRepoId,
+    isLoading: attemptRepoLoading,
+  } = useAttemptRepo(effectiveWorkspaceId ?? undefined);
 
   // When no workspace is active, fall back to the project's first repo
   const projectReposQuery = useProjectRepos(projectId, {
@@ -158,7 +173,9 @@ export function GitPanel() {
     [projectReposQuery.data]
   );
   const parentHasNoGitRepo =
-    projectReposQuery.isSuccess && projectRepos.length === 0;
+    projectReposQuery.isSuccess &&
+    projectRepos.length === 0 &&
+    workspaceRepos.length === 0;
   const { data: gitChildren = [], isLoading: gitChildrenLoading } = useQuery({
     queryKey: ['project-git-children', projectId],
     queryFn: () => projectsApi.gitChildren(projectId!),
@@ -176,19 +193,54 @@ export function GitPanel() {
     useProjectRepos(selectedGitChildId, {
       enabled: parentHasNoGitRepo && !!selectedGitChildId,
     });
+
+  const isMultiRepoBundle = !parentHasNoGitRepo && workspaceRepos.length > 1;
   const fallbackRepoId = parentHasNoGitRepo
     ? (childRepos[0]?.id ?? null)
-    : (selectedRepoId ?? projectRepos[0]?.id ?? null);
+    : (selectedRepoId ?? workspaceRepos[0]?.id ?? projectRepos[0]?.id ?? null);
 
   const workspaceId = parentHasNoGitRepo ? null : effectiveWorkspaceId;
   const repoId = fallbackRepoId;
-  const activeRepo = useMemo(
-    () =>
-      (parentHasNoGitRepo ? childRepos : projectRepos).find(
-        (repo) => repo.id === repoId
-      ) ?? null,
-    [parentHasNoGitRepo, childRepos, projectRepos, repoId]
+  const activeRepo = useMemo(() => {
+    if (parentHasNoGitRepo) {
+      return childRepos.find((repo) => repo.id === repoId) ?? null;
+    }
+    return (
+      workspaceRepos.find((repo) => repo.id === repoId) ??
+      projectRepos.find((repo) => repo.id === repoId) ??
+      null
+    );
+  }, [parentHasNoGitRepo, childRepos, workspaceRepos, projectRepos, repoId]);
+
+  const { data: repoStatuses = [], refetch: refetchRepoStatuses } = useQuery<
+    WorkspaceRepoMemberStatus[]
+  >({
+    queryKey: ['workspaceRepoStatuses', effectiveWorkspaceId],
+    queryFn: () => attemptsApi.getRepoStatuses(effectiveWorkspaceId!),
+    enabled: Boolean(effectiveWorkspaceId) && isMultiRepoBundle,
+    staleTime: 10_000,
+  });
+  const repoStatusById = useMemo(
+    () => new Map(repoStatuses.map((status) => [status.repo_id, status])),
+    [repoStatuses]
   );
+  const [bundlePushLoading, setBundlePushLoading] = useState(false);
+  const [bundlePrDialogOpen, setBundlePrDialogOpen] = useState(false);
+  const mountedRef = useRef(true);
+  const activeWorkspaceIdRef = useRef(effectiveWorkspaceId);
+  activeWorkspaceIdRef.current = effectiveWorkspaceId;
+  const pushAllInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setBundlePrDialogOpen(false);
+  }, [effectiveWorkspaceId]);
 
   const isResolvingRepo =
     !repoId &&
@@ -370,8 +422,128 @@ export function GitPanel() {
     await Promise.all([
       isReadOnlyBranchTarget ? branchDiffs.refresh() : refreshStatus(),
       refreshWorktrees(),
+      isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
     ]);
-  }, [isReadOnlyBranchTarget, branchDiffs, refreshStatus, refreshWorktrees]);
+  }, [
+    isReadOnlyBranchTarget,
+    branchDiffs,
+    refreshStatus,
+    refreshWorktrees,
+    isMultiRepoBundle,
+    refetchRepoStatuses,
+  ]);
+
+  const handleGitActionSuccess = useCallback(async () => {
+    await Promise.all([
+      refreshStatus(),
+      isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
+    ]);
+  }, [isMultiRepoBundle, refetchRepoStatuses, refreshStatus]);
+
+  const handlePushAllCommitted = useCallback(async () => {
+    const targetWorkspaceId = effectiveWorkspaceId;
+    if (!targetWorkspaceId || pushAllInFlightRef.current || bundlePushLoading) {
+      return;
+    }
+    pushAllInFlightRef.current = true;
+    setBundlePushLoading(true);
+    try {
+      let statuses = repoStatuses;
+      if (typeof attemptsApi.getRepoStatuses === 'function') {
+        try {
+          const refreshed =
+            await attemptsApi.getRepoStatuses(targetWorkspaceId);
+          if (
+            !mountedRef.current ||
+            activeWorkspaceIdRef.current !== targetWorkspaceId
+          ) {
+            return;
+          }
+          if (Array.isArray(refreshed)) {
+            statuses = refreshed;
+          }
+        } catch {
+          // Fall back to cached statuses if refresh fails.
+        }
+      }
+      if (
+        !mountedRef.current ||
+        activeWorkspaceIdRef.current !== targetWorkspaceId
+      ) {
+        return;
+      }
+      const committed = statuses.filter((member) => member.ahead > 0);
+      if (committed.length === 0) {
+        toast.info(i18n.t('panels:ui.git.bundle.noCommittedRepos'));
+        return;
+      }
+
+      let pushedCount = 0;
+      const failedNames: string[] = [];
+      for (const member of committed) {
+        if (
+          !mountedRef.current ||
+          activeWorkspaceIdRef.current !== targetWorkspaceId
+        ) {
+          return;
+        }
+        try {
+          const result = await attemptsApi.push(targetWorkspaceId, {
+            repo_id: member.repo_id,
+          });
+          if (
+            !mountedRef.current ||
+            activeWorkspaceIdRef.current !== targetWorkspaceId
+          ) {
+            return;
+          }
+          if (result.success) {
+            pushedCount += 1;
+          } else {
+            failedNames.push(member.display_name);
+          }
+        } catch {
+          if (
+            !mountedRef.current ||
+            activeWorkspaceIdRef.current !== targetWorkspaceId
+          ) {
+            return;
+          }
+          failedNames.push(member.display_name);
+        }
+      }
+
+      await handleRefreshAll();
+      if (
+        !mountedRef.current ||
+        activeWorkspaceIdRef.current !== targetWorkspaceId
+      ) {
+        return;
+      }
+
+      if (failedNames.length === 0) {
+        toast.success(
+          i18n.t('panels:ui.git.bundle.pushAllSuccess', {
+            pushed: pushedCount,
+            total: committed.length,
+          })
+        );
+      } else {
+        toast.error(
+          i18n.t('panels:ui.git.bundle.pushAllPartial', {
+            pushed: pushedCount,
+            total: committed.length,
+            failed: failedNames.join(', '),
+          })
+        );
+      }
+    } finally {
+      pushAllInFlightRef.current = false;
+      if (mountedRef.current) {
+        setBundlePushLoading(false);
+      }
+    }
+  }, [effectiveWorkspaceId, bundlePushLoading, repoStatuses, handleRefreshAll]);
 
   const {
     stageFile,
@@ -384,7 +556,7 @@ export function GitPanel() {
     workspaceId: activeTargetWorkspaceId,
     repoId,
     worktreePath: activeTargetWorktreePath,
-    onSuccess: refreshStatus,
+    onSuccess: handleGitActionSuccess,
   });
 
   const shouldPreloadDiffs =
@@ -473,6 +645,7 @@ export function GitPanel() {
         refreshStatus(),
         refreshWorktrees(),
         repoBranchesQuery.refresh(),
+        isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
       ]);
       if (activeTargetWorkspaceId) {
         void queryClient.invalidateQueries({
@@ -482,7 +655,9 @@ export function GitPanel() {
     },
     [
       gitBranches,
+      isMultiRepoBundle,
       queryClient,
+      refetchRepoStatuses,
       refreshStatus,
       refreshWorktrees,
       repoBranchesQuery,
@@ -804,6 +979,108 @@ export function GitPanel() {
         </div>
       </div>
 
+      {/* Multi-repo bundle toolbar (only shown when 2+ member repos exist) */}
+      {isMultiRepoBundle && (
+        <div
+          data-testid="git-panel-multi-repo-toolbar"
+          className="flex items-center gap-1.5 px-2 py-1.5 border-b border-border/30 shrink-0"
+        >
+          <Select
+            value={repoId ?? workspaceRepos[0]?.id ?? ''}
+            onValueChange={(nextRepoId) => setSelectedRepoId?.(nextRepoId)}
+          >
+            <SelectTrigger
+              data-testid="git-member-repo-selector"
+              aria-label={i18n.t('panels:ui.git.repoSelector.ariaLabel')}
+              className="raised-control h-8 flex-1 min-w-0 text-xs"
+            >
+              <SelectValue
+                placeholder={i18n.t('panels:ui.git.repoSelector.placeholder')}
+              />
+            </SelectTrigger>
+            <SelectContent>
+              {workspaceRepos.map((repo) => {
+                const status = repoStatusById.get(repo.id);
+                const changedCount = status
+                  ? status.changed_files + status.untracked_files
+                  : null;
+                const hasConflicts = (status?.conflict_files ?? 0) > 0;
+                return (
+                  <SelectItem
+                    key={repo.id}
+                    value={repo.id}
+                    data-testid={`git-member-repo-option-${repo.id}`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{repo.display_name}</span>
+                      {changedCount !== null ? (
+                        <span
+                          data-testid={`git-repo-changed-count-${repo.id}`}
+                          className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground tabular-nums shrink-0"
+                        >
+                          {changedCount}
+                        </span>
+                      ) : null}
+                      {hasConflicts ? (
+                        <AlertTriangle
+                          data-testid={`git-repo-conflict-icon-${repo.id}`}
+                          aria-label={i18n.t(
+                            'panels:ui.git.repoSelector.conflictsTooltip',
+                            { count: status?.conflict_files ?? 0 }
+                          )}
+                          className="h-3.5 w-3.5 shrink-0 text-destructive"
+                        />
+                      ) : null}
+                    </span>
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="git-bundle-overflow-trigger"
+                aria-label={i18n.t('panels:ui.git.bundle.moreActions')}
+                title={i18n.t('panels:ui.git.bundle.moreActions')}
+                className="raised-control flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground transition-colors"
+              >
+                {bundlePushLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                data-testid="git-bundle-push-all-item"
+                disabled={bundlePushLoading}
+                onSelect={() => {
+                  void handlePushAllCommitted();
+                }}
+              >
+                <Upload className="mr-2 h-3.5 w-3.5" />
+                <span>{i18n.t('panels:ui.git.bundle.pushAll')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="git-bundle-create-prs-item"
+                onSelect={() => {
+                  void refetchRepoStatuses?.();
+                  setBundlePrDialogOpen(true);
+                }}
+              >
+                <GitPullRequest className="mr-2 h-3.5 w-3.5" />
+                <span>{i18n.t('panels:ui.git.bundle.createPrs')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+
       {/* Row 2: Worktree/Branch two-level selector + change stats (only in Diff mode) */}
       {mode === 'diff' && (
         <div
@@ -875,7 +1152,7 @@ export function GitPanel() {
                   await queryClient.invalidateQueries({
                     queryKey: ['branchStatus', activeTargetWorkspaceId],
                   });
-                  refreshStatus();
+                  await handleGitActionSuccess();
                 } catch (error) {
                   console.error('Failed to continue conflicts:', error);
                   toast.error(
@@ -891,7 +1168,7 @@ export function GitPanel() {
                 setConflictBusy('abort');
                 try {
                   await abortConflicts();
-                  refreshStatus();
+                  await handleGitActionSuccess();
                 } catch (error) {
                   console.error('Failed to abort conflicts:', error);
                   toast.error(
@@ -1038,6 +1315,19 @@ export function GitPanel() {
           isLoading={gitHub.prsLoading}
           error={gitHub.prsError}
           onRefresh={gitHub.refreshPrs}
+        />
+      )}
+
+      {isMultiRepoBundle && effectiveWorkspaceId && bundlePrDialogOpen && (
+        <BundleCreatePrDialog
+          open={bundlePrDialogOpen}
+          onOpenChange={setBundlePrDialogOpen}
+          workspaceId={effectiveWorkspaceId}
+          defaultTitle={workspace?.name || workspace?.branch || ''}
+          repoStatuses={repoStatuses}
+          onCompleted={() => {
+            void handleRefreshAll();
+          }}
         />
       )}
     </div>

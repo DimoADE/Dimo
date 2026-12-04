@@ -12,7 +12,7 @@ use db::models::{
     project_repo::ProjectRepo,
     session::Session,
     workspace::Workspace,
-    workspace_repo::WorkspaceRepo,
+    workspace_repo::{RepoWithTargetBranch, WorkspaceRepo},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::{ConversationSessionService, is_in_flight_turn_status};
 use crate::{
     ConversationInputControl, ConversationServiceError, SessionWorkspaceSwitched,
-    SubmitConversationInput, resolve_absolute_workspace_agent_working_dir,
+    SubmitConversationInput, resolve_absolute_workspace_agent_working_dir_for_members,
 };
 
 pub const WORKSPACE_SWITCH_CONTINUATION_ORIGIN: &str = "workspace_switch";
@@ -108,13 +108,23 @@ pub async fn resolve_workspace_display_working_dir(
     pool: &SqlitePool,
     workspace: &Workspace,
 ) -> Option<String> {
-    let mut repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id)
-        .await
-        .unwrap_or_default();
-    if repos.is_empty() {
-        repos = ProjectRepo::find_repos_for_project(pool, workspace.project_id)
+    let mut members =
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id)
             .await
             .unwrap_or_default();
+    if members.is_empty() {
+        members = ProjectRepo::find_repos_for_project(pool, workspace.project_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|repo| RepoWithTargetBranch {
+                repo,
+                target_branch: String::new(),
+                member_dir_name: None,
+                source_project_id: None,
+                is_primary: false,
+            })
+            .collect();
     }
     let container_ref = match workspace.container_ref.as_deref() {
         Some(path) if !path.trim().is_empty() => path.to_string(),
@@ -125,10 +135,14 @@ pub async fn resolve_workspace_display_working_dir(
             .map(|project| project.root_path)
             .unwrap_or_default(),
     };
-    if container_ref.trim().is_empty() && repos.is_empty() {
+    if container_ref.trim().is_empty() && members.is_empty() {
         return None;
     }
-    let resolved = resolve_absolute_workspace_agent_working_dir(workspace, &container_ref, &repos);
+    let resolved = resolve_absolute_workspace_agent_working_dir_for_members(
+        workspace,
+        &container_ref,
+        &members,
+    );
     (!resolved.trim().is_empty()).then_some(resolved)
 }
 

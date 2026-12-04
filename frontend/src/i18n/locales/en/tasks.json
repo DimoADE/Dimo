@@ -218,7 +218,12 @@
     "localSessionImported": "Session imported into the current workspace.",
     "remoteSessionConnected": "Session connected to the current workspace.",
     "remoteSessionActionFailed": "The Agent session operation failed.",
-    "creating": "Creating..."
+    "creating": "Creating...",
+    "linkedReposTitle": "Linked Projects to Isolate",
+    "sharedBranchHint": "Selected repositories will share the same isolated branch name.",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "linkedRepoBranchAria": "Base branch for {{name}}"
   },
   "sessionHub": {
     "updateStatusFailed": "Failed to update session status. Please try again later.",

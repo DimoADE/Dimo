@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { useTauriTerminal } from './useTauriTerminal';
+import { useHostTerminal } from './useHostTerminal';
 
 const originalGetBoundingClientRect =
   HTMLElement.prototype.getBoundingClientRect;
@@ -81,7 +81,7 @@ function TerminalHarness({
   sessionId?: string;
   shell?: string;
 }) {
-  const { containerRef, error } = useTauriTerminal({
+  const { containerRef, error } = useHostTerminal({
     workspaceId: 'workspace-1',
     tabId: 'terminal-1',
     sessionId,
@@ -95,7 +95,7 @@ function TerminalHarness({
   );
 }
 
-describe('useTauriTerminal', () => {
+describe('useHostTerminal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     terminalInstances.length = 0;

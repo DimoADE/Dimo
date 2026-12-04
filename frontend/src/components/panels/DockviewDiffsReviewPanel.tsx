@@ -1,4 +1,5 @@
 import { useState, useRef, useMemo, useCallback, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useShallow } from 'zustand/react/shallow';
 import {
   GitCompare,
@@ -14,13 +15,15 @@ import {
   Eye,
   FolderGit2,
   GitBranch,
+  AlertTriangle,
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useWorktree } from '@/contexts/WorktreeContext';
 import { useAttempt } from '@/hooks/useAttempt';
+import { useAttemptRepo } from '@/hooks/useAttemptRepo';
 import { useDiffStream } from '@/hooks/useDiffStream';
-import { repoApi } from '@/lib/api';
+import { attemptsApi, repoApi } from '@/lib/api';
 import DiffCard from '@/components/DiffCard';
 import DiffViewSwitch, {
   DIFF_VIEW_BUTTON_COUNT,
@@ -29,9 +32,20 @@ import DiffViewSwitch, {
 import { DiffFileTree } from '@/components/diff/DiffFileTree';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
 import { ButtonGroup as AstryxButtonGroup } from '@astryxdesign/core/ButtonGroup';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useCommitDiffStore } from '@/stores/useCommitDiffStore';
 import { useGitDiffNavigationStore } from '@/stores/useGitDiffNavigationStore';
-import type { Diff, DiffChangeKind } from 'shared/types';
+import type {
+  Diff,
+  DiffChangeKind,
+  WorkspaceRepoMemberStatus,
+} from 'shared/types';
 import { useAppContextMenu } from '@/components/context-menu';
 import { toast } from '@/components/ui/toast';
 import { writeTextToClipboard } from '@/utils/clipboard';
@@ -56,8 +70,10 @@ const exceedsMax = (d: Diff, max: number) =>
     ? (d.additions ?? 0) + (d.deletions ?? 0) > max
     : true;
 
-const getDiffId = (diff: Diff, index: number) =>
-  diff.newPath || diff.oldPath || String(index);
+const getDiffId = (diff: Diff, index: number, includeRepo = false) => {
+  const base = diff.newPath || diff.oldPath || String(index);
+  return includeRepo && diff.repoId ? `${diff.repoId}:${base}` : base;
+};
 
 function normalizeDiffPath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -236,6 +252,77 @@ function DockviewDiffsReviewPanel() {
     targetToken,
   ]);
 
+  const isWorktreeStreamMode =
+    !isCommitMode && !isBranchReviewMode && !isRepoWorktreeReviewMode;
+  const { repos: workspaceRepos = [] } = useAttemptRepo(
+    streamWorkspaceId ?? undefined
+  );
+  const isMultiRepoDiff = isWorktreeStreamMode && workspaceRepos.length > 1;
+  const workspaceRepoIdsKey = useMemo(
+    () => workspaceRepos.map((repo) => repo.id).join(','),
+    [workspaceRepos]
+  );
+
+  // Re-subscribe diff stream when member repos are dynamically added/removed
+  const [streamResubscribing, setStreamResubscribing] = useState(false);
+  const prevStreamReposRef = useRef<{
+    workspaceId: string | null;
+    key: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!streamWorkspaceId || !workspaceRepoIdsKey) {
+      prevStreamReposRef.current = null;
+      setStreamResubscribing(false);
+      return;
+    }
+    const prev = prevStreamReposRef.current;
+    prevStreamReposRef.current = {
+      workspaceId: streamWorkspaceId,
+      key: workspaceRepoIdsKey,
+    };
+    if (
+      prev &&
+      prev.workspaceId === streamWorkspaceId &&
+      prev.key !== workspaceRepoIdsKey
+    ) {
+      setStreamResubscribing(true);
+      const timer = window.setTimeout(() => setStreamResubscribing(false), 0);
+      return () => {
+        window.clearTimeout(timer);
+        setStreamResubscribing(false);
+      };
+    }
+    setStreamResubscribing(false);
+  }, [streamWorkspaceId, workspaceRepoIdsKey]);
+
+  const { data: repoStatuses = [] } = useQuery<WorkspaceRepoMemberStatus[]>({
+    queryKey: ['workspaceRepoStatuses', streamWorkspaceId],
+    queryFn: () =>
+      typeof attemptsApi?.getRepoStatuses === 'function'
+        ? attemptsApi.getRepoStatuses(streamWorkspaceId!)
+        : Promise.resolve([]),
+    enabled: isMultiRepoDiff && Boolean(streamWorkspaceId),
+    staleTime: 10_000,
+  });
+
+  const repoStatusById = useMemo(
+    () => new Map(repoStatuses.map((status) => [status.repo_id, status])),
+    [repoStatuses]
+  );
+
+  const [selectedRepoFilter, setSelectedRepoFilter] = useState<string>('all');
+  useEffect(() => {
+    setSelectedRepoFilter('all');
+  }, [streamWorkspaceId]);
+  useEffect(() => {
+    if (
+      selectedRepoFilter !== 'all' &&
+      !workspaceRepos.some((repo) => repo.id === selectedRepoFilter)
+    ) {
+      setSelectedRepoFilter('all');
+    }
+  }, [selectedRepoFilter, workspaceRepos]);
+
   // Worktree diff mode (existing streaming functionality)
   const {
     diffs: worktreeDiffs,
@@ -243,17 +330,34 @@ function DockviewDiffsReviewPanel() {
     isInitialized,
   } = useDiffStream(
     streamWorkspaceId,
-    !isCommitMode && !isBranchReviewMode && !isRepoWorktreeReviewMode
+    isWorktreeStreamMode && !streamResubscribing
   );
 
   // Select data source based on mode
-  const diffs = isCommitMode
+  const rawDiffs = isCommitMode
     ? commitDiffs
     : isBranchReviewMode
       ? reviewSource.diffs
       : isRepoWorktreeReviewMode
         ? repoWorktreeState.diffs
         : worktreeDiffs;
+
+  const diffCountByRepoId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of rawDiffs) {
+      if (entry.repoId) {
+        counts.set(entry.repoId, (counts.get(entry.repoId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [rawDiffs]);
+
+  const diffs = useMemo(() => {
+    if (!isMultiRepoDiff || selectedRepoFilter === 'all') {
+      return rawDiffs;
+    }
+    return rawDiffs.filter((entry) => entry.repoId === selectedRepoFilter);
+  }, [isMultiRepoDiff, rawDiffs, selectedRepoFilter]);
 
   const error = isCommitMode
     ? null
@@ -294,7 +398,14 @@ function DockviewDiffsReviewPanel() {
   const [loadingTimedOut, setLoadingTimedOut] = useState(false);
   const [stickyFileId, setStickyFileId] = useState<string | null>(null);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
-  const ids = useMemo(() => diffs.map((d, i) => getDiffId(d, i)), [diffs]);
+  const resolveDiffId = useCallback(
+    (d: Diff, index: number) => getDiffId(d, index, isMultiRepoDiff),
+    [isMultiRepoDiff]
+  );
+  const ids = useMemo(
+    () => diffs.map((d, i) => resolveDiffId(d, i)),
+    [diffs, resolveDiffId]
+  );
   const isLargeChangeSet = useMemo(
     () =>
       diffs.reduce(
@@ -316,13 +427,13 @@ function DockviewDiffsReviewPanel() {
     };
   }, []);
 
-  // Reset collapse state when switching modes, commit, workspace attempt, or review source
+  // Reset collapse state when switching modes, commit, workspace attempt, repo filter, or review source
   useEffect(() => {
     setCollapsedIds(new Set());
     setProcessedIds(new Set());
     setStickyFileId(null);
     setSelectedFileId(null);
-  }, [commitSha, streamWorkspaceId, reviewSourceKey]);
+  }, [commitSha, streamWorkspaceId, reviewSourceKey, selectedRepoFilter]);
 
   // Safety timeout: if not initialized within 5s, stop showing spinner
   useEffect(() => {
@@ -394,7 +505,7 @@ function DockviewDiffsReviewPanel() {
   useEffect(() => {
     if (diffs.length === 0) return;
     const newDiffs = diffs
-      .map((d, i) => ({ diff: d, index: i, id: getDiffId(d, i) }))
+      .map((d, i) => ({ diff: d, index: i, id: resolveDiffId(d, i) }))
       .filter(({ id }) => !processedIds.has(id));
 
     if (newDiffs.length === 0) return;
@@ -413,7 +524,7 @@ function DockviewDiffsReviewPanel() {
     if (toCollapse.length > 0) {
       setCollapsedIds((prev) => new Set([...prev, ...toCollapse]));
     }
-  }, [activeLargeDiffId, diffs, processedIds]);
+  }, [activeLargeDiffId, diffs, processedIds, resolveDiffId]);
 
   const toggle = useCallback((id: string) => {
     setCollapsedIds((prev) => {
@@ -447,16 +558,32 @@ function DockviewDiffsReviewPanel() {
   );
 
   useEffect(() => {
-    if (!targetPath || diffs.length === 0) return;
+    if (!targetPath || rawDiffs.length === 0) return;
 
     const targetEntryIndex = diffs.findIndex((diff) => {
       const candidate = diff.newPath || diff.oldPath || '';
       return pathsReferToSameDiffFile(candidate, targetPath);
     });
 
-    if (targetEntryIndex < 0) return;
+    if (targetEntryIndex < 0) {
+      if (isMultiRepoDiff && selectedRepoFilter !== 'all') {
+        const matchingRawDiff = rawDiffs.find((diff) => {
+          const candidate = diff.newPath || diff.oldPath || '';
+          return pathsReferToSameDiffFile(candidate, targetPath);
+        });
+        if (matchingRawDiff) {
+          const matchedRepoId =
+            matchingRawDiff.repoId &&
+            workspaceRepos.some((repo) => repo.id === matchingRawDiff.repoId)
+              ? matchingRawDiff.repoId
+              : 'all';
+          setSelectedRepoFilter(matchedRepoId);
+        }
+      }
+      return;
+    }
 
-    const targetId = getDiffId(diffs[targetEntryIndex], targetEntryIndex);
+    const targetId = resolveDiffId(diffs[targetEntryIndex], targetEntryIndex);
     if (sidebarCollapsed) {
       setSidebarCollapsed(false);
     }
@@ -465,10 +592,15 @@ function DockviewDiffsReviewPanel() {
   }, [
     clearTargetPath,
     diffs,
+    isMultiRepoDiff,
+    rawDiffs,
+    resolveDiffId,
     scrollToFile,
+    selectedRepoFilter,
     sidebarCollapsed,
     targetPath,
     targetToken,
+    workspaceRepos,
   ]);
 
   // Sticky file header tracking via IntersectionObserver
@@ -732,13 +864,67 @@ function DockviewDiffsReviewPanel() {
           </div>
         )}
 
-        {diffs.length > 0 && (
+        {(diffs.length > 0 || isMultiRepoDiff) && (
           <div
             ref={toolbarRef}
-            className="diff-review-toolbar flex shrink-0 items-start justify-between gap-2 px-3 pb-1.5 pt-0"
+            className="diff-review-toolbar flex shrink-0 items-center justify-between gap-2 px-3 pb-1.5 pt-0"
           >
-            <DiffViewSwitch visibleLabelCount={visibleLabelCount} />
-            {!isLargeChangeSet && (
+            {isMultiRepoDiff && (
+              <Select
+                value={selectedRepoFilter}
+                onValueChange={setSelectedRepoFilter}
+              >
+                <SelectTrigger
+                  data-testid="diff-repo-filter"
+                  aria-label={t('diffsReviewPanel.repoFilterAria')}
+                  className="raised-control h-8 w-auto min-w-[144px] max-w-[220px] shrink-0 text-xs"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all" data-testid="diff-repo-option-all">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">
+                        {t('diffsReviewPanel.allRepos')}
+                      </span>
+                      <span className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground tabular-nums shrink-0">
+                        {rawDiffs.length}
+                      </span>
+                    </span>
+                  </SelectItem>
+                  {workspaceRepos.map((repo) => {
+                    const count = diffCountByRepoId.get(repo.id) ?? 0;
+                    const hasConflicts =
+                      (repoStatusById.get(repo.id)?.conflict_files ?? 0) > 0;
+                    return (
+                      <SelectItem
+                        key={repo.id}
+                        value={repo.id}
+                        data-testid={`diff-repo-option-${repo.id}`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{repo.display_name}</span>
+                          <span className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground tabular-nums shrink-0">
+                            {count}
+                          </span>
+                          {hasConflicts ? (
+                            <AlertTriangle
+                              data-testid={`diff-repo-conflict-icon-${repo.id}`}
+                              className="h-3.5 w-3.5 shrink-0 text-destructive"
+                            />
+                          ) : null}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            )}
+            {diffs.length > 0 && (
+              <DiffViewSwitch visibleLabelCount={visibleLabelCount} />
+            )}
+            {diffs.length > 0 && !isLargeChangeSet && (
               <AstryxButtonGroup
                 label={
                   allCollapsed
@@ -827,6 +1013,8 @@ function DockviewDiffsReviewPanel() {
                 </div>
               ) : isCommitMode ? (
                 t('diffsReviewPanel.commitNoFileChanges')
+              ) : isMultiRepoDiff && selectedRepoFilter !== 'all' ? (
+                t('diffsReviewPanel.noChangesInRepo')
               ) : (
                 t('diffsReviewPanel.noChangesYet')
               )}
@@ -836,10 +1024,10 @@ function DockviewDiffsReviewPanel() {
               .map((diff, idx) => ({ diff, idx }))
               .filter(({ diff, idx }) => {
                 if (!isLargeChangeSet) return true;
-                return getDiffId(diff, idx) === activeLargeDiffId;
+                return resolveDiffId(diff, idx) === activeLargeDiffId;
               })
               .map(({ diff, idx }) => {
-                const id = getDiffId(diff, idx);
+                const id = resolveDiffId(diff, idx);
                 return (
                   <div
                     key={id}
@@ -931,7 +1119,7 @@ function DockviewDiffsReviewPanel() {
                   </span>
                   <div className="ml-auto flex items-center gap-1.5">
                     <span className="group/files relative inline-flex items-center">
-                      <span className="inline-flex items-center text-xs text-muted-foreground leading-none">
+                      <span className="inline-flex items-center text-xs text-muted-foreground leading-none tabular-nums">
                         {fileCount} Files
                       </span>
                       <span
@@ -955,9 +1143,9 @@ function DockviewDiffsReviewPanel() {
                 </div>
                 <div className="flex-1 overflow-y-auto py-1">
                   <DiffFileTree
-                    key={`diff-tree-${targetToken}`}
+                    key={`diff-tree-${targetToken}-${selectedRepoFilter}`}
                     files={diffs.map((diff, idx) => {
-                      const id = getDiffId(diff, idx);
+                      const id = resolveDiffId(diff, idx);
                       const badge =
                         changeBadge[diff.change] || changeBadge.modified;
                       return {
