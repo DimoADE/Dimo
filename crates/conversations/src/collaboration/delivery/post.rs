@@ -96,7 +96,10 @@ pub(crate) async fn post_to_space_inner_with_extra(
     };
     let base_operation_id = input.operation_id;
     let mut message_id = input.operation_id.to_string();
-    let request = post_fingerprint(&input, content, &actor);
+    let mut request = post_fingerprint(&input, content, &actor);
+    if sender.is_none() {
+        turn_delivery.delivery_mode.annotate(&mut request);
+    }
     let mut targets = resolve_targets(pool, &input.space_id, sender, &input.to, content).await?;
     if targets
         .iter()
@@ -331,6 +334,13 @@ pub(crate) async fn post_to_space_inner_with_extra(
     let published = now_stamp();
     let sent_to = unique_cross_chat_peers(&input.space_id, &targets);
     let mut extra = extra_envelope;
+    extra.remove("deliveryMode");
+    if sender.is_none() && turn_delivery.delivery_mode != AssistantDeliveryMode::Queue {
+        extra.insert(
+            "deliveryMode".to_string(),
+            json!(turn_delivery.delivery_mode),
+        );
+    }
     if !sent_to.is_empty() {
         extra.insert("crossChatSentTo".to_string(), json!(sent_to));
     }

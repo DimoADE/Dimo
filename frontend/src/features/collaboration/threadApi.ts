@@ -4,6 +4,8 @@ import {
   type SidebarItem,
   type SpaceMember,
 } from './spaceModel';
+import type { CollaborationSendMode } from './space/collaborationComposerQueue';
+import type { CollaborationPostResult } from './space/collaborationPostResult';
 
 /** Minimal shape of the collaboration RPC used by the page. */
 export type CollaborationCaller = <T>(
@@ -264,15 +266,17 @@ export async function postDirectMessage(
   content: string,
   operationId: string,
   to?: readonly string[],
-  inReplyTo?: string | null
-): Promise<{ seq?: number }> {
-  const result = await collab<{ seq?: number } | null>(
+  inReplyTo?: string | null,
+  deliveryMode?: CollaborationSendMode
+): Promise<CollaborationPostResult> {
+  const result = await collab<CollaborationPostResult | null>(
     'collaboration',
     'space.post',
     {
       spaceId: threadId,
       content,
       operationId,
+      ...(deliveryMode ? { deliveryMode } : {}),
       ...(to && to.length > 0 ? { to: [...to] } : {}),
       ...(inReplyTo ? { inReplyTo } : {}),
     }

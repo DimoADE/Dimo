@@ -1,11 +1,10 @@
-import { AtSign, Paperclip, Sparkles } from 'lucide-react';
+import { AtSign, Paperclip, Sparkles, X } from 'lucide-react';
 import { PermissionRequestStack } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { Button } from '@/components/ui/button';
 import { Slot } from '@/components/plugins/Slot';
 import { ActionBarUtilityButtons } from '@/components/tasks/follow-up/ActionBarUtilityButtons';
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { ComposerPrimaryActionButton } from '@/components/tasks/follow-up/ComposerPrimaryActionButton';
-import { ComposerTabDock } from '@/components/tasks/follow-up/ComposerTabDock';
 import { ConversationStatusDock } from '@/components/tasks/follow-up/ConversationStatusDock';
 import { SessionComposerFrame } from '@/components/tasks/follow-up/SessionComposerFrame';
 import {
@@ -40,6 +39,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BotSpaceSessionSettings } from './BotSpaceSessionSettings';
 import { useCollaborationSpacePick } from './SpaceContext';
 import { useSpaceMemberNotices } from './useSpaceMemberNotices';
+import { CollaborationQueueDock } from './CollaborationQueueDock';
+import { CollaborationSendModeControl } from './CollaborationSendModeControl';
+import {
+  readCollaborationSendMode,
+  writeCollaborationSendMode,
+  type CollaborationSendMode,
+} from './collaborationComposerQueue';
+import { surfaceErrorCopy } from '../spaceModel';
 
 const COMPOSER_DOCK_PICK_KEYS = [
   'activeBotConversationId',
@@ -74,6 +81,13 @@ const COMPOSER_DOCK_PICK_KEYS = [
   'setReplyingTo',
   'spaceMemberRefs',
   'spaceQueuedMessages',
+  'spaceQueueTargets',
+  'spaceQueueBusy',
+  'spaceQueueError',
+  'spaceDelayedInputs',
+  'editingSpaceMessageId',
+  'cancelSpaceQueueEdit',
+  'handleMoveSpaceQueuedMessage',
   't',
   'userDelayedSpaceMessages',
   'visibleRoster',
@@ -115,6 +129,13 @@ export const ComposerDock = memo(function ComposerDock() {
     setReplyingTo,
     spaceMemberRefs,
     spaceQueuedMessages,
+    spaceQueueTargets,
+    spaceQueueBusy,
+    spaceQueueError,
+    spaceDelayedInputs,
+    editingSpaceMessageId,
+    cancelSpaceQueueEdit,
+    handleMoveSpaceQueuedMessage,
     t,
     userDelayedSpaceMessages,
     visibleRoster,
@@ -125,8 +146,32 @@ export const ComposerDock = memo(function ComposerDock() {
   const showBotSessionLoadingNotice = Boolean(
     isPrivateChatActive && isBotSessionLoading
   );
-  const composerDisabled = sending || showBotSessionLoadingNotice;
+  const composerDisabled =
+    sending || Boolean(spaceQueueBusy) || showBotSessionLoadingNotice;
   const isEditable = Boolean(selected) && !composerDisabled;
+  const [sendPreference, setSendPreference] = useState(() => ({
+    workspace,
+    mode: readCollaborationSendMode(workspace),
+  }));
+  const sendMode =
+    sendPreference.workspace === workspace
+      ? sendPreference.mode
+      : readCollaborationSendMode(workspace);
+  const changeSendMode = (mode: CollaborationSendMode) => {
+    writeCollaborationSendMode(workspace, mode);
+    setSendPreference({ workspace, mode });
+  };
+  const submitInFlightRef = useRef(false);
+  const submit = (value: string) => {
+    if (composerDisabled || submitInFlightRef.current) return false;
+    if (!editingSpaceMessageId && trySubmitAutomateSlash(value)) return true;
+    if (!value.trim() && attachedImages.length === 0) return false;
+    submitInFlightRef.current = true;
+    void Promise.resolve(send(value, sendMode)).finally(() => {
+      submitInFlightRef.current = false;
+    });
+    return true;
+  };
 
   const handleOpenMemberSession = useCallback(
     (member: SpaceMember) => {
@@ -393,7 +438,8 @@ export const ComposerDock = memo(function ComposerDock() {
     ]
   );
 
-  const isAutomateDraft = isAutomateSlashCommand(draft);
+  const isAutomateDraft =
+    !editingSpaceMessageId && isAutomateSlashCommand(draft);
 
   return (
     <>
@@ -419,23 +465,68 @@ export const ComposerDock = memo(function ComposerDock() {
               />
             </div>
           ) : null}
+          {spaceQueueError ? (
+            <p role="alert" className="px-3 py-1 text-xs text-destructive">
+              {surfaceErrorCopy(spaceQueueError)}
+            </p>
+          ) : null}
+          {editingSpaceMessageId ? (
+            <div className="flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate">
+                {i18n.t('panels:collaborationSpace.sendMode.editing', {
+                  defaultValue: 'Editing queued message',
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                disabled={composerDisabled}
+                onClick={cancelSpaceQueueEdit}
+                title={i18n.t('panels:collaborationSpace.sendMode.cancelEdit', {
+                  defaultValue: 'Cancel editing',
+                })}
+                aria-label={i18n.t(
+                  'panels:collaborationSpace.sendMode.cancelEdit',
+                  { defaultValue: 'Cancel editing' }
+                )}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          ) : null}
           <SessionComposerFrame
             onFocus={markDraftTargetFocused}
             tabs={
-              <ComposerTabDock
+              <CollaborationQueueDock
+                isPrivateChat={isPrivateChatActive}
+                targets={spaceQueueTargets}
                 dismissalScope={
                   activeDirectThreadId ?? selected.space_id ?? null
                 }
                 queuedMessages={spaceQueuedMessages}
-                delayedMessages={userDelayedSpaceMessages}
+                delayedMessages={[
+                  ...(spaceDelayedInputs ?? []),
+                  ...userDelayedSpaceMessages,
+                ]}
                 notices={tabNotices}
-                onEditQueuedMessage={handleEditSpaceQueuedMessage}
-                onDeleteQueuedMessage={(message) => {
-                  void handleDeleteSpaceQueuedMessage(message);
-                }}
+                onEditQueuedMessage={
+                  spaceQueueBusy ? undefined : handleEditSpaceQueuedMessage
+                }
+                onMoveQueuedMessage={
+                  spaceQueueBusy ? undefined : handleMoveSpaceQueuedMessage
+                }
+                onDeleteQueuedMessage={
+                  spaceQueueBusy
+                    ? undefined
+                    : (message) => {
+                        void handleDeleteSpaceQueuedMessage(message);
+                      }
+                }
                 onDelayQueuedMessage={
                   // delaySeconds is not supported for private chats.
-                  activeDirectThreadId
+                  activeDirectThreadId || spaceQueueBusy
                     ? undefined
                     : (message, delaySeconds) => {
                         void handleDelaySpaceQueuedMessage(
@@ -493,7 +584,7 @@ export const ComposerDock = memo(function ComposerDock() {
 
             <SessionComposerInput
               value={draft}
-              disabled={sending}
+              disabled={sending || Boolean(spaceQueueBusy)}
               placeholder={
                 replyingTo ? i18n.t('panels:collabCopy.replyPlaceholder') : ''
               }
@@ -507,13 +598,7 @@ export const ComposerDock = memo(function ComposerDock() {
                 spaceMembers: spaceMemberRefs,
               }}
               onChange={setDraft}
-              onSubmit={(value) => {
-                if (composerDisabled) return false;
-                if (trySubmitAutomateSlash(value)) return true;
-                if (!value.trim() && attachedImages.length === 0) return false;
-                void send(value);
-                return true;
-              }}
+              onSubmit={submit}
               onAttachImages={(files) => {
                 void handleAttachFiles(files);
               }}
@@ -583,17 +668,29 @@ export const ComposerDock = memo(function ComposerDock() {
                   isAttemptRunning: sending,
                 }}
               />
+              {!editingSpaceMessageId ? (
+                <CollaborationSendModeControl
+                  value={sendMode}
+                  onChange={changeSendMode}
+                  disabled={composerDisabled}
+                />
+              ) : null}
               <ComposerPrimaryActionButton
                 action="send"
-                label={t('collaborationSpace.send', '发送')}
+                label={
+                  editingSpaceMessageId
+                    ? i18n.t('panels:collaborationSpace.sendMode.saveEdit', {
+                        defaultValue: 'Save queued message',
+                      })
+                    : t('collaborationSpace.send', '发送')
+                }
                 pending={sending}
                 disabled={
                   (!draft.trim() && attachedImages.length === 0) ||
                   composerDisabled
                 }
                 onClick={() => {
-                  if (trySubmitAutomateSlash(draft)) return;
-                  void send(draft);
+                  submit(draft);
                 }}
               />
             </div>

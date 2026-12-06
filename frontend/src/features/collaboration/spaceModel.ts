@@ -2618,6 +2618,7 @@ export type PendingDirectMessage = {
   threadId: string;
   content: string;
   createdAt: number;
+  receipts?: DeliveryReceipt[];
 };
 
 type ListedDirectMessage = {

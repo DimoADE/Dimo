@@ -67,6 +67,46 @@ pub(crate) async fn input_count(pool: &SqlitePool, conversation: Uuid) -> i64 {
         .unwrap()
 }
 
+pub(crate) async fn dispatch_first_input(
+    pool: &SqlitePool,
+    conversation: Uuid,
+    turn_id: Uuid,
+) -> Option<Uuid> {
+    let Some(claim) = crate::ConversationInputControl::new(pool.clone())
+        .claim_next(conversation, chrono::Duration::seconds(30))
+        .await
+        .unwrap()
+    else {
+        return None;
+    };
+    let event = agents::ConversationEvent::ConversationInput {
+        event: agents::conversation::ConversationInputEvent::Dispatched {
+            input_id: claim.input.id,
+            claim_token: claim.claim_token,
+            turn_id,
+        },
+    };
+    crate::ConversationEventAppender::append(
+        pool,
+        db::models::conversation_event::AppendConversationEvent {
+            id: Uuid::new_v4(),
+            conversation_id: conversation,
+            turn_id: None,
+            binding_id: None,
+            connection_id: None,
+            prompt_id: None,
+            source: "system",
+            event_kind: "conversation_input",
+            normalized_json: &serde_json::to_string(&event).unwrap(),
+            raw_json: None,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .unwrap();
+    Some(turn_id)
+}
+
 pub(crate) async fn mark_running(pool: &SqlitePool, conversation: Uuid) -> Uuid {
     let turn = Uuid::new_v4();
     sqlx::query(

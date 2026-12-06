@@ -30,6 +30,20 @@ use crate::host::events::{
 
 const SESSION_PANEL_ID: &str = "ai-chat";
 
+fn parse_delivery_mode(
+    input: &Value,
+) -> Result<collaboration::AssistantDeliveryMode, CollaborationHostError> {
+    match input.get("deliveryMode") {
+        None => Ok(collaboration::AssistantDeliveryMode::Queue),
+        Some(mode) => serde_json::from_value(mode.clone()).map_err(|_| {
+            CollaborationHostError::new(
+                "invalid_delivery_mode",
+                "deliveryMode must be queue, guide, or interrupt",
+            )
+        }),
+    }
+}
+
 pub struct HostCollaborationHost {
     pool: SqlitePool,
     events: Arc<HostEventBus>,
@@ -1171,7 +1185,8 @@ impl HostCollaborationHost {
         input: &Value,
     ) -> Result<Value, CollaborationHostError> {
         let operation_id = required_uuid(input, &["operationId", "operation_id"])?;
-        let delivery = self.delivery.lock().expect("delivery").clone();
+        let mut delivery = self.delivery.lock().expect("delivery").clone();
+        delivery.delivery_mode = parse_delivery_mode(input)?;
         let (posted, _workspace_id, member) = collaboration::post_direct_message_with(
             &self.pool,
             collaboration::PostDirectMessage {
@@ -1257,7 +1272,8 @@ impl HostCollaborationHost {
             .get("delaySeconds")
             .or_else(|| input.get("delay_seconds"))
             .and_then(Value::as_i64);
-        let delivery = self.delivery.lock().expect("delivery").clone();
+        let mut delivery = self.delivery.lock().expect("delivery").clone();
+        delivery.delivery_mode = parse_delivery_mode(input)?;
         let posted = collaboration::post_to_space_delayed_with(
             &self.pool,
             collaboration::PostToSpace {
@@ -2151,6 +2167,28 @@ mod tests {
 
     use super::*;
     use crate::host::events::COLLABORATION_SPACE_CHANGED_EVENT;
+
+    #[test]
+    fn delivery_mode_contract_defaults_and_rejects_invalid_values() {
+        use collaboration::AssistantDeliveryMode;
+        assert_eq!(
+            parse_delivery_mode(&json!({})).unwrap(),
+            AssistantDeliveryMode::Queue
+        );
+        for (raw, expected) in [
+            ("queue", AssistantDeliveryMode::Queue),
+            ("guide", AssistantDeliveryMode::Guide),
+            ("interrupt", AssistantDeliveryMode::Interrupt),
+        ] {
+            assert_eq!(
+                parse_delivery_mode(&json!({"deliveryMode":raw})).unwrap(),
+                expected
+            );
+        }
+        for value in [Value::Null, json!(false), json!(3), json!("unknown")] {
+            assert!(parse_delivery_mode(&json!({"deliveryMode":value})).is_err());
+        }
+    }
 
     async fn setup_pool() -> SqlitePool {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")

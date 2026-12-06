@@ -163,6 +163,31 @@ describe('threadApi', () => {
     });
   });
 
+  it.each(['queue', 'interrupt', 'guide'] as const)(
+    'forwards %s delivery mode and returns recipient input receipts',
+    async (deliveryMode) => {
+      const receipts = [{ conversation_id: 'conv-1', input_id: 'input-1' }];
+      const call = caller(() => ({ seq: 10, receipts }));
+      await expect(
+        postDirectMessage(
+          call,
+          'direct:m1',
+          'hi',
+          'op-1',
+          undefined,
+          null,
+          deliveryMode
+        )
+      ).resolves.toEqual({ seq: 10, receipts });
+      expect(call).toHaveBeenCalledWith('collaboration', 'space.post', {
+        spaceId: 'direct:m1',
+        content: 'hi',
+        operationId: 'op-1',
+        deliveryMode,
+      });
+    }
+  );
+
   it('posts DM messages with an inReplyTo target', async () => {
     const call = caller(() => ({ seq: 11 }));
     await postDirectMessage(

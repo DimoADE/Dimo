@@ -166,6 +166,50 @@ pub const COLLABORATION_LIMIT_NOTICE_EN: &str =
 #[async_trait]
 pub trait IdleTurnDispatcher: Send + Sync {
     async fn start_if_idle(&self, conversation_id: Uuid) -> Result<Option<Uuid>, String>;
+
+    async fn deliver_running_input(
+        &self,
+        _conversation_id: Uuid,
+        _input_id: Uuid,
+        _expected_turn_id: Uuid,
+        _mode: AssistantDeliveryMode,
+    ) -> Result<Option<Uuid>, String> {
+        Err("Running input delivery is unavailable".to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantDeliveryMode {
+    #[default]
+    Queue,
+    Interrupt,
+    Guide,
+}
+
+impl AssistantDeliveryMode {
+    pub(crate) fn annotate(self, value: &mut Value) {
+        if self != Self::Queue {
+            value["deliveryMode"] = serde_json::to_value(self).expect("delivery mode");
+        }
+    }
+
+    pub(crate) fn from_envelope(envelope: &Value) -> Result<Self, CollaborationError> {
+        envelope
+            .get("deliveryMode")
+            .map_or(Ok(Self::Queue), |mode| {
+                serde_json::from_value(mode.clone()).map_err(|error| {
+                    CollaborationError::new("invalid_delivery_mode", error.to_string())
+                })
+            })
+    }
+}
+
+pub(crate) fn running_input_operation_id(input_id: Uuid) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        format!("collaboration-delivery:{input_id}").as_bytes(),
+    )
 }
 
 /// Stops the Agent turn behind a collaboration turn. Interrupting is a control
@@ -185,6 +229,7 @@ pub trait TurnInterruptor: Send + Sync {
 /// them.
 #[derive(Clone, Default)]
 pub struct DeliveryContext {
+    pub delivery_mode: AssistantDeliveryMode,
     pub publisher: Option<Arc<dyn crate::ConversationEventPublisher>>,
     pub dispatcher: Option<Arc<dyn IdleTurnDispatcher>>,
     pub interruptor: Option<Arc<dyn TurnInterruptor>>,

@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithQueryClient as render } from '@/test/QueryClientHarness';
 import { sessionsApi } from '@/lib/api';
+import { conversationApi } from '@/features/conversation/conversationApi';
+import type { ConversationInputView } from 'shared/types';
 
 import { useCollaborationLayoutStore } from './collaborationLayoutStore';
 import { CollaborationSpacePage } from './CollaborationSpacePage';
@@ -737,6 +739,273 @@ describe('CollaborationSpacePage', () => {
       expect(radioEl.querySelector('svg')).toBeTruthy();
     }
   }, 45_000);
+
+  it('saves a durable group queue edit without posting and restores the original composer draft', async () => {
+    const user = userEvent.setup();
+    let queued: ConversationInputView = {
+      id: 'durable-queued',
+      conversationId: 'conv-1',
+      operationId: 'accepted-operation',
+      revision: 3n,
+      sortKey: 1024n,
+      status: 'queued',
+      principal: {},
+      claimToken: null,
+      claimDeadline: null,
+      turnId: null,
+      createdAt: '',
+      updatedAt: '',
+      payload: {
+        agentId: 'claude_code',
+        workspaceId: 'workspace-1',
+        text: '[Message from Person]\nQueued body',
+        displayText: 'Queued body',
+        collaborationOrigin: {
+          spaceId: 's1',
+          threadKind: 'group',
+          senderKind: 'user',
+          senderNickname: 'Person',
+        },
+      },
+    };
+    const list = vi
+      .spyOn(conversationApi, 'listInputs')
+      .mockImplementation(async (id) => (id === 'conv-1' ? [queued] : []));
+    const update = vi
+      .spyOn(conversationApi, 'updateInput')
+      .mockImplementation(async (request) => {
+        queued = { ...queued, revision: 4n, payload: request.payload };
+        return queued;
+      });
+    const view = renderPage();
+    try {
+      await screen.findAllByText('你好');
+      const editor = getComposerEditor();
+      await user.click(editor);
+      await user.type(editor, 'Original draft');
+      await user.click(await screen.findByRole('tab', { name: /消息队列/ }));
+      await user.click(screen.getByRole('button', { name: '编辑队列消息' }));
+      await waitFor(() => expect(editor).toHaveTextContent('Queued body'));
+      await user.clear(editor);
+      await user.type(editor, 'Edited queued body');
+      await user.click(screen.getByRole('button', { name: '保存待发送消息' }));
+      await waitFor(() => expect(editor).toHaveTextContent('Original draft'));
+      expect(update).toHaveBeenCalledWith({
+        conversationId: 'conv-1',
+        inputId: 'durable-queued',
+        expectedRevision: 3,
+        payload: {
+          ...queued.payload,
+          text: '[Message from Person]\nEdited queued body',
+          displayText: 'Edited queued body',
+        },
+      });
+      expect(
+        collaborationCall.mock.calls.filter((call) => call[1] === 'space.post')
+      ).toHaveLength(0);
+      await user.click(screen.getByRole('tab', { name: /消息队列/ }));
+      await user.click(screen.getByRole('button', { name: '编辑队列消息' }));
+      view.unmount();
+      const remounted = renderPage();
+      await waitFor(() =>
+        expect(getComposerEditor()).toHaveTextContent('Original draft')
+      );
+      remounted.unmount();
+    } finally {
+      view.unmount();
+      list.mockRestore();
+      update.mockRestore();
+    }
+  });
+
+  it.each(['group', 'dm'] as const)(
+    'recovers from a persisted %s mode failure with an explicit edited send',
+    async (target) => {
+      const user = userEvent.setup();
+      const defaultImpl = collaborationCall.getMockImplementation();
+      let posted = false;
+      collaborationCall.mockImplementation(
+        async (
+          capability: string,
+          method: string,
+          input?: Record<string, unknown>
+        ) => {
+          if (target === 'dm' && method === 'thread.listSidebar')
+            return {
+              items: [
+                {
+                  kind: 'dm',
+                  thread_id: 'direct:mem-a',
+                  space_id: 'unassigned:workspace-1',
+                  name: '小A',
+                  member: {
+                    member_id: 'mem-a',
+                    name: '小A',
+                    conversation_id: 'conv-1',
+                  },
+                },
+              ],
+            };
+          if (method === 'space.post') {
+            posted = true;
+            return {
+              messageId: 'accepted-mode-failure',
+              seq: 4,
+              deliveries: [
+                {
+                  conversation_id: 'conv-1',
+                  nickname: '小A',
+                  delivered: 'failed',
+                  error_code: 'delivery_mode_failed',
+                },
+              ],
+            };
+          }
+          if (posted && method === 'space.listMessages')
+            throw new Error('refresh unavailable');
+          return defaultImpl?.(capability, method, input);
+        }
+      );
+      renderPage();
+      if (target === 'dm')
+        await user.click(await screen.findByRole('button', { name: '小A' }));
+      else await screen.findAllByText('你好');
+      await user.click(screen.getByRole('button', { name: /发送模式:/ }));
+      await user.click(
+        await screen.findByRole('menuitemradio', { name: '下次工具前引导' })
+      );
+      const editor = getComposerEditor();
+      await user.click(editor);
+      await user.type(editor, 'Guide this turn');
+      await user.click(screen.getByRole('button', { name: '发送' }));
+      expect(
+        await screen.findByText(
+          '所选发送模式失败。消息已保存，未改用其他模式投递。'
+        )
+      ).toBeVisible();
+      expect(editor).toHaveTextContent('Guide this turn');
+      const posts = collaborationCall.mock.calls.filter(
+        (call) => call[1] === 'space.post'
+      );
+      expect(posts).toHaveLength(1);
+      expect(posts[0][2]).toMatchObject({ deliveryMode: 'guide' });
+      await user.click(screen.getByRole('button', { name: /发送模式:/ }));
+      await user.click(
+        await screen.findByRole('menuitemradio', { name: '回合结束后发送' })
+      );
+      await user.clear(editor);
+      await user.type(editor, 'Edited recovery');
+      await user.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() =>
+        expect(
+          collaborationCall.mock.calls.filter(
+            (call) => call[1] === 'space.post'
+          )
+        ).toHaveLength(2)
+      );
+      const retried = collaborationCall.mock.calls.filter(
+        (call) => call[1] === 'space.post'
+      );
+      expect(retried[1][2].operationId).not.toBe(retried[0][2].operationId);
+      expect(retried[1][2]).toMatchObject({
+        content: 'Edited recovery',
+        deliveryMode: 'queue',
+        ...(target === 'group' ? { to: ['conv-1'] } : {}),
+      });
+      localStorage.removeItem('dimo.collaboration.sendMode.workspace-1');
+    }
+  );
+
+  it('blocks a new group operation after partial delivery and preserves the draft', async () => {
+    const user = userEvent.setup();
+    const defaultImpl = collaborationCall.getMockImplementation();
+    let postCount = 0;
+    collaborationCall.mockImplementation(async (capability, method, input) => {
+      if (method === 'space.post') {
+        postCount += 1;
+        return {
+          message_id: String(input.operationId),
+          seq: 4 + postCount,
+          deliveries:
+            postCount === 1
+              ? [
+                  {
+                    conversation_id: 'conv-1',
+                    nickname: '小A',
+                    delivered: 'queued',
+                    input_id: 'accepted-input',
+                  },
+                  {
+                    conversation_id: 'conv-2',
+                    nickname: '小B',
+                    delivered: 'failed',
+                    error_code: 'delivery_mode_failed',
+                  },
+                ]
+              : [
+                  {
+                    conversation_id: 'conv-2',
+                    nickname: '小B',
+                    delivered: 'queued',
+                    input_id: 'retry-input',
+                  },
+                ],
+        };
+      }
+      return defaultImpl?.(capability, method, input);
+    });
+    renderPage();
+    await screen.findAllByText('你好');
+    const editor = getComposerEditor();
+    await user.type(editor, 'First message');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText(
+      '所选发送模式失败。消息已保存，未改用其他模式投递。'
+    );
+    await user.clear(editor);
+    await user.type(editor, 'Edited recovery');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText(
+      '无法确认所有收件人均未送达，已阻止重发。请先核对回执。'
+    );
+    expect(postCount).toBe(1);
+    expect(editor).toHaveTextContent('Edited recovery');
+  });
+
+  it('keeps the original operation and request when the network result is unknown', async () => {
+    const user = userEvent.setup();
+    const defaultImpl = collaborationCall.getMockImplementation();
+    let postCount = 0;
+    collaborationCall.mockImplementation(async (capability, method, input) => {
+      if (method === 'space.post') {
+        postCount += 1;
+        if (postCount === 1) throw new Error('Network unavailable');
+        return { messageId: String(input.operationId), seq: 4, deliveries: [] };
+      }
+      return defaultImpl?.(capability, method, input);
+    });
+    renderPage();
+    await screen.findAllByText('你好');
+    const editor = getComposerEditor();
+    await user.type(editor, 'Unknown delivery');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(editor).toHaveTextContent('Unknown delivery'));
+    await user.clear(editor);
+    await user.type(editor, 'Changed delivery');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText(
+      '上次发送结果尚未确认，请使用原内容和发送模式重试。'
+    );
+    expect(postCount).toBe(1);
+    await user.clear(editor);
+    await user.type(editor, 'Unknown delivery');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(postCount).toBe(2));
+    const posts = collaborationCall.mock.calls.filter(
+      (call) => call[1] === 'space.post'
+    );
+    expect(posts[1][2]).toEqual(posts[0][2]);
+  });
 
   it('completes @nickname via SessionComposerInput panel, sends targeted vs broadcast posts, and renders receipts', async () => {
     const user = userEvent.setup();
@@ -3747,6 +4016,7 @@ describe('CollaborationSpacePage', () => {
       spaceId: 'direct:mem-a',
       content: '忙的时候也要收到',
       operationId: expect.any(String),
+      deliveryMode: 'queue',
     });
     const op = String(posted.operationId);
     const pending = await screen.findByTestId(

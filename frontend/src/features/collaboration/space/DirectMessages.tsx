@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { SpaceMessageBody } from '../SpaceMessageBody';
+import { resolveMessageDeliveryStatus } from '../spaceModel';
 import { useCollaborationSpacePick } from './SpaceContext';
 
 const DIRECT_MESSAGES_PICK_KEYS = [
@@ -40,7 +41,7 @@ export const DirectMessages = memo(function DirectMessages() {
               text={item.content}
               workspacePath={workspacePath}
               workspaceId={workspace || undefined}
-              deliveryStatus="sent"
+              deliveryStatus={resolveMessageDeliveryStatus(item.receipts)}
               deliveryTickTestId="collaboration-pending-tick"
             />
           </article>
