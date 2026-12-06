@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { CANVAS_DROP_IGNORE_SELECTOR } from '@/components/kanban/session-hub/sessionListDrag';
+import { collectFloatingLayers } from '@/lib/floatingLayer';
 import { DRAG_HANDLE_SELECTOR } from './canvasModel';
 
 const MIDDLE_BUTTON = 1;
@@ -99,6 +100,9 @@ export function useCanvasRightDragPan(
       pendingDelta: { x: number; y: number } | null;
       rafId: number | null;
     } | null = null;
+    // True while the current right-button press was consumed by closing a
+    // floating layer; cleared when the button is released.
+    let rightPressDismissedLayer = false;
 
     const onContextMenu = (event: MouseEvent) => {
       if (isSessionListEventTarget(event.target)) return;
@@ -221,6 +225,18 @@ export function useCanvasRightDragPan(
 
     const beginRight = (event: PointerEvent | MouseEvent) => {
       if (event.button !== RIGHT_BUTTON) return;
+      if (rightPressDismissedLayer) return;
+      // Right-drag pan runs in window capture and stops propagation, which
+      // would starve an open popover/menu of the outside pointerdown it needs
+      // to dismiss itself and leave the board draggable underneath it. Closed
+      // layers stay in the DOM, so use the shared active-layer check.
+      if (collectFloatingLayers(document).rects.length > 0) {
+        // The press that closes the layer must not also start a pan: once the
+        // layer is gone the paired mousedown would find no layer and claim the
+        // gesture. Suppress the rest of this press until the button is up.
+        rightPressDismissedLayer = true;
+        return;
+      }
       if (!isRightPanTarget(surface, event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -278,6 +294,12 @@ export function useCanvasRightDragPan(
     };
 
     const finishRight = (event: PointerEvent | MouseEvent) => {
+      if (event.type !== 'pointercancel' && event.button !== RIGHT_BUTTON) {
+        return;
+      }
+      // Release the suppression before the early return below, otherwise a
+      // press that only closed a layer would block pan for good.
+      rightPressDismissedLayer = false;
       const session = rightSession;
       if (!session) return;
       if (
@@ -287,9 +309,6 @@ export function useCanvasRightDragPan(
         session.activePointerId != null &&
         event.pointerId !== session.activePointerId
       ) {
-        return;
-      }
-      if (event.type !== 'pointercancel' && event.button !== RIGHT_BUTTON) {
         return;
       }
       event.preventDefault();
@@ -311,8 +330,13 @@ export function useCanvasRightDragPan(
     window.addEventListener('mouseup', finishRight, true);
     window.addEventListener('pointercancel', finishRight, true);
     window.addEventListener('blur', endRight);
+    const onBlur = () => {
+      rightPressDismissedLayer = false;
+    };
+    window.addEventListener('blur', onBlur);
     return () => {
       endRight();
+      rightPressDismissedLayer = false;
       surface.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('pointerdown', beginMiddle, true);
       window.removeEventListener('mousedown', beginMiddle, true);
@@ -327,6 +351,7 @@ export function useCanvasRightDragPan(
       window.removeEventListener('mouseup', finishRight, true);
       window.removeEventListener('pointercancel', finishRight, true);
       window.removeEventListener('blur', endRight);
+      window.removeEventListener('blur', onBlur);
     };
   }, [surfaceRef]);
 }
