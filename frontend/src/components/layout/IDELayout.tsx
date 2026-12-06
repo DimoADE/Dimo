@@ -411,10 +411,7 @@ export function IDELayout({
     setWorkspaceSidebarController({
       isVisible: () => workspaceSidebarStateRef.current.visible,
       setVisible: (visible) => {
-        updateWorkspaceSidebarState({
-          visible,
-          ...(visible ? { panelsCollapsed: false } : {}),
-        });
+        updateWorkspaceSidebarState({ visible });
         setFileTreeVisible(visible);
       },
       setPanelsCollapsed: (collapsed) =>
