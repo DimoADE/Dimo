@@ -9,7 +9,9 @@ use agents::{
 };
 use api_types::AgentId;
 use chrono::{DateTime, Utc};
-use db::models::{conversation::DbConversationSummary, session::SessionStatus};
+use db::models::{
+    attention::AttentionDismissal, conversation::DbConversationSummary, session::SessionStatus,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -59,6 +61,11 @@ pub struct AttentionInbox {
     /// Number of items actively blocking an agent right now.
     #[ts(type = "number")]
     pub blocking_count: u32,
+}
+
+#[derive(Debug, Deserialize, TS)]
+pub struct AttentionDismissArgs {
+    pub items: Vec<AttentionDismissal>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

@@ -142,6 +142,7 @@ use conversations::{
     collaboration::{CollaborationSpaceChangedEvent, ConversationPersonaView},
 };
 use db::models::{
+    attention::AttentionDismissal,
     chat_channel_message_log::ChatChannelMessageLog,
     conversation::DbConversationSummary,
     execution_process::ExecutionProcessRunReason,
@@ -174,10 +175,10 @@ use server::{
     ProjectLinksChanged, ProjectSummariesEvent, ProjectSummariesSnapshot, ProjectSummaryEntry,
     SessionExtraDirectoriesChanged, WorkspaceReposChanged,
     dto::{
-        AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
-        ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
-        SessionCollaborationMemberRef, SessionCollaborationRef, SessionContinuityMode,
-        SessionSummary,
+        AttentionDismissArgs, AttentionInbox, AttentionItem, AttentionItemKind,
+        ConversationActiveBinding, ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo,
+        DbConversationDetail, SessionCollaborationMemberRef, SessionCollaborationRef,
+        SessionContinuityMode, SessionSummary,
     },
 };
 use services::services::{
@@ -819,6 +820,8 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<AttentionItemKind>(&mut decls);
     insert_declaration::<AttentionItem>(&mut decls);
     insert_declaration::<AttentionInbox>(&mut decls);
+    insert_declaration::<AttentionDismissal>(&mut decls);
+    insert_declaration::<AttentionDismissArgs>(&mut decls);
     insert_declaration::<AgentConnectionId>(&mut decls);
     insert_declaration::<AgentSessionId>(&mut decls);
     insert_declaration::<AgentPromptId>(&mut decls);

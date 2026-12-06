@@ -175,6 +175,7 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     ch("agent-capability-catalog-updated", EventDurability::Invalidation, "application.call"),
     ch("agent-terminal-events", EventDurability::Invalidation, "application.call"),
     ch("desktop-session-attention", EventDurability::BestEffort, "conversation.read"),
+    ch("attention-inbox-changed", EventDurability::Invalidation, "application.call"),
     ch("file-tree-stream", EventDurability::BestEffort, "application.call"),
     ch("projects-stream", EventDurability::BestEffort, "application.call"),
     ch("project-workspaces-stream", EventDurability::BestEffort, "application.call"),
