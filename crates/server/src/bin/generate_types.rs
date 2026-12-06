@@ -135,9 +135,10 @@ use remote_protocol::{
     SubscriptionRequest, SubscriptionResource, SubscriptionSnapshot,
 };
 use server::dto::{
-    AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
-    ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
-    SessionCollaborationMemberRef, SessionCollaborationRef, SessionContinuityMode, SessionSummary,
+    AttentionDismissArgs, AttentionInbox, AttentionItem, AttentionItemKind,
+    ConversationActiveBinding, ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo,
+    DbConversationDetail, SessionCollaborationMemberRef, SessionCollaborationRef,
+    SessionContinuityMode, SessionSummary,
 };
 use services::services::{
     config::{
@@ -757,6 +758,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<AttentionItemKind>(&mut decls);
     insert_declaration::<AttentionItem>(&mut decls);
     insert_declaration::<AttentionInbox>(&mut decls);
+    insert_declaration::<AttentionDismissArgs>(&mut decls);
     insert_declaration::<AgentConnectionId>(&mut decls);
     insert_declaration::<AgentSessionId>(&mut decls);
     insert_declaration::<AgentPromptId>(&mut decls);

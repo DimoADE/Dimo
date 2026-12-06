@@ -282,6 +282,7 @@ impl ServerApplicationDomains {
             | DomainCommand::WorkspaceChangeTargetBranch
             | DomainCommand::AutomationUpdateWorkflow
             | DomainCommand::AttentionInboxList
+            | DomainCommand::AttentionInboxDismiss
             | DomainCommand::ScratchGet
             | DomainCommand::ScratchCreate
             | DomainCommand::ScratchUpdate

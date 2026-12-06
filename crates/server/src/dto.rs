@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(use_ts_enum)]
 pub enum AttentionItemKind {
@@ -32,6 +32,21 @@ pub enum AttentionItemKind {
     TurnInterrupted,
     /// Agent finished; the change is waiting for human review.
     InReview,
+}
+
+impl AttentionItemKind {
+    /// Wire form, matching the `SCREAMING_SNAKE_CASE` serde rename.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingPermission => "PENDING_PERMISSION",
+            Self::PendingQuestion => "PENDING_QUESTION",
+            Self::SessionNotice => "SESSION_NOTICE",
+            Self::TurnCompleted => "TURN_COMPLETED",
+            Self::TurnFailed => "TURN_FAILED",
+            Self::TurnInterrupted => "TURN_INTERRUPTED",
+            Self::InReview => "IN_REVIEW",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -59,6 +74,18 @@ pub struct AttentionInbox {
     /// Number of items actively blocking an agent right now.
     #[ts(type = "number")]
     pub blocking_count: u32,
+}
+
+/// Identifies one inbox occurrence to dismiss. `happenedAtMs` is the item's
+/// timestamp as listed; a newer occurrence of the same kind + session is a
+/// different event and surfaces again.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionDismissArgs {
+    pub kind: AttentionItemKind,
+    pub session_id: Uuid,
+    #[ts(type = "number | null")]
+    pub happened_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

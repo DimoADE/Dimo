@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::{
     domains::{ServerApplicationDomains, internal_error, parse, serialize},
+    dto::{AttentionDismissArgs, AttentionItemKind},
     host_ops::{RepoIdArgs, RepoWorktreeArgs, WorkspaceRepoArgs},
 };
 
@@ -532,6 +533,7 @@ impl ServerApplicationDomains {
                 }))
             }
             DomainCommand::AttentionInboxList => self.attention_inbox().await,
+            DomainCommand::AttentionInboxDismiss => self.attention_inbox_dismiss(args).await,
             DomainCommand::ScratchGet => {
                 let args: ScratchArgs = parse(args)?;
                 serialize(
@@ -1187,12 +1189,17 @@ impl ServerApplicationDomains {
                 .collect()
         };
         let pending_ids: Vec<Uuid> = pending.iter().map(|(id, _)| *id).collect();
-        let (pending_contexts, failed, in_review) = tokio::try_join!(
+        let (pending_contexts, failed, in_review, dismissed) = tokio::try_join!(
             attention_model::session_contexts(&self.pool, &pending_ids),
             attention_model::failed_last_turns(&self.pool),
             attention_model::sessions_in_review(&self.pool),
+            attention_model::dismissals(&self.pool),
         )
         .map_err(internal_error)?;
+        let dismissed: std::collections::HashMap<_, _> = dismissed
+            .into_iter()
+            .map(|row| ((row.kind, row.session_id), row.happened_at_ms))
+            .collect();
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let contexts: std::collections::HashMap<_, _> = pending_contexts
@@ -1222,6 +1229,27 @@ impl ServerApplicationDomains {
                 items.push(attention_item("IN_REVIEW", &row));
             }
         }
+        // A dismissal covers one occurrence: a newer `happenedAtMs` for the
+        // same (kind, session) is a fresh event the user has not seen.
+        items.retain(|item| {
+            let Some(kind) = item.get("kind").and_then(Value::as_str) else {
+                return true;
+            };
+            let Some(session_id) = item.get("sessionId").and_then(Value::as_str) else {
+                return true;
+            };
+            let Ok(session_id) = Uuid::parse_str(session_id) else {
+                return true;
+            };
+            let Some(dismissed_at_ms) = dismissed.get(&(kind.to_string(), session_id)) else {
+                return true;
+            };
+            let happened_at_ms = item.get("happenedAtMs").and_then(Value::as_i64);
+            match (happened_at_ms, dismissed_at_ms) {
+                (Some(current), Some(seen)) => current > *seen,
+                _ => false,
+            }
+        });
         let blocking_count = items
             .iter()
             .filter(|item| {
@@ -1235,6 +1263,30 @@ impl ServerApplicationDomains {
             "items": items,
             "blockingCount": blocking_count,
         }))
+    }
+
+    async fn attention_inbox_dismiss(&self, args: Value) -> Result<Value, ApplicationError> {
+        let args: AttentionDismissArgs = parse(args)?;
+        // A pending permission/question means an agent is blocked right now.
+        // Hiding it would hide work that must be acted on, so it is not
+        // dismissible; the user has to answer or approve it.
+        if matches!(
+            args.kind,
+            AttentionItemKind::PendingPermission | AttentionItemKind::PendingQuestion
+        ) {
+            return Err(ApplicationError::bad_request(
+                "blocking attention items cannot be dismissed",
+            ));
+        }
+        attention_model::dismiss(
+            &self.pool,
+            args.kind.as_str(),
+            args.session_id,
+            args.happened_at_ms,
+        )
+        .await
+        .map_err(internal_error)?;
+        Ok(Value::Null)
     }
 
     async fn workspace_git_read(

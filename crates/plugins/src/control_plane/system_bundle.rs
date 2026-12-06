@@ -411,6 +411,7 @@ pub const SYSTEM_BUNDLE_PLUGIN_MANIFESTS: &[SystemBundlePluginManifest] = &[
             "get_frontend_preferences",
             "update_frontend_preferences",
             "attention_inbox_list",
+            "attention_inbox_dismiss",
         ],
     },
     SystemBundlePluginManifest {

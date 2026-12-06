@@ -77,7 +77,11 @@
     "pulseDecisionNote": "决策备注",
     "pulseOptionalNote": "可选备注…",
     "pulseNoteRequired": "此决策需要填写备注。",
-    "pulseSelectPlaceholder": "请选择…"
+    "pulseSelectPlaceholder": "请选择…",
+    "dismissItem": "移除",
+    "clearAll": "清空",
+    "clearConfirm": "清空 {{count}} 项",
+    "clearCancel": "取消"
   },
   "mcp": {
     "title": "MCP 服务",
