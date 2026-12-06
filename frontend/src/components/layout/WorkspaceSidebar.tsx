@@ -16,10 +16,16 @@ import type { WorkspaceSidebarSide } from '@/lib/workspaceSidebarState';
 import type { SerializedDockview } from 'dockview-core';
 import '@/styles/dockview-ayu.css';
 
+// Matches the rail's `w-9` (2.25rem) so a collapsed panel area leaves the rail
+// at its natural width instead of a blank column. Kept in rem because the
+// web runtime rescales the root font size (lib/uiZoom.ts).
+const RAIL_WIDTH = '2.25rem';
+
 interface WorkspaceSidebarProps {
   side: WorkspaceSidebarSide;
   width: number;
   visible: boolean;
+  panelsCollapsed: boolean;
   mode: 'workspace' | 'kanban';
   isEditorAreaVisible: boolean;
   initialLayout: SerializedDockview | null;
@@ -33,6 +39,7 @@ export function WorkspaceSidebar({
   side,
   width,
   visible,
+  panelsCollapsed,
   mode,
   isEditorAreaVisible,
   initialLayout,
@@ -109,7 +116,7 @@ export function WorkspaceSidebar({
       data-testid="workspace-sidebar"
       data-workspace-sidebar-side={side}
       className={`workspace-sidebar ${visible ? '' : 'is-hidden'}`}
-      style={{ width: visible ? width : 0 }}
+      style={{ width: !visible ? 0 : panelsCollapsed ? RAIL_WIDTH : width }}
       aria-hidden={!visible}
     >
       <div
@@ -125,6 +132,7 @@ export function WorkspaceSidebar({
         <div
           ref={dockviewRootRef}
           className="workspace-sidebar-dockview min-h-0 min-w-0 flex-1"
+          aria-hidden={panelsCollapsed}
         >
           <DockviewReact
             components={panelComponents}
