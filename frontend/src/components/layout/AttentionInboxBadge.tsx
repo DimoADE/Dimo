@@ -7,6 +7,7 @@ import {
   Inbox,
   MessageCircleQuestion,
   ShieldQuestion,
+  X,
   XCircle,
   ZapOff,
   type LucideIcon,
@@ -122,63 +123,86 @@ function useRelativeTime() {
 function AttentionItemRow({
   item,
   onOpen,
+  onDismiss,
 }: {
   item: AttentionItem;
   onOpen: (item: AttentionItem) => void;
+  onDismiss: (item: AttentionItem) => void;
 }) {
   const { t } = useTranslation('statusbar');
   const relativeTime = useRelativeTime();
   const presentation = KIND_PRESENTATION[item.kind];
   const Icon = presentation.icon;
+  // A pending permission/question is blocking an agent right now; it must be
+  // answered, not hidden, so it gets no dismiss affordance.
+  const dismissible = presentation.tone !== 'blocking';
   const title =
     item.sessionName ??
     item.agentType ??
     t('attentionInbox.unnamedSession', { defaultValue: 'Untitled session' });
 
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(item)}
-      className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted"
-    >
-      <Icon
-        className={cn(
-          'mt-0.5 h-4 w-4 shrink-0',
-          presentation.tone === 'blocking'
-            ? 'text-warning'
-            : presentation.tone === 'error'
-              ? 'text-destructive'
-              : 'text-muted-foreground'
-        )}
-      />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-xs font-medium text-foreground">
-            {title}
+    <div className="group flex w-full items-start gap-1 rounded-md transition-colors hover:bg-muted">
+      <button
+        type="button"
+        onClick={() => onOpen(item)}
+        className="flex min-w-0 flex-1 items-start gap-2.5 px-2 py-1.5 text-left"
+      >
+        <Icon
+          className={cn(
+            'mt-0.5 h-4 w-4 shrink-0',
+            presentation.tone === 'blocking'
+              ? 'text-warning'
+              : presentation.tone === 'error'
+                ? 'text-destructive'
+                : 'text-muted-foreground'
+          )}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="truncate text-xs font-medium text-foreground">
+              {title}
+            </span>
+            <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+              {relativeTime(item.happenedAtMs)}
+            </span>
           </span>
-          <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-            {relativeTime(item.happenedAtMs)}
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                presentation.tone === 'blocking' && 'text-warning',
+                presentation.tone === 'error' && 'text-destructive'
+              )}
+            >
+              {t(presentation.labelKey)}
+            </span>
+            <span className="opacity-50">·</span>
+            <span className="truncate">{item.projectName}</span>
           </span>
+          {item.detail ? (
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground/80">
+              {item.detail}
+            </span>
+          ) : null}
         </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span
-            className={cn(
-              presentation.tone === 'blocking' && 'text-warning',
-              presentation.tone === 'error' && 'text-destructive'
-            )}
-          >
-            {t(presentation.labelKey)}
-          </span>
-          <span className="opacity-50">·</span>
-          <span className="truncate">{item.projectName}</span>
-        </span>
-        {item.detail ? (
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground/80">
-            {item.detail}
-          </span>
-        ) : null}
-      </span>
-    </button>
+      </button>
+      {dismissible ? (
+        <button
+          type="button"
+          data-testid="attention-item-dismiss"
+          onClick={() => onDismiss(item)}
+          title={t('attentionInbox.dismissItem', {
+            defaultValue: 'Dismiss',
+          })}
+          aria-label={t('attentionInbox.dismissItem', {
+            defaultValue: 'Dismiss',
+          })}
+          className="mt-1.5 mr-1 shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted-foreground/15 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -190,6 +214,7 @@ function AttentionItemRow({
 export function AttentionInboxBadge() {
   const { t } = useTranslation('statusbar');
   const [open, setOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [overlay, setOverlay] = useState<OverlayItem[]>([]);
   const [resolvedPulseIds, setResolvedPulseIds] = useState<Set<string>>(
     () => new Set()
@@ -323,6 +348,9 @@ export function AttentionInboxBadge() {
   ).length;
   const blockingCount = (data?.blockingCount ?? 0) + pulseBlockingCount;
   const totalCount = items.length + pendingPulseInteractions.length;
+  const dismissibleCount = items.filter(
+    (item) => KIND_PRESENTATION[item.kind].tone !== 'blocking'
+  ).length;
 
   const handleOpen = (item: AttentionItem) => {
     setOpen(false);
@@ -345,8 +373,53 @@ export function AttentionInboxBadge() {
     void invalidateSnapshot();
   };
 
+  const handleDismiss = (item: AttentionItem) => {
+    // Drop it locally first: the backend filter only lands on the next poll,
+    // and a click that leaves the row visible for 15s reads as a no-op.
+    setOverlay((current) =>
+      current.filter((extra) => extra.sessionId !== item.sessionId)
+    );
+    void attentionApi
+      .dismiss({
+        kind: item.kind,
+        sessionId: item.sessionId,
+        happenedAtMs: item.happenedAtMs,
+      })
+      .then(() =>
+        queryClient.invalidateQueries({ queryKey: ['attention-inbox'] })
+      );
+  };
+
+  const handleClearAll = () => {
+    setConfirmClear(false);
+    setOverlay([]);
+    // Dismiss what is visible rather than wiping the table: a "clear all" that
+    // also resurrects items the user dismissed one by one would be surprising.
+    // Blocking items are excluded — an agent is waiting on those.
+    const dismissible = items.filter(
+      (item) => KIND_PRESENTATION[item.kind].tone !== 'blocking'
+    );
+    void Promise.all(
+      dismissible.map((item) =>
+        attentionApi.dismiss({
+          kind: item.kind,
+          sessionId: item.sessionId,
+          happenedAtMs: item.happenedAtMs,
+        })
+      )
+    ).then(() =>
+      queryClient.invalidateQueries({ queryKey: ['attention-inbox'] })
+    );
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setConfirmClear(false);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -373,20 +446,60 @@ export function AttentionInboxBadge() {
         className="w-96 border border-border bg-popover p-2"
         sideOffset={6}
       >
-        <div className="mb-1 flex items-center justify-between px-2 pt-1">
+        <div className="mb-1 flex items-center justify-between gap-2 px-2 pt-1">
           <span className="text-xs font-semibold text-foreground">
             {t('attentionInbox.title', {
               defaultValue: 'Needs your attention',
             })}
           </span>
-          {blockingCount > 0 ? (
-            <span className="text-[10px] text-warning tabular-nums">
-              {t('attentionInbox.blockingCount', {
-                count: blockingCount,
-                defaultValue: `${blockingCount} blocking an agent`,
-              })}
-            </span>
-          ) : null}
+          <span className="flex items-center gap-2">
+            {blockingCount > 0 ? (
+              <span className="text-[10px] text-warning tabular-nums">
+                {t('attentionInbox.blockingCount', {
+                  count: blockingCount,
+                  defaultValue: `${blockingCount} blocking an agent`,
+                })}
+              </span>
+            ) : null}
+            {dismissibleCount > 0 ? (
+              confirmClear ? (
+                <span className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="attention-clear-confirm"
+                    onClick={handleClearAll}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/15"
+                  >
+                    {t('attentionInbox.clearConfirm', {
+                      count: dismissibleCount,
+                      defaultValue: `Clear ${items.length}`,
+                    })}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="attention-clear-cancel"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted"
+                  >
+                    {t('attentionInbox.clearCancel', {
+                      defaultValue: 'Cancel',
+                    })}
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="attention-clear-all"
+                  onClick={() => setConfirmClear(true)}
+                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  {t('attentionInbox.clearAll', {
+                    defaultValue: 'Clear all',
+                  })}
+                </button>
+              )
+            ) : null}
+          </span>
         </div>
         {totalCount === 0 ? (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">
@@ -410,6 +523,7 @@ export function AttentionInboxBadge() {
                 key={`${item.kind}:${item.sessionId}`}
                 item={item}
                 onOpen={handleOpen}
+                onDismiss={handleDismiss}
               />
             ))}
           </div>

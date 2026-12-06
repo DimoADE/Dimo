@@ -2544,3 +2544,5 @@ export type GitWorktreeInfo = { path: string, branch: string | null, head_sha: s
 export type MusePluginSummaryView = { home: string, plugins: Array<MusePluginView>, };
 
 export type MusePluginView = { id: string, name: string, version: string | null, status: string, enabled: boolean, approved: boolean, path: string | null, source: string | null, marketplace: string | null, };
+
+export type AttentionDismissArgs = { kind: AttentionItemKind, sessionId: string, happenedAtMs: number | null, };

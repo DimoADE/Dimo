@@ -126,3 +126,46 @@ pub async fn session_contexts(
     }
     query.fetch_all(pool).await
 }
+
+/// One dismissed inbox occurrence: `kind` + `session_id` identify the item,
+/// `happened_at_ms` is the item's timestamp when the user dismissed it.
+#[derive(Debug, Clone, FromRow)]
+pub struct AttentionDismissalRow {
+    pub kind: String,
+    pub session_id: Uuid,
+    pub happened_at_ms: Option<i64>,
+}
+
+/// Every dismissal recorded so far. Kept small by the inbox's own row limit and
+/// pruned per (kind, session) by `dismiss`, so an in-memory filter is enough.
+pub async fn dismissals(pool: &SqlitePool) -> Result<Vec<AttentionDismissalRow>, sqlx::Error> {
+    sqlx::query_as::<_, AttentionDismissalRow>(
+        r#"SELECT kind, session_id, happened_at_ms FROM attention_dismissals"#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Record that the user dismissed one inbox item. Re-dismissing the same
+/// (kind, session) overwrites the timestamp, so a newer occurrence that the
+/// user dismissed again stays hidden.
+pub async fn dismiss(
+    pool: &SqlitePool,
+    kind: &str,
+    session_id: Uuid,
+    happened_at_ms: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO attention_dismissals (kind, session_id, happened_at_ms, dismissed_at)
+           VALUES (?, ?, ?, datetime('now', 'subsec'))
+           ON CONFLICT (kind, session_id)
+           DO UPDATE SET happened_at_ms = excluded.happened_at_ms,
+                         dismissed_at   = excluded.dismissed_at"#,
+    )
+    .bind(kind)
+    .bind(session_id)
+    .bind(happened_at_ms)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
