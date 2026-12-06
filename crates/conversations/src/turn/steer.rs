@@ -35,6 +35,13 @@ enum SteeringSettlement {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SteeringPolicy {
+    NativeOrFallback,
+    Interrupt,
+    ConsumeGuidance,
+}
+
 const INTERRUPT_RESTART_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5_000);
 const INTERRUPT_RESTART_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -56,6 +63,46 @@ impl ConversationSessionService {
         &self,
         input: ConversationSteerInput,
     ) -> Result<ConversationSteeringReceipt, ConversationServiceError> {
+        self.steer_with_policy(input, SteeringPolicy::NativeOrFallback)
+            .await
+    }
+
+    pub(crate) async fn guide_queued_input(
+        &self,
+        mut input: ConversationSteerInput,
+    ) -> Result<ConversationSteeringReceipt, ConversationServiceError> {
+        input.allow_interrupt_restart = false;
+        self.steer_with_policy(input, SteeringPolicy::ConsumeGuidance)
+            .await
+    }
+
+    /// Persist and promote this input before interrupting, even when the Agent
+    /// also supports native steering.
+    pub async fn interrupt_and_send(
+        &self,
+        mut input: ConversationSteerInput,
+    ) -> Result<ConversationSteeringReceipt, ConversationServiceError> {
+        input.allow_interrupt_restart = true;
+        self.steer_with_policy(input, SteeringPolicy::Interrupt)
+            .await
+    }
+
+    async fn steer_with_policy(
+        &self,
+        input: ConversationSteerInput,
+        policy: SteeringPolicy,
+    ) -> Result<ConversationSteeringReceipt, ConversationServiceError> {
+        let force_interrupt_restart = policy == SteeringPolicy::Interrupt;
+        let guidance_guard = if policy == SteeringPolicy::ConsumeGuidance {
+            Some(
+                self.turn_lock(input.conversation_id)
+                    .await
+                    .lock_owned()
+                    .await,
+            )
+        } else {
+            None
+        };
         if input.text.trim().is_empty()
             && input.images.is_empty()
             && input.file_refs.is_empty()
@@ -65,17 +112,18 @@ impl ConversationSessionService {
                 "Steering input must include text, an image, or a file reference".to_string(),
             ));
         }
-        let payload_digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&serde_json::json!({
-                "text": &input.text,
-                "displayText": &input.display_text,
-                "images": &input.images,
-                "fileRefs": &input.file_refs,
-                "modeOverride": &input.mode_override,
-                "configOverrides": &input.config_overrides,
-            }))?)
-        );
+        let mut intent = serde_json::json!({
+            "text": &input.text,
+            "displayText": &input.display_text,
+            "images": &input.images,
+            "fileRefs": &input.file_refs,
+            "modeOverride": &input.mode_override,
+            "configOverrides": &input.config_overrides,
+        });
+        if force_interrupt_restart {
+            intent["forceInterruptRestart"] = serde_json::json!(true);
+        }
+        let payload_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&intent)?));
         let pool = &self.ctx.deployment.db().pool;
         let inputs = crate::ConversationInputControl::with_publisher(
             pool.clone(),
@@ -100,6 +148,19 @@ impl ConversationSessionService {
                 )));
             }
             if existing.status != "requested" {
+                if policy == SteeringPolicy::ConsumeGuidance
+                    && matches!(existing.status.as_str(), "rejected" | "unknown")
+                    && let Some(promoted_id) = input.promoted_input_id
+                {
+                    inputs
+                        .consume_for_native_steer(
+                            input.conversation_id,
+                            promoted_id,
+                            deterministic_steer_input_operation_id(input.operation_id),
+                            None,
+                        )
+                        .await?;
+                }
                 if existing.status == "accepted"
                     && existing.delivery_mode.as_deref() == Some("interrupt_restart")
                     && existing.restarted_turn_id.is_none()
@@ -176,6 +237,14 @@ impl ConversationSessionService {
         let mut effective_config_overrides = input.config_overrides.clone();
         if let Some(promoted_id) = input.promoted_input_id {
             let promoted_view = inputs.find(input.conversation_id, promoted_id).await?;
+            if policy == SteeringPolicy::ConsumeGuidance
+                && existing_requested_id.is_some()
+                && promoted_view.status == crate::ConversationInputStatus::Cancelled
+            {
+                return self.settle_steering(input.conversation_id, existing_requested_id.expect("checked above"), input.expected_turn_id, SteeringSettlement::Unknown {
+                    message: "Guidance delivery was interrupted after consuming its input; it will not be injected twice".to_string(),
+                }).await;
+            }
             if existing_requested_id.is_none() {
                 if !matches!(
                     promoted_view.status,
@@ -281,6 +350,27 @@ impl ConversationSessionService {
         let display_blocks = agent_blocks_with_display_text(&agent_blocks, display_label);
         let visible_blocks =
             conversation_input_blocks_with_display_text(&agent_blocks, display_label, None);
+        // Consume before Requested so a crash cannot leave guidance dispatchable.
+        // Keep the turn lock until both durable operations have completed.
+        if policy == SteeringPolicy::ConsumeGuidance
+            && let Some(promoted_id) = effective_input.promoted_input_id
+        {
+            let current = inputs
+                .find(effective_input.conversation_id, promoted_id)
+                .await?;
+            inputs
+                .cancel(crate::CancelConversationInput {
+                    conversation_id: effective_input.conversation_id,
+                    input_id: promoted_id,
+                    operation_id: deterministic_steer_input_operation_id(
+                        effective_input.operation_id,
+                    ),
+                    expected_revision: effective_input
+                        .promoted_input_expected_revision
+                        .unwrap_or(current.revision),
+                })
+                .await?;
+        }
         let steering_id = existing_requested_id.unwrap_or_else(Uuid::new_v4);
         if existing_requested_id.is_none() {
             self.append_event(
@@ -304,6 +394,8 @@ impl ConversationSessionService {
             )
             .await?;
         }
+
+        drop(guidance_guard);
 
         let runtime_session_id = AgentSessionId(effective_input.conversation_id);
         let runtime = self.runtime_snapshot(effective_input.conversation_id).await;
@@ -356,6 +448,7 @@ impl ConversationSessionService {
             || prompt_id.is_none()
             || !native_steering_negotiated
             || promoted_requires_restart
+            || force_interrupt_restart
         {
             if effective_input.allow_interrupt_restart {
                 return self
@@ -399,7 +492,9 @@ impl ConversationSessionService {
         let settlement = match result {
             Ok(receipt) => match receipt.outcome {
                 agents::AgentSteerOutcome::Injected => {
-                    if let Some(promoted_id) = effective_input.promoted_input_id {
+                    if policy != SteeringPolicy::ConsumeGuidance
+                        && let Some(promoted_id) = effective_input.promoted_input_id
+                    {
                         inputs
                             .consume_for_native_steer(
                                 effective_input.conversation_id,

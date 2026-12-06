@@ -17,3 +17,6 @@ pub(crate) use service::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mode_tests;

@@ -163,6 +163,37 @@ impl ConversationSessionService {
                 "released expired conversation input claims before dispatch"
             );
         }
+        // Older hosts could persist a failed running delivery before cancelling
+        // its queued input. Recover under the turn lock before any pump claims it.
+        let queued_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversation_inputs WHERE conversation_id = ? AND status = 'queued'",
+        )
+        .bind(conversation_id)
+        .fetch_all(pool)
+        .await?;
+        for input_id in queued_ids {
+            if let Some(steering) =
+                db::models::conversation_steering::ConversationSteeringRecord::find_by_operation(
+                    pool,
+                    conversation_id,
+                    crate::collaboration::running_input_operation_id(input_id),
+                )
+                .await?
+                && matches!(steering.status.as_str(), "rejected" | "unknown")
+            {
+                inputs
+                    .consume_for_native_steer(
+                        conversation_id,
+                        input_id,
+                        Uuid::new_v5(
+                            &Uuid::NAMESPACE_OID,
+                            format!("failed-delivery:{input_id}").as_bytes(),
+                        ),
+                        None,
+                    )
+                    .await?;
+            }
+        }
         let Some(claim) = inputs
             .claim_next(conversation_id, chrono::Duration::seconds(30))
             .await?

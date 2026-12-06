@@ -168,6 +168,27 @@ pub(crate) async fn reserve_send_claim_locked(
     Ok(ClaimGate::Reserved)
 }
 
+pub(crate) async fn has_unreceipted_send_claim(
+    pool: &SqlitePool,
+    conversation_id: &str,
+    operation_id: &str,
+    digest: &str,
+    principal: &str,
+) -> Result<bool, CollaborationError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM collaboration_send_claim
+         WHERE conversation_id = ? AND operation_id = ? AND payload_digest = ?
+           AND principal_json = ? AND receipt_json IS NULL)",
+    )
+    .bind(conversation_id)
+    .bind(operation_id)
+    .bind(digest)
+    .bind(principal)
+    .fetch_one(pool)
+    .await
+    .map_err(db)
+}
+
 pub(crate) fn replay_receipt(raw: &str) -> Result<SendReceipt, CollaborationError> {
     let mut receipt: SendReceipt = serde_json::from_str(raw).map_err(|error| {
         CollaborationError::new("conversation_control_failed", error.to_string())
@@ -254,8 +275,8 @@ pub(crate) async fn finish_unreceipted_claim(
     let Some(input_id) = input_id else {
         return Ok(None);
     };
-    let busy = active_turn_id(pool, conversation_id).await?;
-    let (delivered, turn_id) = receipt_delivery(conversation_id, busy, delivery).await;
+    let (delivered, turn_id) =
+        deliver_submitted_input(pool, conversation_id, operation_id, input_id, delivery).await?;
     let receipt = SendReceipt {
         delivered,
         input_id: Some(input_id),
@@ -922,6 +943,12 @@ pub(crate) async fn same_post_request(
 }
 
 pub(crate) fn envelope_matches(raw: &str, request: &Value) -> bool {
+    let stored = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
+    if AssistantDeliveryMode::from_envelope(&stored).ok()
+        != AssistantDeliveryMode::from_envelope(request).ok()
+    {
+        return false;
+    }
     let parsed = parse_space_envelope_str(raw);
     if parsed.content != request.get("content").and_then(Value::as_str).unwrap_or("") {
         return false;
@@ -1245,12 +1272,18 @@ mod tests {
 
     struct FakeDispatcher {
         turn_id: Uuid,
+        pool: SqlitePool,
     }
 
     #[async_trait::async_trait]
     impl crate::collaboration::IdleTurnDispatcher for FakeDispatcher {
-        async fn start_if_idle(&self, _conversation_id: Uuid) -> Result<Option<Uuid>, String> {
-            Ok(Some(self.turn_id))
+        async fn start_if_idle(&self, conversation_id: Uuid) -> Result<Option<Uuid>, String> {
+            Ok(crate::collaboration::test_support::dispatch_first_input(
+                &self.pool,
+                conversation_id,
+                self.turn_id,
+            )
+            .await)
         }
     }
 
@@ -1297,9 +1330,11 @@ mod tests {
             publisher: None,
             dispatcher: Some(std::sync::Arc::new(FakeDispatcher {
                 turn_id: Uuid::new_v4(),
+                pool: pool.clone(),
             })),
             interruptor: None,
             space_changed: None,
+            delivery_mode: Default::default(),
         };
 
         let result = post_to_space_with(

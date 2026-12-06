@@ -291,6 +291,42 @@ describe('ComposerDock BotSpace session settings', () => {
     localStorage.clear();
   });
 
+  it('persists the selected send mode and sends it from the composer', async () => {
+    const user = userEvent.setup();
+    const send = vi.fn(async () => {});
+    const first = renderComposerDock({ send });
+    await user.click(
+      screen.getByRole('button', { name: '发送模式: 回合结束后发送' })
+    );
+    await user.click(
+      await screen.findByRole('menuitemradio', { name: '打断并发送' })
+    );
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    expect(send).toHaveBeenCalledWith('你好', 'interrupt');
+    first.unmount();
+    renderComposerDock({ send });
+    expect(
+      screen.getByRole('button', { name: '发送模式: 打断并发送' })
+    ).toBeVisible();
+  });
+
+  it('prevents duplicate submits while a composer send is pending', async () => {
+    const user = userEvent.setup();
+    let complete!: () => void;
+    const send = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        })
+    );
+    renderComposerDock({ send });
+    await user.dblClick(screen.getByRole('button', { name: '发送' }));
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      complete();
+    });
+  });
+
   it('omits topbar and session settings in GroupSpace while keeping utility buttons bottom-left and mic/send bottom-right', () => {
     renderComposerDock({
       isPrivateChatActive: false,
@@ -311,6 +347,7 @@ describe('ComposerDock BotSpace session settings', () => {
       '提示词优化',
       '@助手',
       '语音输入',
+      '发送模式: 回合结束后发送',
       '发送',
     ]);
     for (const label of ['选择文件', '提示词优化', '@助手']) {
@@ -338,6 +375,7 @@ describe('ComposerDock BotSpace session settings', () => {
       '@助手',
       '本次会话: Plan · Sonnet 4',
       '语音输入',
+      '发送模式: 回合结束后发送',
       '发送',
     ]);
 

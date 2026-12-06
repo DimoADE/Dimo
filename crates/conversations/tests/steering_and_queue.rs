@@ -236,6 +236,380 @@ impl SteeringFixture {
             provider_instance_id: None,
         }
     }
+
+    fn collaboration_input(
+        &self,
+        operation_id: Uuid,
+    ) -> conversations::collaboration::SendSessionInput {
+        conversations::collaboration::SendSessionInput {
+            caller_id: self.conversation,
+            conversation_id: self.conversation,
+            operation_id,
+            text: "supplement".to_string(),
+            policy: conversations::collaboration::CompanionWritePolicy::SameWorkspace,
+            steer: false,
+            steer_supported: false,
+            expected_turn_id: None,
+            delay_seconds: None,
+            deliver_at: None,
+            delay_cap_hours: 24,
+        }
+    }
+}
+
+#[tokio::test]
+async fn collaboration_guide_is_consumed_before_requested_or_rejected_is_published() {
+    for host_owns_turn in [true, false] {
+        let mut fx = SteeringFixture::new(None).await;
+        fx.service
+            .start_turn(fx.start_input("initial"))
+            .await
+            .unwrap();
+        if !host_owns_turn {
+            fx.ctx.runtime_states.lock().await.clear();
+        }
+        let request = fx.collaboration_input(Uuid::new_v4());
+        let observer = Arc::new(GuidanceInputObserver {
+            inputs: fx.inputs.clone(),
+            operation_id: request.operation_id,
+            statuses: std::sync::Mutex::new(Vec::new()),
+        });
+        fx.ctx.event_publisher = observer.clone();
+        let mut delivery =
+            conversations::ScopedConversationControl::new(fx.ctx.clone()).delivery_context();
+        delivery.delivery_mode = conversations::collaboration::AssistantDeliveryMode::Guide;
+        let error = conversations::collaboration::send_session_input_with(
+            &fx.ctx.deployment.db().pool,
+            request,
+            &delivery,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "delivery_mode_failed");
+        assert_eq!(
+            *observer.statuses.lock().unwrap(),
+            vec![
+                ConversationInputStatus::Cancelled,
+                ConversationInputStatus::Cancelled
+            ]
+        );
+    }
+}
+
+struct GuidanceInputObserver {
+    inputs: ConversationInputControl,
+    operation_id: Uuid,
+    statuses: std::sync::Mutex<Vec<ConversationInputStatus>>,
+}
+
+#[async_trait::async_trait]
+impl conversations::ConversationEventPublisher for GuidanceInputObserver {
+    async fn publish(&self, record: &db::models::conversation_event::ConversationEventRecord) {
+        if matches!(
+            serde_json::from_str::<agents::ConversationEvent>(&record.normalized_json),
+            Ok(agents::ConversationEvent::ConversationSteering {
+                event: agents::ConversationSteeringEvent::Requested { .. }
+                    | agents::ConversationSteeringEvent::Rejected { .. }
+            })
+        ) {
+            let input = self
+                .inputs
+                .list(record.conversation_id)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|input| input.operation_id == self.operation_id)
+                .unwrap();
+            self.statuses.lock().unwrap().push(input.status);
+        }
+    }
+}
+
+impl SteeringFixture {
+    async fn seed_rejected_guidance(
+        &self,
+        expected_turn_id: Uuid,
+    ) -> (conversations::collaboration::SendSessionInput, Uuid) {
+        let request = self.collaboration_input(Uuid::new_v4());
+        let principal =
+            serde_json::json!({"kind": "companion", "parentConversationId": self.conversation});
+        let input = self
+            .inputs
+            .submit(SubmitConversationInput {
+                conversation_id: self.conversation,
+                operation_id: request.operation_id,
+                payload: self.queue_payload(&request.text),
+                principal: principal.clone(),
+            })
+            .await
+            .unwrap();
+        let pool = &self.ctx.deployment.db().pool;
+        let mut conn = pool.acquire().await.unwrap();
+        let steering =
+            db::models::conversation_steering::ConversationSteeringRecord::create_on_connection(
+                &mut conn,
+                db::models::conversation_steering::CreateConversationSteering {
+                    id: Uuid::new_v4(),
+                    conversation_id: self.conversation,
+                    operation_id: Uuid::new_v5(
+                        &Uuid::NAMESPACE_OID,
+                        format!("collaboration-delivery:{}", input.id).as_bytes(),
+                    ),
+                    expected_turn_id,
+                    payload_digest: "legacy-guidance",
+                    blocks_json: "[]",
+                    principal_json: &principal.to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        db::models::conversation_steering::ConversationSteeringRecord::settle_on_connection(
+            &mut conn,
+            self.conversation,
+            steering.id,
+            expected_turn_id,
+            "rejected",
+            Some("steering_unsupported"),
+            Some("unsupported"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        (request, input.id)
+    }
+}
+
+#[tokio::test]
+async fn collaboration_retry_cancels_legacy_rejected_guidance() {
+    let fx = SteeringFixture::new(None).await;
+    let (initial, _) = fx
+        .service
+        .start_turn(fx.start_input("initial"))
+        .await
+        .unwrap();
+    let (request, input_id) = fx.seed_rejected_guidance(initial.turn_id).await;
+    let mut delivery =
+        conversations::ScopedConversationControl::new(fx.ctx.clone()).delivery_context();
+    delivery.delivery_mode = conversations::collaboration::AssistantDeliveryMode::Guide;
+    for _ in 0..2 {
+        let error = conversations::collaboration::send_session_input_with(
+            &fx.ctx.deployment.db().pool,
+            request.clone(),
+            &delivery,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "delivery_mode_failed");
+        assert_eq!(
+            fx.inputs
+                .find(fx.conversation, input_id)
+                .await
+                .unwrap()
+                .status,
+            ConversationInputStatus::Cancelled
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_pump_cancels_legacy_rejected_guidance_before_claiming() {
+    let fx = SteeringFixture::new(None).await;
+    let pool = &fx.ctx.deployment.db().pool;
+    let old_turn_id = Uuid::new_v4();
+    // Seed the restart state without cancel_turn's automatic background pump.
+    ConversationTurnRecord::create_pending(
+        pool,
+        old_turn_id,
+        db::models::conversation_turn::CreateConversationTurn {
+            conversation_id: fx.conversation,
+            prompt_id: None,
+            text_preview: Some("previous turn"),
+            input_blocks_json: "[]",
+        },
+    )
+    .await
+    .unwrap();
+    ConversationTurnRecord::mark_cancelled(pool, old_turn_id, None)
+        .await
+        .unwrap();
+    let (_, rejected_id) = fx.seed_rejected_guidance(old_turn_id).await;
+    let next = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("ordinary next input"),
+            principal: serde_json::json!({"kind": "local_desktop"}),
+        })
+        .await
+        .unwrap();
+    assert_eq!(fx.service.dispatch_queued_inputs().await.unwrap(), 1);
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, rejected_id)
+            .await
+            .unwrap()
+            .status,
+        ConversationInputStatus::Cancelled
+    );
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, next.id)
+            .await
+            .unwrap()
+            .status,
+        ConversationInputStatus::Dispatched
+    );
+}
+
+#[tokio::test]
+async fn collaboration_interrupt_forces_restart_even_when_native_steering_is_available() {
+    use conversations::collaboration::{AssistantDeliveryMode, send_session_input_with};
+    let fx = SteeringFixture::new(Some("1")).await;
+    let (initial, _) = fx
+        .service
+        .start_turn(fx.start_input("initial"))
+        .await
+        .unwrap();
+    let backlog = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("older queued message"),
+            principal: serde_json::json!({"kind": "local_desktop"}),
+        })
+        .await
+        .unwrap();
+    let mut delivery =
+        conversations::ScopedConversationControl::new(fx.ctx.clone()).delivery_context();
+    delivery.delivery_mode = AssistantDeliveryMode::Interrupt;
+    let request = fx.collaboration_input(Uuid::new_v4());
+    let pool = &fx.ctx.deployment.db().pool;
+    let receipt = send_session_input_with(pool, request.clone(), &delivery)
+        .await
+        .unwrap();
+    assert_eq!(receipt.delivered, "dispatched");
+    assert_ne!(receipt.turn_id, Some(initial.turn_id));
+    assert!(receipt.turn_id.is_some());
+    let submitted = fx
+        .inputs
+        .find(fx.conversation, receipt.input_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(submitted.status, ConversationInputStatus::Dispatched);
+    assert_eq!(submitted.turn_id, receipt.turn_id);
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, backlog.id)
+            .await
+            .unwrap()
+            .status,
+        ConversationInputStatus::Queued
+    );
+    let original = ConversationTurnRecord::find_by_id(pool, initial.turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.status, "cancelled");
+    let replay = send_session_input_with(pool, request, &delivery)
+        .await
+        .unwrap();
+    assert_eq!(replay.input_id, receipt.input_id);
+    assert_eq!(replay.turn_id, receipt.turn_id);
+    assert!(replay.idempotent_replay);
+}
+
+#[tokio::test]
+async fn collaboration_guide_consumes_input_without_interrupting_or_double_sending() {
+    use conversations::collaboration::{AssistantDeliveryMode, send_session_input_with};
+    let fx = SteeringFixture::new(Some("1")).await;
+    let (initial, _) = fx
+        .service
+        .start_turn(fx.start_input("initial"))
+        .await
+        .unwrap();
+    let mut delivery =
+        conversations::ScopedConversationControl::new(fx.ctx.clone()).delivery_context();
+    delivery.delivery_mode = AssistantDeliveryMode::Guide;
+    let request = fx.collaboration_input(Uuid::new_v4());
+    let pool = &fx.ctx.deployment.db().pool;
+    let receipt = send_session_input_with(pool, request.clone(), &delivery)
+        .await
+        .unwrap();
+    assert_eq!(receipt.delivered, "dispatched");
+    assert_eq!(receipt.turn_id, Some(initial.turn_id));
+    assert_eq!(
+        fx.inputs
+            .find(fx.conversation, receipt.input_id.unwrap())
+            .await
+            .unwrap()
+            .status,
+        ConversationInputStatus::Cancelled
+    );
+    assert_eq!(
+        ConversationTurnRecord::find_by_id(pool, initial.turn_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "running"
+    );
+    let replay = send_session_input_with(pool, request, &delivery)
+        .await
+        .unwrap();
+    assert_eq!(receipt.input_id, replay.input_id);
+    assert!(replay.idempotent_replay);
+    let requests: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM conversation_steering WHERE conversation_id = ?")
+            .bind(fx.conversation)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(requests, 1);
+}
+
+#[tokio::test]
+async fn collaboration_unsupported_guide_never_falls_back_to_interrupt_or_queue() {
+    use conversations::collaboration::{AssistantDeliveryMode, send_session_input_with};
+    let fx = SteeringFixture::new(None).await;
+    let (initial, _) = fx
+        .service
+        .start_turn(fx.start_input("initial"))
+        .await
+        .unwrap();
+    let mut delivery =
+        conversations::ScopedConversationControl::new(fx.ctx.clone()).delivery_context();
+    delivery.delivery_mode = AssistantDeliveryMode::Guide;
+    let request = fx.collaboration_input(Uuid::new_v4());
+    let pool = &fx.ctx.deployment.db().pool;
+    for _ in 0..2 {
+        let error = send_session_input_with(pool, request.clone(), &delivery)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "delivery_mode_failed");
+    }
+    assert_eq!(
+        ConversationTurnRecord::find_by_id(pool, initial.turn_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "running"
+    );
+    let inputs = fx.inputs.list(fx.conversation).await.unwrap();
+    let submitted: Vec<_> = inputs
+        .iter()
+        .filter(|input| input.operation_id == request.operation_id)
+        .collect();
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0].status, ConversationInputStatus::Cancelled);
+    assert!(
+        !inputs
+            .iter()
+            .any(|input| input.status == ConversationInputStatus::Queued)
+    );
 }
 
 #[tokio::test]

@@ -267,6 +267,12 @@ pub(crate) async fn promote_one(
             .and_then(Value::as_str)
             .map(str::to_string);
         let operation_id = Uuid::parse_str(&row.operation_id).unwrap_or_else(|_| Uuid::new_v4());
+        let mut scheduled_delivery = delivery.clone();
+        scheduled_delivery.delivery_mode = if caller_id.is_none() {
+            AssistantDeliveryMode::from_envelope(&payload)?
+        } else {
+            AssistantDeliveryMode::Queue
+        };
         match post_to_space_with(
             pool,
             PostToSpace {
@@ -278,7 +284,7 @@ pub(crate) async fn promote_one(
                 in_reply_to,
                 operation_id,
             },
-            delivery,
+            &scheduled_delivery,
         )
         .await
         {
@@ -467,14 +473,13 @@ pub async fn post_to_space_delayed_with(
     let deliver_at = Utc::now() + Duration::seconds(seconds);
     let deliver_at_stamp = stamp(deliver_at);
     let digest = digest_text(content);
-    let principal = json!({
+    let mut principal = json!({
         "kind": "collaboration_space_post",
         "space_id": input.space_id,
         "caller_id": input.caller_id,
         "nickname": nickname,
-    })
-    .to_string();
-    let payload = json!({
+    });
+    let mut payload = json!({
         "space_id": input.space_id,
         "caller_id": input.caller_id,
         "nickname": nickname,
@@ -484,6 +489,11 @@ pub async fn post_to_space_delayed_with(
         "in_reply_to": input.in_reply_to,
         "operation_id": input.operation_id,
     });
+    if input.caller_id.is_none() {
+        turn_delivery.delivery_mode.annotate(&mut principal);
+        turn_delivery.delivery_mode.annotate(&mut payload);
+    }
+    let principal = principal.to_string();
     let conv_key = input.caller_id.unwrap_or_else(Uuid::nil).to_string();
     let op_key = input.operation_id.to_string();
     let existing = sqlx::query_as::<_, (String, String, String)>(

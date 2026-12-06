@@ -229,6 +229,33 @@ import { CollaborationSpaceProvider } from './SpaceContext';
 import { MessageStream } from './MessageStream';
 
 describe('MessageStream collaboration space enhancements', () => {
+  it('shows ledger queued receipts without input IDs while inputs are not yet materialized', () => {
+    mockMessages.push({
+      id: 'ledger-only',
+      seq: 6,
+      envelope: { sender: 'Person', content: 'Wait for the next group slot' },
+      receipts: [
+        {
+          conversation_id: 'conv-backend',
+          nickname: 'Backend',
+          delivered: 'queued',
+          state: 'queued',
+          input_id: null,
+        },
+      ],
+    });
+    try {
+      render(
+        <CollaborationSpaceProvider workspaceId="ws-1">
+          <MessageStream />
+        </CollaborationSpaceProvider>
+      );
+      expect(screen.getByText(/Backend.*排队/)).toBeInTheDocument();
+    } finally {
+      mockMessages.pop();
+    }
+  });
+
   it('renders system event pills, bot lead+agent+model header metadata, and card-only supervisor provision cards', () => {
     mockSelectSpace.mockClear();
     render(

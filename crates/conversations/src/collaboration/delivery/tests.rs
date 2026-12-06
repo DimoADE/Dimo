@@ -23,12 +23,13 @@ async fn workspace_policy_allows_sibling() {
 
 struct RecordingDispatcher {
     turn_id: Uuid,
+    pool: SqlitePool,
 }
 
 #[async_trait]
 impl IdleTurnDispatcher for RecordingDispatcher {
-    async fn start_if_idle(&self, _conversation_id: Uuid) -> Result<Option<Uuid>, String> {
-        Ok(Some(self.turn_id))
+    async fn start_if_idle(&self, conversation_id: Uuid) -> Result<Option<Uuid>, String> {
+        Ok(dispatch_first_input(&self.pool, conversation_id, self.turn_id).await)
     }
 }
 
@@ -43,9 +44,13 @@ async fn idle_send_dispatches_only_through_the_dispatcher() {
         send_for(caller, caller, CompanionWritePolicy::SameWorkspace),
         &DeliveryContext {
             publisher: None,
-            dispatcher: Some(Arc::new(RecordingDispatcher { turn_id })),
+            dispatcher: Some(Arc::new(RecordingDispatcher {
+                turn_id,
+                pool: pool.clone(),
+            })),
             interruptor: None,
             space_changed: None,
+            delivery_mode: Default::default(),
         },
     )
     .await

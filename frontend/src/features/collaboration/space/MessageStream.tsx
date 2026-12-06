@@ -224,6 +224,14 @@ const SpaceMessageRow = memo(function SpaceMessageRow({
     return state === 'timed_out' || state === 'cancelled';
   });
   const statusReceipts = [
+    ...(!isPrivateChatActive
+      ? messageReceipts.filter(
+          (receipt) =>
+            !receipt.input_id &&
+            !receipt.error_code &&
+            (receipt.state === 'queued' || receipt.delivered === 'queued')
+        )
+      : []),
     ...failedReceipts,
     ...outcomeReceipts.filter(
       (receipt) =>
@@ -413,7 +421,10 @@ const SpaceMessageRow = memo(function SpaceMessageRow({
             </li>
           ) : null}
           {statusReceipts.map((receipt, index) => {
-            const status = receiptStatusCopy(receipt, receiptLabels);
+            const status = receiptStatusCopy(receipt, {
+              ...receiptLabels,
+              queued: i18n.t('panels:collaborationSpace.receiptQueued'),
+            });
             const statusKey = String(
               receipt.state ??
                 (receipt.delivered === 'failed' ? 'failed' : 'queued')

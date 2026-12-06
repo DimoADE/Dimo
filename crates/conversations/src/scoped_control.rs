@@ -62,6 +62,7 @@ impl ScopedConversationControl {
                 context: self.context.clone(),
             })),
             space_changed: None,
+            delivery_mode: Default::default(),
         }
     }
 
@@ -277,6 +278,61 @@ impl crate::collaboration::IdleTurnDispatcher for ServiceIdleDispatcher {
             Ok(None) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    async fn deliver_running_input(
+        &self,
+        conversation_id: Uuid,
+        input_id: Uuid,
+        expected_turn_id: Uuid,
+        mode: crate::collaboration::AssistantDeliveryMode,
+    ) -> Result<Option<Uuid>, String> {
+        let inputs = ConversationInputControl::with_publisher(
+            self.context.deployment.db().pool.clone(),
+            self.context.event_publisher.clone(),
+        );
+        let view = inputs
+            .find(conversation_id, input_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let input = crate::ConversationSteerInput {
+            conversation_id,
+            operation_id: crate::collaboration::running_input_operation_id(input_id),
+            expected_turn_id,
+            text: String::new(),
+            display_text: None,
+            images: Vec::new(),
+            file_refs: Vec::new(),
+            mode_override: None,
+            config_overrides: Vec::new(),
+            principal: view.principal,
+            promoted_input_id: Some(input_id),
+            promoted_input_expected_revision: Some(view.revision),
+            allow_interrupt_restart: mode == crate::collaboration::AssistantDeliveryMode::Interrupt,
+        };
+        let service = ConversationSessionService::new(self.context.clone());
+        let receipt = match mode {
+            crate::collaboration::AssistantDeliveryMode::Interrupt => {
+                service.interrupt_and_send(input).await
+            }
+            crate::collaboration::AssistantDeliveryMode::Guide => {
+                service.guide_queued_input(input).await
+            }
+            crate::collaboration::AssistantDeliveryMode::Queue => return Ok(None),
+        }
+        .map_err(|error| error.to_string())?;
+        if receipt.status != crate::ConversationSteeringStatus::Accepted {
+            return Err(receipt.message.unwrap_or_else(|| {
+                "Assistant did not accept the selected delivery mode".to_string()
+            }));
+        }
+        Ok(
+            if mode == crate::collaboration::AssistantDeliveryMode::Guide {
+                Some(expected_turn_id)
+            } else {
+                receipt.restarted_turn_id
+            },
+        )
     }
 }
 

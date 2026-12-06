@@ -63,6 +63,18 @@ import {
   quoteTokenChipLabel,
 } from '@/components/tasks/follow-up/sessionComposerStructuredTokens';
 import type { QueuedMessage } from '@/components/tasks/follow-up/sessionComposerQueue';
+import { useCollaborationComposerQueue } from './useCollaborationComposerQueue';
+import type { CollaborationSendMode } from './collaborationComposerQueue';
+import {
+  collaborationPostFailure,
+  collaborationPostReceipts,
+  type CollaborationPostResult,
+} from './collaborationPostResult';
+import {
+  CollaborationPostRecoveryError,
+  prepareCollaborationPostAttempt,
+  type CollaborationPostAttempt,
+} from './collaborationPostRecovery';
 import { useSessionComposerPromptEnhancement } from '@/components/tasks/follow-up/useSessionComposerPromptEnhancement';
 import { toast } from '@/components/ui/toast';
 import {
@@ -196,7 +208,6 @@ import {
   SPACE_TAG_PRESETS,
   VIRTUAL_DEFAULT_SPACE_ID,
   agentRoster,
-  deliveryFailureCopy,
   displayName,
   indexIdentityMemberIdsByConversation,
   latestMessageSeq,
@@ -781,14 +792,17 @@ export function useCollaborationSpaceRuntime(
   attachedImagesRef.current = attachedImages;
   const sentAttachmentsRef = useRef<SessionComposerImageAttachment[]>([]);
   const replaceDraftRef = useRef<((next: string) => void) | null>(null);
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [operationId, setOperationId] = useState<string>(() =>
+    crypto.randomUUID()
+  );
+  const postAttemptsRef = useRef(new Map<string, CollaborationPostAttempt>());
   const [sending, setSending] = useState(false);
-  const [spaceQueuedMessages, setSpaceQueuedMessages] = useState<
-    QueuedMessage[]
-  >([]);
-  const [editingSpaceMessageId, setEditingSpaceMessageId] = useState<
-    string | null
-  >(null);
+  const sendInFlightRef = useRef(false);
+  const queueDraftBackupRef = useRef<{
+    key: string;
+    text: string;
+    images: SessionComposerImageAttachment[];
+  } | null>(null);
   const [hoveredDelayedMemberKey, setHoveredDelayedMemberKey] = useState<
     string | null
   >(null);
@@ -1760,6 +1774,15 @@ export function useCollaborationSpaceRuntime(
       active: isPrivateChatActive && Boolean(activeBotConversationId),
     }
   );
+  const spaceQueue = useCollaborationComposerQueue({
+    spaceId: activeBotThreadId || selected?.space_id || '',
+    members: activeChatRoster,
+    isPrivateChat: isPrivateChatActive,
+    conversationId: activeBotConversationId,
+    workspaceId: workspace,
+  });
+  const spaceQueuedMessages = spaceQueue.queuedMessages;
+  const editingSpaceMessageId = spaceQueue.editingInput?.id ?? null;
   useEffect(() => {
     if (!activeBotConversationId) return;
     if (!activeBotTimeline.sessionBindReady && !activeBotTimeline.error) return;
@@ -3567,8 +3590,6 @@ export function useCollaborationSpaceRuntime(
 
   useEffect(() => {
     if (sessionWorkspaceRef.current !== workspace) return;
-    setSpaceQueuedMessages([]);
-    setEditingSpaceMessageId(null);
     setHoveredDelayedMemberKey(null);
     setReceiptsBySeq({});
     const nextDraftKey = spaceComposerDraftKey(
@@ -3576,12 +3597,16 @@ export function useCollaborationSpaceRuntime(
       activeDirectThreadId,
       workspace
     );
+    const queueDraftBackup = queueDraftBackupRef.current;
+    queueDraftBackupRef.current = null;
     const restored = composerDraftsRef.current.switchThread(
       nextDraftKey,
-      {
-        text: draftRef.current,
-        images: attachedImagesRef.current,
-      },
+      queueDraftBackup?.key === activeDraftKeyRef.current
+        ? queueDraftBackup
+        : {
+            text: draftRef.current,
+            images: attachedImagesRef.current,
+          },
       activeDraftKeyRef.current
     );
     activeDraftKeyRef.current = nextDraftKey;
@@ -3598,10 +3623,12 @@ export function useCollaborationSpaceRuntime(
     if (sessionWorkspaceRef.current !== workspace) return;
     if (!activeDraftKeyRef.current) return;
     composerDraftsRef.current.remember(
-      {
-        text: draftRef.current,
-        images: attachedImagesRef.current,
-      },
+      queueDraftBackupRef.current?.key === activeDraftKeyRef.current
+        ? queueDraftBackupRef.current
+        : {
+            text: draftRef.current,
+            images: attachedImagesRef.current,
+          },
       activeDraftKeyRef.current
     );
   }, [attachedImages, draft, workspace]);
@@ -3617,10 +3644,12 @@ export function useCollaborationSpaceRuntime(
     () => () => {
       if (activeDraftKeyRef.current) {
         composerDraftsRef.current.remember(
-          {
-            text: draftRef.current,
-            images: attachedImagesRef.current,
-          },
+          queueDraftBackupRef.current?.key === activeDraftKeyRef.current
+            ? queueDraftBackupRef.current
+            : {
+                text: draftRef.current,
+                images: attachedImagesRef.current,
+              },
           activeDraftKeyRef.current
         );
       }
@@ -5542,13 +5571,23 @@ export function useCollaborationSpaceRuntime(
     });
   };
 
-  const send = async (rawText: string) => {
+  const send = async (
+    rawText: string,
+    deliveryMode: CollaborationSendMode = 'queue'
+  ) => {
     const sendingAttachments = attachedImagesRef.current;
     const content = buildCollaborationSendContent(rawText, sendingAttachments);
     const textPart = rawText.replace(/\u00a0/g, ' ').trim();
-    if (!selected || !content || sending || isBotSessionLoading) return;
+    if (
+      !selected ||
+      !content ||
+      sending ||
+      sendInFlightRef.current ||
+      isBotSessionLoading
+    )
+      return;
     const unmatchedMentions =
-      !directThreadRef.current && textPart
+      !spaceQueue.editingInput && !directThreadRef.current && textPart
         ? strayMentions(textPart, allWorkspaceMembers)
         : [];
     if (unmatchedMentions.length > 0) {
@@ -5558,6 +5597,7 @@ export function useCollaborationSpaceRuntime(
     }
     const sendingSelectedId = selectedIdRef.current;
     const sendingDirectThreadId = directThreadRef.current;
+    const sendingDraftKey = activeDraftKeyRef.current;
     const beforeSend = beginCollaborationComposerSend(sendingAttachments);
     sentAttachmentsRef.current = beforeSend.sentAttachments;
     setDraft(beforeSend.message);
@@ -5568,7 +5608,10 @@ export function useCollaborationSpaceRuntime(
         selectedIdRef.current !== sendingSelectedId ||
         directThreadRef.current !== sendingDirectThreadId
       ) {
-        revokeCollaborationSendAttachments(sentAttachmentsRef.current);
+        composerDraftsRef.current.remember(
+          { text: rawText, images: sentAttachmentsRef.current },
+          sendingDraftKey
+        );
         sentAttachmentsRef.current = [];
         return;
       }
@@ -5593,14 +5636,60 @@ export function useCollaborationSpaceRuntime(
     followThreadBottomRef.current = true;
     setIsAtThreadBottom(true);
     setSending(true);
+    sendInFlightRef.current = true;
+    let accepted = false;
+    let deliveryFailure = '';
+    const modeFailureLabel = t('collaborationSpace.sendMode.failed', {
+      defaultValue:
+        'The selected send mode failed. The message is saved; it was not sent using another mode.',
+    });
     try {
+      if (spaceQueue.editingInput) {
+        await spaceQueue.saveEdit(content);
+        finishSuccessfulSend();
+        const backup = queueDraftBackupRef.current;
+        queueDraftBackupRef.current = null;
+        if (backup?.key === activeDraftKeyRef.current) {
+          restoreDraft(backup.text);
+          setAttachedImages(backup.images);
+        }
+        return;
+      }
       const directThreadId =
         directThreadRef.current ||
         (selected.space_id.startsWith('direct:') ? selected.space_id : null);
+      const targetThreadId = directThreadId || selected.space_id;
+      const attemptKey = `${workspace}:${targetThreadId}`;
+      const currentDmNick = String(visibleRoster[0]?.nickname ?? '').trim();
+      const attempt = prepareCollaborationPostAttempt(
+        postAttemptsRef.current.get(attemptKey),
+        {
+          spaceId: targetThreadId,
+          content,
+          to: postRecipients(textPart || content, allWorkspaceMembers).filter(
+            (nick) => !directThreadId || nick !== currentDmNick
+          ),
+          deliveryMode,
+          ...(replyTargetId ? { inReplyTo: replyTargetId } : {}),
+        }
+      );
+      postAttemptsRef.current.set(attemptKey, attempt);
+      setOperationId(attempt.operationId);
+      const recordPostResult = (posted: CollaborationPostResult) => {
+        deliveryFailure = collaborationPostFailure(posted, modeFailureLabel);
+        if (deliveryFailure) {
+          postAttemptsRef.current.set(attemptKey, {
+            ...attempt,
+            result: posted,
+          });
+        } else {
+          postAttemptsRef.current.delete(attemptKey);
+        }
+      };
       if (directThreadId) {
         // Queueing is immediate; listMessages may lag one round-trip, so keep
         // an optimistic bubble until operationId/content matches.
-        const op = operationId;
+        const op = attempt.operationId;
         setPendingDirectMessages((current) => [
           ...current.filter((item) => item.operationId !== op),
           {
@@ -5611,26 +5700,36 @@ export function useCollaborationSpaceRuntime(
           },
         ]);
         try {
-          const currentDmNick = String(visibleRoster[0]?.nickname ?? '').trim();
-          const mentionTargets = postRecipients(
-            textPart || content,
-            allWorkspaceMembers
-          ).filter((nick) => nick !== currentDmNick);
-          await postDirectMessage(
+          const posted = await postDirectMessage(
             collaborationCall,
             directThreadId,
             content,
             op,
-            mentionTargets,
-            replyTargetId
+            attempt.request.to,
+            replyTargetId,
+            deliveryMode
           );
+          accepted = true;
+          setPendingDirectMessages((current) =>
+            current.map((message) =>
+              message.operationId === op
+                ? { ...message, receipts: collaborationPostReceipts(posted) }
+                : message
+            )
+          );
+          recordPostResult(posted);
         } catch (cause) {
           setPendingDirectMessages((current) =>
             current.filter((item) => item.operationId !== op)
           );
           throw cause;
         }
-        finishSuccessfulSend();
+        if (deliveryFailure) {
+          restoreComposer();
+          setError(deliveryFailure);
+        } else {
+          finishSuccessfulSend();
+        }
         void loadConversations();
         void refreshSidebar();
         const existingDmCount =
@@ -5652,11 +5751,8 @@ export function useCollaborationSpaceRuntime(
         }
         return;
       }
-      const recipients = postRecipients(
-        textPart || content,
-        allWorkspaceMembers
-      );
-      const op = operationId;
+      const recipients = [...attempt.request.to];
+      const op = attempt.operationId;
       const spaceId = selected.space_id;
       const baseMessages =
         queryClient.getQueryData<ThreadMessagesPage>(
@@ -5671,32 +5767,33 @@ export function useCollaborationSpaceRuntime(
           createdAt: Date.now(),
         },
       ]);
-      let posted: {
-        seq?: number;
-        receipts?: DeliveryReceipt[];
-      };
+      let posted: CollaborationPostResult;
       try {
-        posted = await collaborationCall<{
-          seq?: number;
-          receipts?: DeliveryReceipt[];
-        }>('collaboration', 'space.post', {
-          spaceId,
-          content,
-          to: recipients,
-          operationId: op,
-          ...(replyTargetId ? { inReplyTo: replyTargetId } : {}),
-        });
+        posted = await collaborationCall<CollaborationPostResult>(
+          'collaboration',
+          'space.post',
+          {
+            spaceId,
+            content,
+            to: recipients,
+            operationId: op,
+            deliveryMode,
+            ...(replyTargetId ? { inReplyTo: replyTargetId } : {}),
+          }
+        );
       } catch (cause) {
         setPendingDirectMessages((current) =>
           current.filter((item) => item.operationId !== op)
         );
         throw cause;
       }
+      accepted = true;
       const nextSeq =
         typeof posted.seq === 'number' && Number.isInteger(posted.seq)
           ? posted.seq
           : latestMessageSeq(baseMessages) + 1;
       const optimisticMessage: SpaceMessage = {
+        id: posted.messageId ?? posted.message_id ?? op,
         seq: nextSeq,
         envelope: {
           sender: 'Person',
@@ -5710,19 +5807,20 @@ export function useCollaborationSpaceRuntime(
       setPendingDirectMessages((current) =>
         current.filter((item) => item.operationId !== op)
       );
-      if (Array.isArray(posted.receipts) && posted.receipts.length > 0) {
+      const postReceipts = collaborationPostReceipts(posted);
+      if (postReceipts.length > 0) {
         setReceiptsBySeq((current) => ({
           ...current,
-          [nextSeq]: posted.receipts ?? [],
+          [nextSeq]: postReceipts,
         }));
       }
-      const failure = deliveryFailureCopy(posted.receipts);
-      if (failure) {
+      recordPostResult(posted);
+      if (deliveryFailure) {
         restoreComposer();
-        setError(failure);
-        return;
+        setError(deliveryFailure);
+      } else {
+        finishSuccessfulSend();
       }
-      finishSuccessfulSend();
       void loadConversations();
       const currentTargetMessages =
         queryClient.getQueryData<ThreadMessagesPage>(
@@ -5752,10 +5850,16 @@ export function useCollaborationSpaceRuntime(
           : mergeSpaceMessages([optimisticMessage], incoming)
       );
     } catch (cause) {
-      restoreComposer();
-      setError(surfaceErrorCopy(cause));
+      if (!accepted) restoreComposer();
+      setError(
+        cause instanceof CollaborationPostRecoveryError
+          ? t(`collaborationSpace.sendMode.${cause.reason}`)
+          : deliveryFailure || surfaceErrorCopy(cause)
+      );
     } finally {
       setSending(false);
+      sendInFlightRef.current = false;
+      void spaceQueue.refresh();
     }
   };
 
@@ -5826,90 +5930,78 @@ export function useCollaborationSpaceRuntime(
     [scheduledMessages, selected?.space_id]
   );
 
-  const handleEditSpaceQueuedMessage = useCallback((message: QueuedMessage) => {
-    setEditingSpaceMessageId(message.id);
-    restoreDraft(message.data.message);
-  }, []);
+  const handleEditSpaceQueuedMessage = (message: QueuedMessage) => {
+    if (!spaceQueue.beginEdit(message)) return;
+    if (!queueDraftBackupRef.current) {
+      queueDraftBackupRef.current = {
+        key: activeDraftKeyRef.current,
+        text: draftRef.current,
+        images: attachedImagesRef.current,
+      };
+    }
+    restoreDraft(message.payload?.displayText ?? message.data.message);
+    setAttachedImages([]);
+  };
 
-  const handleDeleteSpaceQueuedMessage = useCallback(
-    async (message: QueuedMessage) => {
-      if (!selected) return;
-      if (message.deliverAt) {
+  const cancelSpaceQueueEdit = () => {
+    spaceQueue.cancelEdit();
+    const backup = queueDraftBackupRef.current;
+    queueDraftBackupRef.current = null;
+    if (backup?.key === activeDraftKeyRef.current) {
+      restoreDraft(backup.text);
+      setAttachedImages(backup.images);
+    }
+  };
+
+  const handleMoveSpaceQueuedMessage = async (
+    message: QueuedMessage,
+    direction: -1 | 1
+  ) => {
+    try {
+      await spaceQueue.move(message, direction);
+    } catch (cause) {
+      setError(surfaceErrorCopy(cause));
+    }
+  };
+
+  const handleDeleteSpaceQueuedMessage = async (message: QueuedMessage) => {
+    if (!selected) return;
+    try {
+      if (message.payload) {
+        const wasEditing = editingSpaceMessageId === message.id;
+        await spaceQueue.cancel(message);
+        if (wasEditing) cancelSpaceQueueEdit();
+      } else if (message.deliverAt) {
+        await collaborationCall(
+          'collaboration',
+          'space.cancelScheduledMessage',
+          {
+            spaceId: selected.space_id,
+            id: message.id,
+          }
+        );
         setScheduledMessages((current) =>
           current.filter(
             (item) => (item.id ?? item.delayed_input_id) !== message.id
           )
         );
-        try {
-          await collaborationCall(
-            'collaboration',
-            'space.cancelScheduledMessage',
-            {
-              spaceId: selected.space_id,
-              id: message.id,
-            }
-          );
-        } catch (cause) {
-          setError(surfaceErrorCopy(cause));
-        }
-      } else {
-        setSpaceQueuedMessages((current) =>
-          current.filter((item) => item.id !== message.id)
-        );
       }
-      if (editingSpaceMessageId === message.id) {
-        setEditingSpaceMessageId(null);
-      }
-    },
-    [editingSpaceMessageId, selected, setScheduledMessages]
-  );
+    } catch (cause) {
+      setError(surfaceErrorCopy(cause));
+    }
+  };
 
-  const handleDelaySpaceQueuedMessage = useCallback(
-    async (message: QueuedMessage, delaySeconds: number) => {
-      if (!selected || delaySeconds <= 0) return;
-      setSpaceQueuedMessages((current) =>
-        current.filter((item) => item.id !== message.id)
-      );
-      try {
-        const recipients = postRecipients(
-          message.data.message,
-          allWorkspaceMembers
-        );
-        const posted = await collaborationCall<{
-          message_id?: string;
-          scheduled?: ScheduledSpaceMessage;
-        }>('collaboration', 'space.post', {
-          spaceId: selected.space_id,
-          content: message.data.message,
-          to: recipients,
-          delaySeconds,
-          operationId: crypto.randomUUID(),
-        });
-        if (posted?.scheduled) {
-          const postedId =
-            posted.scheduled.id ?? posted.scheduled.delayed_input_id;
-          setScheduledMessages((current) => [
-            ...current.filter(
-              (item) => (item.id ?? item.delayed_input_id) !== postedId
-            ),
-            posted.scheduled!,
-          ]);
-        } else {
-          const page = await collaborationCall<{
-            scheduled?: ScheduledSpaceMessage[];
-          }>('collaboration', 'space.listScheduledMessages', {
-            spaceId: selected.space_id,
-          });
-          if (Array.isArray(page?.scheduled)) {
-            setScheduledMessages(page.scheduled);
-          }
-        }
-      } catch (cause) {
-        setError(surfaceErrorCopy(cause));
-      }
-    },
-    [allWorkspaceMembers, selected, setScheduledMessages]
-  );
+  const handleDelaySpaceQueuedMessage = async (
+    message: QueuedMessage,
+    delaySeconds: number
+  ) => {
+    if (!selected || delaySeconds <= 0) return;
+    try {
+      await spaceQueue.delay(message, delaySeconds);
+    } catch (cause) {
+      setError(surfaceErrorCopy(cause));
+    }
+  };
 
   const receiptLabels = useMemo(
     () => ({
@@ -9371,7 +9463,6 @@ export function useCollaborationSpaceRuntime(
     setDraggingMember,
     setDraggingThreadName,
     setDropTargetSpaceId,
-    setEditingSpaceMessageId,
     setError,
     setExpanded,
     setHasMountedPreviewTabs,
@@ -9431,7 +9522,6 @@ export function useCollaborationSpaceRuntime(
     setSidebarItems,
     setSpaceCursor,
     setSpaceName,
-    setSpaceQueuedMessages,
     setSpaceTagColorId,
     setSpaceTags,
     setSpaces,
@@ -9453,6 +9543,12 @@ export function useCollaborationSpaceRuntime(
     spaceMemberRefs,
     spaceName,
     spaceQueuedMessages,
+    spaceQueueTargets: spaceQueue.targets,
+    spaceQueueBusy: spaceQueue.busy,
+    spaceQueueError: spaceQueue.error,
+    spaceDelayedInputs: spaceQueue.delayedMessages,
+    cancelSpaceQueueEdit,
+    handleMoveSpaceQueuedMessage,
     spaceTagColorId,
     spaceTags,
     spaces,

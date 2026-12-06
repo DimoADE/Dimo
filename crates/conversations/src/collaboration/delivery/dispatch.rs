@@ -383,6 +383,8 @@ pub(crate) async fn deliver_pending(
         )
         .await?;
         let origin = origin_from_envelope(space_id, envelope, &space_members);
+        let mut message_delivery = turn_delivery.clone();
+        message_delivery.delivery_mode = AssistantDeliveryMode::from_envelope(envelope)?;
         match deliver_text(
             pool,
             conversation_id,
@@ -396,7 +398,7 @@ pub(crate) async fn deliver_pending(
                 "spaceId": space_id,
                 "messageId": delivery_message_id,
             }),
-            turn_delivery,
+            &message_delivery,
         )
         .await
         {

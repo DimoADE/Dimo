@@ -210,7 +210,12 @@ pub(crate) async fn deliver_text(
     principal: Value,
     delivery: &DeliveryContext,
 ) -> Result<SendReceipt, CollaborationError> {
-    let digest = digest_text(text);
+    let _send_guard = lock_send_operation(conversation_id, operation_id).await;
+    let digest = if delivery.delivery_mode == AssistantDeliveryMode::Queue {
+        digest_text(text)
+    } else {
+        digest_text(&json!({"text": text, "deliveryMode": delivery.delivery_mode}).to_string())
+    };
     let principal_key = principal.to_string();
     let conversation_key = conversation_id.to_string();
     let operation_key = operation_id.to_string();
@@ -225,7 +230,7 @@ pub(crate) async fn deliver_text(
         )
         .await?
         {
-            ClaimGate::Replay(receipt) => return Ok(receipt),
+            ClaimGate::Replay(receipt) => return checked_send_receipt(receipt),
             ClaimGate::Reserved => {
                 reserved = true;
                 break;
@@ -242,9 +247,21 @@ pub(crate) async fn deliver_text(
         if let Some(receipt) =
             finish_unreceipted_claim(pool, conversation_id, operation_id, delivery).await?
         {
-            return Ok(receipt);
+            return checked_send_receipt(receipt);
         }
-        return Err(delivery_in_progress());
+        // InProgress can also belong to another operation with the same digest.
+        // Only our exact durable claim permits resuming the idempotent submit.
+        if !has_unreceipted_send_claim(
+            pool,
+            &conversation_key,
+            &operation_key,
+            &digest,
+            &principal_key,
+        )
+        .await?
+        {
+            return Err(delivery_in_progress());
+        }
     }
     let agent_raw = target.agent_id.clone().ok_or_else(|| {
         CollaborationError::new("conversation_missing_agent", "conversation has no agent")
@@ -292,8 +309,9 @@ pub(crate) async fn deliver_text(
             ));
         }
     };
-    let busy = active_turn_id(pool, conversation_id).await?;
-    let (mut delivered, mut turn_id) = receipt_delivery(conversation_id, busy, delivery).await;
+    let (mut delivered, mut turn_id) =
+        deliver_submitted_input(pool, conversation_id, operation_id, submitted.id, delivery)
+            .await?;
     if delivered == "queued"
         && let Ok(current_input) = inputs.find(conversation_id, submitted.id).await
         && current_input.status == crate::ConversationInputStatus::Dispatched
@@ -317,13 +335,200 @@ pub(crate) async fn deliver_text(
     Ok(receipt)
 }
 
+async fn lock_send_operation(
+    conversation_id: Uuid,
+    operation_id: Uuid,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    type SendLocks =
+        std::collections::HashMap<(Uuid, Uuid), std::sync::Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: std::sync::OnceLock<tokio::sync::Mutex<SendLocks>> = std::sync::OnceLock::new();
+    let lock = {
+        let mut locks = LOCKS
+            .get_or_init(|| tokio::sync::Mutex::new(SendLocks::new()))
+            .lock()
+            .await;
+        if locks.len() > 128 {
+            locks.retain(|_, lock| lock.strong_count() > 0);
+        }
+        let key = (conversation_id, operation_id);
+        if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
+            lock
+        } else {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            locks.insert(key, Arc::downgrade(&lock));
+            lock
+        }
+    };
+    lock.lock_owned().await
+}
+
+fn checked_send_receipt(receipt: SendReceipt) -> Result<SendReceipt, CollaborationError> {
+    if receipt.delivered == "failed" {
+        Err(CollaborationError::new(
+            "delivery_mode_failed",
+            "The selected delivery mode was not accepted; this operation will not be resent",
+        ))
+    } else {
+        Ok(receipt)
+    }
+}
+
+pub(crate) async fn deliver_submitted_input(
+    pool: &SqlitePool,
+    conversation_id: Uuid,
+    operation_id: Uuid,
+    input_id: Uuid,
+    delivery: &DeliveryContext,
+) -> Result<(String, Option<Uuid>), CollaborationError> {
+    let current = ConversationInputControl::new(pool.clone())
+        .find(conversation_id, input_id)
+        .await
+        .map_err(|error| {
+            CollaborationError::new("conversation_control_failed", error.to_string())
+        })?;
+    if current.status == crate::ConversationInputStatus::Dispatched {
+        return Ok(("dispatched".to_string(), current.turn_id));
+    }
+    if delivery.delivery_mode != AssistantDeliveryMode::Queue
+        && let Some(steering) =
+            db::models::conversation_steering::ConversationSteeringRecord::find_by_operation(
+                pool,
+                conversation_id,
+                running_input_operation_id(input_id),
+            )
+            .await?
+    {
+        match steering.status.as_str() {
+            "accepted" if steering.delivery_mode.as_deref() == Some("native") => {
+                return Ok(("dispatched".to_string(), Some(steering.expected_turn_id)));
+            }
+            "accepted" => return Ok(("queued".to_string(), None)),
+            "rejected" | "unknown" => {
+                let inputs = match &delivery.publisher {
+                    Some(publisher) => {
+                        ConversationInputControl::with_publisher(pool.clone(), publisher.clone())
+                    }
+                    None => ConversationInputControl::new(pool.clone()),
+                };
+                inputs
+                    .consume_for_native_steer(
+                        conversation_id,
+                        input_id,
+                        Uuid::new_v5(
+                            &Uuid::NAMESPACE_OID,
+                            format!("failed-delivery:{input_id}").as_bytes(),
+                        ),
+                        None,
+                    )
+                    .await
+                    .map_err(|error| {
+                        CollaborationError::new("conversation_control_failed", error.to_string())
+                    })?;
+                return Err(CollaborationError::new(
+                    "delivery_mode_failed",
+                    steering.message.unwrap_or_else(|| {
+                        "Assistant did not accept the selected delivery mode".to_string()
+                    }),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if current.status == crate::ConversationInputStatus::Cancelled {
+        return Err(CollaborationError::new(
+            "delivery_mode_failed",
+            "Input was consumed or cancelled; an uncertain guidance delivery will not be sent again",
+        ));
+    }
+    let busy = active_turn_id(pool, conversation_id).await?;
+    let Some(active) = busy.filter(|_| delivery.delivery_mode != AssistantDeliveryMode::Queue)
+    else {
+        let _ = receipt_delivery(conversation_id, busy, delivery).await;
+        let current = ConversationInputControl::new(pool.clone())
+            .find(conversation_id, input_id)
+            .await
+            .map_err(|error| {
+                CollaborationError::new("conversation_control_failed", error.to_string())
+            })?;
+        return Ok(
+            if current.status == crate::ConversationInputStatus::Dispatched {
+                ("dispatched".to_string(), current.turn_id)
+            } else {
+                ("queued".to_string(), None)
+            },
+        );
+    };
+    let result = match &delivery.dispatcher {
+        Some(dispatcher) => {
+            dispatcher
+                .deliver_running_input(conversation_id, input_id, active, delivery.delivery_mode)
+                .await
+        }
+        None => Err("Running input delivery is unavailable".to_string()),
+    };
+    match result {
+        Ok(Some(turn_id)) => Ok(("dispatched".to_string(), Some(turn_id))),
+        Ok(None) => Ok(("queued".to_string(), None)),
+        Err(error) => {
+            let inputs = match &delivery.publisher {
+                Some(publisher) => {
+                    ConversationInputControl::with_publisher(pool.clone(), publisher.clone())
+                }
+                None => ConversationInputControl::new(pool.clone()),
+            };
+            let current = inputs
+                .find(conversation_id, input_id)
+                .await
+                .map_err(|error| {
+                    CollaborationError::new("conversation_control_failed", error.to_string())
+                })?;
+            if current.status == crate::ConversationInputStatus::Dispatched {
+                return Ok(("dispatched".to_string(), current.turn_id));
+            }
+            if matches!(
+                current.status,
+                crate::ConversationInputStatus::Queued | crate::ConversationInputStatus::Scheduled
+            ) {
+                inputs
+                    .cancel(crate::CancelConversationInput {
+                        conversation_id,
+                        input_id,
+                        operation_id: Uuid::new_v5(
+                            &Uuid::NAMESPACE_OID,
+                            format!("failed-delivery:{input_id}").as_bytes(),
+                        ),
+                        expected_revision: current.revision,
+                    })
+                    .await
+                    .map_err(|error| {
+                        CollaborationError::new("conversation_control_failed", error.to_string())
+                    })?;
+            }
+            record_send_receipt(
+                pool,
+                &conversation_id.to_string(),
+                &operation_id.to_string(),
+                &SendReceipt {
+                    delivered: "failed".to_string(),
+                    input_id: Some(input_id),
+                    turn_id: Some(active),
+                    delayed_input_id: None,
+                    idempotent_replay: false,
+                },
+            )
+            .await?;
+            Err(CollaborationError::new("delivery_mode_failed", error))
+        }
+    }
+}
+
 pub(crate) async fn receipt_delivery(
     conversation_id: Uuid,
     busy: Option<Uuid>,
     delivery: &DeliveryContext,
 ) -> (String, Option<Uuid>) {
-    if let Some(active) = busy {
-        return ("queued".to_string(), Some(active));
+    if busy.is_some() {
+        return ("queued".to_string(), None);
     }
     let Some(dispatcher) = &delivery.dispatcher else {
         return ("queued".to_string(), None);
@@ -738,7 +943,8 @@ pub async fn post_direct_message_with(
         in_reply_to: input.in_reply_to.clone(),
         operation_id: input.operation_id,
     };
-    let request = post_fingerprint(&synth_post, content, &actor);
+    let mut request = post_fingerprint(&synth_post, content, &actor);
+    turn_delivery.delivery_mode.annotate(&mut request);
     if let Some(head) = load_message_head(pool, &message_id).await? {
         if head.space_id != input.thread_id {
             return Err(CollaborationError::new(
@@ -779,6 +985,8 @@ pub async fn post_direct_message_with(
         .map(str::to_string)
         .unwrap_or_else(|| content.lines().next().unwrap_or(content).trim().to_string());
     let published = now_stamp();
+    let mut mode_extra = json!({});
+    turn_delivery.delivery_mode.annotate(&mut mode_extra);
     let envelope = build_space_envelope(NewSpaceEnvelope {
         id: &message_id,
         sender: &actor,
@@ -788,7 +996,7 @@ pub async fn post_direct_message_with(
         published: &published,
         summary: Some(summary.as_str()),
         conversation_id: None,
-        extra: Map::new(),
+        extra: mode_extra.as_object().expect("mode object").clone(),
     });
     let deliveries = vec![QueuedSpaceDelivery {
         conversation_id,
