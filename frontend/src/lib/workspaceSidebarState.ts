@@ -6,6 +6,7 @@ export type WorkspaceSidebarSide = 'left' | 'right';
 export interface WorkspaceSidebarState {
   side: WorkspaceSidebarSide;
   visible: boolean;
+  panelsCollapsed: boolean;
   leftWidth: number;
   rightWidth: number;
   layout: SerializedDockview | null;
@@ -40,6 +41,7 @@ const MAX_SIDEBAR_WIDTH = 560;
 export const DEFAULT_WORKSPACE_SIDEBAR_STATE: WorkspaceSidebarState = {
   side: 'left',
   visible: true,
+  panelsCollapsed: false,
   leftWidth: 240,
   rightWidth: 240,
   layout: null,
@@ -186,6 +188,7 @@ export function readWorkspaceSidebarState(
     return {
       side: parsed.side === 'right' ? 'right' : 'left',
       visible: parsed.visible !== false,
+      panelsCollapsed: parsed.panelsCollapsed === true,
       leftWidth: clampWidth(parsed.leftWidth, fallback.leftWidth),
       rightWidth: clampWidth(parsed.rightWidth, fallback.rightWidth),
       layout: parsed.layout ?? null,

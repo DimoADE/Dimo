@@ -344,6 +344,7 @@ export interface PanelActions {
     controller: {
       isVisible: () => boolean;
       setVisible: (visible: boolean) => void;
+      setPanelsCollapsed: (collapsed: boolean) => void;
       getSide: () => WorkspaceSidebarSide;
       toggleSide: () => void;
     } | null
@@ -435,6 +436,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
   const workspaceSidebarControllerRef = useRef<{
     isVisible: () => boolean;
     setVisible: (visible: boolean) => void;
+    setPanelsCollapsed: (collapsed: boolean) => void;
     getSide: () => WorkspaceSidebarSide;
     toggleSide: () => void;
   } | null>(null);
@@ -509,6 +511,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
       controller: {
         isVisible: () => boolean;
         setVisible: (visible: boolean) => void;
+        setPanelsCollapsed: (collapsed: boolean) => void;
         getSide: () => WorkspaceSidebarSide;
         toggleSide: () => void;
       } | null
@@ -2107,6 +2110,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
   const showOnlyLeftDockPanel = useCallback(
     (panelId: ActivityRailItemId) => {
       workspaceSidebarControllerRef.current?.setVisible(true);
+      workspaceSidebarControllerRef.current?.setPanelsCollapsed(false);
       const dockviewApi = sidebarApiRef.current ?? apiRef.current;
       if (!dockviewApi) return;
 
@@ -2195,7 +2199,26 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
         existing?.group.api.isVisible &&
         existing.group.activePanel === existing
       ) {
+        const emptiedGroup = existing.group;
         dockviewApi.removePanel(existing);
+        const remainingPanels = listLeftDockGroups(dockviewApi.groups).some(
+          (group) => group.api.isVisible && group.panels.length > 0
+        );
+        if (!remainingPanels) {
+          workspaceSidebarControllerRef.current?.setPanelsCollapsed(true);
+        } else if (
+          emptiedGroup.panels.length === 0 &&
+          dockviewApi.groups.some((group) => group === emptiedGroup)
+        ) {
+          // A split dock keeps other panels open, so collapse only the slot
+          // this panel left empty instead of the whole sidebar.
+          setColumnVisible(
+            dockviewApi,
+            getLayoutArrangement(),
+            emptiedGroup,
+            false
+          );
+        }
         finishLeftDockChange();
         return;
       }

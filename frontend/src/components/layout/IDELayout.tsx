@@ -414,6 +414,8 @@ export function IDELayout({
         updateWorkspaceSidebarState({ visible });
         setFileTreeVisible(visible);
       },
+      setPanelsCollapsed: (collapsed) =>
+        updateWorkspaceSidebarState({ panelsCollapsed: collapsed }),
       getSide: () => workspaceSidebarStateRef.current.side,
       toggleSide: () =>
         updateWorkspaceSidebarState({
@@ -1141,6 +1143,7 @@ export function IDELayout({
           : workspaceSidebarState.rightWidth
       }
       visible={workspaceSidebarState.visible}
+      panelsCollapsed={workspaceSidebarState.panelsCollapsed}
       mode={effectiveActiveTab === 'kanban' ? 'kanban' : 'workspace'}
       isEditorAreaVisible={isEditorAreaVisible}
       initialLayout={sidebarInitialLayout}
