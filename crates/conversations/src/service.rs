@@ -231,37 +231,16 @@ pub trait ConversationHost: Send + Sync {
         &self,
         workspace: &Workspace,
         container_ref: &str,
-        repos: &[Repo],
-    ) -> Option<String>;
-
-    fn resolve_working_dir_for_members(
-        &self,
-        workspace: &Workspace,
-        container_ref: &str,
         members: &[RepoWithTargetBranch],
-    ) -> Option<String> {
-        let repos: Vec<Repo> = members.iter().map(|member| member.repo.clone()).collect();
-        self.resolve_working_dir(workspace, container_ref, &repos)
-    }
+    ) -> Option<String>;
 
     fn resolve_additional_directories(
         &self,
         workspace: &Workspace,
         container_ref: &str,
-        repos: &[Repo],
-        working_dir: &str,
-    ) -> Vec<PathBuf>;
-
-    fn resolve_additional_directories_for_members(
-        &self,
-        workspace: &Workspace,
-        container_ref: &str,
         members: &[RepoWithTargetBranch],
         working_dir: &str,
-    ) -> Vec<PathBuf> {
-        let repos: Vec<Repo> = members.iter().map(|member| member.repo.clone()).collect();
-        self.resolve_additional_directories(workspace, container_ref, &repos, working_dir)
-    }
+    ) -> Vec<PathBuf>;
     async fn build_prompt_blocks(
         &self,
         working_dir: &str,
@@ -439,7 +418,7 @@ impl ConversationContext {
     }
 
     /// Member-aware linked directory resolution with strict worktree isolation.
-    pub async fn resolve_session_linked_directories_for_members(
+    pub async fn resolve_session_linked_directories(
         &self,
         workspace: Option<&Workspace>,
         container_ref: Option<&str>,
@@ -448,7 +427,7 @@ impl ConversationContext {
         conversation_id: Uuid,
     ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
         ConversationSessionService::new(self.clone())
-            .resolve_session_linked_directories_for_members(
+            .resolve_session_linked_directories(
                 workspace,
                 container_ref,
                 members,

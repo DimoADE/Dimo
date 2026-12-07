@@ -379,19 +379,19 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
     let strict_host = DefaultConversationHost::default();
     assert_eq!(
         strict_host
-            .resolve_working_dir_for_members(&explicit_ws, container, &members)
+            .resolve_working_dir(&explicit_ws, container, &members)
             .as_deref(),
         Some(expected_cwd.as_str())
     );
     assert_eq!(
         strict_host
-            .resolve_working_dir_for_members(&fallback_ws, container, &members)
+            .resolve_working_dir(&fallback_ws, container, &members)
             .as_deref(),
         Some(expected_cwd.as_str())
     );
 
     // Default (strict isolation): includes ONLY sibling member worktree, NEVER primary checkouts.
-    let strict_dirs = strict_host.resolve_additional_directories_for_members(
+    let strict_dirs = strict_host.resolve_additional_directories(
         &explicit_ws,
         container,
         &members,
@@ -403,7 +403,7 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
 
     // Single-repo worktree with strict default has no additional directories.
     let single_ws = sample_test_workspace(true, Some("team-a-api"));
-    let strict_single = strict_host.resolve_additional_directories_for_members(
+    let strict_single = strict_host.resolve_additional_directories(
         &single_ws,
         container,
         std::slice::from_ref(&primary_member),
@@ -414,7 +414,7 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
     // Explicit opt-in: includes sibling member worktree AND both members' primary checkouts.
     let opt_in_host = DefaultConversationHost::default()
         .with_primary_checkout_access_provider(Arc::new(|| true));
-    let opt_in_dirs = opt_in_host.resolve_additional_directories_for_members(
+    let opt_in_dirs = opt_in_host.resolve_additional_directories(
         &explicit_ws,
         container,
         &members,
@@ -425,7 +425,7 @@ fn multi_repo_worktree_resolves_disambiguated_working_dir_and_isolates_primary_c
     assert!(opt_in_dirs.contains(&sibling_member.repo.path));
     assert_eq!(opt_in_dirs.len(), 3);
 
-    let opt_in_single = opt_in_host.resolve_additional_directories_for_members(
+    let opt_in_single = opt_in_host.resolve_additional_directories(
         &single_ws,
         container,
         std::slice::from_ref(&primary_member),

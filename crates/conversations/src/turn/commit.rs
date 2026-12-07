@@ -374,10 +374,10 @@ impl ConversationSessionService {
         let working_dir = self
             .ctx
             .host
-            .resolve_working_dir_for_members(&workspace, &container_ref, &members)
+            .resolve_working_dir(&workspace, &container_ref, &members)
             .unwrap_or_else(|| container_ref.clone());
         let (additional_directories, linked_prompt_entries) = self
-            .resolve_session_linked_directories_for_members(
+            .resolve_session_linked_directories(
                 Some(&workspace),
                 Some(&container_ref),
                 &members,

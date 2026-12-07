@@ -21,6 +21,8 @@ function shouldSkip(el: HTMLElement): boolean {
   if (el.classList.contains('conv-md-codeblock-actions')) return true;
   if (el.classList.contains('conv-md-table-actions')) return true;
   if (el.classList.contains('conv-md-table-scrollbar')) return true;
+  if (el.classList.contains('conv-visual-toolbar')) return true;
+  if (el.classList.contains('conv-visual-status')) return true;
   return false;
 }
 

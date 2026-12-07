@@ -277,12 +277,11 @@ impl ServerApplicationDomains {
         let path = self
             .primary_worktree(args.workspace_id, args.repo_id)
             .await?;
-        let members = db::models::workspace_repo::WorkspaceRepo::find_by_workspace_id(
-            &self.pool,
-            args.workspace_id,
-        )
-        .await
-        .map_err(internal_error)?;
+        let members = self
+            .workspace_host_store()
+            .find_workspace_repos(args.workspace_id)
+            .await
+            .map_err(internal_error)?;
         let is_primary =
             crate::host_ops::is_primary_workspace_repo(&members, args.repo_id);
         let fallback_old_name = workspace.branch.clone();

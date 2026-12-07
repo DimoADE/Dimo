@@ -832,7 +832,7 @@ mod tests {
             &self,
             _: &Workspace,
             container: &str,
-            _: &[db::models::repo::Repo],
+            _: &[db::models::workspace_repo::RepoWithTargetBranch],
         ) -> Option<String> {
             Some(container.into())
         }
@@ -841,7 +841,7 @@ mod tests {
             &self,
             _: &Workspace,
             _: &str,
-            _: &[db::models::repo::Repo],
+            _: &[db::models::workspace_repo::RepoWithTargetBranch],
             _: &str,
         ) -> Vec<PathBuf> {
             Vec::new()

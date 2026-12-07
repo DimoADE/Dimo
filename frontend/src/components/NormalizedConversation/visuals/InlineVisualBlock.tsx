@@ -24,8 +24,11 @@ import { useTemporaryFlag } from '@/hooks/useTemporaryFlag';
 import { fileTreeApi } from '@/lib/api';
 import { buildGeneratedVisualPath } from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
 import type { VisualCspMode } from '@/lib/conversation-rendering/visuals/visualCsp';
-import { inlineLocalVisualImages } from '@/lib/conversation-rendering/visuals/visualImages';
-import { buildVisualDocument } from '@/lib/conversation-rendering/visuals/visualShell';
+import {
+  extractStaticAnchorUrls,
+  inlineLocalVisualImages,
+} from '@/lib/conversation-rendering/visuals/visualImages';
+import { isCompleteHtmlDocument } from '@/lib/conversation-rendering/visuals/visualShell';
 import { writeClipboardViaBridge } from '@/vscode/bridge';
 import { useVisualTheme } from './useVisualTheme';
 import { VisualSandboxFrame } from './VisualSandboxFrame';
@@ -37,10 +40,12 @@ export type InlineVisualBlockProps = {
   title?: string;
   workspacePath?: string | null;
   standalone?: boolean;
+  silentOnError?: boolean;
   onShowSource?: () => void;
 };
 
 type PreparedVisualState = {
+  sourceHtml: string;
   html: string;
   cspMode: VisualCspMode;
   staticAllowedLinks: ReadonlySet<string>;
@@ -51,17 +56,26 @@ type PopoverCapableElement = HTMLElement & {
   hidePopover?: () => void;
 };
 
+function buildCleanPersistedHtml(rawCode: string): string {
+  const trimmed = rawCode.trim();
+  if (isCompleteHtmlDocument(trimmed)) {
+    return trimmed;
+  }
+  return `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n${trimmed}\n</body>\n</html>\n`;
+}
+
 /**
  * Full-width inline chat visual container:
  * - Lazy-mounts the sandboxed iframe when near the viewport (`IntersectionObserver`)
  *   and keeps it mounted once visible so interactive state survives scrolling.
  * - Reads workspace `.html` files on demand and live-reloads when React Query
- *   invalidates `fileContentKeys`.
+ *   invalidates `fileContentKeys` (deduplicating identical file bytes).
  * - Inlines local workspace images as `data:` URIs and automatically switches
  *   CSP to fail-closed `isolated` mode whenever local images are present.
- * - Exposes a hover/focus floating toolbar positioned above the visual frame
- *   (never occluding content) and uses native HTML Popover API (`popover="auto"`)
- *   for zero-reload fullscreen expansion.
+ * - Exposes a hover/focus toolbar above the visual frame (never occluding content)
+ *   and dynamically promotes the frame into Chromium's Top Layer via HTML Popover
+ *   API (`popover="auto"`) for zero-reload fullscreen without closed-state popover
+ *   side effects.
  */
 export const InlineVisualBlock = memo(function InlineVisualBlock({
   code: suppliedCode,
@@ -70,6 +84,7 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
   title: suppliedTitle,
   workspacePath,
   standalone = true,
+  silentOnError = false,
   onShowSource,
 }: InlineVisualBlockProps) {
   const panelActions = useOptionalPanelActionsContext();
@@ -80,6 +95,7 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
   const persistedInlineKeyRef = useRef<string | null>(null);
   const [copied, triggerCopied] = useTemporaryFlag(1200);
   const [fullscreen, setFullscreen] = useState(false);
+  const [reservedHeight, setReservedHeight] = useState<number | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   // Lazy mount on scroll-into-view; mount immediately when already within the
@@ -138,8 +154,8 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     }
   }, [hasBeenVisible]);
 
-  // Subscribe to React Query fileContentKeys invalidations so edits to a
-  // workspace visual `.html` file live-reload automatically.
+  // Subscribe to React Query fileContentKeys invalidations/updates so edits to
+  // a workspace visual `.html` file live-reload automatically.
   useEffect(() => {
     if (!queryClient || !suppliedFilePath || suppliedCode !== undefined) {
       return;
@@ -147,6 +163,8 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     const targetKey = fileContentKeys.byPath(suppliedFilePath);
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') return;
+      const actionType = (event as { action?: { type?: string } }).action?.type;
+      if (actionType !== 'invalidate' && actionType !== 'success') return;
       const key = event.query.queryKey;
       if (
         Array.isArray(key) &&
@@ -197,12 +215,12 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       return;
     }
     let cancelled = false;
-    setFileLoadState('loading');
+    setFileLoadState((prev) => (prev === 'ready' ? 'ready' : 'loading'));
     void fileTreeApi
       .readFile(suppliedFilePath)
       .then((content) => {
         if (!cancelled) {
-          setLoadedFileCode(content);
+          setLoadedFileCode((prev) => (prev === content ? prev : content));
           setFileLoadState('ready');
         }
       })
@@ -218,29 +236,25 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
 
   const rawHtml = suppliedCode ?? loadedFileCode ?? '';
 
-  // Inline local workspace images (if any) and determine fail-closed CSP mode.
-  const [prepared, setPrepared] = useState<PreparedVisualState>(() => ({
-    html: rawHtml,
-    cspMode: 'standard',
-    staticAllowedLinks: new Set<string>(),
-  }));
+  // Inline code (no local file path) is prepared synchronously with zero effect hop.
+  const inlinePrepared = useMemo<PreparedVisualState | null>(() => {
+    if (suppliedFilePath) return null;
+    return {
+      sourceHtml: rawHtml,
+      html: rawHtml,
+      cspMode: 'standard',
+      staticAllowedLinks: extractStaticAnchorUrls(rawHtml),
+    };
+  }, [rawHtml, suppliedFilePath]);
+
+  // File-backed visuals resolve local images asynchronously and wait until ready
+  // before mounting the iframe, avoiding blank double-mounts.
+  const [filePrepared, setFilePrepared] = useState<PreparedVisualState | null>(
+    null
+  );
 
   useEffect(() => {
-    if (!hasBeenVisible || !rawHtml || !suppliedFilePath) {
-      setPrepared((prev) => {
-        if (
-          prev.html === rawHtml &&
-          prev.cspMode === 'standard' &&
-          prev.staticAllowedLinks.size === 0
-        ) {
-          return prev;
-        }
-        return {
-          html: rawHtml,
-          cspMode: 'standard',
-          staticAllowedLinks: new Set<string>(),
-        };
-      });
+    if (!suppliedFilePath || !hasBeenVisible || fileLoadState !== 'ready') {
       return;
     }
 
@@ -252,7 +266,8 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       loadAsset: (path, maxBytes) => fileTreeApi.readBinaryAsset(path, maxBytes),
     }).then((result) => {
       if (cancelled) return;
-      setPrepared({
+      setFilePrepared({
+        sourceHtml: rawHtml,
         html: result.html,
         cspMode: result.hasInlinedLocalImages ? 'isolated' : 'standard',
         staticAllowedLinks: result.staticAllowedLinks,
@@ -262,9 +277,22 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     return () => {
       cancelled = true;
     };
-  }, [hasBeenVisible, rawHtml, suppliedFilePath, workspacePath]);
+  }, [fileLoadState, hasBeenVisible, rawHtml, suppliedFilePath, workspacePath]);
 
-  // Sync native Popover toggle events (e.g. Escape key closes top-layer popover).
+  const prepared = suppliedFilePath ? filePrepared : inlinePrepared;
+  const isPreparedReady =
+    Boolean(prepared) && prepared?.sourceHtml === rawHtml && hasBeenVisible;
+
+  const exitFullscreenState = useCallback(() => {
+    const node = shellRef.current as PopoverCapableElement | null;
+    if (node) {
+      node.removeAttribute('popover');
+    }
+    setFullscreen(false);
+    setReservedHeight(null);
+  }, []);
+
+  // Sync native Popover light-dismiss / Escape close back to React state.
   useEffect(() => {
     const node = shellRef.current;
     if (!node) return;
@@ -273,35 +301,68 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       if (nextState === 'open') {
         setFullscreen(true);
       } else if (nextState === 'closed') {
-        setFullscreen(false);
+        exitFullscreenState();
       }
     };
     node.addEventListener('toggle', handleToggle);
     return () => node.removeEventListener('toggle', handleToggle);
-  }, []);
+  }, [exitFullscreenState]);
+
+  // Support Escape key close even when Popover API falls back to CSS fullscreen.
+  useEffect(() => {
+    if (!fullscreen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const node = shellRef.current as PopoverCapableElement | null;
+      if (node && typeof node.hidePopover === 'function' && node.hasAttribute('popover')) {
+        try {
+          node.hidePopover();
+        } catch {
+          // Ignore if already closed
+        }
+      }
+      exitFullscreenState();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [exitFullscreenState, fullscreen]);
 
   const handleToggleFullscreen = useCallback(() => {
     const node = shellRef.current as PopoverCapableElement | null;
-    if (
-      node &&
-      typeof node.showPopover === 'function' &&
-      typeof node.hidePopover === 'function'
-    ) {
-      try {
-        if (fullscreen) {
+    if (fullscreen) {
+      if (
+        node &&
+        typeof node.hidePopover === 'function' &&
+        node.hasAttribute('popover')
+      ) {
+        try {
           node.hidePopover();
-          setFullscreen(false);
-        } else {
+        } catch {
+          // Ignore if already closed
+        }
+      }
+      exitFullscreenState();
+      return;
+    }
+
+    if (node) {
+      const rect = node.getBoundingClientRect();
+      if (rect.height > 0) {
+        setReservedHeight(Math.ceil(rect.height));
+      }
+      if (typeof node.showPopover === 'function') {
+        try {
+          node.setAttribute('popover', 'auto');
           node.showPopover();
           setFullscreen(true);
+          return;
+        } catch {
+          node.removeAttribute('popover');
         }
-        return;
-      } catch {
-        // Fall through to CSS expanded mode if Popover API rejects.
       }
     }
-    setFullscreen((prev) => !prev);
-  }, [fullscreen]);
+    setFullscreen(true);
+  }, [exitFullscreenState, fullscreen]);
 
   const ensureInlineFilePersisted = useCallback(async () => {
     const targetPath = resolvedMeta.filePath;
@@ -310,15 +371,10 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       const persistenceKey = `${targetPath}\0${suppliedCode}`;
       if (persistedInlineKeyRef.current !== persistenceKey) {
         try {
-          const persistedHtml = suppliedCode.trim().startsWith('<')
-            ? suppliedCode
-            : buildVisualDocument({
-                html: suppliedCode,
-                channel: 'static',
-                cspMode: 'standard',
-                theme,
-              });
-          await fileTreeApi.saveFile(targetPath, persistedHtml);
+          await fileTreeApi.saveFile(
+            targetPath,
+            buildCleanPersistedHtml(suppliedCode)
+          );
           persistedInlineKeyRef.current = persistenceKey;
         } catch {
           // Proceed even if persistence is unavailable in mocked/test environments.
@@ -326,7 +382,7 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
       }
     }
     return targetPath;
-  }, [resolvedMeta.filePath, suppliedCode, suppliedFilePath, theme]);
+  }, [resolvedMeta.filePath, suppliedCode, suppliedFilePath]);
 
   const handleOpenInTab = useCallback(async () => {
     const targetPath = await ensureInlineFilePersisted();
@@ -354,6 +410,9 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
   }, [rawHtml.length, resolvedMeta.filePath, resolvedMeta.title, suppliedFilePath]);
 
   if (fileLoadState === 'error' && !rawHtml.trim()) {
+    if (silentOnError) {
+      return null;
+    }
     return (
       <figure
         ref={shellRef}
@@ -376,123 +435,136 @@ export const InlineVisualBlock = memo(function InlineVisualBlock({
     );
   }
 
-  return (
-    <figure
-      ref={shellRef}
-      popover="auto"
-      className={`conv-visual-shell${standalone ? ' is-standalone' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
-      data-testid="inline-visual-block"
-      data-file-path={resolvedMeta.filePath}
-      data-expanded={fullscreen ? 'true' : 'false'}
-      data-csp-mode={prepared.cspMode}
-    >
-      <div
-        className="conv-visual-toolbar"
-        role="toolbar"
-        aria-label="视图操作栏"
-        data-testid="visual-toolbar"
-      >
-        <div className="conv-visual-toolbar-meta">
-          <span className="conv-visual-toolbar-title" title={resolvedMeta.displayPath}>
-            {resolvedMeta.title}
-          </span>
-          {prepared.cspMode === 'isolated' ? (
-            <span
-              className="conv-visual-isolated-badge"
-              title="已内联本地图片，启用严格隔离模式"
-              data-testid="visual-isolated-badge"
-            >
-              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-              <span>隔离</span>
-            </span>
-          ) : null}
-        </div>
-        <div className="conv-visual-toolbar-actions">
-          {onShowSource ? (
-            <button
-              type="button"
-              className="conv-visual-action-btn"
-              onClick={onShowSource}
-              title="查看源码"
-              aria-label="查看源码"
-              data-testid="visual-toggle-source"
-            >
-              <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>源码</span>
-            </button>
-          ) : null}
-          {suppliedFilePath ? (
-            <button
-              type="button"
-              className="conv-visual-action-btn"
-              onClick={handleReload}
-              title="刷新视图"
-              aria-label="刷新视图"
-              data-testid="visual-reload"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="conv-visual-action-btn"
-            onClick={() => void handleOpenInTab()}
-            title="在标签页打开"
-            aria-label="在标签页打开"
-            data-testid="visual-open-tab"
-          >
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={`conv-visual-action-btn${copied ? ' is-active' : ''}`}
-            onClick={() => void handleCopyPath()}
-            title={copied ? '已复制路径' : '复制绝对路径'}
-            aria-label={copied ? '已复制路径' : '复制绝对路径'}
-            data-testid="visual-copy-path"
-          >
-            {copied ? (
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
-          <button
-            type="button"
-            className={`conv-visual-action-btn${fullscreen ? ' is-active' : ''}`}
-            onClick={handleToggleFullscreen}
-            title={fullscreen ? '退出全屏' : '全屏展开'}
-            aria-label={fullscreen ? '退出全屏' : '全屏展开'}
-            aria-pressed={fullscreen}
-            data-testid="visual-toggle-fullscreen"
-          >
-            {fullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-      </div>
+  const activeCspMode: VisualCspMode = prepared?.cspMode ?? 'standard';
 
-      <div className="conv-visual-canvas">
-        {!hasBeenVisible || (fileLoadState === 'loading' && !rawHtml) ? (
-          <div className="conv-visual-status" role="status">
-            正在加载视图...
+  return (
+    <div
+      className="conv-visual-anchor"
+      style={
+        fullscreen && reservedHeight
+          ? { minHeight: `${reservedHeight}px` }
+          : undefined
+      }
+    >
+      <figure
+        ref={shellRef}
+        className={`conv-visual-shell${standalone ? ' is-standalone' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
+        data-testid="inline-visual-block"
+        data-file-path={resolvedMeta.filePath}
+        data-expanded={fullscreen ? 'true' : 'false'}
+        data-csp-mode={activeCspMode}
+      >
+        <div
+          className="conv-visual-toolbar"
+          role="toolbar"
+          aria-label="视图操作栏"
+          data-testid="visual-toolbar"
+        >
+          <div className="conv-visual-toolbar-meta">
+            <span
+              className="conv-visual-toolbar-title"
+              title={resolvedMeta.displayPath}
+            >
+              {resolvedMeta.title}
+            </span>
+            {activeCspMode === 'isolated' ? (
+              <span
+                className="conv-visual-isolated-badge"
+                title="已内联本地图片，启用严格隔离模式"
+                data-testid="visual-isolated-badge"
+              >
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                <span>隔离</span>
+              </span>
+            ) : null}
           </div>
-        ) : (
-          <VisualSandboxFrame
-            html={prepared.html}
-            title={resolvedMeta.title || 'HTML 视图'}
-            cacheKey={cacheKey}
-            cspMode={prepared.cspMode}
-            staticAllowedLinks={prepared.staticAllowedLinks}
-            theme={theme}
-            fullscreen={fullscreen}
-            onReloadRequest={suppliedFilePath ? handleReload : undefined}
-          />
-        )}
-      </div>
-    </figure>
+          <div className="conv-visual-toolbar-actions">
+            {onShowSource ? (
+              <button
+                type="button"
+                className="conv-visual-action-btn"
+                onClick={onShowSource}
+                title="查看源码"
+                aria-label="查看源码"
+                data-testid="visual-toggle-source"
+              >
+                <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>源码</span>
+              </button>
+            ) : null}
+            {suppliedFilePath ? (
+              <button
+                type="button"
+                className="conv-visual-action-btn"
+                onClick={handleReload}
+                title="刷新视图"
+                aria-label="刷新视图"
+                data-testid="visual-reload"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="conv-visual-action-btn"
+              onClick={() => void handleOpenInTab()}
+              title="在标签页打开"
+              aria-label="在标签页打开"
+              data-testid="visual-open-tab"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`conv-visual-action-btn${copied ? ' is-active' : ''}`}
+              onClick={() => void handleCopyPath()}
+              title={copied ? '已复制路径' : '复制绝对路径'}
+              aria-label={copied ? '已复制路径' : '复制绝对路径'}
+              data-testid="visual-copy-path"
+            >
+              {copied ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className={`conv-visual-action-btn${fullscreen ? ' is-active' : ''}`}
+              onClick={handleToggleFullscreen}
+              title={fullscreen ? '退出全屏' : '全屏展开'}
+              aria-label={fullscreen ? '退出全屏' : '全屏展开'}
+              aria-pressed={fullscreen}
+              data-testid="visual-toggle-fullscreen"
+            >
+              {fullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="conv-visual-canvas">
+          {!isPreparedReady || !prepared ? (
+            <div className="conv-visual-status" role="status">
+              正在加载视图...
+            </div>
+          ) : (
+            <VisualSandboxFrame
+              html={prepared.html}
+              title={resolvedMeta.title || 'HTML 视图'}
+              cacheKey={cacheKey}
+              cspMode={prepared.cspMode}
+              staticAllowedLinks={prepared.staticAllowedLinks}
+              theme={theme}
+              fullscreen={fullscreen}
+              onReloadRequest={suppliedFilePath ? handleReload : undefined}
+            />
+          )}
+        </div>
+      </figure>
+    </div>
   );
 });

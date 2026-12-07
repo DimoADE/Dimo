@@ -19,6 +19,7 @@ describe('InlineVisualBlock & VisualSandboxFrame', () => {
   beforeEach(() => {
     visualHeightCache.clear();
     vi.restoreAllMocks();
+    vi.mocked(openExternalUrl).mockClear();
   });
 
   it('renders hardened sandbox iframe without allow-same-origin, allow-popups, or allow-modals', () => {
@@ -204,5 +205,127 @@ describe('HtmlCodeBlock dual-mode switching', () => {
     rerender(<HtmlCodeBlock code={html} language="html" isStreaming={false} />);
     expect(screen.getByTitle('Report')).toBeTruthy();
     expect(screen.getByTestId('visual-toggle-source')).toBeTruthy();
+  });
+});
+
+describe('InlineVisualBlock lifecycle & UX regressions', () => {
+  beforeEach(() => {
+    visualHeightCache.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('promotes fullscreen dynamically via Popover API without setting popover while closed, and closes on Escape', () => {
+    render(
+      <InlineVisualBlock
+        code="<!DOCTYPE html><html><body><p>Fullscreen</p></body></html>"
+        title="Fullscreen Visual"
+      />
+    );
+    const shell = screen.getByTestId('inline-visual-block') as HTMLElement & {
+      showPopover?: () => void;
+      hidePopover?: () => void;
+    };
+    const showPopover = vi.fn();
+    const hidePopover = vi.fn();
+    shell.showPopover = showPopover;
+    shell.hidePopover = hidePopover;
+
+    // Must not carry popover attribute while closed (avoids UA hidden/a11y side effects).
+    expect(shell.hasAttribute('popover')).toBe(false);
+
+    fireEvent.click(screen.getByTestId('visual-toggle-fullscreen'));
+    expect(showPopover).toHaveBeenCalledTimes(1);
+    expect(shell.getAttribute('popover')).toBe('auto');
+    expect(shell).toHaveAttribute('data-expanded', 'true');
+
+    // Escape closes fullscreen and removes popover attribute.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(hidePopover).toHaveBeenCalledTimes(1);
+    expect(shell.hasAttribute('popover')).toBe(false);
+    expect(shell).toHaveAttribute('data-expanded', 'false');
+  });
+
+  it('persists clean HTML without bootstrap scripts when copying path for inline snippets', async () => {
+    const saveSpy = vi
+      .spyOn(fileTreeApi, 'saveFile')
+      .mockResolvedValue(undefined);
+
+    render(
+      <InlineVisualBlock
+        code="<section>Clean Fragment</section>"
+        title="Fragment"
+        workspacePath="/repo"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('visual-copy-path'));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+    });
+    const savedHtml = saveSpy.mock.calls[0][1];
+    expect(savedHtml).toContain('<section>Clean Fragment</section>');
+    expect(savedHtml).not.toContain('dimo-visual:height');
+    expect(savedHtml).not.toContain('Content-Security-Policy');
+  });
+
+  it('hot-syncs theme updates via postMessage without rotating iframe channel or reloading srcdoc', async () => {
+    render(
+      <InlineVisualBlock
+        code="<!DOCTYPE html><html><body><p>Theme Sync</p></body></html>"
+        title="Theme Sync"
+      />
+    );
+    const iframe = screen.getByTestId(
+      'visual-sandbox-iframe'
+    ) as HTMLIFrameElement;
+    const initialName = iframe.name;
+    const initialSrcDoc = iframe.getAttribute('srcdoc');
+    const postMessageSpy = vi.fn();
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postMessageSpy },
+    });
+
+    act(() => {
+      document.documentElement.classList.add('dark');
+    });
+
+    await waitFor(() => {
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'dimo-visual:theme',
+          theme: expect.objectContaining({ isDark: true }),
+        }),
+        '*'
+      );
+    });
+    expect(iframe.name).toBe(initialName);
+    expect(iframe.getAttribute('srcdoc')).toBe(initialSrcDoc);
+
+    document.documentElement.classList.remove('dark');
+  });
+
+  it('hides missing passive file-link visuals when silentOnError is true, but shows retry for explicit directives', async () => {
+    vi.spyOn(fileTreeApi, 'readFile').mockRejectedValue(new Error('ENOENT'));
+
+    const { container, rerender } = render(
+      <InlineVisualBlock
+        filePath="/repo/missing.html"
+        displayPath="missing.html"
+        silentOnError
+      />
+    );
+    await waitFor(() => {
+      expect(container.firstChild).toBeNull();
+    });
+
+    rerender(
+      <InlineVisualBlock
+        filePath="/repo/missing.html"
+        displayPath="missing.html"
+        silentOnError={false}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('无法读取视图文件');
   });
 });

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -149,7 +150,8 @@ export const VisualSandboxFrame = memo(function VisualSandboxFrame({
   }, [channel, retired, theme]);
 
   // Listen to strictly authenticated messages from THIS iframe only.
-  useEffect(() => {
+  // Attached in useLayoutEffect so fast srcDoc bootstrap messages never race passive effects.
+  useLayoutEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow;
       if (!frameWindow || event.source !== frameWindow) {
@@ -300,6 +302,7 @@ export const VisualSandboxFrame = memo(function VisualSandboxFrame({
 
   return (
     <iframe
+      key={channel}
       ref={iframeRef}
       title={title}
       name={`${VISUAL_FRAME_NAME_PREFIX}${channel}`}

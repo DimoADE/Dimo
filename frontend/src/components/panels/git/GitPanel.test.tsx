@@ -1282,4 +1282,98 @@ describe('BundleCreatePrDialog', () => {
       )
     ).toHaveAttribute('href', 'https://github.com/org/backend/pull/99');
   });
+
+  it('localizes structured PrError variants and only switches Cancel to Close when all eligible repos are created or none are eligible', async () => {
+    const statuses = [
+      makeMemberStatus('repo-a', 'frontend', {
+        is_primary: true,
+        ahead: 1,
+        branch: 'feat/multi',
+        target_branch: 'main',
+      }),
+      makeMemberStatus('repo-b', 'backend', {
+        ahead: 1,
+        branch: 'feat/multi',
+        target_branch: 'develop',
+      }),
+    ];
+
+    gitPanelMocks.createPrMock
+      .mockResolvedValueOnce({
+        success: false,
+        error: { type: 'cli_not_installed', provider: 'GitHub' },
+      })
+      .mockResolvedValueOnce({
+        success: false,
+        error: { type: 'target_branch_not_found', branch: 'develop' },
+      });
+
+    const { rerender } = render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BundleCreatePrDialog
+          open={true}
+          onOpenChange={vi.fn()}
+          workspaceId="ws-1"
+          defaultTitle="feat: multi-repo bundle"
+          repoStatuses={statuses}
+        />
+      </HotkeysProvider>
+    );
+
+    const dismissBtn = screen.getByTestId('bundle-create-pr-dismiss');
+    expect(dismissBtn).toHaveTextContent(/取消|Cancel/);
+
+    // Unchecking all repos must NOT switch Cancel to Close
+    fireEvent.click(screen.getByTestId('bundle-pr-checkbox-repo-a'));
+    fireEvent.click(screen.getByTestId('bundle-pr-checkbox-repo-b'));
+    expect(dismissBtn).toHaveTextContent(/取消|Cancel/);
+
+    // Re-check both and submit to verify localized PrError strings
+    fireEvent.click(screen.getByTestId('bundle-pr-checkbox-repo-a'));
+    fireEvent.click(screen.getByTestId('bundle-pr-checkbox-repo-b'));
+    fireEvent.click(screen.getByTestId('bundle-create-pr-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bundle-pr-repo-row-repo-a')).toHaveTextContent(
+        /未安装 GitHub CLI|GitHub CLI is not installed/
+      );
+      expect(screen.getByTestId('bundle-pr-repo-row-repo-b')).toHaveTextContent(
+        /未找到目标分支“develop”|Target branch "develop" not found/
+      );
+    });
+    // Errors remain, so dismiss button stays Cancel
+    expect(dismissBtn).toHaveTextContent(/取消|Cancel/);
+
+    // Retry and succeed for both repos -> allDone switches button to Close
+    gitPanelMocks.createPrMock
+      .mockResolvedValueOnce({
+        success: true,
+        data: 'https://github.com/org/frontend/pull/1',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: 'https://github.com/org/backend/pull/2',
+      });
+    fireEvent.click(screen.getByTestId('bundle-create-pr-submit'));
+
+    await waitFor(() => {
+      expect(dismissBtn).toHaveTextContent(/关闭|Close/);
+    });
+
+    // When zero repos are eligible (ahead === 0), dismiss button shows Close immediately
+    rerender(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <BundleCreatePrDialog
+          open={true}
+          onOpenChange={vi.fn()}
+          workspaceId="ws-1"
+          defaultTitle="feat: empty"
+          repoStatuses={[makeMemberStatus('repo-clean', 'shared', { ahead: 0 })]}
+        />
+      </HotkeysProvider>
+    );
+    expect(screen.getByTestId('bundle-create-pr-dismiss')).toHaveTextContent(
+      /关闭|Close/
+    );
+  });
 });

@@ -18,6 +18,7 @@ import { InlineVisualBlock } from '@/components/NormalizedConversation/visuals/I
 import { PermissionRequestCard } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { AskQuestionToolCard } from '@/components/NormalizedConversation/tools/AskQuestionToolCard';
 import { splitMessageVisualSegments } from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
+import { stripVisualDirectiveLines } from '@/lib/conversation-rendering/visuals/visualDirective';
 import type {
   AgentElicitationResponse,
   AgentPermissionResponse,
@@ -265,7 +266,7 @@ export function messagePreviewText(text: string): string {
         ? i18n.t('panels:ui.spaceMessage.handoffAsk', { ask })
         : i18n.t('panels:ui.spaceMessage.handoff');
     } else {
-      result = text
+      result = stripVisualDirectiveLines(text)
         .replace(
           /<card[\s\S]*?(<\/card>|$)/g,
           i18n.t('panels:ui.spaceMessage.approvalRequest')
@@ -1114,6 +1115,7 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
                     title={seg.title}
                     workspacePath={workspacePath}
                     standalone
+                    silentOnError={seg.source === 'file-link'}
                   />
                   {isLast &&
                   (handoff ||

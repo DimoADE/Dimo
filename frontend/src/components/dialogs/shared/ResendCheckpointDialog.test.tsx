@@ -430,10 +430,8 @@ describe('ResendCheckpointDialog', () => {
     fireEvent.click(unscopedToggle!);
     expect(screen.getByText('notes/scratch.md')).toBeInTheDocument();
 
-    // Close dialog via Cancel
-    fireEvent.click(
-      screen.getByRole('button', { name: i18n.t('common:buttons.cancel') })
-    );
+    // Close dialog via Close button
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await vi.waitFor(() => {
       expect(screen.queryByTestId('resend-checkpoint-repo-list')).toBeNull();
     });

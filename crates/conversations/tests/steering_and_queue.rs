@@ -19,9 +19,9 @@ use db::models::{
     conversation::{ConversationAgentBindingRecord, ConversationRecord, CreateConversationRecord},
     conversation_turn::ConversationTurnRecord,
     project::{CreateProject, Project},
-    repo::Repo,
     task::{CreateTask, Task},
     workspace::{CreateWorkspace, Workspace},
+    workspace_repo::RepoWithTargetBranch,
 };
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
@@ -35,7 +35,12 @@ struct SteeringFixtureHost {
 
 #[async_trait::async_trait]
 impl ConversationHost for SteeringFixtureHost {
-    fn resolve_working_dir(&self, _: &Workspace, container: &str, _: &[Repo]) -> Option<String> {
+    fn resolve_working_dir(
+        &self,
+        _: &Workspace,
+        container: &str,
+        _: &[RepoWithTargetBranch],
+    ) -> Option<String> {
         Some(container.into())
     }
 
@@ -43,7 +48,7 @@ impl ConversationHost for SteeringFixtureHost {
         &self,
         _: &Workspace,
         _: &str,
-        _: &[Repo],
+        _: &[RepoWithTargetBranch],
         _: &str,
     ) -> Vec<PathBuf> {
         Vec::new()

@@ -1,7 +1,11 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RepoWithTargetBranch } from 'shared/types';
+import type {
+  RepoWithTargetBranch,
+  WorkspaceRepoMemberStatus,
+} from 'shared/types';
 import { useFileTreeStore } from '@/stores/useFileTreeStore';
 import DockviewFileTreePanel from './DockviewFileTreePanel';
 
@@ -12,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   openFilePreview: vi.fn(),
   renameFilePreviews: vi.fn(),
   openEditor: vi.fn(),
+  getRepoStatuses: vi.fn(),
   projectState: {
     projectId: undefined as string | undefined,
     project: undefined as { id: string; root_path?: string | null } | undefined,
@@ -46,6 +51,7 @@ vi.mock('@/lib/api', () => ({
   },
   attemptsApi: {
     openEditor: mocks.openEditor,
+    getRepoStatuses: mocks.getRepoStatuses,
   },
 }));
 
@@ -118,6 +124,26 @@ function buildPanelProps(): IDockviewPanelProps {
   };
 }
 
+function renderPanel() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <DockviewFileTreePanel {...buildPanelProps()} />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    rerenderPanel: () =>
+      utils.rerender(
+        <QueryClientProvider client={queryClient}>
+          <DockviewFileTreePanel {...buildPanelProps()} />
+        </QueryClientProvider>
+      ),
+  };
+}
+
 describe('DockviewFileTreePanel', () => {
   beforeEach(() => {
     useFileTreeStore.setState({
@@ -132,6 +158,8 @@ describe('DockviewFileTreePanel', () => {
     mocks.subscribeFileTreeChanges.mockReturnValue(() => {});
     mocks.openEditor.mockReset();
     mocks.openEditor.mockResolvedValue({ url: null });
+    mocks.getRepoStatuses.mockReset();
+    mocks.getRepoStatuses.mockResolvedValue([]);
     mocks.projectState = { projectId: undefined, project: undefined };
     mocks.repos = [];
     mocks.activeWorktreeId = null;
@@ -149,7 +177,7 @@ describe('DockviewFileTreePanel', () => {
       gitignored_directories: [],
     });
 
-    render(<DockviewFileTreePanel {...buildPanelProps()} />);
+    renderPanel();
 
     const openButton = screen.getByRole('button', {
       name: 'fileTreePanel.openFolder',
@@ -199,9 +227,7 @@ describe('DockviewFileTreePanel', () => {
       };
     });
 
-    const { rerender } = render(
-      <DockviewFileTreePanel {...buildPanelProps()} />
-    );
+    const { rerenderPanel } = renderPanel();
 
     fireEvent.click(
       screen.getByRole('button', { name: 'fileTreePanel.openFolder' })
@@ -216,7 +242,7 @@ describe('DockviewFileTreePanel', () => {
       project: { id: 'project-b', root_path: nextProjectFolder },
     };
 
-    rerender(<DockviewFileTreePanel {...buildPanelProps()} />);
+    rerenderPanel();
 
     await waitFor(() => {
       expect(mocks.listDirectoryChildren).toHaveBeenCalledWith(
@@ -273,7 +299,7 @@ describe('DockviewFileTreePanel', () => {
       gitignored_directories: [],
     });
 
-    render(<DockviewFileTreePanel {...buildPanelProps()} />);
+    renderPanel();
 
     expect(screen.queryByTestId('multi-repo-file-tree')).toBeNull();
     await waitFor(() => {
@@ -366,7 +392,7 @@ describe('DockviewFileTreePanel', () => {
       };
     });
 
-    render(<DockviewFileTreePanel {...buildPanelProps()} />);
+    renderPanel();
 
     const container = screen.getByTestId('multi-repo-file-tree');
     const sections = container.querySelectorAll(
@@ -418,6 +444,116 @@ describe('DockviewFileTreePanel', () => {
     expect(
       screen.getByTestId('multi-repo-tree-content-repo-secondary')
     ).toHaveTextContent('Cargo.toml');
+  });
+
+  it('displays each repo actual branch from workspaceRepoStatuses and falls back to workspace.branch', async () => {
+    const primaryPath = '/worktrees/ws-branches/frontend';
+    const secondaryPath = '/worktrees/ws-branches/backend';
+    const thirdPath = '/worktrees/ws-branches/shared';
+    mocks.activeWorktreeId = 'ws-branches';
+    mocks.projectState = {
+      projectId: 'proj-1',
+      project: { id: 'proj-1', root_path: '/repos/frontend' },
+    };
+    mocks.workspace = {
+      id: 'ws-branches',
+      project_id: 'proj-1',
+      use_worktree: true,
+      branch: 'feat/workspace-fallback',
+      container_ref: '/worktrees/ws-branches',
+    };
+    const makeRepo = (
+      id: string,
+      name: string,
+      path: string,
+      isPrimary: boolean
+    ): RepoWithTargetBranch => ({
+      id,
+      path,
+      name,
+      display_name: name,
+      setup_script: null,
+      cleanup_script: null,
+      archive_script: null,
+      copy_files: null,
+      parallel_setup_script: false,
+      dev_server_script: null,
+      default_target_branch: 'main',
+      default_working_dir: null,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+      target_branch: 'main',
+      member_dir_name: name,
+      source_project_id: isPrimary ? 'proj-1' : 'proj-2',
+      is_primary: isPrimary,
+    });
+    mocks.workspaceRepos = [
+      makeRepo('repo-primary', 'frontend', primaryPath, true),
+      makeRepo('repo-secondary', 'backend', secondaryPath, false),
+      makeRepo('repo-third', 'shared', thirdPath, false),
+    ];
+    const memberStatuses: WorkspaceRepoMemberStatus[] = [
+      {
+        repo_id: 'repo-primary',
+        source_project_id: 'proj-1',
+        display_name: 'frontend',
+        member_dir_name: 'frontend',
+        worktree_path: primaryPath,
+        primary_repo_path: '/repos/frontend',
+        branch: 'feat/frontend-branch',
+        target_branch: 'main',
+        changed_files: 0,
+        untracked_files: 0,
+        conflict_files: 0,
+        ahead: 0,
+        behind: 0,
+        has_uncommitted_changes: false,
+        has_unmerged_commits: false,
+        exists: true,
+        is_primary: true,
+      },
+      {
+        repo_id: 'repo-secondary',
+        source_project_id: 'proj-2',
+        display_name: 'backend',
+        member_dir_name: 'backend',
+        worktree_path: secondaryPath,
+        primary_repo_path: '/repos/backend',
+        branch: 'hotfix/backend-branch',
+        target_branch: 'develop',
+        changed_files: 0,
+        untracked_files: 0,
+        conflict_files: 0,
+        ahead: 0,
+        behind: 0,
+        has_uncommitted_changes: false,
+        has_unmerged_commits: false,
+        exists: true,
+        is_primary: false,
+      },
+    ];
+    mocks.getRepoStatuses.mockResolvedValue(memberStatuses);
+    mocks.listDirectoryChildren.mockResolvedValue({
+      files: [],
+      directories: [],
+      gitignored_files: [],
+      gitignored_directories: [],
+    });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('multi-repo-tree-toggle-repo-primary')
+      ).toHaveTextContent('feat/frontend-branch');
+    });
+    expect(
+      screen.getByTestId('multi-repo-tree-toggle-repo-secondary')
+    ).toHaveTextContent('hotfix/backend-branch');
+    // repo-third has no status entry -> falls back to workspace.branch
+    expect(
+      screen.getByTestId('multi-repo-tree-toggle-repo-third')
+    ).toHaveTextContent('feat/workspace-fallback');
   });
 
   it('resolves secondary repo paths for external editor and matches Windows drive-casing revealTarget', async () => {
@@ -484,7 +620,7 @@ describe('DockviewFileTreePanel', () => {
       gitignored_directories: [],
     });
 
-    render(<DockviewFileTreePanel {...buildPanelProps()} />);
+    renderPanel();
 
     // Trigger revealTarget with lowercase Windows drive letter (c:\...)
     act(() => {

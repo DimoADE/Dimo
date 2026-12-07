@@ -16,9 +16,9 @@ use conversations::{
 use db::models::{
     conversation::{ConversationAgentBindingRecord, ConversationRecord, CreateConversationRecord},
     project::{CreateProject, Project},
-    repo::Repo,
     task::{CreateTask, Task},
     workspace::{CreateWorkspace, Workspace},
+    workspace_repo::RepoWithTargetBranch,
 };
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
@@ -30,14 +30,19 @@ struct FixtureHost;
 
 #[async_trait::async_trait]
 impl ConversationHost for FixtureHost {
-    fn resolve_working_dir(&self, _: &Workspace, container: &str, _: &[Repo]) -> Option<String> {
+    fn resolve_working_dir(
+        &self,
+        _: &Workspace,
+        container: &str,
+        _: &[RepoWithTargetBranch],
+    ) -> Option<String> {
         Some(container.into())
     }
     fn resolve_additional_directories(
         &self,
         _: &Workspace,
         _: &str,
-        _: &[Repo],
+        _: &[RepoWithTargetBranch],
         _: &str,
     ) -> Vec<PathBuf> {
         Vec::new()
