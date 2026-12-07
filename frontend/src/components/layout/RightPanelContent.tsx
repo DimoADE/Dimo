@@ -632,7 +632,8 @@ export function RightPanelContent() {
         ? !!selectedWorkspaceOption
         : repos.length > 0 &&
           repoBranchConfigs.length > 0 &&
-          repoBranchConfigs.every((repoConfig) => !!repoConfig.targetBranch)
+          repoBranchConfigs.every((repoConfig) => !!repoConfig.targetBranch) &&
+          !linkedWorktreeSelection.isLoading
       : true);
 
   // Latest ACP control preset picked in the create form. Create writes it onto
@@ -700,7 +701,7 @@ export function RightPanelContent() {
           ? Boolean(input?.includeUncommitted)
           : undefined,
         repos: isCreatingWorktree ? getWorkspaceRepoInputs() : undefined,
-        linkedWorktreeRepos:
+        linked_worktree_repos:
           isCreatingWorktree && input?.linkedWorktreeRepos?.length
             ? input.linkedWorktreeRepos
             : undefined,

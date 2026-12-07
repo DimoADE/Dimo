@@ -36,11 +36,11 @@ import {
   resolveHideModelThinking,
 } from '@/lib/conversationCollapsePreferences';
 import { AstryxMarkdown } from './AstryxMarkdown';
-import { HtmlPreviewBlock } from './HtmlPreviewBlock';
+import { InlineVisualBlock } from './visuals/InlineVisualBlock';
 import { UserMessageAttachments } from './UserMessageImageAttachment';
 import { UserMessageMarkdown } from './UserMessageMarkdown';
 import { splitUserTurnContent } from './userMessageImages';
-import { splitMessageHtmlSegments } from '@/lib/conversation-rendering/splitMessageHtmlBlocks';
+import { splitMessageVisualSegments } from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
 import {
   collaborationSpaceOriginFromBlocks,
   shouldShowGroupMemberSender,
@@ -197,23 +197,21 @@ function renderItem(
 ): ReactNode {
   switch (item.kind) {
     case 'markdown': {
-      const segments = splitMessageHtmlSegments(item.text, {
+      const segments = splitMessageVisualSegments(item.text, {
         workspacePath: context.workspacePath,
         isStreaming,
       });
-      if (segments.some((seg) => seg.kind === 'html')) {
+      if (segments.some((seg) => seg.kind === 'visual')) {
         return (
           <Fragment key={key}>
             {segments.map((seg, idx) =>
-              seg.kind === 'html' ? (
-                <HtmlPreviewBlock
-                  key={`${key}:html:${idx}`}
-                  code={seg.code}
+              seg.kind === 'visual' ? (
+                <InlineVisualBlock
+                  key={`${key}:visual:${idx}`}
                   filePath={seg.filePath}
                   displayPath={seg.displayPath}
                   title={seg.title}
                   workspacePath={context.workspacePath}
-                  isStreaming={isStreaming}
                   standalone
                 />
               ) : (

@@ -323,55 +323,52 @@ describe('messagePreviewText', () => {
     ).toHaveTextContent('😄🎉');
   });
 
-  it('renders markdown images and splits live HTML previews into standalone blocks with a right-click context menu', () => {
+  it('splits ::dimo-visual directives outside member bubbles and renders dual-mode fenced HTML documents with toolbar controls', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <SpaceMessageBody
           fromYou={false}
+          workspacePath="/repo"
           text={
-            '![截图](https://example.com/shot.png)\n\n```html\n<!DOCTYPE html><html><head><title>Liquid Glass</title></head><body><p>hi</p></body></html>\n```\n\n后半段说明文字'
+            '![截图](https://example.com/shot.png)\n\n::dimo-visual{file="charts/revenue.html" title="季度趋势"}\n\n```html\n<!DOCTYPE html><html><head><title>Liquid Glass</title></head><body><p>hi</p></body></html>\n```\n\n后半段说明文字'
           }
         />
       </QueryClientProvider>
     );
     const image = screen.getByRole('img', { name: '截图' });
     expect(image).toHaveAttribute('src', 'https://example.com/shot.png');
+
     const standaloneBlock = screen.getByTestId(
-      'collaboration-standalone-html-block'
+      'collaboration-standalone-visual-block'
     );
     expect(standaloneBlock.closest('.collaboration-member-bubble')).toBeNull();
-    const previewContainer = screen.getByTestId('standalone-html-preview');
     expect(
-      previewContainer.querySelector('.conv-md-html-preview-bar')
-    ).toBeNull();
-    expect(screen.queryByTestId('html-preview-context-menu')).toBeNull();
+      standaloneBlock.querySelector('[data-testid="inline-visual-block"]')
+    ).toHaveAttribute('data-file-path', '/repo/charts/revenue.html');
 
-    const frame = screen.getByTitle('HTML 预览');
-    expect(frame).toHaveAttribute(
+    const liquidGlassFrame = screen.getByTitle('Liquid Glass');
+    expect(liquidGlassFrame).toHaveAttribute(
+      'sandbox',
+      'allow-scripts allow-forms'
+    );
+    expect(liquidGlassFrame).toHaveAttribute(
       'srcdoc',
       expect.stringContaining('<p>hi</p>')
     );
 
-    fireEvent.contextMenu(previewContainer, { clientX: 48, clientY: 48 });
-    const menu = screen.getByTestId('html-preview-context-menu');
-    expect(menu).toBeTruthy();
-    expect(screen.getByTestId('html-preview-open-tab')).toHaveTextContent(
-      '在标签页打开'
-    );
-    expect(screen.getByTestId('html-preview-copy-path')).toHaveTextContent(
-      '复制绝对路径'
-    );
-    const expandItem = screen.getByTestId('html-preview-toggle-expand');
-    expect(expandItem).toHaveTextContent('展开');
+    const toggleSourceBtn = screen.getByTestId('visual-toggle-source');
+    fireEvent.click(toggleSourceBtn);
+    expect(screen.getByTestId('html-codeblock-preview-toggle')).toBeTruthy();
 
-    fireEvent.click(expandItem);
-    expect(screen.queryByTestId('html-preview-context-menu')).toBeNull();
-    expect(previewContainer).toHaveAttribute('data-expanded', 'true');
-
-    fireEvent.contextMenu(previewContainer, { clientX: 48, clientY: 48 });
-    expect(screen.getByTestId('html-preview-toggle-expand')).toHaveTextContent(
-      '收起'
-    );
+    fireEvent.click(screen.getByTestId('html-codeblock-preview-toggle'));
+    const expandedShell = screen
+      .getByTitle('Liquid Glass')
+      .closest('[data-testid="inline-visual-block"]')!;
+    const fullscreenBtns = screen.getAllByTestId('visual-toggle-fullscreen');
+    const inlineFullscreenBtn = fullscreenBtns[fullscreenBtns.length - 1];
+    expect(expandedShell).toHaveAttribute('data-expanded', 'false');
+    fireEvent.click(inlineFullscreenBtn);
+    expect(expandedShell).toHaveAttribute('data-expanded', 'true');
 
     expect(
       screen.getByTestId('collaboration-member-bubble-2')

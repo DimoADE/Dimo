@@ -16,7 +16,7 @@ use db::models::{
     project_repo::ProjectRepo,
     task::{CreateTask, Task},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use remote_protocol::{CommandRequest, OperationId};
 use ring::hmac;
@@ -622,13 +622,10 @@ async fn github_ci_webhook_triggers_isolated_session_workflow_and_posts_pr_and_c
         ProjectRepo::add_repo_to_project(pool, project_id, &repo_dir.to_string_lossy(), "dimo")
             .await
             .expect("add repo to project");
-    WorkspaceRepo::create_many(
+    WorkspaceRepo::create_many_members(
         pool,
         workspace.id,
-        &[CreateWorkspaceRepo {
-            repo_id: repo.id,
-            target_branch: "main".to_string(),
-        }],
+        &[CreateWorkspaceRepoMember::simple(repo.id, "main", true)],
     )
     .await
     .expect("link workspace repo");

@@ -889,15 +889,16 @@ T_1 &= 3s
     expect(alert).toHaveTextContent('A-->B');
   });
 
-  it('renders fenced HTML as a sandboxed live preview', () => {
+  it('renders fenced HTML snippets as inspectable code with a hardened sandbox preview toggle', () => {
     renderMarkdown('```html\n<h1>Bot page</h1>\n```');
 
-    const frame = screen.getByTitle('HTML 预览');
+    expect(screen.queryByTestId('visual-sandbox-iframe')).toBeNull();
+    fireEvent.click(screen.getByTestId('html-codeblock-preview-toggle'));
+
+    const frame = screen.getByTestId('visual-sandbox-iframe');
     expect(frame.tagName).toBe('IFRAME');
-    expect(frame).toHaveAttribute(
-      'sandbox',
-      'allow-scripts allow-forms allow-modals allow-popups'
-    );
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
+    expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
     expect(frame).toHaveAttribute(
       'srcdoc',
       expect.stringContaining('<h1>Bot page</h1>')

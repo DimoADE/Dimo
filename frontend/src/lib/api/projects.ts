@@ -37,8 +37,6 @@ export type HostCreateProject = {
 export type CreateProjectWithLinks = CreateProject & {
   linkedProjectIds?: string[];
   linkedExternalPaths?: string[];
-  linked_project_ids?: string[];
-  linked_external_paths?: string[];
 };
 
 export type ProjectImportPreview = {
@@ -60,7 +58,34 @@ export const projectsApi = {
   create: async (
     data: HostCreateProject | CreateProjectWithLinks
   ): Promise<Project> => {
-    return backendCall<Project>('create_project', { payload: data });
+    const rootPath =
+      'rootPath' in data && data.rootPath !== undefined
+        ? data.rootPath
+        : 'root_path' in data
+          ? data.root_path
+          : undefined;
+    const parentProjectId =
+      'parentProjectId' in data && data.parentProjectId !== undefined
+        ? data.parentProjectId
+        : 'parent_project_id' in data
+          ? data.parent_project_id
+          : undefined;
+    const payload: HostCreateProject = {
+      name: data.name,
+      ...(data.repositories !== undefined
+        ? { repositories: data.repositories }
+        : {}),
+      ...(rootPath !== undefined ? { rootPath } : {}),
+      ...(parentProjectId !== undefined ? { parentProjectId } : {}),
+      ...(data.linkedProjectIds !== undefined
+        ? { linkedProjectIds: data.linkedProjectIds }
+        : {}),
+      ...(data.linkedExternalPaths !== undefined
+        ? { linkedExternalPaths: data.linkedExternalPaths }
+        : {}),
+      ...('init' in data && data.init !== undefined ? { init: data.init } : {}),
+    };
+    return backendCall<Project>('create_project', { payload });
   },
 
   update: async (id: string, data: UpdateProject): Promise<Project> => {

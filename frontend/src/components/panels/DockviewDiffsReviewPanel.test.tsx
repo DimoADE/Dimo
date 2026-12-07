@@ -46,6 +46,7 @@ const {
   targetPathState: {
     current: {
       targetPath: null as string | null,
+      targetRepoId: null as string | null,
       requestToken: 0,
     },
   },
@@ -162,6 +163,7 @@ vi.mock('@/stores/useGitDiffNavigationStore', () => ({
   useGitDiffNavigationStore: (selector: (state: unknown) => unknown) =>
     selector({
       targetPath: targetPathState.current.targetPath,
+      targetRepoId: targetPathState.current.targetRepoId,
       requestToken: targetPathState.current.requestToken,
       clearTargetPath: clearTargetPathMock,
       reviewSource: reviewSourceState.current,
@@ -188,6 +190,7 @@ vi.mock('@/components/DiffCard', () => ({
     <div
       data-testid="diff-card"
       data-path={diff.newPath ?? diff.oldPath}
+      data-repo-id={diff.repoId ?? ''}
       data-expanded={String(expanded)}
     />
   ),
@@ -197,13 +200,25 @@ vi.mock('@/components/diff/DiffFileTree', () => ({
   DiffFileTree: ({
     files,
     onFileClick,
+    activeFileId,
+    groupByRepo,
   }: {
-    files: { id: string; path: string }[];
+    files: { id: string; path: string; repoId?: string | null }[];
     onFileClick: (id: string) => void;
+    activeFileId?: string | null;
+    groupByRepo?: boolean;
   }) => (
-    <div aria-label="Changed file tree">
+    <div
+      aria-label="Changed file tree"
+      data-active-file-id={activeFileId ?? ''}
+      data-group-by-repo={String(Boolean(groupByRepo))}
+    >
       {files.map((file) => (
-        <button key={file.id} onClick={() => onFileClick(file.id)}>
+        <button
+          key={file.id}
+          data-file-id={file.id}
+          onClick={() => onFileClick(file.id)}
+        >
           {file.path}
         </button>
       ))}
@@ -288,7 +303,11 @@ describe('DockviewDiffsReviewPanel large changes', () => {
     attemptReposState.current = [];
     getRepoStatusesMock.mockReset();
     getRepoStatusesMock.mockResolvedValue([]);
-    targetPathState.current = { targetPath: null, requestToken: 0 };
+    targetPathState.current = {
+      targetPath: null,
+      targetRepoId: null,
+      requestToken: 0,
+    };
     clearTargetPathMock.mockReset();
     clearReviewSourceMock.mockReset();
     getWorktreeDiffsMock.mockReset();
@@ -757,6 +776,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
     // Navigate to a diff belonging to repo-2
     targetPathState.current = {
       targetPath: 'src/server.rs',
+      targetRepoId: null,
       requestToken: 1,
     };
     rerenderPanel();
@@ -795,6 +815,81 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       const lastCall =
         useDiffStreamSpy.mock.calls[useDiffStreamSpy.mock.calls.length - 1];
       expect(lastCall).toEqual(['workspace-2', true]);
+    });
+  });
+
+  it('focuses the matching repoId when duplicate relative paths exist across repositories', async () => {
+    attemptReposState.current = [
+      makeWorkspaceRepo('repo-a', 'frontend', true),
+      makeWorkspaceRepo('repo-b', 'backend', false),
+    ];
+    diffState.current = [
+      diff('package.json', 2, 1, 'repo-a'),
+      diff('package.json', 5, 0, 'repo-b'),
+    ];
+    targetPathState.current = {
+      targetPath: 'package.json',
+      targetRepoId: 'repo-b',
+      requestToken: 1,
+    };
+
+    renderPanel();
+
+    const tree = screen.getByLabelText('Changed file tree');
+    expect(tree).toHaveAttribute('data-group-by-repo', 'true');
+
+    await waitFor(() => {
+      expect(clearTargetPathMock).toHaveBeenCalledTimes(1);
+      expect(tree).toHaveAttribute('data-active-file-id', 'repo-b:package.json');
+    });
+  });
+
+  it('uses a wider compact toolbar breakpoint in multi-repo mode to prevent overflow', async () => {
+    let observedCallback: ResizeObserverCallback | null = null;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observedCallback = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+
+    attemptReposState.current = [
+      makeWorkspaceRepo('repo-a', 'frontend', true),
+      makeWorkspaceRepo('repo-b', 'backend', false),
+    ];
+    diffState.current = [
+      diff('src/a.ts', 2, 1, 'repo-a'),
+      diff('src/b.ts', 3, 1, 'repo-b'),
+    ];
+
+    renderPanel();
+
+    const toolbar = document.querySelector('.diff-review-toolbar');
+    expect(toolbar).not.toBeNull();
+    expect(observedCallback).not.toBeNull();
+
+    // At 360px width (innerWidth 336px < 380px multi-repo threshold),
+    // visibleLabelCount shrinks to 0 and expand/collapse becomes icon-only.
+    observedCallback!(
+      [
+        {
+          target: toolbar as Element,
+          contentRect: { width: 360 } as DOMRectReadOnly,
+        } as ResizeObserverEntry,
+      ],
+      {} as ResizeObserver
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('diff-view-switch')).toHaveAttribute(
+        'data-visible-labels',
+        '0'
+      );
+      expect(screen.queryByText('diffsReviewPanel.collapseAll')).toBeNull();
     });
   });
 });

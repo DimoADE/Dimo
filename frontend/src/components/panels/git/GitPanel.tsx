@@ -422,7 +422,7 @@ export function GitPanel() {
     await Promise.all([
       isReadOnlyBranchTarget ? branchDiffs.refresh() : refreshStatus(),
       refreshWorktrees(),
-      isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
+      isMultiRepoBundle ? refetchRepoStatuses() : Promise.resolve(),
     ]);
   }, [
     isReadOnlyBranchTarget,
@@ -436,7 +436,7 @@ export function GitPanel() {
   const handleGitActionSuccess = useCallback(async () => {
     await Promise.all([
       refreshStatus(),
-      isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
+      isMultiRepoBundle ? refetchRepoStatuses() : Promise.resolve(),
     ]);
   }, [isMultiRepoBundle, refetchRepoStatuses, refreshStatus]);
 
@@ -449,22 +449,19 @@ export function GitPanel() {
     setBundlePushLoading(true);
     try {
       let statuses = repoStatuses;
-      if (typeof attemptsApi.getRepoStatuses === 'function') {
-        try {
-          const refreshed =
-            await attemptsApi.getRepoStatuses(targetWorkspaceId);
-          if (
-            !mountedRef.current ||
-            activeWorkspaceIdRef.current !== targetWorkspaceId
-          ) {
-            return;
-          }
-          if (Array.isArray(refreshed)) {
-            statuses = refreshed;
-          }
-        } catch {
-          // Fall back to cached statuses if refresh fails.
+      try {
+        const refreshed = await attemptsApi.getRepoStatuses(targetWorkspaceId);
+        if (
+          !mountedRef.current ||
+          activeWorkspaceIdRef.current !== targetWorkspaceId
+        ) {
+          return;
         }
+        if (Array.isArray(refreshed)) {
+          statuses = refreshed;
+        }
+      } catch {
+        // Fall back to cached statuses if refresh fails.
       }
       if (
         !mountedRef.current ||
@@ -645,7 +642,7 @@ export function GitPanel() {
         refreshStatus(),
         refreshWorktrees(),
         repoBranchesQuery.refresh(),
-        isMultiRepoBundle ? refetchRepoStatuses?.() : Promise.resolve(),
+        isMultiRepoBundle ? refetchRepoStatuses() : Promise.resolve(),
       ]);
       if (activeTargetWorkspaceId) {
         void queryClient.invalidateQueries({
@@ -765,7 +762,7 @@ export function GitPanel() {
         setReviewSource(source);
       }
       openDiffPreview();
-      focusDiffPath(path);
+      focusDiffPath(path, repoId);
     },
     [
       setSelectedDiffPath,
@@ -775,6 +772,7 @@ export function GitPanel() {
       setReviewSource,
       openDiffPreview,
       focusDiffPath,
+      repoId,
     ]
   );
 
@@ -1069,7 +1067,7 @@ export function GitPanel() {
               <DropdownMenuItem
                 data-testid="git-bundle-create-prs-item"
                 onSelect={() => {
-                  void refetchRepoStatuses?.();
+                  void refetchRepoStatuses();
                   setBundlePrDialogOpen(true);
                 }}
               >

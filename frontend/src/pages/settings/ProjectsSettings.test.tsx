@@ -432,4 +432,76 @@ describe('ProjectsSettings', () => {
 
     expect(await screen.findByText('Backend')).toBeInTheDocument();
   });
+
+  it('clears stale rows and shows a loading state while switching projects so Project A links cannot be removed against Project B', async () => {
+    const user = userEvent.setup();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
+
+    let resolveBackendLinks: ((links: ProjectLinkView[]) => void) | null = null;
+    api.listLinks.mockImplementation((projectId: string) => {
+      if (projectId === 'proj-frontend') {
+        return Promise.resolve([
+          makeLink({
+            id: 'link-a',
+            project_id: 'proj-frontend',
+            target_project_id: 'proj-docs',
+            display_name: 'DesignDocs',
+            resolved_path: '/workspace/design-docs',
+          }),
+        ]);
+      }
+      return new Promise<ProjectLinkView[]>((resolve) => {
+        resolveBackendLinks = resolve;
+      });
+    });
+
+    try {
+      renderProjectsSettings('/settings/projects?projectId=proj-frontend');
+      expect(await screen.findByText('DesignDocs')).toBeInTheDocument();
+
+      // Switch to Backend while its listLinks request is still pending.
+      const selectTrigger = screen.getByRole('combobox');
+      selectTrigger.focus();
+      await user.keyboard('{ArrowDown}');
+      const backendOption = await screen.findByRole('option', {
+        name: 'Backend',
+      });
+      await user.click(backendOption);
+
+      // Stale link from Project A must be cleared immediately and loading indicator shown.
+      expect(screen.queryByText('DesignDocs')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /移除关联|Remove link/i })
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId('projects-links-loading')).toBeInTheDocument();
+      expect(api.removeLink).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveBackendLinks?.([
+          makeLink({
+            id: 'link-b',
+            project_id: 'proj-backend',
+            target_project_id: 'proj-frontend',
+            display_name: 'Frontend',
+            resolved_path: '/workspace/frontend',
+          }),
+        ]);
+      });
+
+      expect(await screen.findByText('Frontend')).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('projects-links-loading')
+      ).not.toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole('button', { name: /移除关联|Remove link/i })
+      );
+      await waitFor(() => {
+        expect(api.removeLink).toHaveBeenCalledWith('proj-backend', 'link-b');
+      });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

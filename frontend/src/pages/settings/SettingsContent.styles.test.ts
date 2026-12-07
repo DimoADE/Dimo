@@ -492,14 +492,15 @@ describe('settings page alignment', () => {
     expect(sidebar.get('border-radius')).toBe('var(--radius)');
     expect(sidebar.get('overflow')).toBe('hidden');
     expect(navGroups.get('overflow-y')).toBe('auto');
-    expect(navGroups.get('margin-inline-end')).toBe('-0.5rem');
-    expect(navGroups.get('padding-inline-end')).toBe('0.5rem');
-    expect(searchResults.get('margin-inline-end')).toBe('-0.5rem');
-    expect(searchResults.get('padding-inline-end')).toBe('0.5rem');
+    expect(navGroups.get('margin-inline-end')).toBeUndefined();
+    expect(navGroups.get('padding-inline-end')).toBeUndefined();
+    expect(searchResults.get('margin-inline-end')).toBeUndefined();
+    expect(searchResults.get('padding-inline-end')).toBeUndefined();
     expect(sidebar.get('background')).toBe(
       'var(--surface-wash), var(--surface-sidebar)'
     );
-    expect(sidebarScrollbar.get('width')).toBe('3px');
+    expect(sidebarScrollbar.get('display')).toBe('none');
+    expect(sidebarScrollbar.get('width')).toBe('0');
     expect(navGroups.get('gap')).toBe('0.625rem');
     expect(sectionTitle.get('color')).toBe('var(--text-faint)');
     expect(sectionTitle.get('opacity')).toBe('0.65');

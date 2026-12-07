@@ -506,7 +506,12 @@
     "editBlocked": "Edit blocked",
     "blockedByEdit": "Blocked",
     "cancelEdit": "Cancel edit",
-    "attachmentOnly": "Attachments only"
+    "attachmentOnly": "Attachments only",
+    "delaySend": "Delay message",
+    "delayMinutesPlaceholder": "Minutes",
+    "delayMinutesUnit": "min",
+    "confirmDelay": "Confirm delay",
+    "delayedDescriptionCount": "Delayed messages ({{count}})"
   },
   "usageDashboard": {
     "today": "Today",

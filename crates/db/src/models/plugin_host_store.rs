@@ -14,7 +14,7 @@ use crate::{
         repo::Repo,
         task::{CreateTask, Task, TaskStatus},
         workspace::{CreateWorkspace, Workspace, WorkspaceError},
-        workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+        workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
     },
 };
 
@@ -251,13 +251,10 @@ impl PluginHostStore {
         )
         .await
         .map_err(workspace_db_error)?;
-        WorkspaceRepo::create_many(
+        WorkspaceRepo::create_many_members(
             &self.pool,
             workspace_id,
-            &[CreateWorkspaceRepo {
-                repo_id: repo.id,
-                target_branch: "main".into(),
-            }],
+            &[CreateWorkspaceRepoMember::simple(repo.id, "main", true)],
         )
         .await?;
         sqlx::query(
@@ -654,10 +651,7 @@ impl PluginHostStore {
             .unwrap_or_default();
         let workspace_repos = primary
             .into_iter()
-            .map(|primary| CreateWorkspaceRepo {
-                repo_id: primary.id,
-                target_branch: branch.clone(),
-            })
+            .map(|primary| CreateWorkspaceRepoMember::simple(primary.id, branch.clone(), true))
             .collect::<Vec<_>>();
         if !workspace_repos.is_empty()
             && let Some(workspace_id) = WorkspaceRepo::find_reusable_non_worktree_workspace_id(
@@ -718,7 +712,7 @@ impl PluginHostStore {
         )
         .await
         .map_err(workspace_db_error)?;
-        WorkspaceRepo::create_many(&self.pool, workspace.id, &workspace_repos).await?;
+        WorkspaceRepo::create_many_members(&self.pool, workspace.id, &workspace_repos).await?;
         let display_name = primary
             .map(|primary| {
                 if primary.display_name.trim().is_empty() {

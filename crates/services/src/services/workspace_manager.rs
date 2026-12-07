@@ -96,9 +96,14 @@ mod tests {
         let project_dir = temp.path().join("project");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::write(project_dir.join("keep.txt"), "user data").unwrap();
-        let result =
-            WorkspaceManager::cleanup_workspace(&project_dir, &[test_repo(project_dir.clone())])
-                .await;
+        let member = RepoWithTargetBranch {
+            repo: test_repo(project_dir.clone()),
+            target_branch: "main".to_string(),
+            member_dir_name: None,
+            source_project_id: None,
+            is_primary: true,
+        };
+        let result = WorkspaceManager::cleanup_workspace(&project_dir, &[member]).await;
         assert!(matches!(
             result,
             Err(WorkspaceError::UnsafeWorkspacePath(_))
@@ -753,28 +758,9 @@ impl WorkspaceManager {
         })
     }
 
-    /// Copy uncommitted tracked/untracked files from each source repo into the
-    /// matching worktree. Source checkouts are left unchanged.
-    pub async fn copy_uncommitted_changes(
-        workspace_dir: &Path,
-        repos: &[Repo],
-    ) -> Result<(), WorkspaceError> {
-        for repo in repos {
-            let dest = workspace_dir.join(&repo.name);
-            let source = repo.path.clone();
-            tokio::task::spawn_blocking(move || {
-                GitService::new().copy_uncommitted_changes(&source, &dest)
-            })
-            .await
-            .map_err(|error| WorkspaceError::PartialCreation(format!("Task join error: {error}")))?
-            .map_err(WorktreeError::from)?;
-        }
-        Ok(())
-    }
-
     /// Copy uncommitted tracked/untracked files from each source repo into its
-    /// disambiguated member worktree directory.
-    pub async fn copy_uncommitted_changes_for_members(
+    /// disambiguated member worktree directory. Source checkouts are left unchanged.
+    pub async fn copy_uncommitted_changes(
         workspace_dir: &Path,
         repos: &[RepoWorkspaceInput],
     ) -> Result<(), WorkspaceError> {
@@ -837,47 +823,24 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    /// Clean up all worktrees in a workspace
-    pub async fn cleanup_workspace(
-        workspace_dir: &Path,
-        repos: &[Repo],
-    ) -> Result<(), WorkspaceError> {
-        let members: Vec<(Repo, String)> = repos
-            .iter()
-            .map(|repo| (repo.clone(), repo.name.clone()))
-            .collect();
-        Self::cleanup_workspace_entries(workspace_dir, &members).await
-    }
-
     /// Clean up all member worktrees in a workspace, respecting disambiguated `member_dir_name`.
-    pub async fn cleanup_workspace_members(
+    pub async fn cleanup_workspace(
         workspace_dir: &Path,
         members: &[RepoWithTargetBranch],
     ) -> Result<(), WorkspaceError> {
-        let entries: Vec<(Repo, String)> = members
-            .iter()
-            .map(|member| (member.repo.clone(), member.effective_dir_name().to_string()))
-            .collect();
-        Self::cleanup_workspace_entries(workspace_dir, &entries).await
-    }
-
-    async fn cleanup_workspace_entries(
-        workspace_dir: &Path,
-        entries: &[(Repo, String)],
-    ) -> Result<(), WorkspaceError> {
         info!("Cleaning up workspace at {}", workspace_dir.display());
-        let repos: Vec<Repo> = entries.iter().map(|(repo, _)| repo.clone()).collect();
+        let repos: Vec<Repo> = members.iter().map(|member| member.repo.clone()).collect();
         if Self::refuse_unsafe_cleanup(workspace_dir, &repos) {
             return Err(WorkspaceError::UnsafeWorkspacePath(
                 workspace_dir.to_path_buf(),
             ));
         }
 
-        let cleanup_data: Vec<WorktreeCleanup> = entries
+        let cleanup_data: Vec<WorktreeCleanup> = members
             .iter()
-            .map(|(repo, dir_name)| {
-                let worktree_path = workspace_dir.join(dir_name);
-                WorktreeCleanup::new(worktree_path, Some(repo.path.clone()))
+            .map(|member| {
+                let worktree_path = workspace_dir.join(member.effective_dir_name());
+                WorktreeCleanup::new(worktree_path, Some(member.repo.path.clone()))
             })
             .collect();
 

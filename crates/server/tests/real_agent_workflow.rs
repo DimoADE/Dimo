@@ -7,7 +7,7 @@ use db::models::{
     project_repo::ProjectRepo,
     task::{CreateTask, Task},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use remote_protocol::{CommandResponse, OperationId};
 use server::{HeadlessServer, ServerBootstrapConfig, ServerToken};
@@ -108,13 +108,10 @@ async fn real_agent_completes_a_headless_workflow_through_conversation_control()
     )
     .await
     .unwrap();
-    WorkspaceRepo::create_many(
+    WorkspaceRepo::create_many_members(
         pool,
         workspace.id,
-        &[CreateWorkspaceRepo {
-            repo_id: repo.id,
-            target_branch: "main".to_string(),
-        }],
+        &[CreateWorkspaceRepoMember::simple(repo.id, "main", true)],
     )
     .await
     .unwrap();

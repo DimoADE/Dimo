@@ -17,7 +17,12 @@ impl LocalContainerService {
         Self::workspace_with_container_ref(workspace, workspace_root)
             .repo_path_for_workspace_repo(member)
             .unwrap_or_else(|| {
-                Self::workspace_repo_path(workspace, workspace_root, member.effective_dir_name())
+                Self::workspace_repo_path(
+                    workspace,
+                    workspace_root,
+                    &member.repo.name,
+                    member.member_dir_name.as_deref(),
+                )
             })
     }
 
@@ -43,7 +48,8 @@ impl LocalContainerService {
 
         !workspace_root.join(".dimo-workspace.json").exists()
             && !workspace_root.join(&repo.name).join(".git").exists()
-            && Self::workspace_repo_path(workspace, workspace_root, &repo.name) == workspace_root
+            && Self::workspace_repo_path(workspace, workspace_root, &repo.name, None)
+                == workspace_root
     }
 
     async fn discover_workspace_dir_from_existing_worktree(
@@ -285,7 +291,7 @@ impl LocalContainerService {
                         if initialization.copied_repos.contains(&member.repo.id) {
                             continue;
                         }
-                        WorkspaceManager::copy_uncommitted_changes_for_members(
+                        WorkspaceManager::copy_uncommitted_changes(
                             &workspace_dir,
                             std::slice::from_ref(input),
                         )

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Cloud,
   Laptop,
+  Link2,
   Loader2,
   Radio,
   RefreshCw,
@@ -63,6 +64,7 @@ import {
   type LocalProvisionerSurface,
 } from './localProvisionerSurfaces';
 import {
+  isSshHostProfile,
   provisionKindLabel,
   savedHostAddress,
   savedHostOrigin,
@@ -761,6 +763,14 @@ export function RemoteClientSettings() {
     [accountHosts, localHostId, profiles]
   );
 
+  const refreshAll = useCallback(async () => {
+    await Promise.all([
+      scan(),
+      loadAccountHosts(),
+      loadStatus().catch(() => undefined),
+    ]);
+  }, [loadAccountHosts, loadStatus, scan]);
+
   if (loading) {
     return <SurfaceLoading />;
   }
@@ -771,6 +781,10 @@ export function RemoteClientSettings() {
   const openProvisioner = thirdPartyProvisioners.find(
     (panel) => panel.plugin.id === provisioners.openId
   );
+  const showAccountGroup = isSignedIn && accountHostsVisible.length > 0;
+  const hasAnyRecords = showAccountGroup || profiles.length > 0;
+  const showGroupSubheadings = showAccountGroup && profiles.length > 0;
+  const refreshing = scanning || loadingAccountHosts;
 
   return (
     <div className="settings-sections">
@@ -779,40 +793,10 @@ export function RemoteClientSettings() {
         title={t('webService.discoverTitle')}
         action={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8"
-              data-testid="remote-client-ssh-toggle"
-              aria-pressed={sshOpen}
-              onClick={() => {
-                setSshPrefill(null);
-                setSshOpen((current) => !current);
-              }}
-            >
-              <Terminal className="mr-1 h-3.5 w-3.5" />
-              {t('webService.sshButton')}
-            </Button>
-            {thirdPartyProvisioners.map((panel) => {
-              const Icon = contributionIconComponent(panel.icon, Laptop);
-              return (
-                <Button
-                  key={panel.plugin.id}
-                  variant="outline"
-                  size="sm"
-                  className="h-8"
-                  aria-pressed={provisioners.openId === panel.plugin.id}
-                  onClick={() => provisioners.open(panel)}
-                >
-                  <Icon className="mr-1 h-3.5 w-3.5" />
-                  {panel.label}
-                </Button>
-              );
-            })}
             <Popover open={manualOpen} onOpenChange={setManualOpen}>
               <PopoverTrigger asChild>
                 <Button variant="outline" size="sm" className="h-8">
-                  <Laptop className="mr-1 h-3.5 w-3.5" />
+                  <Link2 className="mr-1 h-3.5 w-3.5" />
                   {t('webService.manualTitle')}
                 </Button>
               </PopoverTrigger>
@@ -881,10 +865,40 @@ export function RemoteClientSettings() {
               variant="outline"
               size="sm"
               className="h-8"
-              onClick={() => void scan()}
-              disabled={scanning}
+              data-testid="remote-client-ssh-toggle"
+              aria-pressed={sshOpen}
+              onClick={() => {
+                setSshPrefill(null);
+                setSshOpen((current) => !current);
+              }}
             >
-              {scanning ? (
+              <Terminal className="mr-1 h-3.5 w-3.5" />
+              {t('webService.sshButton')}
+            </Button>
+            {thirdPartyProvisioners.map((panel) => {
+              const Icon = contributionIconComponent(panel.icon, Laptop);
+              return (
+                <Button
+                  key={panel.plugin.id}
+                  variant="outline"
+                  size="sm"
+                  className="h-8"
+                  aria-pressed={provisioners.openId === panel.plugin.id}
+                  onClick={() => provisioners.open(panel)}
+                >
+                  <Icon className="mr-1 h-3.5 w-3.5" />
+                  {panel.label}
+                </Button>
+              );
+            })}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+            >
+              {refreshing ? (
                 <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
               ) : (
                 <RefreshCw className="mr-1 h-3.5 w-3.5" />
@@ -968,99 +982,6 @@ export function RemoteClientSettings() {
         </div>
       </SettingsSection>
 
-      {isSignedIn ? (
-        <SettingsSection
-          icon={Cloud}
-          title={t('webService.accountHostsTitle')}
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8"
-              onClick={() => void loadAccountHosts()}
-              disabled={loadingAccountHosts}
-            >
-              {loadingAccountHosts ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="mr-1 h-3.5 w-3.5" />
-              )}
-              {t('webService.accountHostsRefresh')}
-            </Button>
-          }
-        >
-          <div
-            className="settings-bounded-list-container min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
-            data-testid="account-hosts-list-container"
-          >
-            <div
-              className="settings-bounded-list max-h-56 divide-y divide-border/60 overflow-y-auto"
-              data-testid="account-hosts-scroll-box"
-            >
-              {accountHostsVisible.length === 0 ? (
-                <p className="settings-pairing-devices__empty">
-                  {t('webService.accountHostsEmpty')}
-                </p>
-              ) : (
-                accountHostsVisible.map((host) => {
-                  const key = `account:${host.hostId}`;
-                  const busy = connectingKey === key;
-                  const canConnect = host.online && host.endpoints.length > 0;
-                  const primaryOrigin = host.endpoints[0]?.origin;
-                  return (
-                    <div
-                      className="settings-host-row"
-                      key={host.hostId}
-                      data-testid={`account-host-row-${host.hostId}`}
-                    >
-                      <div className="settings-host-row__summary flex min-h-11 min-w-0 items-center justify-between gap-3 px-3 py-2">
-                        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-                          <span
-                            className={cn(
-                              'h-2 w-2 shrink-0 rounded-full',
-                              host.online
-                                ? 'bg-success'
-                                : 'bg-muted-foreground/40'
-                            )}
-                          />
-                          <span className="max-w-[14rem] shrink-0 truncate text-xs font-medium text-foreground">
-                            {host.hostName || host.hostId}
-                          </span>
-                          {primaryOrigin ? (
-                            <span className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                              {primaryOrigin}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                              {host.online
-                                ? t('webService.accountHostNoEndpoints')
-                                : t('webService.accountHostOffline')}
-                            </span>
-                          )}
-                        </div>
-                        <Button
-                          size="sm"
-                          className="h-7 shrink-0 px-2.5 text-xs"
-                          onClick={() => void connectAccountHost(host)}
-                          disabled={!canConnect || connectingKey !== null}
-                        >
-                          {busy ? (
-                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                          ) : null}
-                          {host.online
-                            ? t('webService.clientConnect')
-                            : t('webService.accountHostOffline')}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </SettingsSection>
-      ) : null}
-
       {sshOpen ? (
         <SettingsSection icon={Terminal} title={t('webService.sshSectionTitle')}>
           <SshHostConnectPanel
@@ -1086,148 +1007,264 @@ export function RemoteClientSettings() {
       ) : null}
 
       <SettingsSection icon={Server} title={t('webService.savedTitle')}>
-        <div
-          className="settings-bounded-list-container min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
-          data-testid="saved-hosts-list-container"
-        >
+        {!hasAnyRecords ? (
           <div
-            className="settings-bounded-list max-h-56 divide-y divide-border/60 overflow-y-auto"
-            data-testid="saved-hosts-scroll-box"
+            className="settings-bounded-list-container min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
+            data-testid="saved-hosts-list-container"
           >
-            {profiles.length === 0 ? (
+            <div
+              className="settings-bounded-list max-h-56 divide-y divide-border/60 overflow-y-auto"
+              data-testid="saved-hosts-scroll-box"
+            >
               <p className="settings-pairing-devices__empty">
                 {t('webService.savedEmpty')}
               </p>
-            ) : (
-              profiles.map((profile) => {
-                const expanded = expandedId === profile.id;
-                const asking = tokenFor === profile.id;
-                const busy = connectingKey === profile.id;
-                const update = hostUpdates.find(
-                  (item) =>
-                    item.profile_id === profile.id && item.update_available
-                );
-                return (
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {showAccountGroup ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('webService.accountSyncGroup')}</span>
+                  <span className="tabular-nums text-2xs">
+                    ({accountHostsVisible.length})
+                  </span>
+                </div>
+                <div
+                  className="settings-bounded-list-container min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
+                  data-testid="account-hosts-list-container"
+                >
                   <div
-                    className={cn(
-                      'settings-host-row',
-                      profile.connected && 'is-connected',
-                      expanded && 'is-expanded'
-                    )}
-                    key={profile.id}
+                    className="settings-bounded-list max-h-56 divide-y divide-border/60 overflow-y-auto"
+                    data-testid="account-hosts-scroll-box"
                   >
-                    <div className="settings-host-row__header">
-                      <button
-                        type="button"
-                        className="settings-host-row__summary min-h-11 px-3 py-2"
-                        aria-expanded={expanded}
-                        onClick={() =>
-                          setExpandedId((current) =>
-                            current === profile.id ? null : profile.id
-                          )
-                        }
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-                          <span className="max-w-[14rem] shrink-0 truncate text-xs font-medium text-foreground">
-                            {profile.name}
-                          </span>
-                          {profile.connected ? (
-                            <span className="settings-status-success shrink-0 rounded px-1.5 py-0.5 text-xs font-medium">
-                              {t('webService.connectedBadge')}
-                            </span>
-                          ) : null}
-                          {provisionKindLabel(
-                            profile.provision_kind,
-                            provisioners.panels
-                          ) ? (
-                            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                              {provisionKindLabel(
-                                profile.provision_kind,
-                                provisioners.panels
-                              )}
-                            </span>
-                          ) : null}
-                        </div>
-                        <ChevronDown
-                          className={cn(
-                            'h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out',
-                            expanded && 'rotate-180'
-                          )}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      {update ? (
-                        <button
-                          type="button"
-                          className="settings-host-row__update settings-status-pill-warning text-xs font-medium"
-                          disabled={updatingId === profile.id}
-                          onClick={() => {
-                            void confirmHostUpdate(profile, update);
-                          }}
+                    {accountHostsVisible.map((host) => {
+                      const key = `account:${host.hostId}`;
+                      const busy = connectingKey === key;
+                      const canConnect =
+                        host.online && host.endpoints.length > 0;
+                      const primaryOrigin = host.endpoints[0]?.origin;
+                      return (
+                        <div
+                          className="settings-host-row"
+                          key={host.hostId}
+                          data-testid={`account-host-row-${host.hostId}`}
                         >
-                          {updatingId === profile.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            t('webService.hostUpdateAvailable')
-                          )}
-                        </button>
-                      ) : null}
-                    </div>
-                    {expanded ? (
-                      <div className="settings-host-row__detail">
-                        <SavedHostFacts profile={profile} />
-                        {asking ? (
-                          <TextInput
-                            label={t('webService.clientCodeLabel')}
-                            isLabelHidden
-                            value={token}
-                            onChange={setToken}
-                            placeholder={t('webService.clientCodePlaceholder')}
-                            width="100%"
-                            className="[&_input]:font-mono [&_input]:text-sm"
-                          />
-                        ) : null}
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          {profile.connected ? (
+                          <div className="settings-host-row__summary flex min-h-11 min-w-0 items-center justify-between gap-3 px-3 py-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+                              <span
+                                className={cn(
+                                  'h-2 w-2 shrink-0 rounded-full',
+                                  host.online
+                                    ? 'bg-success'
+                                    : 'bg-muted-foreground/40'
+                                )}
+                              />
+                              <span className="max-w-[14rem] shrink-0 truncate text-xs font-medium text-foreground">
+                                {host.hostName || host.hostId}
+                              </span>
+                              {primaryOrigin ? (
+                                <span className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                                  {primaryOrigin}
+                                </span>
+                              ) : (
+                                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                                  {host.online
+                                    ? t('webService.accountHostNoEndpoints')
+                                    : t('webService.accountHostOffline')}
+                                </span>
+                              )}
+                            </div>
                             <Button
                               size="sm"
-                              className="h-7 px-2.5 text-xs"
-                              onClick={() => void disconnectHost()}
-                            >
-                              {t('webService.clientDisconnect')}
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              className="h-7 px-2.5 text-xs"
-                              onClick={() => void connectSaved(profile)}
-                              disabled={busy}
+                              className="h-7 shrink-0 px-2.5 text-xs"
+                              onClick={() => void connectAccountHost(host)}
+                              disabled={!canConnect || connectingKey !== null}
                             >
                               {busy ? (
                                 <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
                               ) : null}
-                              {connected
-                                ? t('webService.switchHost')
-                                : t('webService.clientConnect')}
+                              {host.online
+                                ? t('webService.clientConnect')
+                                : t('webService.accountHostOffline')}
                             </Button>
-                          )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2.5 text-xs"
-                            onClick={() => void deleteHost(profile)}
-                          >
-                            {t('webService.deleteHost')}
-                          </Button>
+                          </div>
                         </div>
-                      </div>
-                    ) : null}
+                      );
+                    })}
                   </div>
-                );
-              })
-            )}
+                </div>
+              </div>
+            ) : null}
+
+            {profiles.length > 0 ? (
+              <div className="space-y-1.5">
+                {showGroupSubheadings ? (
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Server className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t('webService.localRecordsGroup')}</span>
+                    <span className="tabular-nums text-2xs">
+                      ({profiles.length})
+                    </span>
+                  </div>
+                ) : null}
+                <div
+                  className="settings-bounded-list-container min-w-0 overflow-hidden rounded-lg border border-border bg-background/50"
+                  data-testid="saved-hosts-list-container"
+                >
+                  <div
+                    className="settings-bounded-list max-h-56 divide-y divide-border/60 overflow-y-auto"
+                    data-testid="saved-hosts-scroll-box"
+                  >
+                    {profiles.map((profile) => {
+                      const expanded = expandedId === profile.id;
+                      const asking = tokenFor === profile.id;
+                      const busy = connectingKey === profile.id;
+                      const isSsh = isSshHostProfile(profile);
+                      const otherKindLabel = isSsh
+                        ? null
+                        : provisionKindLabel(
+                            profile.provision_kind,
+                            provisioners.panels
+                          );
+                      const update = hostUpdates.find(
+                        (item) =>
+                          item.profile_id === profile.id &&
+                          item.update_available
+                      );
+                      return (
+                        <div
+                          className={cn(
+                            'settings-host-row',
+                            profile.connected && 'is-connected',
+                            expanded && 'is-expanded'
+                          )}
+                          key={profile.id}
+                        >
+                          <div className="settings-host-row__header">
+                            <button
+                              type="button"
+                              className="settings-host-row__summary min-h-11 px-3 py-2"
+                              aria-expanded={expanded}
+                              onClick={() =>
+                                setExpandedId((current) =>
+                                  current === profile.id ? null : profile.id
+                                )
+                              }
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+                                <span className="max-w-[14rem] shrink-0 truncate text-xs font-medium text-foreground">
+                                  {profile.name}
+                                </span>
+                                {profile.connected ? (
+                                  <span className="settings-status-success shrink-0 rounded px-1.5 py-0.5 text-xs font-medium">
+                                    {t('webService.connectedBadge')}
+                                  </span>
+                                ) : null}
+                                {isSsh ? (
+                                  <span
+                                    data-testid={`saved-host-ssh-badge-${profile.id}`}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded bg-foreground/[0.08] px-1.5 py-0.5 text-xs font-medium text-foreground/80"
+                                  >
+                                    <Terminal
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    SSH
+                                  </span>
+                                ) : otherKindLabel ? (
+                                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                                    {otherKindLabel}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <ChevronDown
+                                className={cn(
+                                  'h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out',
+                                  expanded && 'rotate-180'
+                                )}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            {update ? (
+                              <button
+                                type="button"
+                                className="settings-host-row__update settings-status-pill-warning text-xs font-medium"
+                                disabled={updatingId === profile.id}
+                                onClick={() => {
+                                  void confirmHostUpdate(profile, update);
+                                }}
+                              >
+                                {updatingId === profile.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  t('webService.hostUpdateAvailable')
+                                )}
+                              </button>
+                            ) : null}
+                          </div>
+                          {expanded ? (
+                            <div className="settings-host-row__detail">
+                              <SavedHostFacts profile={profile} />
+                              {asking ? (
+                                <TextInput
+                                  label={t('webService.clientCodeLabel')}
+                                  isLabelHidden
+                                  value={token}
+                                  onChange={setToken}
+                                  placeholder={t(
+                                    'webService.clientCodePlaceholder'
+                                  )}
+                                  width="100%"
+                                  className="[&_input]:font-mono [&_input]:text-sm"
+                                />
+                              ) : null}
+                              <div className="flex flex-wrap justify-end gap-1.5">
+                                {profile.connected ? (
+                                  <Button
+                                    size="sm"
+                                    className="h-7 px-2.5 text-xs"
+                                    onClick={() => void disconnectHost()}
+                                  >
+                                    {t('webService.clientDisconnect')}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    className="h-7 px-2.5 text-xs"
+                                    onClick={() => void connectSaved(profile)}
+                                    disabled={busy}
+                                  >
+                                    {busy ? (
+                                      <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                                    ) : null}
+                                    {connected
+                                      ? t('webService.switchHost')
+                                      : t('webService.clientConnect')}
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2.5 text-xs"
+                                  onClick={() => void deleteHost(profile)}
+                                >
+                                  {t('webService.deleteHost')}
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
-        </div>
+        )}
       </SettingsSection>
     </div>
   );

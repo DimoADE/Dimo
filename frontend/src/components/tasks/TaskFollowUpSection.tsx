@@ -602,10 +602,24 @@ export function TaskFollowUpSection({
       void saveToScratch('', effectiveExecutorProfile, []);
     },
   });
+  const editDraftSessionIdRef = useRef(sessionId);
+  editDraftSessionIdRef.current = sessionId;
+  const editDraftSeqRef = useRef(0);
+  useEffect(() => {
+    editDraftSeqRef.current += 1;
+  }, [sessionId]);
   const handleEditQueuedMessage = useCallback(
     (queuedMessage: QueuedMessage) => {
+      const originSessionId = sessionId;
+      const reqSeq = ++editDraftSeqRef.current;
       void beginEditQueue(queuedMessage).then((locked) => {
-        if (!locked) return;
+        if (
+          !locked ||
+          editDraftSessionIdRef.current !== originSessionId ||
+          editDraftSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         setLocalMessage(queuedMessage.data.message ?? '');
         setAttachedImages((prev) => {
           prev.forEach(revokeComposerImagePreviewUrl);
@@ -613,9 +627,10 @@ export function TaskFollowUpSection({
         });
       });
     },
-    [beginEditQueue, setAttachedImages, setLocalMessage]
+    [beginEditQueue, sessionId, setAttachedImages, setLocalMessage]
   );
   const handleCancelEditQueuedMessage = useCallback(() => {
+    editDraftSeqRef.current += 1;
     void cancelEditQueue();
     setLocalMessage('');
     setAttachedImages((prev) => {

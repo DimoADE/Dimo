@@ -660,7 +660,7 @@ impl WorkspaceBundleOrchestrator {
                         .map(|m| m.created_branch)
                         .unwrap_or(false)
                 } else {
-                    workspace.branch.trim() != member.target_branch.trim()
+                    false
                 };
                 record
             })
@@ -739,19 +739,20 @@ impl WorkspaceBundleOrchestrator {
                 }
             };
 
+            let workspace_id = intent.workspace_id.unwrap_or(manifest.workspace_id);
             let container_dir = match manifest.container_dir.clone() {
                 Some(dir) => Some(dir),
-                None => Workspace::find_by_id(pool, intent.workspace_id)
+                None => Workspace::find_by_id(pool, workspace_id)
                     .await?
                     .and_then(|ws| ws.container_path()),
             };
             let disk_manifest = if let Some(ref dir) = container_dir {
-                match read_and_verify_ownership_manifest(dir, intent.workspace_id).await {
+                match read_and_verify_ownership_manifest(dir, workspace_id).await {
                     Ok(m) => m,
                     Err(ownership_err) => {
                         warn!(
                             intent_id = %intent.id,
-                            workspace_id = %intent.workspace_id,
+                            %workspace_id,
                             %ownership_err,
                             "Refusing bundle recovery due to ownership mismatch"
                         );

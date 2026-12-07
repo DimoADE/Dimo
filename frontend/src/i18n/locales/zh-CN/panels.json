@@ -326,6 +326,15 @@
     "manageRemoteConnections": "管理远程连接",
     "connectHostDialogTitle": "连接远程 Host",
     "connectHostDialogDescription": "输入目标 Host 的服务地址与连接码以建立加密连接。",
+    "connectHostRecordsDescription": "选择已有连接记录一键连接，或点击右上角新建连接。",
+    "newConnection": "新建连接",
+    "backToRecords": "返回连接记录",
+    "accountSyncTitle": "账号同步",
+    "localRecordsTitle": "本地记录",
+    "reconnectHost": "重连",
+    "needsCodeBadge": "需连接码",
+    "deleteLocalRecord": "移除记录",
+    "reconnectTargetTitle": "重新连接 · {{name}}",
     "newSshHostDialogTitle": "新建 SSH Host",
     "newSshHostDialogDescription": "通过 SSH 自动部署并连接到远程主机上的服务。",
     "desktopOnlyHostConnect": "请在桌面端应用中连接或切换远程 Host",
@@ -797,7 +806,8 @@
     "restoreSelectedRepos": "恢复 ({{selected}}/{{total}}) 并重发",
     "undoTurnTitle": "撤销本轮更改",
     "undoSelectedRepos": "撤销 ({{selected}}/{{total}})",
-    "undoSelectedDescription": "回滚所选仓库中的文件更改"
+    "undoSelectedDescription": "回滚所选仓库中的文件更改",
+    "otherFiles": "其他文件"
   },
   "desktopToast": {
     "resolveAgentTypeFailed": "无法确定该会话的智能体类型",
@@ -1194,7 +1204,14 @@
         "statusFailed": "失败",
         "openPr": "打开 PR",
         "close": "关闭",
-        "cancel": "取消"
+        "cancel": "取消",
+        "prErrorFailed": "创建 Pull Request 失败",
+        "prErrorCliNotInstalled": "未安装 {{provider}} CLI",
+        "prErrorCliNotLoggedIn": "{{provider}} CLI 尚未登录",
+        "prErrorGitCliNotInstalled": "未安装 Git CLI",
+        "prErrorGitCliNotLoggedIn": "Git CLI 尚未登录",
+        "prErrorTargetBranchNotFound": "未找到目标分支“{{branch}}”",
+        "prErrorUnsupportedProvider": "不支持的 Git 托管平台"
       }
     },
     "gitIssues": {

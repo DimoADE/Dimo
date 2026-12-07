@@ -298,6 +298,7 @@ pub(crate) async fn deliver_text(
         }
     };
     let busy = active_turn_id(pool, conversation_id).await?;
+    let mut receipt_input_id = Some(submitted.id);
     let (mut delivered, mut turn_id) = if let (Some(active), true, Some(steerer)) =
         (busy, is_user_sender, delivery.steerer.as_ref())
         && steerer.should_insert_user_messages().await
@@ -315,7 +316,14 @@ pub(crate) async fn deliver_text(
             })
             .await
         {
-            Ok(steered_turn_id) => ("dispatched".to_string(), steered_turn_id.or(Some(active))),
+            Ok(outcome) => {
+                if outcome.delivery_mode == agents::ConversationSteeringDeliveryMode::Native {
+                    // Native steer consumed/cancelled `submitted.id` into the running turn;
+                    // do not bind the cancelled input_id as a primary turn input.
+                    receipt_input_id = None;
+                }
+                ("dispatched".to_string(), outcome.turn_id.or(Some(active)))
+            }
             Err(error) => {
                 tracing::warn!(
                     %conversation_id,
@@ -341,7 +349,7 @@ pub(crate) async fn deliver_text(
     }
     let receipt = SendReceipt {
         delivered,
-        input_id: Some(submitted.id),
+        input_id: receipt_input_id,
         turn_id,
         delayed_input_id: None,
         idempotent_replay: false,

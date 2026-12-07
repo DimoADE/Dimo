@@ -1,0 +1,509 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
+import { useStoreApi, type Node, type NodeChange } from '@xyflow/react';
+import {
+  notifyCanvasBrowserViewportChange,
+  setCanvasBrowserInteracting,
+} from '@/features/host-browser/electronBrowserSurfaceStore';
+import type {
+  CanvasDragOverlayMap,
+  CanvasDragOverlayStore,
+} from '../CanvasLinksLayer';
+import {
+  applyAlignmentDeltaToOverlay,
+  applyDragOverlayToCanvasNodes,
+  applyDropHint,
+  buildCanvasFlowData,
+  computeDropHint,
+  dragOverlayFromPositionChanges,
+  dropHintsEqual,
+  excludeSelectedGroupChildren,
+  expandSelectionToGroups,
+  flowLookupsFromData,
+  flowPositionToWorld,
+  isGroupNode,
+  nodeById,
+  orderCanvasNodes,
+  previewCanvasDrop,
+  visualDropHint,
+  type CanvasDropHint,
+} from '../canvasGrouping';
+import {
+  alignGuidesEqual,
+  applyDragOverlayToFlowNode,
+  BOARD_DOT_GAP,
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  computeAlignment,
+  parseCanvasNodeId,
+  reuseUnchangedFlowNode,
+  sizeForNode,
+  type AlignmentGuide,
+  type CanvasRect,
+  type SessionCanvasNode,
+} from '../canvasModel';
+import type { SessionCanvasDocument } from '../canvasStorage';
+import {
+  dropHintStructureKey,
+  publishCanvasDragPositions,
+  toFlowNode,
+} from './flowHelpers';
+import { ALIGN_TOLERANCE_PX } from './types';
+
+interface UseCanvasDragAndFlowNodesOptions {
+  surfaceRef: RefObject<HTMLDivElement | null>;
+  documentRef: MutableRefObject<SessionCanvasDocument>;
+  flowNodeCacheRef: MutableRefObject<Map<string, Node>>;
+  zoomRef: MutableRefObject<number>;
+  nodes: readonly SessionCanvasNode[];
+  allPlacedSessionIds: readonly string[];
+  runningSessionIds: ReadonlySet<string>;
+  reviewSessionIds: ReadonlySet<string>;
+  selectedIds: ReadonlySet<string>;
+  setSelectedIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  updateNodes: (
+    mutate: (current: SessionCanvasNode[]) => SessionCanvasNode[],
+    persistToDisk?: boolean
+  ) => void;
+  expandCard: (instanceId: string) => void;
+  resetPanState: () => void;
+}
+
+export function useCanvasDragAndFlowNodes({
+  surfaceRef,
+  documentRef,
+  flowNodeCacheRef,
+  zoomRef,
+  nodes,
+  allPlacedSessionIds,
+  runningSessionIds,
+  reviewSessionIds,
+  selectedIds,
+  setSelectedIds,
+  updateNodes,
+  expandCard,
+  resetPanState,
+}: UseCanvasDragAndFlowNodesOptions) {
+  const flowStore = useStoreApi();
+
+  const [dropHint, setDropHint] = useState<CanvasDropHint | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [alignGuides, setAlignGuides] = useState<AlignmentGuide[]>([]);
+
+  const dragOverlayRef = useRef<CanvasDragOverlayMap>(new Map());
+  const dragOverlayListenersRef = useRef(new Set<() => void>());
+  const updateDragOverlay = useCallback((next: CanvasDragOverlayMap) => {
+    if (next === dragOverlayRef.current) return;
+    dragOverlayRef.current = next;
+    for (const listener of dragOverlayListenersRef.current) {
+      listener();
+    }
+  }, []);
+
+  const dragOverlayStore = useMemo<CanvasDragOverlayStore>(
+    () => ({
+      getSnapshot: () => dragOverlayRef.current,
+      subscribe: (listener) => {
+        dragOverlayListenersRef.current.add(listener);
+        return () => {
+          dragOverlayListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    []
+  );
+
+  const draggedIdRef = useRef<string | null>(null);
+  const stableFlowNodesRef = useRef<Node[] | null>(null);
+  const dragFreezeKeyRef = useRef<string | null>(null);
+  const marqueeSelectingRef = useRef(false);
+  const altHeldRef = useRef(false);
+  const alignCandidatesRef = useRef<CanvasRect[]>([]);
+  const alignPrimaryRef = useRef<{
+    id: string;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const sync = (event: KeyboardEvent) => {
+      altHeldRef.current = event.altKey;
+    };
+    const clear = () => {
+      altHeldRef.current = false;
+      resetPanState();
+      surfaceRef.current?.removeAttribute('data-canvas-dragging');
+    };
+    window.addEventListener('keydown', sync);
+    window.addEventListener('keyup', sync);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('keydown', sync);
+      window.removeEventListener('keyup', sync);
+      window.removeEventListener('blur', clear);
+    };
+  }, [resetPanState, surfaceRef]);
+
+  const isDragActive = useCallback(
+    () => Boolean(draggedIdRef.current || dragOverlayRef.current.size > 0),
+    []
+  );
+
+  const resetDragState = useCallback(() => {
+    setDropHint(null);
+    setDraggedId(null);
+    updateDragOverlay(new Map());
+    draggedIdRef.current = null;
+    dragFreezeKeyRef.current = null;
+    stableFlowNodesRef.current = null;
+    surfaceRef.current?.removeAttribute('data-canvas-dragging');
+    setAlignGuides([]);
+  }, [surfaceRef, updateDragOverlay]);
+
+  const layoutNodes = useMemo(
+    () => previewCanvasDrop(nodes, draggedId, dropHint),
+    [draggedId, dropHint, nodes]
+  );
+
+  const flowData = useMemo(
+    () => buildCanvasFlowData(layoutNodes, runningSessionIds, reviewSessionIds),
+    [layoutNodes, runningSessionIds, reviewSessionIds]
+  );
+
+  const structuralRfNodes = useMemo(() => {
+    const cache = flowNodeCacheRef.current;
+    const nextCache = new Map<string, Node>();
+    const lookups = flowLookupsFromData(flowData, draggedId, selectedIds);
+    const result = orderCanvasNodes(layoutNodes).map((node) => {
+      const built = toFlowNode(
+        node,
+        layoutNodes,
+        lookups,
+        selectedIds,
+        dropHint,
+        allPlacedSessionIds,
+        runningSessionIds
+      );
+      const reused = reuseUnchangedFlowNode(cache.get(built.id), built);
+      nextCache.set(reused.id, reused);
+      return reused;
+    });
+    flowNodeCacheRef.current = nextCache;
+    return result;
+  }, [
+    allPlacedSessionIds,
+    draggedId,
+    dropHint,
+    flowData,
+    flowNodeCacheRef,
+    layoutNodes,
+    runningSessionIds,
+    selectedIds,
+  ]);
+
+  const dragStructureKey = draggedId
+    ? `${draggedId}|${dropHintStructureKey(dropHint)}|${[...selectedIds].sort().join(',')}`
+    : '';
+  if (!draggedId) {
+    dragFreezeKeyRef.current = null;
+    stableFlowNodesRef.current = null;
+  } else if (dragFreezeKeyRef.current !== dragStructureKey) {
+    dragFreezeKeyRef.current = dragStructureKey;
+    const overlay = dragOverlayRef.current;
+    stableFlowNodesRef.current =
+      overlay.size === 0
+        ? structuralRfNodes
+        : structuralRfNodes.map((node) =>
+            applyDragOverlayToFlowNode(node, overlay)
+          );
+  }
+
+  const flowNodes =
+    draggedId && stableFlowNodesRef.current
+      ? stableFlowNodesRef.current
+      : structuralRfNodes;
+
+  const handleNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      const geometryChanges = changes.flatMap((change) =>
+        (change.type === 'position' || change.type === 'dimensions') &&
+        change.id
+          ? [
+              {
+                id: change.id,
+                type: change.type,
+                position:
+                  change.type === 'position' ? change.position : undefined,
+                dimensions:
+                  change.type === 'dimensions' ? change.dimensions : undefined,
+                dragging:
+                  change.type === 'position' ? change.dragging : undefined,
+              },
+            ]
+          : []
+      );
+      const primary = alignPrimaryRef.current;
+      if (primary && !altHeldRef.current) {
+        const lead = geometryChanges.find(
+          (change) =>
+            change.type === 'position' &&
+            parseCanvasNodeId(change.id) === primary.id &&
+            change.dragging === true
+        );
+        if (lead?.position) {
+          const alignment = computeAlignment(
+            {
+              id: primary.id,
+              x: lead.position.x,
+              y: lead.position.y,
+              width: primary.width,
+              height: primary.height,
+            },
+            alignCandidatesRef.current,
+            ALIGN_TOLERANCE_PX / Math.max(zoomRef.current, 0.01)
+          );
+          setAlignGuides((current) =>
+            alignGuidesEqual(current, alignment.guides)
+              ? current
+              : alignment.guides
+          );
+        }
+      } else if (primary && altHeldRef.current) {
+        setAlignGuides((current) => (current.length === 0 ? current : []));
+      }
+      const nextOverlay = dragOverlayFromPositionChanges(
+        documentRef.current.nodes,
+        geometryChanges,
+        dragOverlayRef.current
+      );
+      if (nextOverlay !== dragOverlayRef.current) {
+        updateDragOverlay(nextOverlay);
+        publishCanvasDragPositions(flowStore, nextOverlay);
+      }
+      setSelectedIds((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const change of changes) {
+          if (change.type !== 'select') continue;
+          const instanceId = parseCanvasNodeId(change.id);
+          if (!instanceId) continue;
+          if (change.selected) {
+            if (!next.has(instanceId)) {
+              next.add(instanceId);
+              changed = true;
+            }
+          } else if (next.delete(instanceId)) {
+            changed = true;
+          }
+        }
+        if (!changed) return current;
+        const resolved = marqueeSelectingRef.current
+          ? expandSelectionToGroups(documentRef.current.nodes, next)
+          : excludeSelectedGroupChildren(documentRef.current.nodes, next);
+        if (
+          resolved.size === current.size &&
+          [...resolved].every((id) => current.has(id))
+        ) {
+          return current;
+        }
+        return resolved;
+      });
+    },
+    [documentRef, flowStore, setSelectedIds, updateDragOverlay, zoomRef]
+  );
+
+  const handleNodeDragStart = useCallback(
+    (_event: unknown, dragged: Node) => {
+      const instanceId = parseCanvasNodeId(dragged.id);
+      if (!instanceId) return;
+      draggedIdRef.current = instanceId;
+      surfaceRef.current?.setAttribute('data-canvas-dragging', '');
+      setCanvasBrowserInteracting(true);
+      setDraggedId(instanceId);
+      const items = documentRef.current.nodes;
+      const model = nodeById(items, instanceId);
+      const moving = new Set<string>([instanceId]);
+      alignCandidatesRef.current = items
+        .filter(
+          (node) => !moving.has(node.id) && (!node.parentId || node.expanded)
+        )
+        .map((node) => {
+          const origin = flowPositionToWorld(items, node, {
+            x: node.x,
+            y: node.y,
+          });
+          const size = sizeForNode(node);
+          return {
+            id: node.id,
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+          };
+        });
+      alignPrimaryRef.current =
+        model && !(model.parentId && !model.expanded)
+          ? {
+              id: instanceId,
+              width: dragged.measured?.width ?? dragged.width ?? CARD_WIDTH,
+              height: dragged.measured?.height ?? dragged.height ?? CARD_HEIGHT,
+            }
+          : null;
+      setSelectedIds((current) => {
+        if (
+          model &&
+          (isGroupNode(model) || model.parentId) &&
+          current.size > 0
+        ) {
+          return new Set([instanceId]);
+        }
+        if (current.has(instanceId) && current.size > 1) {
+          const mixed = [...current].some((id) => {
+            const node = nodeById(documentRef.current.nodes, id);
+            return Boolean(node && (isGroupNode(node) || node.parentId));
+          });
+          if (!mixed) return current;
+        }
+        return new Set([instanceId]);
+      });
+    },
+    [documentRef, setSelectedIds, surfaceRef]
+  );
+
+  const handleNodeDrag = useCallback(
+    (_event: unknown, dragged: Node) => {
+      notifyCanvasBrowserViewportChange(zoomRef.current);
+      const instanceId = parseCanvasNodeId(dragged.id);
+      if (!instanceId) return;
+      const items = documentRef.current.nodes;
+      const model = nodeById(items, instanceId);
+      if (!model) return;
+      const world = flowPositionToWorld(items, model, dragged.position);
+      const hint = visualDropHint(computeDropHint(items, instanceId, world));
+      setDropHint((current) => (dropHintsEqual(current, hint) ? current : hint));
+    },
+    [documentRef, zoomRef]
+  );
+
+  const handleNodeDragStop = useCallback(
+    (_event: unknown, dragged: Node) => {
+      const instanceId = parseCanvasNodeId(dragged.id);
+      const overlay = dragOverlayRef.current;
+      const primary = alignPrimaryRef.current;
+      let commitSnap = { dx: 0, dy: 0 };
+      if (instanceId && primary && !altHeldRef.current) {
+        const live = overlay.get(instanceId) ?? {
+          x: dragged.position.x,
+          y: dragged.position.y,
+        };
+        const model = nodeById(documentRef.current.nodes, instanceId);
+        const size = model ? sizeForNode(model) : { width: 0, height: 0 };
+        commitSnap = computeAlignment(
+          {
+            id: instanceId,
+            x: live.x,
+            y: live.y,
+            width: primary?.width ?? size.width,
+            height: primary?.height ?? size.height,
+          },
+          alignCandidatesRef.current,
+          ALIGN_TOLERANCE_PX / Math.max(zoomRef.current, 0.01),
+          BOARD_DOT_GAP
+        );
+      }
+      alignPrimaryRef.current = null;
+      alignCandidatesRef.current = [];
+      draggedIdRef.current = null;
+      dragFreezeKeyRef.current = null;
+      stableFlowNodesRef.current = null;
+      surfaceRef.current?.removeAttribute('data-canvas-dragging');
+      setCanvasBrowserInteracting(false);
+      notifyCanvasBrowserViewportChange(zoomRef.current);
+      setAlignGuides([]);
+      setDropHint(null);
+      setDraggedId(null);
+      updateDragOverlay(new Map());
+      if (!instanceId) return;
+      const committed = applyAlignmentDeltaToOverlay(overlay, commitSnap);
+      updateNodes((items) => {
+        const snapped = applyDragOverlayToCanvasNodes(items, committed);
+        const current = nodeById(snapped, instanceId);
+        if (!current) return snapped;
+        if (current.expanded) return snapped;
+        const world = flowPositionToWorld(snapped, current, {
+          x: current.x,
+          y: current.y,
+        });
+        return applyDropHint(
+          snapped,
+          instanceId,
+          computeDropHint(snapped, instanceId, world)
+        );
+      });
+    },
+    [documentRef, surfaceRef, updateDragOverlay, updateNodes, zoomRef]
+  );
+
+  const handleNodeDoubleClick = useCallback(
+    (_event: unknown, node: Node) => {
+      const instanceId = parseCanvasNodeId(node.id);
+      if (!instanceId) return;
+      const current = documentRef.current.nodes.find(
+        (item) => item.id === instanceId
+      );
+      if (!current || isGroupNode(current)) return;
+      if (current.expanded) return;
+      expandCard(instanceId);
+    },
+    [documentRef, expandCard]
+  );
+
+  const handleSelectionStart = useCallback(() => {
+    marqueeSelectingRef.current = true;
+    setCanvasBrowserInteracting(true);
+  }, []);
+
+  const handleSelectionEnd = useCallback(() => {
+    setCanvasBrowserInteracting(false);
+    setSelectedIds((current) =>
+      expandSelectionToGroups(documentRef.current.nodes, current)
+    );
+    window.setTimeout(() => {
+      marqueeSelectingRef.current = false;
+    }, 0);
+  }, [documentRef, setSelectedIds]);
+
+  const preventFlowContextMenu = useCallback(
+    (event: { preventDefault: () => void }) => {
+      event.preventDefault();
+    },
+    []
+  );
+
+  return {
+    dragOverlayStore,
+    dropHint,
+    alignGuides,
+    layoutNodes,
+    flowNodes,
+    isDragActive,
+    resetDragState,
+    handleNodesChange,
+    handleNodeDragStart,
+    handleNodeDrag,
+    handleNodeDragStop,
+    handleNodeDoubleClick,
+    handleSelectionStart,
+    handleSelectionEnd,
+    preventFlowContextMenu,
+  };
+}

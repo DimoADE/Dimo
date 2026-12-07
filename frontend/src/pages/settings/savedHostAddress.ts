@@ -79,3 +79,11 @@ export function savedHostSource(
   if (!value || value === 'manual') return 'manual';
   return 'other';
 }
+
+export function isSshHostProfile(profile: {
+  origin?: string | null;
+  provision_kind?: string | null;
+}): boolean {
+  if (savedHostSource(profile.provision_kind) === 'ssh') return true;
+  return /^ssh:\/\//i.test(profile.origin?.trim() ?? '');
+}

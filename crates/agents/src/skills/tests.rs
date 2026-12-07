@@ -1,0 +1,1074 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
+
+#[cfg(unix)]
+use super::crud::place_skill;
+use super::{
+    crud::{
+        list_skills_in_dir, parse_frontmatter_description, remove_if_exists, skill_group,
+        symlink_dir,
+    },
+    hosting::{
+        LEGACY_MULTI_AGENT_SKILL_ID, merge_hosting_destination, owned_plugin_projection,
+        physical_path_key, project_plugin_skills_with_layout,
+        remove_plugin_skill_projections_with_layout, sync_bot_home_skills_with_host_dir,
+        sync_builtin_workflow_pulse_skills_with_layout, sync_host_multi_agent_skill_with_layout,
+    },
+    market::{
+        order_snapshot_for_view, parse_popular_skills, parse_skill_description,
+        parse_skill_markdown_from_html,
+    },
+    paths::{
+        SkillHostingLayout, agent_primary_skill_dir, allows_markdown_file, parse_agent_keys,
+        resolved_skill_dirs, skill_dirs, validate_skill_id,
+    },
+    types::{ALL_AGENTS, SkillDir},
+    *,
+};
+use crate::AgentKind;
+
+#[test]
+fn skills_surface_is_registry_wide() {
+    let surfaces = ALL_AGENTS
+        .into_iter()
+        .map(skills_surface)
+        .collect::<Vec<_>>();
+
+    assert_eq!(surfaces.len(), ALL_AGENTS.len());
+    assert!(surfaces.iter().any(|surface| {
+        surface.agent_type == AgentKind::Codex && surface.strategy == AgentSkillsStrategy::Directory
+    }));
+}
+
+#[test]
+fn validates_skill_ids() {
+    assert_eq!(validate_skill_id("  my-skill ").unwrap(), "my-skill");
+    assert!(validate_skill_id("").is_err());
+    assert!(validate_skill_id(".hidden").is_err());
+    assert!(validate_skill_id("a/b").is_err());
+    assert!(validate_skill_id("a b").is_err());
+}
+
+#[tokio::test]
+async fn lists_nested_skill_bundles() {
+    let temp = tempfile::tempdir().unwrap();
+    let nested = temp.path().join("pack").join("nested-skill");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("SKILL.md"),
+        "---\ndescription: Nested skill\n---\nbody\n",
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("flat.md"), "---\ndescription: Flat\n---\n").unwrap();
+
+    let dir = SkillDir {
+        scope: AgentSkillScope::Global,
+        path: temp.path().to_path_buf(),
+        read_only: false,
+    };
+    let items = list_skills_in_dir(&dir, true).await;
+    let mut ids: Vec<_> = items.into_iter().map(|item| item.id).collect();
+    ids.sort();
+    assert_eq!(ids, vec!["flat".to_string(), "nested-skill".to_string()]);
+}
+
+#[test]
+fn parses_frontmatter_description() {
+    let content = "---\nname: x\nshort-description: hello world\n---\nbody";
+    assert_eq!(
+        parse_frontmatter_description(content).as_deref(),
+        Some("hello world")
+    );
+    let fallback = "---\ndescription: \"fallback\"\n---\nbody";
+    assert_eq!(
+        parse_frontmatter_description(fallback).as_deref(),
+        Some("fallback")
+    );
+    assert_eq!(parse_frontmatter_description("no frontmatter"), None);
+}
+
+#[test]
+fn codex_and_pi_support_markdown_file_skills() {
+    assert!(allows_markdown_file(AgentKind::Codex));
+    assert!(allows_markdown_file(AgentKind::Pi));
+    assert!(!allows_markdown_file(AgentKind::ClaudeCode));
+}
+
+#[test]
+fn groups_skills_by_prefix() {
+    assert_eq!(skill_group("minimax-search"), "minimax");
+    assert_eq!(skill_group("minimax-tts"), "minimax");
+    assert_eq!(skill_group("standalone"), "standalone");
+    assert_eq!(skill_group("-leading"), "-leading");
+}
+
+#[test]
+fn parses_popular_skills_from_homepage_payload() {
+    let html = r#"x[{\"source\":\"vercel-labs/skills\",\"skillId\":\"find-skills\",\"name\":\"find-skills\",\"installs\":2002939,\"weeklyInstalls\":[10,20,30,40,50,60,70,80],\"isOfficial\":true},{\"source\":\"a/b\",\"skillId\":\"low\",\"name\":\"Low\",\"installs\":5}]y"#;
+    let items = parse_popular_skills(html, 50);
+    assert_eq!(items.len(), 2);
+    // Sorted by installs descending.
+    assert_eq!(items[0].skill_id, "find-skills");
+    assert_eq!(items[0].id, "vercel-labs/skills/find-skills");
+    assert_eq!(items[0].installs, Some(2002939));
+    assert!(items[0].is_official);
+    assert_eq!(
+        items[0].weekly_installs,
+        vec![10, 20, 30, 40, 50, 60, 70, 80]
+    );
+    assert_eq!(items[1].skill_id, "low");
+    assert!(!items[1].is_official);
+    assert_eq!(items[1].weekly_installs.len(), 8);
+}
+
+#[test]
+fn builtin_leaderboard_snapshot_supports_all_time_trending_and_hot_views() {
+    let all_time = order_snapshot_for_view(Some("all-time"), 20);
+    assert_eq!(all_time.len(), 20);
+    assert_eq!(all_time[0].skill_id, "find-skills");
+    assert!(all_time.iter().all(|item| item.weekly_installs.len() == 8));
+
+    let trending = order_snapshot_for_view(Some("trending"), 20);
+    assert_eq!(trending.len(), 20);
+    assert!(
+        trending[0].weekly_installs.last().copied().unwrap_or(0)
+            >= trending[1].weekly_installs.last().copied().unwrap_or(0)
+    );
+
+    let hot = order_snapshot_for_view(Some("hot"), 20);
+    assert_eq!(hot.len(), 20);
+}
+
+#[test]
+fn parses_skill_markdown_from_embedded_rsc_preview_and_rest_html() {
+    let html = r#"<script>self.__next_f.push([1,"{\"previewHtml\":\"<h1>Find Skills</h1><p>Discover and install <code>SKILL.md</code> packages.</p>\",\"restHtml\":\"<h2>Usage</h2><pre><code>npx skills add vercel-labs/skills --skill find-skills</code></pre>\"}"])</script>"#;
+    let md = parse_skill_markdown_from_html(
+        html,
+        "find-skills",
+        "vercel-labs/skills",
+        Some("Fallback description"),
+    )
+    .expect("extracted markdown");
+    assert!(md.contains("# Find Skills"), "md: {md}");
+    assert!(md.contains("`SKILL.md`"), "md: {md}");
+    assert!(md.contains("## Usage"), "md: {md}");
+    assert!(
+        md.contains("npx skills add vercel-labs/skills --skill find-skills"),
+        "md: {md}"
+    );
+}
+
+#[test]
+fn parses_skill_description_skipping_site_boilerplate() {
+    let html = r#"<script>{"name":"x","description":"A great skill that does things.\nUse it often."}</script>
+        <script>{"url":"https://www.skills.sh","description":"Discover and install skills for AI agents."}</script>"#;
+    // The site boilerplate appears second; the skill description must win
+    // regardless of order, so put the real one first here and confirm.
+    assert_eq!(
+        parse_skill_description(html).as_deref(),
+        Some("A great skill that does things.\nUse it often.")
+    );
+    assert_eq!(
+        parse_skill_description(r#"{"description":"Discover and install skills for AI agents."}"#),
+        None
+    );
+}
+
+#[test]
+fn every_agent_has_a_primary_skill_dir() {
+    for agent in ALL_AGENTS {
+        assert!(
+            agent_primary_skill_dir(agent).is_some(),
+            "{agent:?} should resolve a primary skills dir"
+        );
+    }
+}
+
+#[test]
+fn every_agent_has_a_writable_global_skill_dir() {
+    for agent in ALL_AGENTS {
+        let dirs = skill_dirs(agent, None);
+        assert!(
+            dirs.iter()
+                .any(|d| matches!(d.scope, AgentSkillScope::Global) && !d.read_only),
+            "{agent:?} should have a writable global skills dir"
+        );
+    }
+}
+
+#[test]
+fn deepseek_project_skills_walk_up_to_the_git_root() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(".git"), "gitdir: /tmp/fake").unwrap();
+    let nested = root.path().join("crates").join("agents");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let dirs = skill_dirs(AgentKind::DeepseekHarness, Some(&nested));
+    assert!(
+        dirs.iter().any(|dir| {
+            dir.scope == AgentSkillScope::Project
+                && dir.path == root.path().join(".dsh").join("skills")
+        }),
+        "DeepSeek project skills must hang off the git root, not the nested cwd"
+    );
+}
+
+fn plant_owned_host_skill(agent_dir: &Path, skill_id: &str) {
+    let skill = agent_dir.join(skill_id);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "stale projection").unwrap();
+    std::fs::write(skill.join(".dimo-plugin-owner"), HOST_MULTI_AGENT_PLUGIN_ID).unwrap();
+}
+
+#[test]
+fn host_bot_skill_is_written_only_under_dimo_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = temp.path().join("codex");
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([("codex".to_string(), codex.clone())]),
+    };
+    plant_owned_host_skill(&codex, LEGACY_MULTI_AGENT_SKILL_ID);
+    plant_owned_host_skill(&codex, HOST_MULTI_AGENT_SKILL_ID);
+    let plugin_store = temp
+        .path()
+        .join("store/.plugins")
+        .join(HOST_MULTI_AGENT_PLUGIN_ID)
+        .join(LEGACY_MULTI_AGENT_SKILL_ID);
+    std::fs::create_dir_all(&plugin_store).unwrap();
+    std::fs::write(plugin_store.join("SKILL.md"), "stale store").unwrap();
+
+    let dest = temp.path().join("dimo-home/skills/dimo-bot");
+    sync_host_multi_agent_skill_with_layout(true, &layout, &dest).unwrap();
+
+    assert!(dest.join("SKILL.md").is_file());
+    assert!(dest.join("SPACE-RULES.md").is_file());
+    assert!(dest.join("MEMORY.md").is_file());
+    assert!(
+        std::fs::read_to_string(dest.join("SKILL.md"))
+            .unwrap()
+            .contains("name: dimo-bot")
+    );
+    assert!(!dest.join("COLLABORATION-SPACE.md").exists());
+    assert!(!dest.join("SESSION-AND-DELEGATION.md").exists());
+    assert!(
+        !codex.join(LEGACY_MULTI_AGENT_SKILL_ID).exists(),
+        "legacy Agent CLI projections must be removed"
+    );
+    assert!(
+        !codex.join(HOST_MULTI_AGENT_SKILL_ID).exists(),
+        "dimo-bot must not be projected into Agent CLI skill dirs"
+    );
+    assert!(
+        !temp
+            .path()
+            .join("store/.plugins")
+            .join(HOST_MULTI_AGENT_PLUGIN_ID)
+            .exists()
+    );
+
+    sync_host_multi_agent_skill_with_layout(false, &layout, &dest).unwrap();
+    assert!(!dest.exists());
+}
+
+#[test]
+fn dimo_bot_skill_dir_is_under_dimo_home_skills() {
+    let dir = dimo_bot_skill_dir();
+    assert!(dir.is_absolute());
+    assert_eq!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some(HOST_MULTI_AGENT_SKILL_ID)
+    );
+    assert_eq!(
+        dir.parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str()),
+        Some("skills")
+    );
+}
+
+#[test]
+fn plugin_projection_never_overwrites_an_unowned_same_name_skill() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([
+            ("codex".to_string(), temp.path().join("codex")),
+            ("claude_code".to_string(), temp.path().join("claude")),
+        ]),
+    };
+    let source = temp.path().join("source/research");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("SKILL.md"), "plugin skill").unwrap();
+    let user_skill = temp.path().join("codex/research");
+    std::fs::create_dir_all(&user_skill).unwrap();
+    std::fs::write(user_skill.join("SKILL.md"), "user skill").unwrap();
+
+    let results = project_plugin_skills_with_layout(
+        "dev.dimo.research",
+        &[("research".to_string(), source.join("SKILL.md"))],
+        &BTreeSet::from(["codex".to_string(), "claude_code".to_string()]),
+        true,
+        &layout,
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(user_skill.join("SKILL.md")).unwrap(),
+        "user skill"
+    );
+    assert!(results.iter().any(|result| {
+        result.agent_id == "codex" && result.status == PluginSkillProjectionStatus::Collision
+    }));
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("claude/research/SKILL.md")).unwrap(),
+        "plugin skill"
+    );
+    assert!(owned_plugin_projection(
+        &temp.path().join("claude/research"),
+        "dev.dimo.research"
+    ));
+}
+
+#[test]
+fn plugin_projection_prunes_skills_the_plugin_no_longer_contributes() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([
+            ("codex".to_string(), temp.path().join("codex")),
+            ("claude_code".to_string(), temp.path().join("claude")),
+        ]),
+    };
+    let sources = temp.path().join("source");
+    let skill_source = |id: &str| {
+        let dir = sources.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {id}\n---\n")).unwrap();
+        (id.to_string(), dir.join("SKILL.md"))
+    };
+    let all = vec![skill_source("kept"), skill_source("dropped")];
+    let agents = BTreeSet::from(["codex".to_string(), "claude_code".to_string()]);
+    let store = temp.path().join("store/.plugins/dev.dimo.science");
+
+    project_plugin_skills_with_layout("dev.dimo.science", &all, &agents, true, &layout).unwrap();
+    assert!(temp.path().join("codex/dropped/SKILL.md").is_file());
+
+    // A later projection contributes only `kept`, as happens when a domain
+    // is switched off or a package upgrade drops a Skill.
+    let results =
+        project_plugin_skills_with_layout("dev.dimo.science", &all[..1], &agents, true, &layout)
+            .unwrap();
+
+    assert!(temp.path().join("codex/kept/SKILL.md").is_file());
+    assert!(!temp.path().join("codex/dropped").exists());
+    assert!(!temp.path().join("claude/dropped").exists());
+    assert!(!store.join("dropped").exists());
+    assert!(
+        store.join("kept/SKILL.md").is_file(),
+        "pruning one Skill must not disturb its siblings"
+    );
+    assert!(
+        results.iter().all(|result| result.skill_id != "dropped"),
+        "a pruned Skill is reconciliation, not a per-Agent projection outcome"
+    );
+}
+
+#[test]
+fn bundled_plugin_development_skill_projects_into_agent_dirs() {
+    let source = tempfile::tempdir().unwrap();
+    let skill = source.path().join("SKILL.md");
+    std::fs::write(
+        &skill,
+        "---\nname: dimo-plugin-development\ndescription: Develop a plugin.\n---\n# Develop\n",
+    )
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([("codex".to_string(), temp.path().join("codex"))]),
+    };
+
+    let results = project_plugin_skills_with_layout(
+        "dimo.plugin-development",
+        &[("dimo-plugin-development".to_string(), skill)],
+        &BTreeSet::from(["codex".to_string()]),
+        false,
+        &layout,
+    )
+    .unwrap();
+
+    assert!(results.iter().any(|result| {
+        result.agent_id == "codex" && result.status == PluginSkillProjectionStatus::Projected
+    }));
+    assert!(
+        temp.path()
+            .join("codex/dimo-plugin-development/SKILL.md")
+            .is_file()
+    );
+}
+
+#[test]
+fn removing_a_plugin_deletes_only_its_owned_skill_projections() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([
+            ("codex".to_string(), temp.path().join("codex")),
+            ("claude_code".to_string(), temp.path().join("claude")),
+        ]),
+    };
+    let source = temp.path().join("source/research");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("SKILL.md"), "plugin skill").unwrap();
+    project_plugin_skills_with_layout(
+        "dev.dimo.research",
+        &[("research".to_string(), source.join("SKILL.md"))],
+        &BTreeSet::from(["codex".to_string(), "claude_code".to_string()]),
+        true,
+        &layout,
+    )
+    .unwrap();
+    let user_skill = temp.path().join("codex/notes");
+    std::fs::create_dir_all(&user_skill).unwrap();
+    std::fs::write(user_skill.join("SKILL.md"), "user skill").unwrap();
+
+    remove_plugin_skill_projections_with_layout(
+        "dev.dimo.research",
+        &["research".to_owned(), "notes".to_owned()],
+        &layout,
+    )
+    .unwrap();
+
+    assert!(!temp.path().join("codex/research").exists());
+    assert!(!temp.path().join("claude/research").exists());
+    assert!(
+        !temp
+            .path()
+            .join("store/.plugins/dev.dimo.research")
+            .exists()
+    );
+    assert_eq!(
+        std::fs::read_to_string(user_skill.join("SKILL.md")).unwrap(),
+        "user skill"
+    );
+}
+
+#[test]
+fn custom_agent_skills_require_an_explicit_storage_declaration() {
+    assert!(resolved_skill_dirs("local-reviewer", None, None).is_err());
+
+    let directory = std::env::temp_dir().join("dimo-custom-agent-skills");
+    let storage = CustomAgentSkillStorage {
+        agent_id: "local-reviewer".to_string(),
+        shared_store: true,
+        directory: Some(directory.clone()),
+    };
+    let workspace = std::env::temp_dir().join("dimo-custom-agent-workspace");
+    let (dirs, allow_markdown) =
+        resolved_skill_dirs("local-reviewer", Some(&storage), Some(&workspace)).unwrap();
+
+    assert!(!allow_markdown);
+    assert_eq!(dirs.first().map(|dir| &dir.path), Some(&directory));
+    assert!(dirs.iter().any(|dir| {
+        dir.scope == AgentSkillScope::Project
+            && dir.path == workspace.join(".agents").join("skills")
+    }));
+}
+
+#[tokio::test]
+async fn saved_cline_data_root_resolves_the_sibling_skills_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let cline_root = root.path().join(".cline");
+    let data_root = cline_root.join("data");
+    let environment = HashMap::from([("CLINE_DIR".to_string(), data_root.display().to_string())]);
+
+    let paths = with_saved_agent_environment(environment, async {
+        skill_dirs(AgentKind::Cline, None)
+            .into_iter()
+            .map(|dir| dir.path)
+            .collect::<Vec<_>>()
+    })
+    .await;
+
+    assert!(paths.contains(&cline_root.join("skills")));
+    assert!(!paths.contains(&data_root.join("skills")));
+}
+
+#[test]
+fn physical_skill_paths_normalize_parent_segments_and_symlinked_ancestors() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let lexical = real.join("nested").join("..").join("skill");
+    let expected = physical_path_key(&real.join("skill"));
+
+    assert_eq!(physical_path_key(&lexical), expected);
+
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(physical_path_key(&link.join("skill")), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_managed_skill_symlink_never_collapses_into_the_central_source() {
+    let root = tempfile::tempdir().unwrap();
+    let central = root.path().join("central").join("example");
+    let destination = root.path().join("agent").join("skills").join("example");
+    std::fs::create_dir_all(&central).unwrap();
+    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&central, &destination).unwrap();
+
+    let mut destinations = BTreeMap::new();
+    merge_hosting_destination(&mut destinations, destination.clone(), true);
+
+    let key = destinations.keys().next().unwrap();
+    assert_eq!(key, &physical_path_key(&destination));
+    assert_ne!(key, &std::fs::canonicalize(&central).unwrap());
+    place_skill(&central, key, true).unwrap();
+    assert!(central.is_dir());
+    assert_eq!(
+        std::fs::canonicalize(key).unwrap(),
+        std::fs::canonicalize(&central).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn saved_hermes_home_expands_tilde_for_skills() {
+    let environment =
+        HashMap::from([("HERMES_HOME".to_string(), "~/.hermes-dimo-test".to_string())]);
+    let paths = with_saved_agent_environment(environment, async {
+        skill_dirs(AgentKind::Hermes, None)
+            .into_iter()
+            .map(|dir| dir.path)
+            .collect::<Vec<_>>()
+    })
+    .await;
+
+    assert!(
+        paths.contains(
+            &dirs::home_dir()
+                .unwrap()
+                .join(".hermes-dimo-test")
+                .join("skills")
+        )
+    );
+}
+
+#[test]
+fn hermes_and_fixed_custom_storage_report_only_supported_scopes() {
+    let hermes = skills_surface(AgentKind::Hermes);
+    assert!(hermes.global_supported);
+    assert!(!hermes.project_supported);
+
+    let storage = CustomAgentSkillStorage {
+        agent_id: "fixed-reviewer".to_string(),
+        shared_store: false,
+        directory: Some(std::env::temp_dir().join("fixed-reviewer-skills")),
+    };
+    let (dirs, _) = resolved_skill_dirs("fixed-reviewer", Some(&storage), None).unwrap();
+    assert!(dirs.iter().all(|dir| dir.scope == AgentSkillScope::Global));
+}
+
+#[test]
+fn marketplace_target_validation_accepts_declared_custom_agents() {
+    let storage = CustomAgentSkillStorage {
+        agent_id: "local-reviewer".to_string(),
+        shared_store: true,
+        directory: None,
+    };
+    assert_eq!(
+        parse_agent_keys(&["local-reviewer".to_string()], &[storage])
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["local-reviewer"]
+    );
+}
+
+#[test]
+fn dimo_bot_skill_states_space_protocol_and_core_tools() {
+    let skill = include_str!("dimo-bot/SKILL.md");
+    let playbook = include_str!("dimo-bot/SPACE-RULES.md");
+    let memory = include_str!("dimo-bot/MEMORY.md");
+    for body in [skill, playbook, memory] {
+        assert!(
+            !body.contains("我正在查看项目中"),
+            "progress examples must stay out of skill text"
+        );
+        assert!(
+            !body.contains("我已经查看了项目的完整架构"),
+            "progress examples must stay out of skill text"
+        );
+        assert!(body.contains("Bot Home"), "missing Bot Home term");
+    }
+    for body in [skill, playbook] {
+        assert!(body.contains("GroupSpace"), "missing GroupSpace term");
+        assert!(body.contains("[PASS]"), "missing silent-pass token");
+        assert!(body.contains("@BotName"), "missing GroupSpace @ addressing");
+    }
+    // Bot Coordinator invariants in SKILL.md
+    assert!(
+        skill.contains("<dimo_bot_v2_preamble>")
+            && skill.contains("<bot_context_delta>")
+            && skill.contains("<untrusted_memory_data>"),
+        "SKILL.md must document preamble/delta injection and untrusted memory fencing"
+    );
+    assert!(
+        skill.contains("SOUL.md")
+            && skill.contains("MEMORY.md")
+            && skill.contains("memory/topics/")
+            && skill.contains("memory/journal/"),
+        "SKILL.md must document the 4-tier Bot Home memory hierarchy"
+    );
+    assert!(
+        skill.contains("new_worktree")
+            && skill.contains("existing_worktree")
+            && skill.contains("inheritable_by_workers")
+            && skill.contains("dismissed"),
+        "SKILL.md must document worktree strategies, inheritable connector grants, and dismissed status"
+    );
+    for tool in [
+        "bot_item_create",
+        "bot_item_update",
+        "bot_item_list",
+        "worker_dispatch",
+        "worker_batch_dispatch",
+        "worker_inspect",
+        "worker_steer",
+        "worker_respond",
+        "worker_cancel",
+        "workspace_topology",
+        "connector_offer",
+        "memory_read",
+        "memory_write",
+        "memory_search",
+    ] {
+        assert!(skill.contains(tool), "missing Bot MCP tool {tool}");
+    }
+    // GroupSpace playbook invariants
+    assert!(
+        playbook.contains("~/.dimo/groups/<slug>/")
+            && playbook.contains("GROUP.md")
+            && playbook.contains("supervisor_led")
+            && playbook.contains("lead_coordinated")
+            && playbook.contains("peer_round_robin"),
+        "SPACE-RULES.md must document global GroupSpace home, GROUP.md, and all 3 governance modes"
+    );
+    assert!(
+        playbook.contains("collection/")
+            && playbook.contains("group_id")
+            && playbook.contains("Workspace Hand-over")
+            && playbook.contains("WhoCanAsk"),
+        "SPACE-RULES.md must document collection handoffs, shared BotItems, Hand-over, and IM WhoCanAsk"
+    );
+    assert!(
+        playbook.contains("【已完成】")
+            && playbook.contains("【上下文与约束】")
+            && playbook.contains("【待办与闭环】"),
+        "SPACE-RULES.md must retain concise incremental handoff sections"
+    );
+    // Guarded 4-tier MEMORY.md invariants
+    assert!(
+        memory.contains("<data_dir>/bots/<bot_id>/")
+            && memory.contains("memory/topics/<slug>.md")
+            && memory.contains("memory/journal/YYYY-MM.md")
+            && memory.contains("memory/archive.md")
+            && memory.contains("<untrusted_memory_data>"),
+        "MEMORY.md must document all 4 Bot Home memory tiers and prompt-injection fence"
+    );
+    assert!(
+        memory.contains("memory_read")
+            && memory.contains("memory_write")
+            && memory.contains("memory_search")
+            && memory.contains("match_text")
+            && memory.contains("SecretScanner")
+            && memory.contains("Re-add Guard")
+            && memory.contains("builtin:memory-tidy-up"),
+        "MEMORY.md must document real memory tool schemas, SecretScanner, Re-add Guard, and memory-tidy-up"
+    );
+    // Ensure zero V1 tool/path drift remains in dimo-bot skill docs
+    for body in [skill, playbook, memory] {
+        for obsolete in [
+            "post_space_message",
+            "read_space_messages",
+            "~/.dimo/spaces/<space_id>",
+            "fact_id",
+        ] {
+            assert!(
+                !body.contains(obsolete),
+                "obsolete token `{obsolete}` must not appear in dimo-bot skill docs"
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_hosting_destinations_keep_a_selected_owner() {
+    let shared = PathBuf::from("/tmp/shared-skills/example");
+    let mut destinations = BTreeMap::new();
+
+    merge_hosting_destination(&mut destinations, shared.clone(), true);
+    merge_hosting_destination(&mut destinations, shared.clone(), false);
+
+    assert_eq!(destinations.get(&physical_path_key(&shared)), Some(&true));
+}
+
+#[test]
+fn sync_host_multi_agent_skill_updates_in_place_without_deleting_live_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([("codex".to_string(), temp.path().join("codex"))]),
+    };
+    let dest = temp.path().join("dimo-bot");
+
+    sync_host_multi_agent_skill_with_layout(true, &layout, &dest).unwrap();
+    assert!(dest.join("SKILL.md").is_file());
+    assert!(dest.join("SPACE-RULES.md").is_file());
+    assert!(dest.join("MEMORY.md").is_file());
+
+    // Write a stale file and hold an open file handle to SKILL.md while re-syncing
+    let stale = dest.join("STALE.md");
+    std::fs::write(&stale, "stale").unwrap();
+    let _open_handle = std::fs::File::open(dest.join("SKILL.md")).unwrap();
+
+    sync_host_multi_agent_skill_with_layout(true, &layout, &dest).unwrap();
+    assert!(!stale.exists(), "stale entry should be pruned");
+    assert!(dest.join("SKILL.md").is_file());
+}
+
+#[test]
+fn sync_bot_home_skills_projects_builtin_and_custom_skills_and_prunes_stale_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let host_skill_dir = temp.path().join("host-dimo-bot");
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::new(),
+    };
+    sync_host_multi_agent_skill_with_layout(true, &layout, &host_skill_dir).unwrap();
+
+    let bot_home = temp.path().join("bot-home");
+    let custom_skill = bot_home.join("skills/deploy-guard");
+    std::fs::create_dir_all(&custom_skill).unwrap();
+    std::fs::write(
+        custom_skill.join("SKILL.md"),
+        "---\nname: deploy-guard\ndescription: Guard production rollouts\n---\n\n# v1\n",
+    )
+    .unwrap();
+
+    // Preserve any unmanaged user-created entry in .agents/skills.
+    let unmanaged = bot_home.join(".agents/skills/manual-skill");
+    std::fs::create_dir_all(&unmanaged).unwrap();
+    std::fs::write(unmanaged.join("SKILL.md"), "# manual\n").unwrap();
+
+    sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+
+    for dot_root in [".agents", ".claude", ".codex"] {
+        let dot_dir = bot_home.join(dot_root);
+        assert!(
+            dot_dir.join(BOT_SKILL_PROJECTION_MARKER).is_file(),
+            "{dot_root} must carry projection marker"
+        );
+        assert!(
+            dot_dir.join("skills/dimo-bot/SKILL.md").is_file(),
+            "{dot_root} must project dimo-bot SKILL.md"
+        );
+        assert!(
+            dot_dir.join("skills/dimo-bot/SPACE-RULES.md").is_file(),
+            "{dot_root} must project dimo-bot SPACE-RULES.md"
+        );
+        let projected_custom =
+            std::fs::read_to_string(dot_dir.join("skills/deploy-guard/SKILL.md")).unwrap();
+        assert!(projected_custom.contains("# v1"));
+    }
+    assert!(unmanaged.join("SKILL.md").is_file());
+
+    // Update custom skill and re-sync.
+    std::fs::write(
+        custom_skill.join("SKILL.md"),
+        "---\nname: deploy-guard\ndescription: Guard production rollouts\n---\n\n# v2\n",
+    )
+    .unwrap();
+    sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+    let updated =
+        std::fs::read_to_string(bot_home.join(".claude/skills/deploy-guard/SKILL.md")).unwrap();
+    assert!(updated.contains("# v2"));
+
+    // Delete custom skill and verify stale managed projection is pruned while dimo-bot & unmanaged stay.
+    std::fs::remove_dir_all(&custom_skill).unwrap();
+    sync_bot_home_skills_with_host_dir(&bot_home, Some("codex"), &host_skill_dir).unwrap();
+    assert!(!bot_home.join(".agents/skills/deploy-guard").exists());
+    assert!(!bot_home.join(".claude/skills/deploy-guard").exists());
+    assert!(!bot_home.join(".codex/skills/deploy-guard").exists());
+    assert!(bot_home.join(".agents/skills/dimo-bot/SKILL.md").is_file());
+    assert!(unmanaged.join("SKILL.md").is_file());
+}
+
+#[test]
+fn remove_skill_entry_handles_directory_symlinks_and_readonly_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let target_dir = temp.path().join("target-skill");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::write(target_dir.join("SKILL.md"), "---\nname: target\n---\n").unwrap();
+
+    let link_path = temp.path().join("linked-skill");
+    if symlink_dir(&target_dir, &link_path).is_ok() {
+        remove_if_exists(&link_path).expect("directory symlink must be removable");
+        assert!(!link_path.exists());
+        assert!(
+            target_dir.join("SKILL.md").is_file(),
+            "removing directory symlink must not delete target contents"
+        );
+    }
+
+    let readonly_dir = temp.path().join("readonly-skill");
+    std::fs::create_dir_all(&readonly_dir).unwrap();
+    let readonly_file = readonly_dir.join("SKILL.md");
+    std::fs::write(&readonly_file, "---\nname: ro\n---\n").unwrap();
+    let mut perms = std::fs::metadata(&readonly_file).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&readonly_file, perms).unwrap();
+
+    remove_if_exists(&readonly_dir).expect("readonly skill directory must be removable");
+    assert!(!readonly_dir.exists());
+}
+
+#[test]
+fn sync_builtin_workflow_pulse_skills_projects_into_store_and_agents() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex_dir = temp.path().join("codex");
+    let legacy_plugin_skill = codex_dir.join("dimo-workflow-creator");
+    std::fs::create_dir_all(&legacy_plugin_skill).unwrap();
+    std::fs::write(legacy_plugin_skill.join("SKILL.md"), "legacy").unwrap();
+    std::fs::write(
+        legacy_plugin_skill.join(".dimo-plugin-owner"),
+        "dimo.workflow-creator",
+    )
+    .unwrap();
+
+    let layout = SkillHostingLayout {
+        store: temp.path().join("store"),
+        agent_dirs: BTreeMap::from([("codex".to_string(), codex_dir.clone())]),
+    };
+    sync_builtin_workflow_pulse_skills_with_layout(&layout).unwrap();
+
+    for skill_id in [
+        "dimo-workflow-creator",
+        "pulse-workflow-author",
+        "pulse-automation-architect",
+    ] {
+        assert!(layout.store.join(skill_id).join("SKILL.md").is_file());
+        assert!(codex_dir.join(skill_id).join("SKILL.md").is_file());
+    }
+    let updated =
+        std::fs::read_to_string(codex_dir.join("dimo-workflow-creator/SKILL.md")).unwrap();
+    assert!(updated.contains("Dimo-superagent-mcp"));
+    assert!(
+        !codex_dir
+            .join("dimo-workflow-creator/.dimo-plugin-owner")
+            .exists()
+    );
+}
+
+#[test]
+fn codex_skills_traversal_budget_detects_entry_and_dir_overflows_and_ranks_heaviest_subdirs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("skills");
+    let small = root.join("small-skill");
+    let heavy = root.join("bloated-skill");
+    std::fs::create_dir_all(&small).unwrap();
+    std::fs::create_dir_all(heavy.join("node_modules/pkg")).unwrap();
+    std::fs::write(small.join("SKILL.md"), "ok").unwrap();
+    for idx in 0..8 {
+        std::fs::write(heavy.join(format!("file-{idx}.txt")), "x").unwrap();
+    }
+
+    // Under budget returns None.
+    assert!(check_codex_skills_traversal_budget_with_limits(&root, 100, 100, 6).is_none());
+
+    // Entry overflow stops promptly and flags `bloated-skill` first.
+    let overflow = check_codex_skills_traversal_budget_with_limits(&root, 6, 100, 6)
+        .expect("should detect entry overflow");
+    assert!(overflow.entries_scanned > 6);
+    assert_eq!(overflow.heaviest_subdirs[0].name, "bloated-skill");
+    let diag = overflow.format_diagnostic();
+    assert!(diag.contains("bloated-skill"));
+    assert!(diag.contains("~/.agents/skills"));
+
+    // Dir overflow stops promptly when max_dirs is exceeded.
+    let dir_overflow = check_codex_skills_traversal_budget_with_limits(&root, 100, 2, 6)
+        .expect("should detect dir overflow");
+    assert!(dir_overflow.dirs_scanned > 2);
+    assert!(dir_overflow.format_diagnostic().contains("directories"));
+}
+
+#[test]
+fn codex_skills_traversal_budget_respects_max_depth_and_guards_symlink_cycles() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("skills");
+    let deep = root.join("skill-a/d2/d3/d4");
+    std::fs::create_dir_all(&deep).unwrap();
+    for idx in 0..10 {
+        std::fs::write(deep.join(format!("deep-{idx}.txt")), "x").unwrap();
+    }
+
+    // With max_depth = 2, entries at depth 4/5 are never visited so budget is not exceeded.
+    assert!(check_codex_skills_traversal_budget_with_limits(&root, 8, 8, 2).is_none());
+    // With max_depth = 6, those deep entries are visited and trigger overflow.
+    assert!(check_codex_skills_traversal_budget_with_limits(&root, 8, 8, 6).is_some());
+
+    // Directory symlink cycle back to root must not loop infinitely.
+    let cycle_root = temp.path().join("cycle-skills");
+    let sub = cycle_root.join("looping");
+    std::fs::create_dir_all(&sub).unwrap();
+    let _ = symlink_dir(&cycle_root, &sub.join("back-to-root"));
+    assert!(check_codex_skills_traversal_budget_with_limits(&cycle_root, 50, 50, 6).is_none());
+}
+
+#[test]
+fn codex_skills_traversal_error_enrichment_lists_offenders_and_is_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("skills");
+    let heavy = root.join("huge-vendor");
+    std::fs::create_dir_all(&heavy).unwrap();
+    for idx in 0..6 {
+        std::fs::write(heavy.join(format!("f-{idx}.txt")), "x").unwrap();
+    }
+
+    let raw = "failed to load skills: skills scan reached its traversal limit";
+    let enriched = enrich_codex_skills_traversal_error_with_limits(raw, &[root], 4, 10, 6)
+        .expect("should enrich traversal limit error");
+    assert!(enriched.contains("huge-vendor"));
+    assert!(enriched.contains("~/.agents/skills"));
+
+    // Second enrichment pass must be a no-op (idempotent).
+    assert!(enrich_codex_skills_traversal_error_with_limits(&enriched, &[], 4, 10, 6).is_none());
+
+    // Unrelated errors are untouched.
+    assert!(
+        enrich_codex_skills_traversal_error_with_limits("random rpc error", &[], 4, 10, 6)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn list_agent_skills_discovers_bot_home_skills_directory_directly() {
+    let temp = tempfile::tempdir().unwrap();
+    let bot_home = temp.path().join("bot-123");
+    std::fs::create_dir_all(bot_home.join("skills/release-check")).unwrap();
+    std::fs::write(bot_home.join("bot.json"), r#"{"id":"bot-123"}"#).unwrap();
+    std::fs::write(
+        bot_home.join("skills/release-check/SKILL.md"),
+        "---\nname: release-check\ndescription: Verify release checklist.\n---\n\n# Release\n",
+    )
+    .unwrap();
+    // Projected dimo-bot skill in `.agents/skills` should also be visible even for ClaudeCode.
+    std::fs::create_dir_all(bot_home.join(".agents/skills/dimo-bot")).unwrap();
+    std::fs::write(
+        bot_home.join(".agents/skills/dimo-bot/SKILL.md"),
+        "---\nname: dimo-bot\ndescription: Bot operating protocol.\n---\n",
+    )
+    .unwrap();
+
+    let bot_home_str = bot_home.to_string_lossy().to_string();
+
+    // ClaudeCode discovers `<bot_home>/skills/release-check` directly (even before `.claude/skills` sync)
+    // AND projected `.agents/skills/dimo-bot`.
+    let claude = list_agent_skills_with_storage(
+        "claude_code".to_string(),
+        Some(bot_home_str.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(claude.supported);
+    assert!(claude.project_supported);
+    let project_ids: Vec<&str> = claude
+        .skills
+        .iter()
+        .filter(|s| s.scope == AgentSkillScope::Project)
+        .map(|s| s.id.as_str())
+        .collect();
+    assert!(project_ids.contains(&"release-check"));
+    assert!(project_ids.contains(&"dimo-bot"));
+    let release_skill = claude
+        .skills
+        .iter()
+        .find(|s| s.scope == AgentSkillScope::Project && s.id == "release-check")
+        .unwrap();
+    assert_eq!(
+        release_skill.description.as_deref(),
+        Some("Verify release checklist.")
+    );
+    assert!(!release_skill.read_only);
+
+    // Reading the Bot Home skill works through `read_agent_skill_with_storage` as well.
+    let content = read_agent_skill_with_storage(
+        "claude_code".to_string(),
+        AgentSkillScope::Project,
+        "release-check".to_string(),
+        Some(bot_home_str.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(content.content.contains("# Release"));
+
+    // Hermes (no native project skill dirs) & unknown agents still discover Bot Home skills.
+    let hermes =
+        list_agent_skills_with_storage("hermes".to_string(), Some(bot_home_str.clone()), None)
+            .await
+            .unwrap();
+    assert!(hermes.project_supported);
+    assert!(
+        hermes
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "release-check")
+    );
+
+    let unknown = list_agent_skills_with_storage(
+        "custom-unregistered-bot-agent".to_string(),
+        Some(bot_home_str),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(unknown.supported);
+    assert!(unknown.project_supported);
+    assert!(
+        unknown
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "release-check")
+    );
+
+    // Ordinary workspace without `bot.json` must NOT scan `<workspace>/skills/` for ClaudeCode.
+    let plain_workspace = temp.path().join("plain-repo");
+    std::fs::create_dir_all(plain_workspace.join("skills/not-a-claude-skill")).unwrap();
+    std::fs::write(
+        plain_workspace.join("skills/not-a-claude-skill/SKILL.md"),
+        "---\nname: not-a-claude-skill\n---\n",
+    )
+    .unwrap();
+    let plain = list_agent_skills_with_storage(
+        "claude_code".to_string(),
+        Some(plain_workspace.to_string_lossy().to_string()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !plain
+            .skills
+            .iter()
+            .any(|s| s.scope == AgentSkillScope::Project && s.id == "not-a-claude-skill")
+    );
+}

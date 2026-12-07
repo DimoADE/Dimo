@@ -47,6 +47,20 @@ function readAgentsRuntimeSource() {
     .join('\n');
 }
 
+function readFileTreePanelSource() {
+  const panelDir = path.join(frontendRoot, 'src/components/file-tree/panel');
+  const panelFiles = fs.existsSync(panelDir)
+    ? fs
+        .readdirSync(panelDir)
+        .filter((file) => /\.(ts|tsx)$/.test(file))
+        .sort()
+        .map((file) => `src/components/file-tree/panel/${file}`)
+    : [];
+  return ['src/components/file-tree/FileTreePanel.tsx', ...panelFiles]
+    .map(readFrontendFile)
+    .join('\n');
+}
+
 test('session creation form copy stays Chinese and keeps branch warning wiring', () => {
   const sessionCreationForm = readFrontendFile(
     'src/components/sessions/SessionCreationForm.tsx'
@@ -93,9 +107,7 @@ test('windows hidden cli helper wraps batch-based agent commands', () => {
   const filesystemCommands = readRepoFile(
     'src-tauri/src/commands/filesystem.rs'
   );
-  const fileTreePanel = readFrontendFile(
-    'src/components/file-tree/FileTreePanel.tsx'
-  );
+  const fileTreePanel = readFileTreePanelSource();
   const desktopDevScript = readRepoFile('scripts/run-tauri-dev-desktop.js');
 
   assert.match(processUtils, /new_hidden_tokio_command/);

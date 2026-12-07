@@ -386,12 +386,18 @@ export function SettingsLayout() {
     [navigate]
   );
 
-  // Detect whether the nav list overflows its container so we can show a
-  // scroll indicator. Re-check whenever the nav content changes.
+  // Detect whether the nav list has more content below the current scroll
+  // position so we can show a scroll indicator. Re-check whenever the nav
+  // content changes or search mode toggles.
   useEffect(() => {
+    if (searching) {
+      setNavOverflow(false);
+      return;
+    }
     const el = navScrollRef.current;
     if (!el) return;
-    const check = () => setNavOverflow(el.scrollHeight > el.clientHeight + 1);
+    const check = () =>
+      setNavOverflow(el.scrollHeight - el.clientHeight - el.scrollTop > 1);
     check();
     const observer = new ResizeObserver(check);
     observer.observe(el);
@@ -400,7 +406,7 @@ export function SettingsLayout() {
       observer.disconnect();
       el.removeEventListener('scroll', check);
     };
-  }, [navGroups]);
+  }, [navGroups, searching]);
 
   useEffect(() => {
     void syncSettingsWindowTitle(t('windowTitle'));
@@ -478,7 +484,10 @@ export function SettingsLayout() {
             <div className="relative min-h-0 flex-1">
               <nav
                 ref={navScrollRef}
-                className="settings-nav-groups min-h-0 h-full overflow-y-auto"
+                className={cn(
+                  'settings-nav-groups min-h-0 h-full overflow-y-auto',
+                  navOverflow && 'pb-5'
+                )}
                 aria-busy={capabilities === null}
               >
                 {navGroups.map((group) => (
@@ -521,10 +530,11 @@ export function SettingsLayout() {
               </nav>
               {navOverflow && (
                 <div
-                  className="pointer-events-none absolute bottom-0 left-0 right-0 flex justify-center pb-0.5"
+                  data-testid="settings-nav-overflow-indicator"
+                  className="pointer-events-none absolute bottom-0 left-0 right-0 flex justify-center bg-gradient-to-t from-[var(--surface-sidebar)] via-[var(--surface-sidebar)]/80 to-transparent pt-3 pb-0.5"
                   aria-hidden="true"
                 >
-                  <ChevronDown className="h-3 w-3 text-muted-foreground/50" />
+                  <ChevronDown className="h-3 w-3 text-muted-foreground/60" />
                 </div>
               )}
             </div>

@@ -448,7 +448,7 @@ describe('HostSelector', () => {
     }
   });
 
-  it('shows signed-out Account Hosts state in ConnectHostDialog and renders no client cloud relay toggle', async () => {
+  it('opens directly to the create form when neither account nor local records exist, and renders no client cloud relay toggle', async () => {
     const user = userEvent.setup();
     renderHostSelector();
 
@@ -457,11 +457,91 @@ describe('HostSelector', () => {
 
     const dialog = await screen.findByTestId('connect-host-dialog');
     expect(
-      await within(dialog).findByTestId('connect-host-account-signed-out')
+      await within(dialog).findByTestId('connect-host-create-form')
     ).toBeVisible();
+    expect(
+      within(dialog).queryByTestId('connect-host-records-view')
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByTestId('connect-host-back-button')
+    ).not.toBeInTheDocument();
     expect(
       within(dialog).queryByTestId('connect-host-cloud-relay-row')
     ).not.toBeInTheDocument();
+  });
+
+  it('defaults to the connection records view with local records (including SSH badge) and toggles inline to the create form via the top-right button', async () => {
+    const user = userEvent.setup();
+    mocks.status.mockResolvedValue({
+      profiles: [
+        {
+          id: 'local-ssh-1',
+          name: 'GPU-Box',
+          origin: 'http://127.0.0.1:41234',
+          connected: false,
+          has_credential: true,
+          needs_token: false,
+          provision_kind: 'ssh',
+          provision: { host: '10.0.0.8', port: 22, user: 'dev' },
+        },
+        {
+          id: 'local-revoked',
+          name: 'Office-Server',
+          origin: 'http://192.168.1.44:17891',
+          connected: false,
+          has_credential: false,
+          needs_token: true,
+        },
+      ],
+    });
+
+    renderHostSelector();
+    await user.click(screen.getByTestId('toolbar-host-selector'));
+    await user.click(await screen.findByTestId('host-selector-connect-host'));
+
+    const dialog = await screen.findByTestId('connect-host-dialog');
+    expect(
+      await within(dialog).findByTestId('connect-host-records-view')
+    ).toBeVisible();
+    expect(
+      within(dialog).getByTestId('connect-host-account-signed-out')
+    ).toBeVisible();
+    expect(
+      within(dialog).getByTestId('connect-host-local-section')
+    ).toBeVisible();
+    expect(
+      within(dialog).getByTestId('connect-host-local-ssh-badge-local-ssh-1')
+    ).toHaveTextContent('SSH');
+    expect(
+      within(dialog).queryByTestId('connect-host-create-form')
+    ).not.toBeInTheDocument();
+
+    // Clicking the top-right "New Connection" button swaps inline to the create form
+    await user.click(within(dialog).getByTestId('connect-host-new-button'));
+    expect(
+      await within(dialog).findByTestId('connect-host-create-form')
+    ).toBeVisible();
+    expect(
+      within(dialog).getByTestId('connect-host-back-button')
+    ).toBeVisible();
+
+    // Going back restores the records list
+    await user.click(within(dialog).getByTestId('connect-host-back-button'));
+    expect(
+      await within(dialog).findByTestId('connect-host-records-view')
+    ).toBeVisible();
+
+    // Clicking reconnect on a needs_token local record switches inline with address prefilled
+    await user.click(
+      within(dialog).getByTestId('connect-host-local-connect-local-revoked')
+    );
+    expect(
+      await within(dialog).findByTestId('connect-host-create-form')
+    ).toBeVisible();
+    const inputs = within(dialog).getAllByRole('textbox');
+    expect((inputs[0] as HTMLInputElement).value).toBe(
+      'http://192.168.1.44:17891'
+    );
   });
 
   it('lists online account hosts with route badges in ConnectHostDialog and connects via one-click grant without any cloud relay toggle', async () => {
@@ -602,7 +682,7 @@ describe('HostSelector', () => {
     }
   });
 
-  it('shows loading, error + retry, and empty Account Hosts states in ConnectHostDialog', async () => {
+  it('shows loading, error + retry, and transitions directly to the create form when no records exist', async () => {
     const user = userEvent.setup();
     const { ACCOUNT_TOKEN_STORAGE_KEY } = await import(
       '@/features/model-router'
@@ -673,7 +753,7 @@ describe('HostSelector', () => {
       );
 
       expect(
-        await within(dialog).findByTestId('connect-host-account-empty')
+        await within(dialog).findByTestId('connect-host-create-form')
       ).toBeVisible();
     } finally {
       fetchSpy.mockRestore();

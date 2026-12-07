@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { lazy } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -819,8 +819,81 @@ describe('SettingsLayout menu float', () => {
     const nav = sidebar?.querySelector('.settings-nav-groups');
 
     expect(sidebar).toHaveClass('flex', 'flex-col', 'overflow-hidden');
+    expect(sidebar).not.toHaveAttribute('data-overlay-scrollbar', 'off');
     expect(sidebar).not.toHaveClass('overflow-y-auto');
     expect(search).toHaveClass('shrink-0');
     expect(nav).toHaveClass('min-h-0', 'h-full', 'overflow-y-auto');
+  });
+
+  it('hides the nav overflow indicator at scroll bottom and re-attaches after clearing search', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    const getNav = () =>
+      document.querySelector('.settings-nav-groups') as HTMLElement | null;
+
+    const setScrollMetrics = (
+      el: HTMLElement,
+      {
+        scrollHeight,
+        clientHeight,
+        scrollTop,
+      }: { scrollHeight: number; clientHeight: number; scrollTop: number }
+    ) => {
+      Object.defineProperty(el, 'scrollHeight', {
+        configurable: true,
+        value: scrollHeight,
+      });
+      Object.defineProperty(el, 'clientHeight', {
+        configurable: true,
+        value: clientHeight,
+      });
+      Object.defineProperty(el, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: scrollTop,
+      });
+    };
+
+    const nav = getNav();
+    expect(nav).not.toBeNull();
+    setScrollMetrics(nav!, {
+      scrollHeight: 600,
+      clientHeight: 300,
+      scrollTop: 0,
+    });
+    fireEvent.scroll(nav!);
+    expect(
+      screen.getByTestId('settings-nav-overflow-indicator')
+    ).toBeInTheDocument();
+    expect(nav).toHaveClass('pb-5');
+
+    // Scrolling to the bottom hides the indicator cleanly.
+    setScrollMetrics(nav!, {
+      scrollHeight: 600,
+      clientHeight: 300,
+      scrollTop: 300,
+    });
+    fireEvent.scroll(nav!);
+    expect(
+      screen.queryByTestId('settings-nav-overflow-indicator')
+    ).not.toBeInTheDocument();
+
+    // Entering and then clearing search re-mounts the nav and re-attaches listeners.
+    const searchInput = screen.getByRole('searchbox');
+    await user.type(searchInput, 'theme');
+    expect(getNav()).toBeNull();
+    await user.clear(searchInput);
+
+    const remountedNav = getNav();
+    expect(remountedNav).not.toBeNull();
+    setScrollMetrics(remountedNav!, {
+      scrollHeight: 600,
+      clientHeight: 300,
+      scrollTop: 0,
+    });
+    fireEvent.scroll(remountedNav!);
+    expect(
+      screen.getByTestId('settings-nav-overflow-indicator')
+    ).toBeInTheDocument();
   });
 });

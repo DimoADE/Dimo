@@ -184,5 +184,42 @@ describe('MessageQueueIndicator', () => {
       screen.getByTestId('delay-queued-message-msg-trailing')
     ).toBeDisabled();
   });
+
+  it('shows editing badge and cancel edit button on delayed items and supports confirming delay via button', () => {
+    const onCancelEdit = vi.fn();
+    const onDelay = vi.fn();
+    const onDelete = vi.fn();
+
+    render(
+      <MessageQueueIndicator
+        embedded
+        queuedMessages={[normalMsg]}
+        delayedMessages={[delayedMsg]}
+        editingMessageId="msg-delayed-1"
+        onCancelEditQueuedMessage={onCancelEdit}
+        onDelayQueuedMessage={onDelay}
+        onDeleteQueuedMessage={onDelete}
+      />
+    );
+
+    expect(
+      screen.getByTestId('queued-editing-badge-msg-delayed-1')
+    ).toBeInTheDocument();
+
+    const cancelBtn = screen.getByTestId(
+      'cancel-edit-queued-message-msg-delayed-1'
+    );
+    fireEvent.click(cancelBtn);
+    expect(onCancelEdit).toHaveBeenCalledOnce();
+
+    // Confirm delay via compact Check button instead of keyboard Enter.
+    fireEvent.click(screen.getByTestId('delay-queued-message-msg-normal-1'));
+    const minutesInput = screen.getByTestId('delay-minutes-input-msg-normal-1');
+    fireEvent.change(minutesInput, { target: { value: '10' } });
+    fireEvent.click(
+      screen.getByTestId('confirm-delay-queued-message-msg-normal-1')
+    );
+    expect(onDelay).toHaveBeenCalledWith(normalMsg, 600);
+  });
 });
 

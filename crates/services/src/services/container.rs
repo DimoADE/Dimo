@@ -351,7 +351,7 @@ pub trait ContainerService: Send + Sync {
             let member_dir_name = member_dir_by_repo_id
                 .get(&repo.id)
                 .and_then(|dir| dir.as_deref());
-            let repo_path = workspace_paths::workspace_member_repo_path(
+            let repo_path = workspace_paths::workspace_repo_path(
                 &workspace_root,
                 ctx.workspace.use_worktree,
                 ctx.workspace.agent_working_dir.as_deref(),
@@ -690,7 +690,7 @@ pub trait ContainerService: Send + Sync {
     /// Restore every repo's worktree (or a selected subset when `repo_ids` is `Some`)
     /// to the checkpoint recorded at `ordinal`. Destructive when `perform_git_reset`
     /// is set; the ACP transcript itself is append-only and is not truncated.
-    async fn reset_agent_session_to_checkpoint_repos(
+    async fn reset_agent_session_to_checkpoint(
         &self,
         session_id: Uuid,
         ordinal: i64,
@@ -717,11 +717,6 @@ pub trait ContainerService: Send + Sync {
         let container_ref = self.ensure_container_exists(&workspace).await?;
         workspace.container_ref = Some(container_ref.clone());
         let workspace_dir = std::path::PathBuf::from(container_ref);
-        let is_dirty = self
-            .is_container_clean(&workspace)
-            .await
-            .map(|is_clean| !is_clean)
-            .unwrap_or(false);
 
         let checkpoint_ref = agents::checkpoint_ref::CheckpointRef::new();
         for member in &members {
@@ -739,25 +734,21 @@ pub trait ContainerService: Send + Sync {
             let worktree_path = workspace
                 .repo_path_for_workspace_repo(member)
                 .unwrap_or_else(|| workspace_dir.clone());
-            let member_is_dirty = if repo_ids.is_some() {
-                let git = self.git().clone();
-                let path_for_clean = worktree_path.clone();
-                tokio::task::spawn_blocking(move || {
-                    if path_for_clean.exists() {
-                        git.is_worktree_clean(&path_for_clean).map(|clean| !clean)
-                    } else {
-                        Ok(false)
-                    }
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(is_dirty)
-            } else {
-                is_dirty
-            };
+            let git = self.git().clone();
+            let path_for_clean = worktree_path.clone();
+            let member_is_dirty = tokio::task::spawn_blocking(move || {
+                if path_for_clean.exists() {
+                    git.is_worktree_clean(&path_for_clean).map(|clean| !clean)
+                } else {
+                    Ok(false)
+                }
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(true);
 
-            let mut restored_via_hidden_ref = false;
+            let mut member_reset_succeeded = false;
             if perform_git_reset
                 && (force_when_dirty || !member_is_dirty)
                 && let Some(ref_name) = checkpoint
@@ -777,10 +768,10 @@ pub trait ContainerService: Send + Sync {
                     .await
                     .is_ok()
                 {
-                    restored_via_hidden_ref = true;
+                    member_reset_succeeded = true;
                 }
             }
-            if !restored_via_hidden_ref {
+            if !member_reset_succeeded {
                 let git = self.git().clone();
                 let worktree_for_reset = worktree_path.clone();
                 let before_head_commit = checkpoint.before_head_commit.clone();
@@ -789,41 +780,26 @@ pub trait ContainerService: Send + Sync {
                     force_when_dirty,
                     member_is_dirty,
                 );
-                tokio::task::spawn_blocking(move || {
+                let outcome = tokio::task::spawn_blocking(move || {
                     git.reconcile_worktree_to_commit(
                         &worktree_for_reset,
                         &before_head_commit,
                         options,
-                    );
+                    )
                 })
                 .await
                 .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+                if perform_git_reset && (outcome.applied || !outcome.needed) {
+                    member_reset_succeeded = true;
+                }
             }
-            let _ = checkpoint_ref
-                .delete_refs_from_ordinal(&worktree_path, session_id, (ordinal + 1) as i32)
-                .await;
+            if perform_git_reset && member_reset_succeeded {
+                let _ = checkpoint_ref
+                    .delete_refs_from_ordinal(&worktree_path, session_id, (ordinal + 1) as i32)
+                    .await;
+            }
         }
         Ok(())
-    }
-
-    /// Restore every repo's worktree to the checkpoint recorded at `ordinal`
-    /// (the state before the Nth user message). Destructive when `perform_git_reset`
-    /// is set; the ACP transcript itself is append-only and is not truncated.
-    async fn reset_agent_session_to_checkpoint(
-        &self,
-        session_id: Uuid,
-        ordinal: i64,
-        perform_git_reset: bool,
-        force_when_dirty: bool,
-    ) -> Result<(), ContainerError> {
-        self.reset_agent_session_to_checkpoint_repos(
-            session_id,
-            ordinal,
-            perform_git_reset,
-            force_when_dirty,
-            None,
-        )
-        .await
     }
 
     async fn try_stop(&self, workspace: &Workspace, include_dev_server: bool) {

@@ -369,6 +369,64 @@ describe('useSessionComposerQueue', () => {
     });
   });
 
+  it('fires compensating unlock and returns false when session switches while beginEditQueue is pending', async () => {
+    const firstInput = input('input-1', 1024n);
+    api.listInputs.mockImplementation(async (convId: string) =>
+      convId === 'session-1' ? [firstInput] : []
+    );
+
+    let resolveLock!: (value: ConversationInputView) => void;
+    api.setInputEditing.mockImplementationOnce(
+      () =>
+        new Promise<ConversationInputView>((resolve) => {
+          resolveLock = resolve;
+        })
+    );
+
+    const { result, rerender } = renderHook(
+      ({ sessionId }: { sessionId: string }) =>
+        useSessionComposerQueue({
+          sessionId,
+          workspaceId: 'workspace-1',
+          isAttemptRunning: false,
+        }),
+      {
+        initialProps: { sessionId: 'session-1' },
+        wrapper: wrapperFor(client()),
+      }
+    );
+
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+
+    const targetMessage = result.current.queuedMessages[0]!;
+    let beginPromise!: Promise<boolean>;
+    act(() => {
+      beginPromise = result.current.beginEditQueue(targetMessage);
+    });
+
+    // Switch session while setInputEditing(true) is still in flight.
+    rerender({ sessionId: 'session-2' });
+
+    let locked = true;
+    await act(async () => {
+      resolveLock({ ...firstInput, isEditing: true });
+      locked = await beginPromise;
+    });
+
+    expect(locked).toBe(false);
+    expect(result.current.editingInput).toBeNull();
+    expect(api.setInputEditing).toHaveBeenCalledWith({
+      conversationId: 'session-1',
+      inputId: 'input-1',
+      editing: true,
+    });
+    expect(api.setInputEditing).toHaveBeenLastCalledWith({
+      conversationId: 'session-1',
+      inputId: 'input-1',
+      editing: false,
+    });
+  });
+
   it('refreshes the queue when conversation events arrive for the same session', async () => {
     let onBatch: ((batch: { conversation_id: string }) => void) | undefined;
     listenToConversationEventsMock.mockImplementation(async (handler) => {

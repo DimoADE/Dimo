@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SETTINGS_SEARCH_ENTRIES } from './settingsSearchCatalog';
 import {
   applySettingsSearchHighlight,
   findSettingsHighlightTarget,
@@ -34,6 +35,27 @@ describe('matchSettingsSearch', () => {
       matchSettingsSearch(entries, 'general').map((entry) => entry.id)
     ).toEqual(['general.defaultTerminal']);
     expect(matchSettingsSearch(entries, '  ')).toEqual([]);
+  });
+});
+
+describe('SETTINGS_SEARCH_ENTRIES', () => {
+  it('indexes message send mode settings under /settings/general', () => {
+    const byId = new Map(SETTINGS_SEARCH_ENTRIES.map((e) => [e.id, e]));
+    expect(byId.get('general.messageSendMode')?.path).toBe('/settings/general');
+    expect(byId.get('general.collaborationMessageSendMode')?.path).toBe(
+      '/settings/general'
+    );
+  });
+
+  it('indexes worktree settings under /settings/worktrees rather than version-control', () => {
+    const byId = new Map(SETTINGS_SEARCH_ENTRIES.map((e) => [e.id, e]));
+    for (const key of [
+      'versionControl.worktreeSectionTitle',
+      'versionControl.workspaceDirLabel',
+      'versionControl.branchPrefixLabel',
+    ]) {
+      expect(byId.get(key)?.path).toBe('/settings/worktrees');
+    }
   });
 });
 

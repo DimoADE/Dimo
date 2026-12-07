@@ -149,9 +149,15 @@ describe('RemoteClientSettings', () => {
     render(<RemoteClientSettings />);
 
     expect(await screen.findByText('Office')).toBeVisible();
-    expect(screen.getByRole('button', { name: '手动连接' })).toBeVisible();
+    const discoverHeading = screen.getByRole('heading', { name: '发现 Host' });
+    const discoverHeader = discoverHeading.parentElement
+      ?.parentElement as HTMLElement;
+    const headerActionButtons = within(discoverHeader)
+      .getAllByRole('button')
+      .map((btn) => btn.textContent?.trim());
+    expect(headerActionButtons).toEqual(['连接 Host', 'SSH', '刷新']);
     expect(
-      screen.queryByRole('heading', { name: '手动连接' })
+      screen.queryByRole('heading', { name: '连接 Host' })
     ).not.toBeInTheDocument();
     const lanRow = screen
       .getByText('Office')
@@ -182,7 +188,7 @@ describe('RemoteClientSettings', () => {
 
     const beta = await screen.findByText('Beta');
     const saved = screen
-      .getByRole('heading', { name: '已保存 Host' })
+      .getByRole('heading', { name: '连接记录' })
       .closest('.settings-section') as HTMLElement;
     const names = within(saved)
       .getAllByRole('button')
@@ -224,7 +230,7 @@ describe('RemoteClientSettings', () => {
     render(<RemoteClientSettings />);
 
     const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(saved).findByText('Alpha'));
     await user.click(within(saved).getByRole('button', { name: '连接' }));
@@ -253,7 +259,7 @@ describe('RemoteClientSettings', () => {
     render(<RemoteClientSettings />);
 
     const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     expect(within(saved).queryByText('已连接')).toBeNull();
     await user.click(await within(saved).findByText('Alpha'));
@@ -319,9 +325,9 @@ describe('RemoteClientSettings', () => {
     render(<RemoteClientSettings />);
 
     expect(
-      await screen.findByRole('heading', { name: '局域网 Host' })
+      await screen.findByRole('heading', { name: '发现 Host' })
     ).toBeVisible();
-    expect(screen.getByRole('heading', { name: '已保存 Host' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '连接记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'SSH' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'WireGuard' })).toBeVisible();
     expect(screen.queryByTestId('ssh-host-connect-panel')).not.toBeInTheDocument();
@@ -332,8 +338,8 @@ describe('RemoteClientSettings', () => {
 
     await user.click(screen.getByRole('button', { name: 'WireGuard' }));
     expect(await screen.findByTestId('provisioner-surface')).toBeVisible();
-    expect(screen.getByRole('heading', { name: '局域网 Host' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: '已保存 Host' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '发现 Host' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '连接记录' })).toBeVisible();
   });
 
   it('reconnects a saved SSH Host through built-in hostClientApi.sshEnsure without any plugin', async () => {
@@ -350,7 +356,7 @@ describe('RemoteClientSettings', () => {
     });
     render(<RemoteClientSettings />);
     const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(saved).findByText('Lab'));
     await user.click(within(saved).getByRole('button', { name: '连接' }));
@@ -384,7 +390,7 @@ describe('RemoteClientSettings', () => {
     });
     render(<RemoteClientSettings />);
     const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(saved).findByText('Lab'));
     await user.click(within(saved).getByRole('button', { name: '连接' }));
@@ -416,7 +422,7 @@ describe('RemoteClientSettings', () => {
     });
     const { unmount } = render(<RemoteClientSettings />);
     const savedMissing = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(savedMissing).findByText('WG Lab'));
     await user.click(within(savedMissing).getByRole('button', { name: '连接' }));
@@ -485,7 +491,7 @@ describe('RemoteClientSettings', () => {
 
     render(<RemoteClientSettings />);
     const saved = (
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).closest('.settings-section') as HTMLElement;
     await user.click(await within(saved).findByText('WG Lab'));
     await user.click(within(saved).getByRole('button', { name: '连接' }));
@@ -527,7 +533,9 @@ describe('RemoteClientSettings', () => {
     const lab = await screen.findByText('Lab');
     expect(lab).toBeVisible();
     const labRow = lab.closest('.settings-host-row') as HTMLElement;
-    expect(within(labRow).getByText('SSH')).toBeVisible();
+    const sshBadge = within(labRow).getByTestId('saved-host-ssh-badge-ssh-lab');
+    expect(sshBadge).toBeVisible();
+    expect(sshBadge).toHaveTextContent('SSH');
     expect(within(labRow).queryByText('203.0.113.8:17891')).toBeNull();
     await user.click(lab);
     expect(within(labRow).queryByText('host-ssh')).toBeNull();
@@ -733,14 +741,39 @@ describe('RemoteClientSettings', () => {
 
       render(<RemoteClientSettings />);
 
-      const row = await screen.findByTestId('account-host-row-remote-cloud-1');
+      const historySection = (
+        await screen.findByRole('heading', { name: '连接记录' })
+      ).closest('.settings-section') as HTMLElement;
+      const row = await within(historySection).findByTestId(
+        'account-host-row-remote-cloud-1'
+      );
       expect(row).toBeInTheDocument();
+      expect(within(historySection).getByText('账号同步')).toBeVisible();
+      expect(within(historySection).getByText('本地记录')).toBeVisible();
       expect(
         screen.queryByTestId('account-host-row-local-desktop-1')
       ).not.toBeInTheDocument();
       expect(
         screen.queryByTestId('account-host-row-host-b')
       ).not.toBeInTheDocument();
+
+      const discoverCallsBefore = hostClientApiMock.discover.mock.calls.length;
+      const accountHostFetchesBefore = fetchSpy.mock.calls.filter(([input]) =>
+        String(input).includes('/api/account/hosts')
+      ).length;
+      await user.click(screen.getByRole('button', { name: '刷新' }));
+      await waitFor(() =>
+        expect(hostClientApiMock.discover.mock.calls.length).toBeGreaterThan(
+          discoverCallsBefore
+        )
+      );
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.filter(([input]) =>
+            String(input).includes('/api/account/hosts')
+          ).length
+        ).toBeGreaterThan(accountHostFetchesBefore)
+      );
 
       await user.click(within(row).getByRole('button'));
 
@@ -830,7 +863,7 @@ describe('RemoteClientSettings', () => {
       render(<RemoteClientSettings />);
 
       // Verify manual connect popover has no cloud-relay toggle and submits unmodified origin
-      await user.click(await screen.findByRole('button', { name: '手动连接' }));
+      await user.click(await screen.findByRole('button', { name: '连接 Host' }));
       const manualPopover = document.querySelector(
         '.settings-manual-connect'
       ) as HTMLElement;
@@ -862,7 +895,7 @@ describe('RemoteClientSettings', () => {
       // Verify saved host detail has no cloud-relay toggle and forwards unmodified origin + endpoints
       hostClientApiMock.connect.mockClear();
       const saved = screen
-        .getByRole('heading', { name: '已保存 Host' })
+        .getByRole('heading', { name: '连接记录' })
         .closest('.settings-section') as HTMLElement;
       await user.click(within(saved).getByText('Alpha'));
       expect(

@@ -6,6 +6,7 @@ import {
   FolderKanban,
   FolderPlus,
   Link2,
+  Loader2,
   Plus,
   Search,
   Trash2,
@@ -178,6 +179,8 @@ export function ProjectsSettings() {
       setLoadingLinks(false);
       return;
     }
+    setLinks([]);
+    setLoadingLinks(true);
     void fetchLinks(selectedProjectId);
   }, [fetchLinks, selectedProjectId]);
 
@@ -253,6 +256,8 @@ export function ProjectsSettings() {
   const handleSelectProject = useCallback(
     (nextProjectId: string) => {
       if (!nextProjectId || nextProjectId === selectedProjectId) return;
+      setLinks([]);
+      setLoadingLinks(true);
       setSelectedProjectId(nextProjectId);
       setPickerOpen(false);
       setSearchQuery('');
@@ -337,8 +342,8 @@ export function ProjectsSettings() {
 
   const handleRemoveLink = useCallback(
     async (link: ProjectLinkView) => {
-      const currentProjectId = selectedProjectIdRef.current;
-      if (!currentProjectId) return;
+      const targetProjectId = link.project_id;
+      if (!targetProjectId) return;
 
       setRemovingIds((prev) => {
         const next = new Set(prev);
@@ -348,10 +353,10 @@ export function ProjectsSettings() {
       setLinks((prev) => prev.filter((item) => item.id !== link.id));
 
       try {
-        await projectsApi.removeLink(currentProjectId, link.id);
+        await projectsApi.removeLink(targetProjectId, link.id);
       } catch (error) {
-        if (selectedProjectIdRef.current === currentProjectId) {
-          void fetchLinks(currentProjectId, { silent: true });
+        if (selectedProjectIdRef.current === targetProjectId) {
+          void fetchLinks(targetProjectId, { silent: true });
         }
         toast.error(t('projects.removeFailed'), {
           description: errorMessage(error),
@@ -508,12 +513,21 @@ export function ProjectsSettings() {
             </div>
           }
         >
-          {!loadingProjects && projects.length === 0 ? (
+          {loadingProjects || loadingLinks ? (
+            <div
+              role="status"
+              aria-busy="true"
+              data-testid="projects-links-loading"
+              className="flex items-center justify-center py-8 text-muted-foreground"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            </div>
+          ) : projects.length === 0 ? (
             <EmptyState
               icon={<FolderKanban />}
               title={t('projects.noProjects')}
             />
-          ) : !loadingLinks && links.length === 0 ? (
+          ) : links.length === 0 ? (
             <EmptyState
               icon={<Link2 />}
               title={t('projects.emptyLinked')}
@@ -573,7 +587,7 @@ export function ProjectsSettings() {
                       className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
                       aria-label={t('projects.removeLink')}
                       title={t('projects.removeLink')}
-                      disabled={removingIds.has(link.id)}
+                      disabled={loadingLinks || removingIds.has(link.id)}
                       onClick={() => void handleRemoveLink(link)}
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />

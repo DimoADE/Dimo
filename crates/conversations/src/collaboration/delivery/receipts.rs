@@ -1300,6 +1300,7 @@ mod tests {
             })),
             interruptor: None,
             steerer: None,
+            input_edit_locks: None,
             space_changed: None,
         };
 

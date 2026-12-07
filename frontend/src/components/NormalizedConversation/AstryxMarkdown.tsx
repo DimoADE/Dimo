@@ -38,7 +38,8 @@ import {
 import { findMarkdownRenderer, useMarkdownRenderers } from '@dimoai/plugin-sdk';
 import { PluginBoundary } from '@/components/plugins/PluginBoundary';
 import { CodeBlock, CompactCodeBlock } from './CodeBlock';
-import { HtmlPreviewBlock, isHtmlPreviewLanguage } from './HtmlPreviewBlock';
+import { HtmlCodeBlock } from './visuals/HtmlCodeBlock';
+import { isHtmlCodeLanguage } from '@/lib/conversation-rendering/visuals/visualShell';
 import { MermaidDiagram, resetMermaidSvgCache } from './MermaidDiagram';
 import { MarkdownAlert, isMarkdownAlertKind } from './MarkdownAlert';
 import { MarkdownDetails, MarkdownSummary } from './MarkdownDetails';
@@ -378,12 +379,15 @@ function MarkdownCodeSwitch({
   if (!deferHighlight && language?.toLowerCase() === 'mermaid') {
     return <MermaidDiagram value={code} />;
   }
-  if (isHtmlPreviewLanguage(language)) {
+  if (isHtmlCodeLanguage(language)) {
     return (
-      <HtmlPreviewBlock
+      <HtmlCodeBlock
         code={code}
+        language={language}
+        title={title}
         workspacePath={workspacePath}
         isStreaming={isStreaming}
+        deferHighlight={deferHighlight}
       />
     );
   }

@@ -7,6 +7,7 @@ import {
   GitPullRequest,
   Loader2,
 } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { PrError, WorkspaceRepoMemberStatus } from 'shared/types';
 import { attemptsApi } from '@/lib/api';
@@ -40,24 +41,34 @@ export interface BundleCreatePrDialogProps {
   onCompleted?: () => void;
 }
 
-function formatPrError(error?: PrError, fallback?: string): string {
+function formatPrError(
+  t: TFunction<['panels', 'common']>,
+  error?: PrError,
+  fallback?: string
+): string {
   if (fallback && fallback.trim()) return fallback.trim();
-  if (!error) return 'Failed to create pull request';
+  if (!error) return t('panels:ui.git.bundle.prErrorFailed');
   switch (error.type) {
     case 'cli_not_installed':
-      return `${error.provider} CLI is not installed`;
+      return t('panels:ui.git.bundle.prErrorCliNotInstalled', {
+        provider: error.provider,
+      });
     case 'cli_not_logged_in':
-      return `${error.provider} CLI is not logged in`;
+      return t('panels:ui.git.bundle.prErrorCliNotLoggedIn', {
+        provider: error.provider,
+      });
     case 'git_cli_not_installed':
-      return 'Git CLI is not installed';
+      return t('panels:ui.git.bundle.prErrorGitCliNotInstalled');
     case 'git_cli_not_logged_in':
-      return 'Git CLI is not logged in';
+      return t('panels:ui.git.bundle.prErrorGitCliNotLoggedIn');
     case 'target_branch_not_found':
-      return `Target branch "${error.branch}" not found`;
+      return t('panels:ui.git.bundle.prErrorTargetBranchNotFound', {
+        branch: error.branch,
+      });
     case 'unsupported_provider':
-      return 'Unsupported Git provider';
+      return t('panels:ui.git.bundle.prErrorUnsupportedProvider');
     default:
-      return 'Failed to create pull request';
+      return t('panels:ui.git.bundle.prErrorFailed');
   }
 }
 
@@ -161,6 +172,11 @@ export function BundleCreatePrDialog({
       selectedIds.has(repo.repo_id) &&
       statusByRepoId[repo.repo_id]?.state !== 'created'
   );
+  const allDone =
+    eligibleRepos.length > 0 &&
+    eligibleRepos.every(
+      (repo) => statusByRepoId[repo.repo_id]?.state === 'created'
+    );
 
   const handleCreatePrs = async () => {
     const trimmedTitle = title.trim();
@@ -194,6 +210,7 @@ export function BundleCreatePrDialog({
     try {
       for (const repo of targetRepos) {
         if (!isActive()) return;
+
         setStatusByRepoId((prev) => ({
           ...prev,
           [repo.repo_id]: { state: 'creating' },
@@ -221,7 +238,7 @@ export function BundleCreatePrDialog({
               ...prev,
               [repo.repo_id]: {
                 state: 'failed',
-                error: formatPrError(result.error, result.message),
+                error: formatPrError(t, result.error, result.message),
               },
             }));
           }
@@ -230,7 +247,7 @@ export function BundleCreatePrDialog({
           const message =
             err instanceof Error
               ? err.message
-              : String(err || 'Unknown error');
+              : String(err || t('panels:ui.git.bundle.prErrorFailed'));
           setStatusByRepoId((prev) => ({
             ...prev,
             [repo.repo_id]: { state: 'failed', error: message },
@@ -412,10 +429,11 @@ export function BundleCreatePrDialog({
             variant="outline"
             size="sm"
             className="h-8"
+            data-testid="bundle-create-pr-dismiss"
             disabled={isSubmitting}
             onClick={() => onOpenChange(false)}
           >
-            {eligibleRepos.length === 0 || actionableRepos.length === 0
+            {allDone || eligibleRepos.length === 0
               ? t('panels:ui.git.bundle.close')
               : t('panels:ui.git.bundle.cancel')}
           </Button>

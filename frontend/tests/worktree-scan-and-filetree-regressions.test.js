@@ -17,6 +17,20 @@ function readRepoFile(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
+function readFileTreePanelSource() {
+  const panelDir = path.join(frontendRoot, 'src/components/file-tree/panel');
+  const panelFiles = fs.existsSync(panelDir)
+    ? fs
+        .readdirSync(panelDir)
+        .filter((file) => /\.(ts|tsx)$/.test(file))
+        .sort()
+        .map((file) => `src/components/file-tree/panel/${file}`)
+    : [];
+  return ['src/components/file-tree/FileTreePanel.tsx', ...panelFiles]
+    .map(readFrontendFile)
+    .join('\n');
+}
+
 test('editor settings and config defaults use the vu worktree branch prefix', () => {
   const settingsSource = readFrontendFile(
     'src/pages/settings/EditorSettings.tsx'
@@ -131,9 +145,7 @@ test('file tree treats Windows extended-length paths as absolute paths', () => {
   const dockviewSource = readFrontendFile(
     'src/components/panels/DockviewFileTreePanel.tsx'
   );
-  const fileTreeSource = readFrontendFile(
-    'src/components/file-tree/FileTreePanel.tsx'
-  );
+  const fileTreeSource = readFileTreePanelSource();
 
   assert.match(dockviewSource, /normalizedPath\.startsWith\('\\\\\\\\'\)/);
   assert.match(fileTreeSource, /normalizedPath\.startsWith\('\\\\\\\\'\)/);
@@ -148,9 +160,7 @@ test('file tree exposes a manual refresh button and routes it through the full r
   const panelSource = readFrontendFile(
     'src/components/panels/DockviewFileTreePanel.tsx'
   );
-  const fileTreeSource = readFrontendFile(
-    'src/components/file-tree/FileTreePanel.tsx'
-  );
+  const fileTreeSource = readFileTreePanelSource();
 
   assert.match(
     panelSource,

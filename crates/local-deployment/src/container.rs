@@ -85,12 +85,14 @@ impl LocalContainerService {
         workspace: &Workspace,
         workspace_root: &Path,
         repo_name: &str,
+        member_dir_name: Option<&str>,
     ) -> PathBuf {
         workspace_paths::workspace_repo_path(
             workspace_root,
             workspace.use_worktree,
             workspace.agent_working_dir.as_deref(),
             repo_name,
+            member_dir_name,
             workspace_root.join(".git").exists(),
         )
     }
@@ -384,7 +386,7 @@ impl LocalContainerService {
                 tokio::fs::remove_dir_all(&workspace_dir).await?;
             }
         } else {
-            WorkspaceManager::cleanup_workspace_members(&workspace_dir, &members).await?;
+            WorkspaceManager::cleanup_workspace(&workspace_dir, &members).await?;
         }
         Workspace::clear_container_ref(&db.pool, workspace.id).await?;
         Ok(())

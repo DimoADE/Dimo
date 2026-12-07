@@ -277,7 +277,7 @@ describe('WebServiceSettings', () => {
     renderSettings('remote-desktop');
 
     expect(
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).toBeVisible();
     expect(screen.getByText('root@lab')).toBeVisible();
     expect(screen.getByText('已连接')).toBeVisible();
@@ -317,7 +317,7 @@ describe('WebServiceSettings', () => {
       .setup()
       .click(await screen.findByRole('radio', { name: '客户端' }));
     expect(
-      await screen.findByRole('heading', { name: '已保存 Host' })
+      await screen.findByRole('heading', { name: '连接记录' })
     ).toBeVisible();
     expect(screen.getByText('root@lab')).toBeVisible();
     expect(screen.queryByText('已连接')).not.toBeInTheDocument();
@@ -340,10 +340,12 @@ describe('WebServiceSettings', () => {
 
     await userEvent.setup().click(clientRadio);
     expect(
-      await screen.findByRole('heading', { name: '局域网 Host' })
+      await screen.findByRole('heading', { name: '发现 Host' })
     ).toBeVisible();
-    expect(screen.getByRole('button', { name: '手动连接' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: '已保存 Host' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '连接 Host' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'SSH' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '刷新' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '连接记录' })).toBeVisible();
     expect(
       screen.queryByRole('heading', { name: '远程连接服务' })
     ).not.toBeInTheDocument();

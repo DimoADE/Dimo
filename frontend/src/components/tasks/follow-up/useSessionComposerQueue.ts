@@ -53,12 +53,24 @@ export function useSessionComposerQueue({
     conversationId: string;
     inputId: string;
   } | null>(null);
+  const editRequestSeqRef = useRef(0);
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const mountedRef = useRef(true);
   const [editingInput, setEditingInput] = useState<QueuedMessage | null>(null);
   const operationIdRef = useRef<string | null>(null);
   const [pendingOperationId, setPendingOperationId] = useState<string | null>(
     null
   );
   const prevAttemptRunningRef = useRef(isAttemptRunning);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      editRequestSeqRef.current += 1;
+    };
+  }, []);
   const queryKey = getQueueStatusQueryKey(sessionId);
   const {
     data: queueStatus = EMPTY_QUEUE_STATUS,
@@ -147,6 +159,7 @@ export function useSessionComposerQueue({
 
   useEffect(() => {
     return () => {
+      editRequestSeqRef.current += 1;
       const held = heldEditLockRef.current;
       if (!held) return;
       heldEditLockRef.current = null;
@@ -284,6 +297,7 @@ export function useSessionComposerQueue({
         if (heldEditLockRef.current?.inputId === editing.id) {
           heldEditLockRef.current = null;
         }
+        editRequestSeqRef.current += 1;
         editingInputRef.current = null;
         setEditingInput(null);
         operationIdRef.current = null;
@@ -400,6 +414,7 @@ export function useSessionComposerQueue({
         return;
       }
       if (editingInputRef.current?.id === target.id) {
+        editRequestSeqRef.current += 1;
         editingInputRef.current = null;
         setEditingInput(null);
       }
@@ -447,26 +462,60 @@ export function useSessionComposerQueue({
       if (message.status !== 'queued' && message.status !== 'scheduled') {
         return false;
       }
+      const originSessionId = message.session_id;
+      if (
+        !originSessionId ||
+        !mountedRef.current ||
+        activeSessionIdRef.current !== originSessionId
+      ) {
+        return false;
+      }
+      const reqSeq = ++editRequestSeqRef.current;
       const previousLock = heldEditLockRef.current;
       if (typeof conversationApi.setInputEditing === 'function') {
         try {
           await conversationApi.setInputEditing({
-            conversationId: message.session_id,
+            conversationId: originSessionId,
             inputId: message.id,
             editing: true,
           });
         } catch {
-          void refetch();
+          if (
+            mountedRef.current &&
+            activeSessionIdRef.current === originSessionId
+          ) {
+            void refetch();
+          }
           return false;
         }
+        if (
+          !mountedRef.current ||
+          activeSessionIdRef.current !== originSessionId ||
+          editRequestSeqRef.current !== reqSeq
+        ) {
+          void conversationApi
+            .setInputEditing({
+              conversationId: originSessionId,
+              inputId: message.id,
+              editing: false,
+            })
+            .catch(() => {});
+          return false;
+        }
+      } else if (
+        !mountedRef.current ||
+        activeSessionIdRef.current !== originSessionId ||
+        editRequestSeqRef.current !== reqSeq
+      ) {
+        return false;
       }
       heldEditLockRef.current = {
-        conversationId: message.session_id,
+        conversationId: originSessionId,
         inputId: message.id,
       };
       if (
         previousLock &&
-        (previousLock.conversationId !== message.session_id ||
+        (previousLock.conversationId !== originSessionId ||
           previousLock.inputId !== message.id) &&
         typeof conversationApi.setInputEditing === 'function'
       ) {
@@ -487,6 +536,7 @@ export function useSessionComposerQueue({
   );
 
   const cancelEditQueue = useCallback(async () => {
+    editRequestSeqRef.current += 1;
     const held =
       heldEditLockRef.current ??
       (editingInputRef.current
