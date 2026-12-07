@@ -219,29 +219,21 @@ pub struct SteerConversationTurnRequest {
     pub conversation_id: Uuid,
     pub expected_turn_id: Uuid,
     pub text: String,
-    #[serde(default, alias = "display_text")]
+    #[serde(default)]
     pub display_text: Option<String>,
     #[serde(default)]
     pub images: Vec<String>,
-    #[serde(default, alias = "file_refs")]
+    #[serde(default)]
     pub file_refs: Vec<agents::ConversationFileRef>,
-    #[serde(default, alias = "mode_override")]
+    #[serde(default)]
     pub mode_override: Option<String>,
-    #[serde(default, alias = "config_overrides")]
+    #[serde(default)]
     pub config_overrides: Vec<agents::AgentSessionConfigOverride>,
-    #[serde(default, alias = "promoted_input_id")]
+    #[serde(default)]
     pub promoted_input_id: Option<Uuid>,
-    #[serde(
-        default,
-        alias = "expected_revision",
-        alias = "promotedInputExpectedRevision",
-        alias = "promoted_input_expected_revision"
-    )]
+    #[serde(default)]
     pub expected_revision: Option<u64>,
-    #[serde(
-        default = "default_allow_interrupt_restart",
-        alias = "allow_interrupt_restart"
-    )]
+    #[serde(default = "default_allow_interrupt_restart")]
     pub allow_interrupt_restart: bool,
 }
 

@@ -138,11 +138,7 @@ pub async fn resolve_workspace_display_working_dir(
     if container_ref.trim().is_empty() && members.is_empty() {
         return None;
     }
-    let resolved = resolve_absolute_workspace_agent_working_dir_for_members(
-        workspace,
-        &container_ref,
-        &members,
-    );
+    let resolved = resolve_absolute_workspace_agent_working_dir(workspace, &container_ref, &members);
     (!resolved.trim().is_empty()).then_some(resolved)
 }
 
@@ -611,7 +607,7 @@ mod tests {
             &self,
             _: &Workspace,
             container: &str,
-            _: &[db::models::repo::Repo],
+            _: &[RepoWithTargetBranch],
         ) -> Option<String> {
             Some(container.into())
         }
@@ -620,7 +616,7 @@ mod tests {
             &self,
             _: &Workspace,
             _: &str,
-            _: &[db::models::repo::Repo],
+            _: &[RepoWithTargetBranch],
             _: &str,
         ) -> Vec<PathBuf> {
             Vec::new()

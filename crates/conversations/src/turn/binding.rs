@@ -1336,7 +1336,7 @@ impl ConversationSessionService {
         Ok(self
             .ctx
             .host
-            .resolve_working_dir_for_members(&workspace, &container_ref, &members)
+            .resolve_working_dir(&workspace, &container_ref, &members)
             .unwrap_or(container_ref))
     }
 }

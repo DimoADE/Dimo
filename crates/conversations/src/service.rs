@@ -9,7 +9,6 @@ use db::models::{
     conversation::ConversationRecord,
     conversation_event::AppendConversationEvent,
     conversation_turn::ConversationTurnRecord,
-    repo::Repo,
     workspace::Workspace,
     workspace_repo::{RepoWithTargetBranch, WorkspaceRepo},
 };
@@ -618,71 +617,12 @@ impl ConversationSessionService {
 
     /// Resolve the merged, dual-path normalized `additional_directories` (for OS
     /// sandboxes and attachment boundaries) and deduplicated prompt entries (for
-    /// `<linked_projects>` injection) for a conversation session.
+    /// `<linked_projects>` injection) for a conversation session, applying strict
+    /// worktree isolation when `workspace.use_worktree == true`.
     ///
     /// Handles both workspace-backed sessions (`project_id = Some(...)`) and
     /// workspace-less sessions (`project_id = None`).
     pub async fn resolve_session_linked_directories(
-        &self,
-        workspace: Option<&Workspace>,
-        container_ref: Option<&str>,
-        repos: &[Repo],
-        working_dir: &str,
-        conversation_id: Uuid,
-    ) -> (Vec<PathBuf>, Vec<crate::ResolvedLinkedDirectory>) {
-        let read_pool = self.ctx.deployment.db().reader().as_pool();
-        let members = match workspace {
-            Some(ws) => match WorkspaceRepo::find_repos_with_target_branch_for_workspace(
-                read_pool, ws.id,
-            )
-            .await
-            {
-                Ok(found) if !found.is_empty() || repos.is_empty() => found,
-                Ok(_) => repos
-                    .iter()
-                    .cloned()
-                    .map(|repo| RepoWithTargetBranch {
-                        repo,
-                        target_branch: String::new(),
-                        member_dir_name: None,
-                        source_project_id: None,
-                        is_primary: false,
-                    })
-                    .collect(),
-                Err(error) => {
-                    tracing::warn!(
-                        workspace_id = %ws.id,
-                        %error,
-                        "failed to load workspace repo members; falling back to plain repos"
-                    );
-                    repos
-                        .iter()
-                        .cloned()
-                        .map(|repo| RepoWithTargetBranch {
-                            repo,
-                            target_branch: String::new(),
-                            member_dir_name: None,
-                            source_project_id: None,
-                            is_primary: false,
-                        })
-                        .collect()
-                }
-            },
-            None => Vec::new(),
-        };
-        self.resolve_session_linked_directories_for_members(
-            workspace,
-            container_ref,
-            &members,
-            working_dir,
-            conversation_id,
-        )
-        .await
-    }
-
-    /// Member-aware variant of [`Self::resolve_session_linked_directories`] that
-    /// applies strict worktree isolation when `workspace.use_worktree == true`.
-    pub async fn resolve_session_linked_directories_for_members(
         &self,
         workspace: Option<&Workspace>,
         container_ref: Option<&str>,
@@ -694,7 +634,7 @@ impl ConversationSessionService {
             (Some(ws), Some(container)) => self
                 .ctx
                 .host
-                .resolve_additional_directories_for_members(ws, container, members, working_dir),
+                .resolve_additional_directories(ws, container, members, working_dir),
             _ => Vec::new(),
         };
         let worktree_isolation = match workspace {
@@ -796,7 +736,7 @@ impl ConversationSessionService {
                         container_ref.as_deref().and_then(|container| {
                             self.ctx
                                 .host
-                                .resolve_working_dir_for_members(ws, container, &members)
+                                .resolve_working_dir(ws, container, &members)
                         })
                     })
                     .or_else(|| container_ref.clone())
@@ -812,7 +752,7 @@ impl ConversationSessionService {
         };
 
         let (sandbox_roots, _) = self
-            .resolve_session_linked_directories_for_members(
+            .resolve_session_linked_directories(
                 workspace.as_ref(),
                 container_ref.as_deref(),
                 &members,

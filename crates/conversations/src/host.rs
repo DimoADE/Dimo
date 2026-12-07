@@ -13,7 +13,7 @@ use agents::{
     session_launch_rejection_message,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use db::models::{repo::Repo, workspace::Workspace, workspace_repo::RepoWithTargetBranch};
+use db::models::{workspace::Workspace, workspace_repo::RepoWithTargetBranch};
 use serde::Deserialize;
 use services::services::project_link::path_dedup_key;
 use sqlx::{Row, SqlitePool};
@@ -1156,7 +1156,7 @@ mod tests;
 #[cfg(test)]
 mod working_dir_tests {
     use chrono::Utc;
-    use db::models::{repo::Repo, workspace::Workspace};
+    use db::models::{repo::Repo, workspace::Workspace, workspace_repo::RepoWithTargetBranch};
     use uuid::Uuid;
 
     use super::{
@@ -1166,22 +1166,28 @@ mod working_dir_tests {
     };
     use crate::ConversationHost;
 
-    fn sample_repo(name: &str, path: &str) -> Repo {
-        Repo {
-            id: Uuid::new_v4(),
-            path: std::path::PathBuf::from(path),
-            name: name.to_string(),
-            display_name: name.to_string(),
-            setup_script: None,
-            cleanup_script: None,
-            archive_script: None,
-            copy_files: None,
-            parallel_setup_script: false,
-            dev_server_script: None,
-            default_target_branch: None,
-            default_working_dir: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+    fn sample_member(name: &str, path: &str) -> RepoWithTargetBranch {
+        RepoWithTargetBranch {
+            repo: Repo {
+                id: Uuid::new_v4(),
+                path: std::path::PathBuf::from(path),
+                name: name.to_string(),
+                display_name: name.to_string(),
+                setup_script: None,
+                cleanup_script: None,
+                archive_script: None,
+                copy_files: None,
+                parallel_setup_script: false,
+                dev_server_script: None,
+                default_target_branch: None,
+                default_working_dir: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+            target_branch: "main".to_string(),
+            member_dir_name: Some(name.to_string()),
+            source_project_id: None,
+            is_primary: true,
         }
     }
 
@@ -1207,12 +1213,16 @@ mod working_dir_tests {
     #[test]
     fn managed_worktree_cwd_joins_the_repo_folder_to_the_container() {
         let workspace = sample_workspace(true, Some("Dimo"));
-        let repo = sample_repo("Dimo", "/Users/mac/Projects/Dimo");
+        let member = sample_member("Dimo", "/Users/mac/Projects/Dimo");
         let container = "/Users/mac/.dimo-workspaces/workflow-debug";
 
         assert_eq!(
-            resolve_workspace_agent_working_dir(&workspace, container, std::slice::from_ref(&repo))
-                .as_deref(),
+            resolve_workspace_agent_working_dir(
+                &workspace,
+                container,
+                std::slice::from_ref(&member)
+            )
+            .as_deref(),
             Some("Dimo")
         );
         let expected = std::path::Path::new(container)
@@ -1223,13 +1233,13 @@ mod working_dir_tests {
             resolve_absolute_workspace_agent_working_dir(
                 &workspace,
                 container,
-                std::slice::from_ref(&repo)
+                std::slice::from_ref(&member)
             ),
             expected
         );
         assert_eq!(
             DefaultConversationHost::default()
-                .resolve_working_dir(&workspace, container, std::slice::from_ref(&repo))
+                .resolve_working_dir(&workspace, container, std::slice::from_ref(&member))
                 .as_deref(),
             Some(expected.as_str())
         );
@@ -1238,13 +1248,13 @@ mod working_dir_tests {
     #[test]
     fn project_root_cwd_stays_the_repository_path() {
         let workspace = sample_workspace(false, None);
-        let repo = sample_repo("Dimo", "/Users/mac/Projects/Dimo");
+        let member = sample_member("Dimo", "/Users/mac/Projects/Dimo");
 
         assert_eq!(
             resolve_absolute_workspace_agent_working_dir(
                 &workspace,
                 "/Users/mac/Projects/Dimo",
-                std::slice::from_ref(&repo)
+                std::slice::from_ref(&member)
             ),
             "/Users/mac/Projects/Dimo"
         );
@@ -1253,14 +1263,14 @@ mod working_dir_tests {
     #[test]
     fn worktree_additional_directories_exclude_primary_checkout_by_default_and_include_on_opt_in() {
         let workspace = sample_workspace(true, Some("Dimo"));
-        let repo = sample_repo("Dimo", "/Users/mac/Projects/Dimo");
+        let member = sample_member("Dimo", "/Users/mac/Projects/Dimo");
         let container = "/Users/mac/.dimo-workspaces/workflow-debug";
         let cwd = format!("{container}/Dimo");
 
         let default_directories = resolve_workspace_additional_directories(
             &workspace,
             container,
-            std::slice::from_ref(&repo),
+            std::slice::from_ref(&member),
             &cwd,
         );
         assert!(
@@ -1271,7 +1281,7 @@ mod working_dir_tests {
         let opt_in_directories = resolve_workspace_additional_directories_with_policy(
             &workspace,
             container,
-            std::slice::from_ref(&repo),
+            std::slice::from_ref(&member),
             &cwd,
             true,
         );

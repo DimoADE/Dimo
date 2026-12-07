@@ -275,7 +275,10 @@ pub(crate) async fn resolve_collection_source_path(
     if let Ok(wid) = Uuid::parse_str(workspace_id_str)
         && let Ok(Some(workspace)) = db::models::workspace::Workspace::find_by_id(pool, wid).await
     {
-        let repos = db::models::workspace_repo::WorkspaceRepo::find_repos_for_workspace(pool, wid)
+        let repos =
+            db::models::workspace_repo::WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+                pool, wid,
+            )
             .await
             .unwrap_or_default();
         let container_ref = workspace.container_ref.clone().unwrap_or_default();
