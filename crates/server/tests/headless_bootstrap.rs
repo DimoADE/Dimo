@@ -146,7 +146,7 @@ async fn owner_runs_the_scheduler_instead_of_only_holding_the_lock() {
         .await
         .expect("headless owner");
     let pool = server.pool().clone();
-    let store = db::models::automation_v2::SqliteAutomationStore::new(pool.clone());
+    let store = server::automation_store::SqliteAutomationStore::new(pool.clone());
     let automation = store
         .create(
             AutomationDraft {

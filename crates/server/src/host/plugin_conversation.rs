@@ -11,14 +11,9 @@ use application::{
 };
 use async_trait::async_trait;
 use conversations::ConversationProjector;
-use db::models::{
-    conversation::DbConversationSummary,
-    project::{CreateProject, Project},
-    project_repo::ProjectRepo,
-    repo::Repo,
-    task::{CreateTask, Task},
-    workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+use db::{
+    DbPool,
+    models::{conversation::DbConversationSummary, plugin_host_store::PluginHostStore},
 };
 use plugins::{
     PluginConversationCancelInput, PluginConversationCreate, PluginConversationDraftInsert,
@@ -30,22 +25,21 @@ use plugins::{
 };
 use remote_protocol::ErrorCode;
 use serde_json::json;
-use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::host::events::HostEventBus;
 
 pub struct HostPluginConversationHost {
-    pool: SqlitePool,
+    store: PluginHostStore,
     scratch_root: PathBuf,
     core: OnceLock<Arc<ApplicationCore<SqliteConversationRepository>>>,
     events: Option<Arc<HostEventBus>>,
 }
 
 impl HostPluginConversationHost {
-    pub fn new(pool: SqlitePool, scratch_root: PathBuf) -> Self {
+    pub fn new(pool: DbPool, scratch_root: PathBuf) -> Self {
         Self {
-            pool,
+            store: PluginHostStore::from_pool(pool),
             scratch_root,
             core: OnceLock::new(),
             events: None,
@@ -77,16 +71,12 @@ impl HostPluginConversationHost {
         plugin_id: &str,
         conversation_id: Uuid,
     ) -> Result<(), PluginConversationError> {
-        let bound = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM plugin_conversation_bindings
-             WHERE plugin_id = ? AND conversation_id = ?",
-        )
-        .bind(plugin_id)
-        .bind(conversation_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(store_failed)?;
-        if bound == 0 {
+        let bound = self
+            .store
+            .is_conversation_bound(plugin_id, conversation_id)
+            .await
+            .map_err(store_failed)?;
+        if !bound {
             return Err(PluginConversationError::new(
                 PluginConversationErrorCode::ScopeDenied,
                 "No conversation is bound to this plugin",
@@ -100,28 +90,10 @@ impl HostPluginConversationHost {
         plugin_id: &str,
         conversation_id: Uuid,
     ) -> Result<(), PluginConversationError> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO plugin_conversation_bindings (plugin_id, conversation_id)
-             VALUES (?, ?)",
-        )
-        .bind(plugin_id)
-        .bind(conversation_id)
-        .execute(&self.pool)
-        .await
-        .map_err(store_failed)?;
-        Ok(())
-    }
-
-    async fn bound_ids(&self, plugin_id: &str) -> Result<Vec<Uuid>, PluginConversationError> {
-        sqlx::query_scalar::<_, Uuid>(
-            "SELECT conversation_id FROM plugin_conversation_bindings
-             WHERE plugin_id = ?
-             ORDER BY created_at DESC",
-        )
-        .bind(plugin_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(store_failed)
+        self.store
+            .bind_conversation(plugin_id, conversation_id)
+            .await
+            .map_err(store_failed)
     }
 
     async fn bound_summary(
@@ -130,7 +102,8 @@ impl HostPluginConversationHost {
         conversation_id: Uuid,
     ) -> Result<DbConversationSummary, PluginConversationError> {
         self.require_bound(plugin_id, conversation_id).await?;
-        DbConversationSummary::find_by_id(&self.pool, conversation_id)
+        self.store
+            .find_conversation_summary(conversation_id)
             .await
             .map_err(store_failed)?
             .ok_or_else(|| {
@@ -187,93 +160,21 @@ impl HostPluginConversationHost {
         &self,
         plugin_id: &str,
     ) -> Result<Uuid, PluginConversationError> {
-        if let Some(existing) = sqlx::query_scalar::<_, Uuid>(
-            "SELECT workspace_id FROM plugin_scratch_workspaces WHERE plugin_id = ?",
-        )
-        .bind(plugin_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(store_failed)?
-            && Workspace::find_by_id(&self.pool, existing)
-                .await
-                .map_err(store_failed)?
-                .is_some()
+        if let Some(existing) = self
+            .store
+            .find_scratch_workspace(plugin_id)
+            .await
+            .map_err(store_failed)?
         {
             return Ok(existing);
         }
 
         let root = self.scratch_root.join(plugin_id);
         ensure_git_repo(&root)?;
-        let root_str = root.to_string_lossy().into_owned();
-        let project_id = Uuid::new_v4();
-        let workspace_id = Uuid::new_v4();
-        let task_id = Uuid::new_v4();
-        Project::create(
-            &self.pool,
-            &CreateProject {
-                name: format!("plugin:{plugin_id}"),
-                root_path: root_str.clone(),
-                parent_project_id: None,
-                repositories: Vec::new(),
-            },
-            project_id,
-        )
-        .await
-        .map_err(store_failed)?;
-        let repo =
-            match ProjectRepo::add_repo_to_project(&self.pool, project_id, &root_str, plugin_id)
-                .await
-            {
-                Ok(repo) => repo,
-                Err(_) => Repo::find_or_create(&self.pool, &root, plugin_id)
-                    .await
-                    .map_err(store_failed)?,
-            };
-        Task::create(
-            &self.pool,
-            &CreateTask::from_title_description(project_id, plugin_id.to_owned(), None),
-            task_id,
-        )
-        .await
-        .map_err(store_failed)?;
-        Workspace::create(
-            &self.pool,
-            &CreateWorkspace {
-                project_id,
-                parent_workspace_id: None,
-                branch: "main".into(),
-                container_ref: Some(root_str.clone()),
-                use_worktree: false,
-                agent_working_dir: Some(root_str),
-            },
-            workspace_id,
-            task_id,
-        )
-        .await
-        .map_err(|error| {
-            PluginConversationError::new(PluginConversationErrorCode::Failed, error.to_string())
-        })?;
-        WorkspaceRepo::create_many(
-            &self.pool,
-            workspace_id,
-            &[CreateWorkspaceRepo {
-                repo_id: repo.id,
-                target_branch: "main".into(),
-            }],
-        )
-        .await
-        .map_err(store_failed)?;
-        sqlx::query(
-            "INSERT OR REPLACE INTO plugin_scratch_workspaces (plugin_id, project_id, workspace_id)
-             VALUES (?, ?, ?)",
-        )
-        .bind(plugin_id)
-        .bind(project_id)
-        .bind(workspace_id)
-        .execute(&self.pool)
-        .await
-        .map_err(store_failed)?;
-        Ok(workspace_id)
+        self.store
+            .create_scratch_workspace(plugin_id, &root)
+            .await
+            .map_err(store_failed)
     }
 }
 
@@ -320,7 +221,9 @@ impl PluginConversationHost for HostPluginConversationHost {
                 )
                 .await?;
         }
-        let summary = DbConversationSummary::find_by_id(&self.pool, summary.id)
+        let summary = self
+            .store
+            .find_conversation_summary(summary.id)
             .await
             .map_err(store_failed)?
             .ok_or_else(|| {
@@ -336,16 +239,12 @@ impl PluginConversationHost for HostPluginConversationHost {
         &self,
         plugin_id: &str,
     ) -> Result<Vec<PluginConversationSummary>, PluginConversationError> {
-        let mut summaries = Vec::new();
-        for id in self.bound_ids(plugin_id).await? {
-            if let Some(summary) = DbConversationSummary::find_by_id(&self.pool, id)
-                .await
-                .map_err(store_failed)?
-            {
-                summaries.push(summary_from(&summary));
-            }
-        }
-        Ok(summaries)
+        let summaries = self
+            .store
+            .list_bound_conversation_summaries(plugin_id)
+            .await
+            .map_err(store_failed)?;
+        Ok(summaries.iter().map(summary_from).collect())
     }
 
     async fn get(
@@ -590,7 +489,7 @@ impl PluginConversationHost for HostPluginConversationHost {
         let conversation_id = parse_uuid(conversation_id, "conversationId")?;
         self.require_bound(plugin_id, conversation_id).await?;
         let (rows, last_sequence) =
-            ConversationProjector::rows_since(&self.pool, conversation_id, after_sequence)
+            ConversationProjector::rows_since(self.store.pool(), conversation_id, after_sequence)
                 .await
                 .map_err(store_failed)?;
         Ok(PluginConversationEventPage {
@@ -638,7 +537,9 @@ impl PluginConversationHost for HostPluginConversationHost {
         conversation_id: &str,
     ) -> Result<(), PluginConversationError> {
         let conversation_id = parse_uuid(conversation_id, "conversationId")?;
-        let exists = DbConversationSummary::find_by_id(&self.pool, conversation_id)
+        let exists = self
+            .store
+            .find_conversation_summary(conversation_id)
             .await
             .map_err(store_failed)?;
         if exists.is_none() {

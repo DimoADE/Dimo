@@ -18,7 +18,6 @@ use automation::{
 use conversations::{
     ConversationContext, DefaultConversationHost, start_agent_event_persistence_with_observer,
 };
-use db::models::automation_v2::SqliteAutomationStore;
 use deployment::{Deployment, DeploymentError};
 use local_deployment::LocalDeployment;
 use plugins::{PluginControlPlane, PluginPreviewHost, SqlitePluginRegistry};
@@ -30,8 +29,8 @@ use tokio::{
 
 use crate::{
     PreviewProxyRegistry, ServerConfig, ServerRuntime, ServerToken, SqliteTokenHashStore,
-    automation_runtime::HeadlessAutomationRuntime, delegation_runtime::HeadlessDelegationRuntime,
-    plugin_artifact::start_plugin_artifact_http,
+    automation_runtime::HeadlessAutomationRuntime, automation_store::SqliteAutomationStore,
+    delegation_runtime::HeadlessDelegationRuntime, plugin_artifact::start_plugin_artifact_http,
 };
 
 #[derive(Debug, thiserror::Error)]

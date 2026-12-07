@@ -17,7 +17,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 - host.call capabilities: **32** (22 registered in host-api.v1.json, 10 absent)
 - binding entries: 189 (157 op, 32 capability)
 - host-api ops with `reaches_core=true`: **19 / 157**
-- implementation files containing `sqlx::`: **4** (`crates/server/src/host/plugin_conversation.rs` 6, `crates/server/src/host/provider_bind.rs` 2, `crates/plugins/src/control_plane.rs` 3, `crates/server/src/host/collaboration.rs` 25)
+- implementation files containing `sqlx::`: **1** (`crates/plugins/src/control_plane.rs` 3)
 - contribution kinds: 23 catalogued, 14 used by official plugins
 - official plugins scanned: 14
 
@@ -39,7 +39,7 @@ the Host consumer exists but no official plugin ships the kind yet), or `undecla
 | `provider.model.importSource` | preview | `frontend/src/pages/settings/AgentModelProviderManager.tsx` | no official plugin declares it |
 | `provider.model.catalog` | preview | `frontend/src/features/plugins/providers/hostProviderServices.ts` | no official plugin declares it |
 | `app.tab` | preview | `frontend/src/components/layout/Toolbar.tsx` | no official plugin declares it |
-| `provider.remote.provisioner` | ready | `frontend/src/pages/settings/RemoteClientSettings.tsx` | no official plugin declares it |
+| `provider.remote.provisioner` | preview | `frontend/src/pages/settings/RemoteClientSettings.tsx` | no official plugin declares it |
 
 Capabilities declared but never called by an official plugin (informational, not a
 failure by itself — some are host-side only):
@@ -87,9 +87,7 @@ failure by itself — some are host-side only):
 
 - no contribution binding has an unknown consumer or example plugin
 
-- `host.service`: contribution-bindings says `ready`, contribution-kinds says `preview`
-- `provider.model.catalog`: contribution-bindings says `ready`, contribution-kinds says `preview`
-- `app.tab`: contribution-bindings says `ready`, contribution-kinds says `preview`
+- contribution-bindings status matches contribution-kinds for every kind
 
 ## Appendix: host-api op bindings
 

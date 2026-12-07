@@ -4,6 +4,7 @@ mod account_link;
 mod agent_install;
 mod auth;
 mod automation_runtime;
+pub mod automation_store;
 mod chat_inbound;
 mod chat_notify;
 mod cli;

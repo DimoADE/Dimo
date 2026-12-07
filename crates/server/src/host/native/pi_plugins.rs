@@ -8,10 +8,7 @@ use super::{pi_configuration, read_json_object_or_empty};
 const PLUGIN_OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
 const PI_COMMAND_ENV: &str = "PI_ACP_PI_COMMAND";
 
-pub async fn list_plugins(
-    pool: &sqlx::SqlitePool,
-    home: &Path,
-) -> Result<PiPluginSummaryView, String> {
+pub async fn list_plugins(pool: &db::DbPool, home: &Path) -> Result<PiPluginSummaryView, String> {
     let env = pi_configuration::read_pi_env(pool).await?;
     let agent_dir = pi_configuration::pi_agent_dir(home, &env);
     let settings = read_json_object_or_empty(&agent_dir.join("settings.json")).await?;
@@ -22,7 +19,7 @@ pub async fn list_plugins(
 }
 
 pub async fn add_plugin(
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
     home: &Path,
     spec: &str,
 ) -> Result<PiPluginSummaryView, String> {
@@ -32,7 +29,7 @@ pub async fn add_plugin(
 }
 
 pub async fn remove_plugin(
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
     home: &Path,
     spec: &str,
 ) -> Result<PiPluginSummaryView, String> {
@@ -131,7 +128,7 @@ fn package_kind(source: &str) -> &'static str {
     "path"
 }
 
-async fn run_pi(pool: &sqlx::SqlitePool, args: &[&str]) -> Result<(), String> {
+async fn run_pi(pool: &db::DbPool, args: &[&str]) -> Result<(), String> {
     let env = pi_configuration::read_pi_env(pool).await?;
     let program = resolve_pi(&env).ok_or_else(|| {
         "未找到 pi；安装 Pi 或在 Pi Runtime 中指定可执行文件后才能管理插件".to_string()

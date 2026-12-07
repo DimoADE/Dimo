@@ -1,30 +1,22 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use agents::{
     HistoryPathDestination, HistoryScanEntry, LocalHistoryDestination, LocalHistoryScanPage,
     build_local_history_scan_page,
 };
-use db::models::{
-    project::Project,
-    project_repo::ProjectRepo,
-    repo::Repo,
-    task::{CreateTask, Task, TaskStatus},
-    workspace::{CreateWorkspace, Workspace, WorkspaceError},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+use db::{
+    DbPool,
+    models::plugin_host_store::{PluginHostStore, PluginHostStoreError},
 };
-use sqlx::SqlitePool;
-use uuid::Uuid;
 
 /// Discover only source roots. Parsing session files starts after source selection.
 pub async fn discover_local_history_sources(
-    pool: &SqlitePool,
+    pool: &DbPool,
 ) -> Result<Vec<String>, application::ApplicationError> {
-    let settings = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT agent_type, env_json FROM agent_setting",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::domains::internal_error)?;
+    let settings = PluginHostStore::from_pool(pool.clone())
+        .list_agent_setting_envs()
+        .await
+        .map_err(crate::domains::internal_error)?;
     tokio::task::spawn_blocking(move || {
         let environments: HashMap<_, _> = settings.into_iter().collect();
         agents::AgentKind::built_in_bar_order()
@@ -46,11 +38,30 @@ pub async fn discover_local_history_sources(
 }
 
 pub async fn assemble_local_history_scan_page(
-    pool: &SqlitePool,
+    pool: &DbPool,
     sessions: Vec<HistoryScanEntry>,
-) -> Result<LocalHistoryScanPage, sqlx::Error> {
-    let imported = load_imported_history_keys(pool).await?;
-    let (destinations, project_destinations) = load_history_destinations(pool).await?;
+) -> Result<LocalHistoryScanPage, PluginHostStoreError> {
+    let store = PluginHostStore::from_pool(pool.clone());
+    let imported = store.list_imported_history_session_keys().await?;
+    let (path_records, project_records) = store.load_local_history_destinations().await?;
+    let destinations = path_records
+        .into_iter()
+        .map(|record| HistoryPathDestination {
+            path: record.path,
+            project_id: record.project_id,
+            project_name: record.project_name,
+            workspace_id: record.workspace_id,
+        })
+        .collect::<Vec<_>>();
+    let project_destinations = project_records
+        .into_iter()
+        .map(|record| LocalHistoryDestination {
+            project_id: record.project_id,
+            project_name: record.project_name,
+            workspace_id: record.workspace_id,
+            workspace_name: record.workspace_name,
+        })
+        .collect::<Vec<_>>();
     Ok(build_local_history_scan_page(
         sessions,
         &imported,
@@ -59,274 +70,37 @@ pub async fn assemble_local_history_scan_page(
     ))
 }
 
-async fn load_imported_history_keys(
-    pool: &SqlitePool,
-) -> Result<BTreeSet<(String, String)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        r#"SELECT agent_id, external_session_id
-           FROM sessions
-           WHERE deleted_at IS NULL
-             AND agent_id IS NOT NULL
-             AND external_session_id IS NOT NULL"#,
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(agent_id, external_id)| Some((agent_id?, external_id?)))
-        .collect())
-}
-
-async fn load_history_destinations(
-    pool: &SqlitePool,
-) -> Result<(Vec<HistoryPathDestination>, Vec<LocalHistoryDestination>), sqlx::Error> {
-    let projects = Project::find_all(pool).await?;
-    let mut destinations = Vec::new();
-    let mut project_destinations = Vec::new();
-
-    for project in &projects {
-        let repos = ProjectRepo::find_repos_for_project(pool, project.id).await?;
-        let workspaces = fetch_live_workspaces(pool, project.id).await?;
-        let default_workspace = match pick_project_root_workspace(&workspaces) {
-            Some(workspace) => workspace.clone(),
-            None => match ensure_project_root_workspace_for_import(pool, project, &repos).await {
-                Ok(workspace) => workspace,
-                Err(error) => {
-                    tracing::warn!(
-                        project_id = %project.id,
-                        %error,
-                        "skipped local-history destination for project without a usable workspace"
-                    );
-                    continue;
-                }
-            },
-        };
-
-        project_destinations.push(LocalHistoryDestination {
-            project_id: project.id,
-            project_name: project.name.clone(),
-            workspace_id: default_workspace.id,
-            workspace_name: default_workspace
-                .name
-                .clone()
-                .or_else(|| Some(default_workspace.branch.clone())),
-        });
-
-        let mut seen_paths = BTreeSet::new();
-        for workspace in workspaces.iter().chain(std::iter::once(&default_workspace)) {
-            if let Some(path) = workspace
-                .container_ref
-                .as_deref()
-                .filter(|path| !path.trim().is_empty())
-                && seen_paths.insert(path.to_string())
-            {
-                destinations.push(HistoryPathDestination {
-                    path: path.to_string(),
-                    project_id: project.id,
-                    project_name: project.name.clone(),
-                    workspace_id: workspace.id,
-                });
-            }
-        }
-        for repo in &repos {
-            let path = repo.path.to_string_lossy().to_string();
-            if path.trim().is_empty() || !seen_paths.insert(path.clone()) {
-                continue;
-            }
-            destinations.push(HistoryPathDestination {
-                path,
-                project_id: project.id,
-                project_name: project.name.clone(),
-                workspace_id: default_workspace.id,
-            });
-        }
-    }
-
-    Ok((destinations, project_destinations))
-}
-
-async fn fetch_live_workspaces(
-    pool: &SqlitePool,
-    project_id: Uuid,
-) -> Result<Vec<Workspace>, sqlx::Error> {
-    let workspaces = Workspace::fetch_by_project_id(pool, project_id)
-        .await
-        .map_err(workspace_db_error)?;
-    Ok(workspaces
-        .into_iter()
-        .filter(|workspace| !workspace.archived)
-        .collect())
-}
-
-fn pick_project_root_workspace(workspaces: &[Workspace]) -> Option<&Workspace> {
-    workspaces
-        .iter()
-        .find(|workspace| !workspace.use_worktree && !workspace.archived)
-}
-
-async fn ensure_project_root_workspace_for_import(
-    pool: &SqlitePool,
-    project: &Project,
-    repos: &[Repo],
-) -> Result<Workspace, sqlx::Error> {
-    let primary = repos.first();
-    if primary.is_none() && project.root_path.trim().is_empty() {
-        return Err(sqlx::Error::RowNotFound);
-    }
-    let branch = primary
-        .map(|_| {
-            project
-                .default_main_branch
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("main")
-                .to_string()
-        })
-        .unwrap_or_default();
-    let workspace_repos = primary
-        .into_iter()
-        .map(|primary| CreateWorkspaceRepo {
-            repo_id: primary.id,
-            target_branch: branch.clone(),
-        })
-        .collect::<Vec<_>>();
-    if !workspace_repos.is_empty()
-        && let Some(workspace_id) = WorkspaceRepo::find_reusable_non_worktree_workspace_id(
-            pool,
-            project.id,
-            &workspace_repos,
-        )
-        .await?
-        && let Some(workspace) = Workspace::find_by_id(pool, workspace_id).await?
-    {
-        return Ok(workspace);
-    }
-    // Imported projects can exist before any conversation is created. Session
-    // import still needs a destination workspace, so create the project-root
-    // workspace here instead of requiring a prior chat.
-    let task = if let Some(existing) =
-        Task::find_by_project_id_with_attempt_status(pool, project.id)
-            .await?
-            .into_iter()
-            .next()
-    {
-        existing.task
-    } else {
-        Task::create(
-            pool,
-            &CreateTask {
-                project_id: project.id,
-                title: format!("Project Root Workspace ({})", project.name),
-                description: Some(
-                    "Auto-created to support sessions on the project root branch.".to_string(),
-                ),
-                status: Some(TaskStatus::Todo),
-                parent_workspace_id: None,
-                image_ids: None,
-            },
-            Uuid::new_v4(),
-        )
-        .await?
-    };
-    let workspace = Workspace::create(
-        pool,
-        &CreateWorkspace {
-            project_id: project.id,
-            parent_workspace_id: None,
-            branch: branch.clone(),
-            container_ref: Some(
-                primary
-                    .map(|repo| repo.path.to_string_lossy().to_string())
-                    .unwrap_or_else(|| project.root_path.clone()),
-            ),
-            use_worktree: false,
-            agent_working_dir: primary
-                .map(|repo| repo.default_working_dir.clone())
-                .unwrap_or_else(|| Some(project.root_path.clone())),
-        },
-        Uuid::new_v4(),
-        task.id,
-    )
-    .await
-    .map_err(workspace_db_error)?;
-    WorkspaceRepo::create_many(pool, workspace.id, &workspace_repos).await?;
-    let display_name = primary
-        .map(|primary| {
-            if primary.display_name.trim().is_empty() {
-                primary.name.as_str()
-            } else {
-                primary.display_name.as_str()
-            }
-        })
-        .unwrap_or(project.name.as_str());
-    let workspace_name = if branch.is_empty() {
-        display_name.to_string()
-    } else {
-        format!("{display_name} · {branch}")
-    };
-    Workspace::update(
-        pool,
-        workspace.id,
-        Some(false),
-        None,
-        Some(workspace_name.as_str()),
-    )
-    .await?;
-    Workspace::find_by_id(pool, workspace.id)
-        .await?
-        .ok_or(sqlx::Error::RowNotFound)
-}
-
-fn workspace_db_error(error: WorkspaceError) -> sqlx::Error {
-    match error {
-        WorkspaceError::Database(error) => error,
-        other => sqlx::Error::Protocol(other.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
-
     use agents::{AgentKind, HistoryScanEntry};
-    use db::models::project::CreateProject;
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use db::models::{
+        project::{CreateProject, Project},
+        project_repo::ProjectRepo,
+        repo::Repo,
+        task::{CreateTask, Task, TaskStatus},
+        workspace::{CreateWorkspace, Workspace},
+    };
     use uuid::Uuid;
 
     use super::*;
 
-    async fn migrated_pool() -> SqlitePool {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .expect("sqlite options")
-            .foreign_keys(false);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
+    async fn migrated_pool() -> DbPool {
+        PluginHostStore::in_memory_migrated_pool_for_tests()
             .await
-            .expect("memory db");
-        sqlx::migrate!("../db/migrations")
-            .run(&pool)
-            .await
-            .expect("run migrations");
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&pool)
-            .await
-            .expect("disable foreign keys");
-        pool
+            .expect("memory db")
     }
 
     #[tokio::test]
     async fn discovers_configured_source_roots_without_parsing_history_or_creating_workspaces() {
         let pool = migrated_pool().await;
+        let store = PluginHostStore::from_pool(pool.clone());
         let root = tempfile::tempdir().expect("history root");
         let projects = root.path().join("projects");
         std::fs::create_dir(&projects).expect("source directory");
         std::fs::write(projects.join("broken.jsonl"), "not a session").expect("invalid history");
         let environment = serde_json::json!({ "CLAUDE_CONFIG_DIR": root.path().to_str().unwrap() });
-        sqlx::query("UPDATE agent_setting SET env_json = ? WHERE agent_type = 'claude_code'")
-            .bind(environment.to_string())
-            .execute(&pool)
+        store
+            .set_agent_setting_env("claude_code", &environment.to_string())
             .await
             .expect("configured source");
         let sources = discover_local_history_sources(&pool)
@@ -334,10 +108,7 @@ mod tests {
             .expect("source discovery");
         assert!(sources.iter().any(|id| id == "claude_code"));
         assert!(!sources.iter().any(|id| id == "zcode"));
-        let workspaces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workspaces")
-            .fetch_one(&pool)
-            .await
-            .expect("workspace count");
+        let workspaces = store.count_workspaces().await.expect("workspace count");
         assert_eq!(workspaces, 0);
     }
 

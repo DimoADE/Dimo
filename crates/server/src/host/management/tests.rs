@@ -5,60 +5,15 @@ async fn probe_pool(
     lifecycle: &str,
     authentication: &str,
     authentication_required: i64,
-) -> sqlx::SqlitePool {
-    let pool = sqlx::SqlitePool::connect(":memory:").await.unwrap();
-    sqlx::raw_sql(
-        r#"CREATE TABLE agent_installation (
-             agent_id TEXT PRIMARY KEY,
-             lifecycle TEXT NOT NULL,
-             current_lock_id TEXT
-           );
-           CREATE TABLE agent_probe (
-             agent_id TEXT PRIMARY KEY,
-             lifecycle TEXT NOT NULL,
-             authentication TEXT NOT NULL,
-             detail_json TEXT NOT NULL,
-             probed_at TEXT NOT NULL,
-             runtime_available INTEGER NOT NULL DEFAULT 0,
-             acp_handshake INTEGER NOT NULL DEFAULT 0,
-             authentication_required INTEGER NOT NULL DEFAULT 0,
-             observation_generation INTEGER NOT NULL DEFAULT 0
-           );
-           CREATE TABLE agent_setting (
-             agent_type TEXT PRIMARY KEY,
-             env_json TEXT
-           );
-           CREATE TABLE agent_capability_catalog (
-             agent_type TEXT NOT NULL,
-             fingerprint TEXT NOT NULL,
-             generation INTEGER NOT NULL,
-             controls_json TEXT NOT NULL,
-             retrieved_at TEXT NOT NULL,
-             refresh_error_code TEXT,
-             PRIMARY KEY (agent_type, fingerprint)
-           );"#,
+) -> db::DbPool {
+    db::models::agent_host_store::create_test_agent_probe_pool(
+        agent_id,
+        lifecycle,
+        authentication,
+        authentication_required,
     )
-    .execute(&pool)
     .await
-    .unwrap();
-    sqlx::query("INSERT INTO agent_installation VALUES (?, ?, 'lock-1')")
-        .bind(agent_id)
-        .bind(lifecycle)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        r#"INSERT INTO agent_probe
-           VALUES (?, ?, ?, '{}', '2026-08-01T00:00:00Z', 1, 1, ?, 1)"#,
-    )
-    .bind(agent_id)
-    .bind(lifecycle)
-    .bind(authentication)
-    .bind(authentication_required)
-    .execute(&pool)
-    .await
-    .unwrap();
-    pool
+    .unwrap()
 }
 
 #[tokio::test]
@@ -68,14 +23,18 @@ async fn persisting_api_key_observation_clears_needs_auth() {
     persist_authentication_probe(&pool, &agent_id, AgentAuthenticationStatus::ApiKey)
         .await
         .unwrap();
-    let row = sqlx::query_as::<_, (String, String, bool)>(
-        "SELECT lifecycle, authentication, authentication_required FROM agent_probe WHERE agent_id = ?",
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(row, ("ready".into(), "api_key".into(), false));
+    let row = db::models::agent_host_store::find_agent_probe_auth_state(&pool, agent_id.as_str())
+        .await
+        .unwrap()
+        .expect("agent_probe row");
+    assert_eq!(
+        (
+            row.lifecycle,
+            row.authentication,
+            row.authentication_required
+        ),
+        ("ready".into(), "api_key".into(), false)
+    );
 }
 
 #[tokio::test]
@@ -85,14 +44,18 @@ async fn codebuddy_subscription_preflight_and_probe_do_not_require_static_accoun
     persist_authentication_probe(&pool, &agent_id, AgentAuthenticationStatus::NotLoggedIn)
         .await
         .unwrap();
-    let row = sqlx::query_as::<_, (String, String, bool)>(
-        "SELECT lifecycle, authentication, authentication_required FROM agent_probe WHERE agent_id = ?",
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(row, ("ready".into(), "not_logged_in".into(), false));
+    let row = db::models::agent_host_store::find_agent_probe_auth_state(&pool, agent_id.as_str())
+        .await
+        .unwrap()
+        .expect("agent_probe row");
+    assert_eq!(
+        (
+            row.lifecycle,
+            row.authentication,
+            row.authentication_required
+        ),
+        ("ready".into(), "not_logged_in".into(), false)
+    );
 
     let temp = tempfile::tempdir().unwrap();
     let env = HashMap::from([
@@ -139,37 +102,10 @@ async fn codebuddy_subscription_preflight_and_probe_do_not_require_static_accoun
     assert_eq!(api_item.status, "fail");
 }
 
-async fn lock_pool(agent_id: &str, components: &[(&str, &Path)]) -> sqlx::SqlitePool {
-    use sqlx::{SqlitePool, query};
-    let pool = SqlitePool::connect(":memory:").await.unwrap();
-    query("CREATE TABLE agent_installation (agent_id TEXT PRIMARY KEY, current_lock_id TEXT)")
-        .execute(&pool)
+async fn lock_pool(agent_id: &str, components: &[(&str, &Path)]) -> db::DbPool {
+    db::models::agent_host_store::create_test_agent_lock_pool(agent_id, components)
         .await
-        .unwrap();
-    query(
-        "CREATE TABLE agent_install_component (
-             lock_id TEXT NOT NULL,
-             component_kind TEXT NOT NULL,
-             absolute_path TEXT NOT NULL
-           )",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    query("INSERT INTO agent_installation VALUES (?, 'lock-1')")
-        .bind(agent_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    for (kind, path) in components {
-        query("INSERT INTO agent_install_component VALUES ('lock-1', ?, ?)")
-            .bind(*kind)
-            .bind(path.display().to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    pool
+        .unwrap()
 }
 
 fn two_entry_action() -> agents::ProfileManagementAction {
@@ -231,10 +167,7 @@ async fn antigravity_missing_acp_token_clears_stale_recorded_account() {
     let pool = probe_pool("antigravity", "ready", "account", 1).await;
     let temp = tempfile::tempdir().unwrap();
     let agent_id = AgentId::parse("antigravity").unwrap();
-    let env = HashMap::from([(
-        "GEMINI_HOME".to_string(),
-        temp.path().display().to_string(),
-    )]);
+    let env = HashMap::from([("GEMINI_HOME".to_string(), temp.path().display().to_string())]);
 
     let observed = observed_authentication(&pool, &agent_id, &env).await;
     assert_eq!(observed, AgentAuthenticationStatus::NotLoggedIn);
@@ -247,13 +180,14 @@ async fn antigravity_logout_removes_acp_token_and_marks_signed_out() {
     let acp_dir = temp.path().join("antigravity-acp");
     std::fs::create_dir_all(&acp_dir).unwrap();
     let token_path = acp_dir.join("acp_token.json");
-    std::fs::write(&token_path, r#"{"email":"old@gmail.com","refresh_token":"tok"}"#).unwrap();
+    std::fs::write(
+        &token_path,
+        r#"{"email":"old@gmail.com","refresh_token":"tok"}"#,
+    )
+    .unwrap();
 
     let agent_id = AgentId::parse("antigravity").unwrap();
-    let env = HashMap::from([(
-        "GEMINI_HOME".to_string(),
-        temp.path().display().to_string(),
-    )]);
+    let env = HashMap::from([("GEMINI_HOME".to_string(), temp.path().display().to_string())]);
     persist_agent_environment(&pool, &agent_id, &env)
         .await
         .unwrap();
@@ -324,10 +258,7 @@ async fn antigravity_login_finalization_replaces_stale_catalog_with_new_account_
     .to_string();
     let agent_id = AgentId::parse("antigravity").unwrap();
     let env = HashMap::from([
-        (
-            "GEMINI_HOME".to_string(),
-            temp.path().display().to_string(),
-        ),
+        ("GEMINI_HOME".to_string(), temp.path().display().to_string()),
         ("AGY_AUTH_METHOD".to_string(), "oauth-personal".to_string()),
     ]);
     db::models::agent_management::InstallationRepository::new(pool.clone())

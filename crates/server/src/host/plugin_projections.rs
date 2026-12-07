@@ -6,12 +6,14 @@ use std::{
 
 use agents::skills::{self, PluginSkillProjectionStatus};
 use application::ApplicationError;
+use db::models::plugin_host_store::{
+    PluginAgentBindingWrite, PluginHostStore, PluginMcpBindingWrite,
+};
 use delegation::{AgentDelegationDefaults, DelegationConfig};
 use deployment::Deployment;
 use plugins::{InstalledPlugin, PluginPackage};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
 
 use crate::domains::{ServerApplicationDomains, internal_error, parse, serialize};
 
@@ -165,12 +167,17 @@ impl ServerApplicationDomains {
         skill_result.and(mcp_result)
     }
 
+    fn plugin_host_store(&self) -> PluginHostStore {
+        PluginHostStore::new(self.db_service())
+    }
+
     /// Refresh the existing bindings without opting new Agents into an update.
     pub(crate) async fn refresh_updated_plugin_projections(
         &self,
         previous: &InstalledPlugin,
         current: &InstalledPlugin,
     ) -> Result<(), ApplicationError> {
+        let store = self.plugin_host_store();
         let mut skill_result = Ok(());
         let removed = previous
             .skills
@@ -184,12 +191,10 @@ impl ServerApplicationDomains {
         {
             skill_result = Err(error);
         }
-        let bindings: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM plugin_agent_bindings_v4 WHERE plugin_id = ?")
-                .bind(current.id())
-                .fetch_one(&self.pool)
-                .await
-                .map_err(internal_error)?;
+        let bindings = store
+            .count_plugin_agent_bindings(current.id())
+            .await
+            .map_err(internal_error)?;
         if bindings > 0
             && let Err(error) = self.apply_default_plugin_skill_projections(current).await
             && skill_result.is_ok()
@@ -203,15 +208,13 @@ impl ServerApplicationDomains {
                 tracing::warn!(?error, "could not remove retired plugin MCP projection");
             }
         }
-        let bindings: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM plugin_mcp_bindings_v4 WHERE plugin_id = ?")
-                .bind(current.id())
-                .fetch_one(&self.pool)
-                .await
-                .map_err(internal_error)?;
+        let bindings = store
+            .count_plugin_mcp_bindings(current.id())
+            .await
+            .map_err(internal_error)?;
         if bindings > 0 {
             for error in configure_plugin_mcp(
-                &self.pool,
+                &store,
                 &self.plugin_control_plane,
                 &self.worker_runtime,
                 &self.host_call,
@@ -257,24 +260,10 @@ impl ServerApplicationDomains {
         &self,
         plugin_id: &str,
     ) -> Result<(), ApplicationError> {
-        sqlx::query(
-            "UPDATE plugin_agent_bindings_v4
-             SET applied = 0, pending_reason = 'plugin_disabled', updated_at = CURRENT_TIMESTAMP
-             WHERE plugin_id = ?",
-        )
-        .bind(plugin_id)
-        .execute(&self.pool)
-        .await
-        .map_err(internal_error)?;
-        sqlx::query(
-            "UPDATE plugin_mcp_bindings_v4
-             SET applied = 0, updated_at = CURRENT_TIMESTAMP WHERE plugin_id = ?",
-        )
-        .bind(plugin_id)
-        .execute(&self.pool)
-        .await
-        .map_err(internal_error)?;
-        Ok(())
+        self.plugin_host_store()
+            .mark_plugin_bindings_disabled(plugin_id)
+            .await
+            .map_err(internal_error)
     }
 
     pub(crate) async fn refresh_official_product_runtime(&self) -> Result<(), ApplicationError> {
@@ -391,43 +380,33 @@ impl ServerApplicationDomains {
                         .or_insert(ready);
                     outcomes
                 });
-        let mut transaction = self.pool.begin().await.map_err(internal_error)?;
-        for agent_id in known {
-            let wanted = desired.contains(agent_id);
-            let applied = wanted
-                && (installed.is_empty() || installed.contains(agent_id))
-                && outcomes.get(agent_id.as_str()) == Some(&true);
-            let pending_reason = if wanted && !installed.is_empty() && !installed.contains(agent_id)
-            {
-                Some("agent_not_installed")
-            } else if wanted && !applied {
-                Some("projection_incomplete")
-            } else {
-                None
-            };
-            sqlx::query(
-                "INSERT INTO plugin_agent_bindings_v4
-                     (plugin_id, agent_id, desired, applied, pending_reason, error_code, error_message, updated_at)
-                 VALUES (?, ?, ?, ?, ?, NULL, NULL, CURRENT_TIMESTAMP)
-                 ON CONFLICT(plugin_id, agent_id) DO UPDATE SET
-                     desired = excluded.desired,
-                     applied = excluded.applied,
-                     pending_reason = excluded.pending_reason,
-                     error_code = NULL,
-                     error_message = NULL,
-                     updated_at = CURRENT_TIMESTAMP",
-            )
-            .bind(plugin_id)
-            .bind(agent_id)
-            .bind(i64::from(wanted))
-            .bind(i64::from(applied))
-            .bind(pending_reason)
-            .execute(&mut *transaction)
+        let bindings = known
+            .iter()
+            .map(|agent_id| {
+                let wanted = desired.contains(agent_id);
+                let applied = wanted
+                    && (installed.is_empty() || installed.contains(agent_id))
+                    && outcomes.get(agent_id.as_str()) == Some(&true);
+                let pending_reason =
+                    if wanted && !installed.is_empty() && !installed.contains(agent_id) {
+                        Some("agent_not_installed".to_owned())
+                    } else if wanted && !applied {
+                        Some("projection_incomplete".to_owned())
+                    } else {
+                        None
+                    };
+                PluginAgentBindingWrite {
+                    agent_id: agent_id.clone(),
+                    desired: wanted,
+                    applied,
+                    pending_reason,
+                }
+            })
+            .collect::<Vec<_>>();
+        self.plugin_host_store()
+            .upsert_plugin_agent_bindings(plugin_id, &bindings)
             .await
-            .map_err(internal_error)?;
-        }
-        transaction.commit().await.map_err(internal_error)?;
-        Ok(())
+            .map_err(internal_error)
     }
 
     async fn desired_bound_agents(
@@ -437,26 +416,14 @@ impl ServerApplicationDomains {
         let known = skills::skill_capable_agent_ids()
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let saved = sqlx::query_scalar::<_, String>(
-            "SELECT agent_id FROM plugin_agent_bindings_v4
-             WHERE plugin_id = ? AND desired = 1",
-        )
-        .bind(plugin_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal_error)?;
-        let has_saved = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM plugin_agent_bindings_v4 WHERE plugin_id = ?",
-        )
-        .bind(plugin_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(internal_error)?
-            > 0;
-        if has_saved {
-            Ok((saved.into_iter().collect(), false))
-        } else {
-            Ok((known, true))
+        match self
+            .plugin_host_store()
+            .saved_desired_agent_bindings(plugin_id)
+            .await
+            .map_err(internal_error)?
+        {
+            Some(saved) => Ok((saved, false)),
+            None => Ok((known, true)),
         }
     }
 
@@ -467,27 +434,12 @@ impl ServerApplicationDomains {
         let known = skills::skill_capable_agent_ids()
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let saved = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT agent_id FROM plugin_mcp_bindings_v4
-             WHERE plugin_id = ? AND desired = 1",
-        )
-        .bind(plugin_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal_error)?;
-        let has_saved = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM plugin_mcp_bindings_v4 WHERE plugin_id = ?",
-        )
-        .bind(plugin_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(internal_error)?
-            > 0;
-        let desired = if has_saved {
-            saved.into_iter().collect()
-        } else {
-            known.clone()
-        };
+        let desired = self
+            .plugin_host_store()
+            .saved_desired_mcp_agents(plugin_id)
+            .await
+            .map_err(internal_error)?
+            .unwrap_or_else(|| known.clone());
         Ok((known, desired))
     }
 
@@ -497,8 +449,9 @@ impl ServerApplicationDomains {
         all_agents: bool,
         desired: &BTreeSet<String>,
     ) -> Vec<String> {
+        let store = self.plugin_host_store();
         configure_plugin_mcp(
-            &self.pool,
+            &store,
             &self.plugin_control_plane,
             &self.worker_runtime,
             &self.host_call,
@@ -561,8 +514,7 @@ async fn sync_host_delegation_native_mcp(gate: &plugins::OfficialMcpRuntime, ena
     };
     let token = gate.superagent_token();
     let features = plugins::superagent_mcp_features(enabled, false, gate.session_features());
-    let exposure_mode =
-        plugins::resolve_mcp_exposure_mode(gate.mcp_exposure_mode_str(), "native");
+    let exposure_mode = plugins::resolve_mcp_exposure_mode(gate.mcp_exposure_mode_str(), "native");
     let spec = plugins::host_family_stdio_spec_with_exposure(
         &command.to_string_lossy(),
         "superagent",
@@ -827,28 +779,22 @@ enum McpProjectionSelection<'a> {
 }
 
 async fn configure_plugin_mcp(
-    pool: &SqlitePool,
+    store: &PluginHostStore,
     control_plane: &plugins::PluginControlPlane,
     worker_runtime: &plugins::PluginWorkerRuntimeProvider,
     host_call: &plugins::PluginHostCall,
     plugin: &InstalledPlugin,
     selection: McpProjectionSelection<'_>,
 ) -> Vec<String> {
-    let saved = match sqlx::query_as::<_, (String, String, bool)>(
-        "SELECT mcp_id, agent_id, desired FROM plugin_mcp_bindings_v4 WHERE plugin_id = ?",
-    )
-    .bind(plugin.id())
-    .fetch_all(pool)
-    .await
-    {
+    let saved = match store.list_plugin_mcp_bindings(plugin.id()).await {
         Ok(saved) => saved,
         Err(error) => return vec![format!("control-plane binding read: {error}")],
     };
     let mut desired_by_server = BTreeMap::<String, BTreeSet<String>>::new();
-    for (server_id, agent_id, wanted) in saved {
-        let desired = desired_by_server.entry(server_id).or_default();
-        if wanted {
-            desired.insert(agent_id);
+    for binding in saved {
+        let desired = desired_by_server.entry(binding.mcp_id).or_default();
+        if binding.desired {
+            desired.insert(binding.agent_id);
         }
     }
     let existing_agents: BTreeSet<_> = desired_by_server.values().flatten().cloned().collect();
@@ -864,12 +810,9 @@ async fn configure_plugin_mcp(
         .keys()
         .filter(|id| !servers.contains_key(*id))
     {
-        if let Err(error) =
-            sqlx::query("DELETE FROM plugin_mcp_bindings_v4 WHERE plugin_id = ? AND mcp_id = ?")
-                .bind(plugin.id())
-                .bind(retired)
-                .execute(pool)
-                .await
+        if let Err(error) = store
+            .delete_plugin_mcp_bindings_for_server(plugin.id(), retired)
+            .await
         {
             errors.push(format!("{retired} binding removal: {error}"));
         }
@@ -951,7 +894,7 @@ async fn configure_plugin_mcp(
         }
         errors.extend(
             persist_plugin_mcp_outcome(
-                pool,
+                store,
                 plugin.id(),
                 &server_id,
                 desired,
@@ -965,7 +908,7 @@ async fn configure_plugin_mcp(
 }
 
 async fn persist_plugin_mcp_outcome(
-    pool: &SqlitePool,
+    store: &PluginHostStore,
     plugin_id: &str,
     server_id: &str,
     desired: &BTreeSet<String>,
@@ -981,29 +924,20 @@ async fn persist_plugin_mcp_outcome(
         let binding_error_code =
             (wanted && error_message.is_some()).then_some("mcp_projection_failed");
         let binding_error_message = if wanted { error_message } else { None };
-        if let Err(error) = sqlx::query(
-                "INSERT INTO plugin_mcp_bindings_v4
-                     (plugin_id, mcp_id, agent_id, desired, applied, error_code, error_message, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                 ON CONFLICT(plugin_id, mcp_id, agent_id) DO UPDATE SET
-                     desired = excluded.desired,
-                     applied = excluded.applied,
-                     error_code = excluded.error_code,
-                     error_message = excluded.error_message,
-                     updated_at = CURRENT_TIMESTAMP",
-            )
-            .bind(plugin_id)
-            .bind(server_id)
-            .bind(agent_id)
-            .bind(i64::from(wanted))
-            .bind(i64::from(wanted && applied))
-            .bind(binding_error_code)
-            .bind(binding_error_message)
-            .execute(pool)
+        if let Err(error) = store
+            .upsert_plugin_mcp_binding(&PluginMcpBindingWrite {
+                plugin_id,
+                mcp_id: server_id,
+                agent_id,
+                desired: wanted,
+                applied: wanted && applied,
+                error_code: binding_error_code,
+                error_message: binding_error_message,
+            })
             .await
-            {
-                errors.push(format!("{server_id}/{agent_id} binding: {error}"));
-            }
+        {
+            errors.push(format!("{server_id}/{agent_id} binding: {error}"));
+        }
     }
     errors
 }
@@ -1238,14 +1172,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_update_failure_preserves_each_servers_desired_agents() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&pool)
+        let store = PluginHostStore::in_memory_migrated_for_tests()
             .await
             .unwrap();
         let plugin_id = format!("test.mcp-update-{}", uuid::Uuid::new_v4());
@@ -1253,7 +1180,7 @@ mod tests {
         let second = BTreeSet::from(["claude_code".to_owned()]);
         for (server, desired) in [("first", &first), ("second", &second), ("retired", &first)] {
             assert!(
-                persist_plugin_mcp_outcome(&pool, &plugin_id, server, desired, true, None)
+                persist_plugin_mcp_outcome(&store, &plugin_id, server, desired, true, None)
                     .await
                     .is_empty()
             );
@@ -1281,7 +1208,7 @@ mod tests {
             plugins::PluginHostCall::new(std::sync::Arc::new(plugins::DenyCapabilityBroker));
         for _ in 0..2 {
             let errors = configure_plugin_mcp(
-                &pool,
+                &store,
                 &plane,
                 &runtime,
                 &host_call,
@@ -1294,37 +1221,41 @@ mod tests {
                     .iter()
                     .any(|error| error.contains("requires an active Worker"))
             );
-            let wanted: Vec<(String, String, bool, Option<String>)> = sqlx::query_as("SELECT mcp_id, agent_id, applied, error_code FROM plugin_mcp_bindings_v4 WHERE plugin_id = ? AND desired = 1 ORDER BY mcp_id, agent_id")
-                .bind(&plugin_id).fetch_all(&pool).await.unwrap();
+            let wanted = store
+                .list_desired_plugin_mcp_binding_statuses(&plugin_id)
+                .await
+                .unwrap();
             assert_eq!(
                 wanted,
                 vec![
-                    (
-                        "first".into(),
-                        "codex".into(),
-                        false,
-                        Some("mcp_projection_failed".into())
-                    ),
-                    (
-                        "second".into(),
-                        "claude_code".into(),
-                        false,
-                        Some("mcp_projection_failed".into())
-                    ),
+                    db::models::plugin_host_store::PluginMcpBindingStatus {
+                        mcp_id: "first".into(),
+                        agent_id: "codex".into(),
+                        applied: false,
+                        error_code: Some("mcp_projection_failed".into()),
+                    },
+                    db::models::plugin_host_store::PluginMcpBindingStatus {
+                        mcp_id: "second".into(),
+                        agent_id: "claude_code".into(),
+                        applied: false,
+                        error_code: Some("mcp_projection_failed".into()),
+                    },
                 ]
             );
-            let retired: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plugin_mcp_bindings_v4 WHERE plugin_id = ? AND mcp_id = 'retired'")
-                .bind(&plugin_id).fetch_one(&pool).await.unwrap();
+            let retired = store
+                .count_plugin_mcp_bindings_for_server(&plugin_id, "retired", false)
+                .await
+                .unwrap();
             assert_eq!(retired, 0);
         }
         // Explicitly opting out remains an opt-out after another failed refresh.
         assert!(
-            persist_plugin_mcp_outcome(&pool, &plugin_id, "first", &BTreeSet::new(), false, None)
+            persist_plugin_mcp_outcome(&store, &plugin_id, "first", &BTreeSet::new(), false, None)
                 .await
                 .is_empty()
         );
         configure_plugin_mcp(
-            &pool,
+            &store,
             &plane,
             &runtime,
             &host_call,
@@ -1332,8 +1263,10 @@ mod tests {
             McpProjectionSelection::Refresh,
         )
         .await;
-        let first_wanted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plugin_mcp_bindings_v4 WHERE plugin_id = ? AND mcp_id = 'first' AND desired = 1")
-            .bind(&plugin_id).fetch_one(&pool).await.unwrap();
+        let first_wanted = store
+            .count_plugin_mcp_bindings_for_server(&plugin_id, "first", true)
+            .await
+            .unwrap();
         assert_eq!(first_wanted, 0);
     }
 

@@ -1023,3 +1023,69 @@ fn parse_run_status(raw: &str) -> Result<RunStatus, String> {
 fn protocol_error(error: impl std::fmt::Display) -> sqlx::Error {
     sqlx::Error::Protocol(error.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use chrono::Utc;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::SqliteAutomationStore;
+
+    #[tokio::test]
+    async fn legacy_automation_timezone_is_resolved_exactly_once() {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory database");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("initial migrations");
+        let store = SqliteAutomationStore::new(pool.clone());
+        let draft = automation::BuiltinTemplateCatalog::all().remove(0).draft;
+        let record = store.create(draft, Utc::now()).await.expect("automation");
+        sqlx::query(
+            "INSERT INTO automation_legacy_evidence
+             (automation_id,evidence_json,captured_at)
+             VALUES (?,json_object('timezone_resolution','legacy_local_pending'),?)",
+        )
+        .bind(record.id)
+        .bind(Utc::now())
+        .execute(&pool)
+        .await
+        .expect("pending evidence");
+
+        db::resolve_legacy_automation_timezones(&pool)
+            .await
+            .expect("first resolution");
+        let evidence: String = sqlx::query_scalar(
+            "SELECT evidence_json FROM automation_legacy_evidence WHERE automation_id = ?",
+        )
+        .bind(record.id)
+        .fetch_one(&pool)
+        .await
+        .expect("resolved evidence");
+        assert!(evidence.contains(r#""timezone_resolution":"resolved""#));
+
+        sqlx::query("UPDATE automations SET timezone = 'Etc/GMT+1' WHERE id = ?")
+            .bind(record.id)
+            .execute(&pool)
+            .await
+            .expect("simulate moved data directory");
+        db::resolve_legacy_automation_timezones(&pool)
+            .await
+            .expect("second startup");
+        let timezone: String = sqlx::query_scalar("SELECT timezone FROM automations WHERE id = ?")
+            .bind(record.id)
+            .fetch_one(&pool)
+            .await
+            .expect("timezone");
+        assert_eq!(timezone, "Etc/GMT+1");
+    }
+}

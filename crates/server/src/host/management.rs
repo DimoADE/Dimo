@@ -29,14 +29,16 @@ use api_types::{
 };
 use application::ApplicationError;
 use chrono::Utc;
-use db::models::agent_management::RegistrySnapshotRepository;
+use db::{
+    DbPool,
+    models::{agent_host_store, agent_management::RegistrySnapshotRepository},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use services::services::{
     agent_management::AgentManagementApplicationService, agent_registry::AgentRegistrySnapshotStore,
 };
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
 
 pub(crate) use self::diagnostics_and_env::{discover_profile_acp, probe_first_output_line};
 use self::{
@@ -97,21 +99,18 @@ pub(crate) struct CheckUpdateArgs {
     pub(crate) force: Option<bool>,
 }
 
-pub async fn dispatch_preflight(pool: &SqlitePool, args: Value) -> Result<Value, ApplicationError> {
+pub async fn dispatch_preflight(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let args: PreflightArgs = parse(args)?;
     serialize(preflight(pool, args.agent_id, args.scope.as_deref()).await?)
 }
 
-pub async fn dispatch_diagnostics(
-    pool: &SqlitePool,
-    args: Value,
-) -> Result<Value, ApplicationError> {
+pub async fn dispatch_diagnostics(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse(args)?;
     serialize(diagnostics(pool, args.agent_id).await?)
 }
 
 pub async fn dispatch_mark_diagnostics_read(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse(args)?;
@@ -120,7 +119,7 @@ pub async fn dispatch_mark_diagnostics_read(
 }
 
 pub async fn dispatch_clear_diagnostics(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse(args)?;
@@ -129,14 +128,14 @@ pub async fn dispatch_clear_diagnostics(
 }
 
 pub async fn dispatch_environment_diagnostics(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse(args)?;
     serialize(environment_diagnostics(pool, args.agent_id).await?)
 }
 
-pub async fn dispatch_actions(pool: &SqlitePool, args: Value) -> Result<Value, ApplicationError> {
+pub async fn dispatch_actions(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
     let args: AgentIdArgs = parse(args)?;
     match instance_scope::resolve_management_instance_scope(
@@ -156,7 +155,7 @@ pub async fn dispatch_actions(pool: &SqlitePool, args: Value) -> Result<Value, A
 }
 
 pub async fn dispatch_run_action(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     args: Value,
 ) -> Result<Value, ApplicationError> {
@@ -186,7 +185,7 @@ pub async fn dispatch_run_action(
 }
 
 pub async fn dispatch_account_flow(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     args: Value,
 ) -> Result<Value, ApplicationError> {
@@ -209,7 +208,7 @@ pub async fn dispatch_account_flow(
     }
 }
 
-pub async fn dispatch_auth_mode(pool: &SqlitePool, args: Value) -> Result<Value, ApplicationError> {
+pub async fn dispatch_auth_mode(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
     let args: AgentIdArgs = parse(args)?;
     match instance_scope::resolve_management_instance_scope(
@@ -228,10 +227,7 @@ pub async fn dispatch_auth_mode(pool: &SqlitePool, args: Value) -> Result<Value,
     }
 }
 
-pub async fn dispatch_auth_mode_set(
-    pool: &SqlitePool,
-    args: Value,
-) -> Result<Value, ApplicationError> {
+pub async fn dispatch_auth_mode_set(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let instance_id = instance_scope::extract_provider_instance_id(&args);
     let args: AuthModeSetArgs = parse(args)?;
     match instance_scope::resolve_management_instance_scope(
@@ -258,7 +254,7 @@ pub async fn dispatch_auth_mode_set(
 }
 
 pub async fn check_update(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: CheckUpdateArgs,
     freshness: RegistryCacheFreshness,
 ) -> Result<AgentUpdateCheckView, ApplicationError> {
@@ -335,7 +331,7 @@ pub async fn dispatch_discovery_progress(
 }
 
 pub async fn preflight(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
     scope: Option<&str>,
 ) -> Result<AgentPreflightView, ApplicationError> {
@@ -726,7 +722,7 @@ async fn resolve_required_agent_runtime(
 }
 
 async fn reconcile_legacy_shim_lock(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     native_path: Option<&Path>,
     probed_version: Option<&str>,
@@ -744,78 +740,44 @@ async fn reconcile_legacy_shim_lock(
 }
 
 pub async fn diagnostics(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
 ) -> Result<Vec<AgentDiagnosticView>, ApplicationError> {
-    let rows = sqlx::query_as::<
-        _,
-        (
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            String,
-            Option<String>,
-        ),
-    >(
-        r#"SELECT id, operation_kind, severity, message, redacted_output, created_at, read_at
-           FROM agent_diagnostic WHERE agent_id = ?
-           ORDER BY created_at DESC, id DESC LIMIT 20"#,
-    )
-    .bind(agent_id.as_str())
-    .fetch_all(pool)
-    .await
-    .map_err(internal_error)?;
+    let rows = agent_host_store::list_agent_diagnostics(pool, agent_id.as_str(), 20)
+        .await
+        .map_err(internal_error)?;
     Ok(rows
         .into_iter()
-        .map(
-            |(id, operation_kind, severity, message, redacted_output, created_at, read_at)| {
-                AgentDiagnosticView {
-                    id,
-                    agent_id: agent_id.clone(),
-                    operation_kind,
-                    severity,
-                    message,
-                    redacted_output,
-                    created_at,
-                    read: read_at.is_some(),
-                }
-            },
-        )
+        .map(|row| AgentDiagnosticView {
+            id: row.id,
+            agent_id: agent_id.clone(),
+            operation_kind: row.operation_kind,
+            severity: row.severity,
+            message: row.message,
+            redacted_output: row.redacted_output,
+            created_at: row.created_at,
+            read: row.read_at.is_some(),
+        })
         .collect())
 }
 
 pub async fn mark_diagnostics_read(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<(), ApplicationError> {
-    sqlx::query(
-        r#"UPDATE agent_diagnostic
-           SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
-           WHERE agent_id = ? AND read_at IS NULL"#,
-    )
-    .bind(agent_id.as_str())
-    .execute(pool)
-    .await
-    .map_err(internal_error)?;
-    Ok(())
+    agent_host_store::mark_agent_diagnostics_read(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)
 }
 
-pub async fn clear_diagnostics(
-    pool: &SqlitePool,
-    agent_id: &AgentId,
-) -> Result<(), ApplicationError> {
-    sqlx::query("DELETE FROM agent_diagnostic WHERE agent_id = ?")
-        .bind(agent_id.as_str())
-        .execute(pool)
+pub async fn clear_diagnostics(pool: &DbPool, agent_id: &AgentId) -> Result<(), ApplicationError> {
+    agent_host_store::clear_agent_diagnostics(pool, agent_id.as_str())
         .await
-        .map_err(internal_error)?;
-    Ok(())
+        .map_err(internal_error)
 }
 
 pub async fn environment_diagnostics(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
 ) -> Result<AgentEnvironmentDiagnosticsView, ApplicationError> {
     let catalog = BuiltInProfileCatalog::management();
@@ -829,7 +791,7 @@ pub async fn environment_diagnostics(
 }
 
 pub async fn actions(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
 ) -> Result<AgentManagementActionsView, ApplicationError> {
     let catalog = BuiltInProfileCatalog::management();
@@ -872,7 +834,7 @@ pub async fn actions(
 
 #[cfg(test)]
 pub async fn run_action(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
     action_id: String,
 ) -> Result<AgentManagementActionReceipt, ApplicationError> {
@@ -880,7 +842,7 @@ pub async fn run_action(
 }
 
 async fn run_action_with_runtime(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     agent_id: AgentId,
     action_id: String,
@@ -976,7 +938,7 @@ async fn run_action_with_runtime(
 }
 
 async fn account_flow_status_with_runtime(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_runtime: Option<&Arc<agents::AgentRuntime>>,
     agent_id: AgentId,
 ) -> Result<AgentAccountFlowView, ApplicationError> {
@@ -1042,7 +1004,7 @@ async fn account_flow_status_with_runtime(
 }
 
 pub async fn auth_mode(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
 ) -> Result<AgentAuthModeView, ApplicationError> {
     let env = read_agent_environment(pool, &agent_id).await?;
@@ -1050,7 +1012,7 @@ pub async fn auth_mode(
 }
 
 pub async fn auth_mode_set(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
     mode: String,
     api_key: Option<String>,
@@ -1117,7 +1079,7 @@ pub async fn discovery_progress(
 }
 
 async fn set_codex_auth_mode(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
     mode: &str,
     api_key: Option<&str>,
@@ -1153,7 +1115,7 @@ async fn set_codex_auth_mode(
 }
 
 async fn auth_mode_preflight_item(
-    _pool: &SqlitePool,
+    _pool: &DbPool,
     agent_id: &AgentId,
     env: &HashMap<String, String>,
     authentication: AgentAuthenticationStatus,
@@ -1204,7 +1166,7 @@ async fn auth_mode_preflight_item(
 }
 
 pub(crate) async fn persist_observed_authentication(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<AgentAuthenticationStatus, ApplicationError> {
     let env = read_agent_environment(pool, agent_id).await?;
@@ -1214,7 +1176,7 @@ pub(crate) async fn persist_observed_authentication(
 }
 
 async fn persist_authentication_probe(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     authentication: AgentAuthenticationStatus,
 ) -> Result<(), ApplicationError> {
@@ -1232,7 +1194,7 @@ async fn persist_authentication_probe(
 }
 
 async fn observed_authentication(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     env: &HashMap<String, String>,
 ) -> AgentAuthenticationStatus {
@@ -1306,18 +1268,11 @@ async fn observed_authentication(
     )
 }
 
-async fn recorded_authentication(
-    pool: &SqlitePool,
-    agent_id: &AgentId,
-) -> AgentAuthenticationStatus {
-    let value = sqlx::query_scalar::<_, String>(
-        "SELECT authentication FROM agent_probe WHERE agent_id = ?",
-    )
-    .bind(agent_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+async fn recorded_authentication(pool: &DbPool, agent_id: &AgentId) -> AgentAuthenticationStatus {
+    let value = agent_host_store::find_recorded_authentication(pool, agent_id.as_str())
+        .await
+        .ok()
+        .flatten();
     match value.as_deref() {
         Some("account") => AgentAuthenticationStatus::Account,
         Some("api_key") => AgentAuthenticationStatus::ApiKey,
@@ -1328,32 +1283,22 @@ async fn recorded_authentication(
 }
 
 async fn installed_components(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<Vec<InstalledComponent>, ApplicationError> {
-    let rows = sqlx::query_as::<_, (String, String, String, String)>(
-        r#"SELECT component.component_kind, component.absolute_path,
-                  component.version, component.ownership
-           FROM agent_installation installation
-           JOIN agent_install_component component
-             ON component.lock_id = installation.current_lock_id
-           WHERE installation.agent_id = ?
-           ORDER BY component.component_kind"#,
-    )
-    .bind(agent_id.as_str())
-    .fetch_all(pool)
-    .await
-    .map_err(internal_error)?;
+    let rows = agent_host_store::list_installed_components(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
     Ok(rows
         .into_iter()
-        .map(|(kind, path, version, ownership)| {
-            let path = PathBuf::from(path);
+        .map(|row| {
+            let path = PathBuf::from(row.absolute_path);
             InstalledComponent {
                 exists: path.is_file(),
-                kind,
+                kind: row.component_kind,
                 path,
-                version,
-                ownership,
+                version: row.version,
+                ownership: row.ownership,
             }
         })
         .collect())
@@ -1365,7 +1310,7 @@ pub(crate) struct ResolvedManagementProgram {
 }
 
 pub(crate) async fn resolve_management_action_program(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     action: &agents::ProfileManagementAction,
     environment: &HashMap<String, String>,
@@ -1389,33 +1334,24 @@ pub(crate) async fn resolve_management_action_program(
 }
 
 pub(crate) async fn resolve_management_program(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     program: &str,
     environment: &HashMap<String, String>,
 ) -> Option<PathBuf> {
-    let components = sqlx::query_scalar::<_, String>(
-        r#"SELECT component.absolute_path
-           FROM agent_installation installation
-           JOIN agent_install_component component ON component.lock_id = installation.current_lock_id
-           WHERE installation.agent_id = ?
-           ORDER BY CASE component.component_kind WHEN 'agent_runtime' THEN 0 ELSE 1 END"#,
+    let components = agent_host_store::list_installed_component_paths_prioritizing_runtime(
+        pool,
+        agent_id.as_str(),
     )
-    .bind(agent_id.as_str())
-    .fetch_all(pool)
     .await
     .ok()?;
     resolve_management_program_from_components(agent_id, program, environment, &components).await
 }
 
-async fn require_membership(pool: &SqlitePool, agent_id: &AgentId) -> Result<(), ApplicationError> {
-    let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM agent_membership WHERE agent_id = ?)",
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(pool)
-    .await
-    .map_err(internal_error)?;
+async fn require_membership(pool: &DbPool, agent_id: &AgentId) -> Result<(), ApplicationError> {
+    let exists = agent_host_store::agent_membership_exists(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
     if exists {
         Ok(())
     } else {
@@ -1424,41 +1360,28 @@ async fn require_membership(pool: &SqlitePool, agent_id: &AgentId) -> Result<(),
 }
 
 pub(crate) async fn read_agent_environment(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<HashMap<String, String>, ApplicationError> {
-    let env_json = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT env_json FROM agent_setting WHERE agent_type = ?",
-    )
-    .bind(agent_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .map_err(internal_error)?
-    .flatten();
+    let env_json = agent_host_store::find_agent_env_json(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
     parse_agent_env(env_json.as_deref()).map_err(internal_error)
 }
 
 pub(crate) async fn persist_agent_environment(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     env: &HashMap<String, String>,
 ) -> Result<(), ApplicationError> {
     let env_json = serde_json::to_string(env).map_err(internal_error)?;
-    sqlx::query(
-        r#"INSERT INTO agent_setting (agent_type, env_json)
-           VALUES (?, ?)
-           ON CONFLICT(agent_type) DO UPDATE SET env_json = excluded.env_json"#,
-    )
-    .bind(agent_id.as_str())
-    .bind(env_json)
-    .execute(pool)
-    .await
-    .map_err(internal_error)?;
-    Ok(())
+    agent_host_store::upsert_agent_env_json(pool, agent_id.as_str(), &env_json)
+        .await
+        .map_err(internal_error)
 }
 
 pub(crate) async fn dispatch_environment(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse(args)?;
@@ -1469,7 +1392,7 @@ pub(crate) async fn dispatch_environment(
 }
 
 pub(crate) async fn dispatch_environment_write(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<(AgentId, Value), ApplicationError> {
     #[derive(Deserialize)]

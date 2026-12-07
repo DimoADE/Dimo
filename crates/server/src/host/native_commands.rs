@@ -13,9 +13,9 @@ use api_types::{
     PiTrustSetRequest, PiTrustWorkspaceRequest,
 };
 use application::ApplicationError;
+use db::DbPool;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
-use sqlx::SqlitePool;
 
 use super::{
     management::{
@@ -53,7 +53,7 @@ fn require_home() -> Result<PathBuf, ApplicationError> {
 }
 
 async fn env_for(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<HashMap<String, String>, ApplicationError> {
     management::read_agent_environment(pool, agent_id).await
@@ -148,7 +148,7 @@ pub async fn dispatch_codex_request_device_code() -> Result<Value, ApplicationEr
 }
 
 pub async fn dispatch_codex_poll_device_code(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -169,7 +169,7 @@ pub async fn dispatch_codex_poll_device_code(
 }
 
 pub async fn dispatch_model_catalog(
-    pool: &SqlitePool,
+    pool: &DbPool,
     command: &str,
     args: Value,
 ) -> Result<Value, ApplicationError> {
@@ -267,7 +267,7 @@ pub async fn dispatch_model_catalog(
     }
 }
 
-pub async fn dispatch_codex_catalog_config(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_codex_catalog_config(pool: &DbPool) -> Result<Value, ApplicationError> {
     let agent_id = AgentId::parse("codex").map_err(internal_error)?;
     let env = env_for(pool, &agent_id).await?;
     let home = require_home()?;
@@ -280,7 +280,7 @@ pub async fn dispatch_codex_catalog_config(pool: &SqlitePool) -> Result<Value, A
 }
 
 pub async fn dispatch_codex_catalog_apply(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: CodexModelCatalogConfigRequest = parse_request(args)?;
@@ -301,7 +301,7 @@ pub async fn dispatch_codex_catalog_apply(
 }
 
 pub async fn dispatch_model_providers(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -317,7 +317,7 @@ pub async fn dispatch_model_providers(
 }
 
 pub async fn dispatch_model_provider_save(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<(AgentId, Option<String>, Value), ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -340,7 +340,7 @@ pub async fn dispatch_model_provider_save(
 }
 
 pub async fn dispatch_model_provider_delete(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<(AgentId, Option<String>, Value), ApplicationError> {
     #[derive(Deserialize)]
@@ -390,7 +390,7 @@ pub async fn dispatch_model_provider_delete(
 }
 
 pub async fn dispatch_model_provider_bind(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<(AgentId, Option<String>, Value), ApplicationError> {
     #[derive(Deserialize)]
@@ -457,7 +457,7 @@ pub async fn dispatch_model_provider_bind(
 }
 
 pub async fn dispatch_model_provider_probe(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -504,7 +504,7 @@ pub async fn dispatch_model_provider_probe(
 }
 
 pub async fn dispatch_model_provider_import_preview(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     #[derive(Deserialize)]
@@ -526,7 +526,7 @@ pub async fn dispatch_model_provider_import_preview(
 }
 
 pub async fn dispatch_model_provider_import(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<(AgentId, Option<String>, Value), ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -551,13 +551,13 @@ pub async fn dispatch_model_provider_import(
     ))
 }
 
-pub async fn dispatch_pi_configuration(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_pi_configuration(pool: &DbPool) -> Result<Value, ApplicationError> {
     let home = require_home()?;
     serialize(pi_configuration::load(pool, &home).await.map_err(bad)?)
 }
 
 pub async fn dispatch_pi_credentials_save(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: PiCredentialsSaveRequest = parse_request(args)?;
@@ -570,7 +570,7 @@ pub async fn dispatch_pi_credentials_save(
 }
 
 pub async fn dispatch_pi_runtime_save(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: PiRuntimeSaveRequest = parse_request(args)?;
@@ -587,7 +587,7 @@ pub async fn dispatch_pi_command_validate(args: Value) -> Result<Value, Applicat
 }
 
 pub async fn dispatch_pi_project_trust_state(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: PiTrustWorkspaceRequest = parse_request(args)?;
@@ -596,7 +596,7 @@ pub async fn dispatch_pi_project_trust_state(
 }
 
 pub async fn dispatch_pi_project_trust_set(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: PiTrustSetRequest = parse_request(args)?;
@@ -605,7 +605,7 @@ pub async fn dispatch_pi_project_trust_set(
 }
 
 pub async fn dispatch_pi_project_trust_acknowledge(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: PiTrustWorkspaceRequest = parse_request(args)?;
@@ -617,20 +617,17 @@ pub async fn dispatch_pi_project_trust_acknowledge(
     )
 }
 
-pub async fn dispatch_pi_trust_entries(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_pi_trust_entries(pool: &DbPool) -> Result<Value, ApplicationError> {
     let home = require_home()?;
     serialize(pi_trust::entries(pool, &home).await.map_err(bad)?)
 }
 
-pub async fn dispatch_pi_plugins(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_pi_plugins(pool: &DbPool) -> Result<Value, ApplicationError> {
     let home = require_home()?;
     serialize(pi_plugins::list_plugins(pool, &home).await.map_err(bad)?)
 }
 
-pub async fn dispatch_pi_plugin_add(
-    pool: &SqlitePool,
-    args: Value,
-) -> Result<Value, ApplicationError> {
+pub async fn dispatch_pi_plugin_add(pool: &DbPool, args: Value) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
     let spec = args
         .spec
@@ -645,7 +642,7 @@ pub async fn dispatch_pi_plugin_add(
 }
 
 pub async fn dispatch_pi_plugin_remove(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
@@ -661,7 +658,7 @@ pub async fn dispatch_pi_plugin_remove(
     serialize(view)
 }
 
-pub async fn dispatch_dsh_providers(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_dsh_providers(pool: &DbPool) -> Result<Value, ApplicationError> {
     let agent_id = AgentId::parse("deepseek_harness").map_err(internal_error)?;
     let env = env_for(pool, &agent_id).await?;
     let home = require_home()?;
@@ -690,7 +687,7 @@ pub async fn dispatch_dsh_providers(pool: &SqlitePool) -> Result<Value, Applicat
 }
 
 pub async fn dispatch_dsh_provider_save(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: DshProviderSaveRequest = parse_request(args)?;
@@ -721,7 +718,7 @@ pub async fn dispatch_dsh_provider_save(
 }
 
 pub async fn dispatch_dsh_provider_delete(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: ProviderIdArgs = parse_request(args)?;
@@ -752,7 +749,7 @@ pub async fn dispatch_dsh_provider_delete(
 }
 
 pub async fn dispatch_dsh_provider_discover(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: DshDiscoverArgs = parse_request(args)?;
@@ -773,7 +770,7 @@ pub async fn dispatch_dsh_provider_discover(
     )
 }
 
-pub async fn dispatch_dsh_plugins(pool: &SqlitePool) -> Result<Value, ApplicationError> {
+pub async fn dispatch_dsh_plugins(pool: &DbPool) -> Result<Value, ApplicationError> {
     let agent_id = AgentId::parse("deepseek_harness").map_err(internal_error)?;
     let env = env_for(pool, &agent_id).await?;
     let home = require_home()?;
@@ -782,7 +779,7 @@ pub async fn dispatch_dsh_plugins(pool: &SqlitePool) -> Result<Value, Applicatio
 }
 
 pub async fn dispatch_dsh_plugin_add(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
@@ -799,7 +796,7 @@ pub async fn dispatch_dsh_plugin_add(
 }
 
 pub async fn dispatch_dsh_plugin_remove(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
@@ -825,7 +822,7 @@ struct MusePluginEnabledArgs {
 }
 
 pub async fn dispatch_cli_plugin_command(
-    pool: &SqlitePool,
+    pool: &DbPool,
     command: application::DomainCommand,
     args: Value,
 ) -> Result<Value, ApplicationError> {
@@ -910,7 +907,7 @@ pub async fn dispatch_cli_plugin_command(
 }
 
 pub async fn dispatch_opencode_plugin_list(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let agent_id = optional_coding_agent_id(args)?;
@@ -919,7 +916,7 @@ pub async fn dispatch_opencode_plugin_list(
 }
 
 pub async fn dispatch_opencode_plugin_install(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args).unwrap_or(PluginSpecArgs {
@@ -938,7 +935,7 @@ pub async fn dispatch_opencode_plugin_install(
 }
 
 pub async fn dispatch_opencode_plugin_add(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
@@ -956,7 +953,7 @@ pub async fn dispatch_opencode_plugin_add(
 }
 
 pub async fn dispatch_opencode_plugin_uninstall(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: PluginSpecArgs = parse_request(args)?;
@@ -990,7 +987,7 @@ pub async fn dispatch_opencode_provider_catalog(args: Value) -> Result<Value, Ap
 }
 
 pub async fn dispatch_opencode_provider_connections(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let agent_id = optional_coding_agent_id(args)?;
@@ -1001,7 +998,7 @@ pub async fn dispatch_opencode_provider_connections(
 }
 
 pub async fn dispatch_opencode_provider_connect(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let agent_id = optional_coding_agent_id(args.clone())?;
@@ -1013,7 +1010,7 @@ pub async fn dispatch_opencode_provider_connect(
 }
 
 pub async fn dispatch_opencode_provider_disconnect(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: ProviderIdArgs = parse_request(args)?;
@@ -1025,7 +1022,7 @@ pub async fn dispatch_opencode_provider_disconnect(
 }
 
 pub async fn dispatch_opencode_provider_set_enabled(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     #[derive(Deserialize)]
@@ -1050,7 +1047,7 @@ pub async fn dispatch_opencode_provider_set_enabled(
 }
 
 pub async fn dispatch_opencode_provider_import(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let request: AgentModelProviderImportRequest = parse_request(args)?;
@@ -1127,7 +1124,7 @@ fn optional_coding_agent_id(args: Value) -> Result<AgentId, ApplicationError> {
 }
 
 async fn load_coding_cli_documents(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<(Value, Value), ApplicationError> {
     let paths = coding_cli_paths(pool, agent_id).await?;
@@ -1141,7 +1138,7 @@ async fn load_coding_cli_documents(
 }
 
 async fn mutate_coding_cli_documents(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
     mutate: impl FnOnce(&mut Value, &mut Value) -> Result<(), String>,
 ) -> Result<Value, ApplicationError> {
@@ -1167,7 +1164,7 @@ async fn mutate_coding_cli_documents(
 }
 
 pub async fn dispatch_native_config_read(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -1176,7 +1173,7 @@ pub async fn dispatch_native_config_read(
 }
 
 pub async fn dispatch_native_config_write(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -1211,7 +1208,7 @@ pub async fn dispatch_native_config_write(
 }
 
 pub async fn dispatch_native_config_file_write(
-    pool: &SqlitePool,
+    pool: &DbPool,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let instance_id = extract_provider_instance_id(&args);
@@ -1242,7 +1239,7 @@ pub async fn dispatch_native_config_file_write(
 }
 
 async fn clear_saved_mode_session_default(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<(), ApplicationError> {
     db::models::agent_management::SessionDefaultRepository::new(pool.clone())
@@ -1252,7 +1249,7 @@ async fn clear_saved_mode_session_default(
 }
 
 async fn native_config_view(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: AgentId,
     instance_id: Option<&str>,
 ) -> Result<AgentNativeConfigView, ApplicationError> {
@@ -1369,7 +1366,7 @@ struct OpenCodePaths {
 }
 
 async fn coding_cli_paths(
-    pool: &SqlitePool,
+    pool: &DbPool,
     agent_id: &AgentId,
 ) -> Result<OpenCodePaths, ApplicationError> {
     let env = env_for(pool, agent_id).await?;

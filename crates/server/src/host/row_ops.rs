@@ -11,8 +11,7 @@ use conversations::{
     ConversationEventPublisher, ConversationEventSink, ConversationLivePipeline,
     ConversationRowProjectors, SessionWorkspaceSwitched, WorkspaceSessionsChanged,
 };
-use db::models::conversation_event::ConversationEventRecord;
-use sqlx::SqlitePool;
+use db::{DbPool, models::conversation_event::ConversationEventRecord};
 use uuid::Uuid;
 
 use crate::host::events::HostEventBus;
@@ -61,7 +60,7 @@ pub struct HostRowOpPublisher {
 
 impl HostRowOpPublisher {
     pub fn new(
-        pool: SqlitePool,
+        pool: DbPool,
         projectors: ConversationRowProjectors,
         events: Arc<HostEventBus>,
     ) -> Self {
@@ -106,45 +105,34 @@ impl ConversationEventPublisher for HostRowOpPublisher {
 
 #[cfg(test)]
 mod tests {
-    use std::{str::FromStr, sync::Arc};
+    use std::sync::Arc;
 
     use agents::conversation::{
         ConversationEvent, ConversationFileChange, ConversationFileChangeSummary,
         ConversationInputBlock, ConversationRowOp, ConversationRowOpBatch, ConversationTimelineRow,
     };
     use conversations::{ConversationEventPublisher, ConversationRowProjectors};
-    use db::models::{
-        conversation_event::{AppendConversationEvent, ConversationEventRecord},
-        conversation_turn::{ConversationTurnRecord, CreateConversationTurn},
+    use db::{
+        DbPool,
+        models::{
+            conversation_event::{AppendConversationEvent, ConversationEventRecord},
+            conversation_turn::{ConversationTurnRecord, CreateConversationTurn},
+            plugin_host_store::PluginHostStore,
+        },
     };
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use uuid::Uuid;
 
     use super::HostRowOpPublisher;
     use crate::host::events::HostEventBus;
 
-    async fn test_pool() -> sqlx::SqlitePool {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .expect("sqlite memory options")
-            .foreign_keys(false);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
+    async fn test_pool() -> DbPool {
+        PluginHostStore::in_memory_migrated_pool_for_tests()
             .await
-            .expect("connect sqlite memory pool");
-        sqlx::migrate!("../db/migrations")
-            .run(&pool)
-            .await
-            .expect("migrations");
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&pool)
-            .await
-            .expect("disable fk");
-        pool
+            .expect("connect sqlite memory pool")
     }
 
     async fn append_event(
-        pool: &sqlx::SqlitePool,
+        pool: &DbPool,
         conversation_id: Uuid,
         turn_id: Uuid,
         event_kind: &str,

@@ -4,8 +4,8 @@ use api_types::{
     AgentId, AgentModelProviderImportCandidateView, AgentModelProviderImportPreviewView,
     AgentModelProviderImportSource,
 };
+use db::models::agent_host_store::{self, CcSwitchProviderRow as CcSwitchRow, CcSwitchReadError};
 use serde_json::Value;
-use sqlx::{Row, sqlite::SqliteConnectOptions};
 
 #[derive(Debug, Clone)]
 pub struct ImportDraft {
@@ -70,46 +70,13 @@ pub async fn preview_cc_switch(
     }
 }
 
-struct CcSwitchRow {
-    id: String,
-    name: String,
-    settings_config: Value,
-    meta: Value,
-}
-
 async fn read_cc_switch_providers(path: &Path, app_type: &str) -> Result<Vec<CcSwitchRow>, String> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(false)
-        .read_only(true);
-    let pool = sqlx::SqlitePool::connect_with(options)
+    agent_host_store::read_cc_switch_providers(path, app_type)
         .await
-        .map_err(|error| format!("无法打开 CC Switch 数据库：{error}"))?;
-    let rows = sqlx::query(
-        "SELECT id, name, settings_config, meta FROM providers WHERE app_type = ?1 ORDER BY name, id",
-    )
-    .bind(app_type)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| format!("读取 CC Switch 供应商失败：{error}"))?;
-    pool.close().await;
-    let mut providers = Vec::new();
-    for row in rows {
-        let settings_config = parse_json_object(row.try_get::<String, _>("settings_config").ok());
-        let meta = parse_json_object(row.try_get::<String, _>("meta").ok());
-        providers.push(CcSwitchRow {
-            id: row.try_get::<String, _>("id").unwrap_or_default(),
-            name: row.try_get::<String, _>("name").unwrap_or_default(),
-            settings_config,
-            meta,
-        });
-    }
-    Ok(providers)
-}
-
-fn parse_json_object(raw: Option<String>) -> Value {
-    raw.and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Object(Default::default()))
+        .map_err(|error| match error {
+            CcSwitchReadError::Open(err) => format!("无法打开 CC Switch 数据库：{err}"),
+            CcSwitchReadError::Query(err) => format!("读取 CC Switch 供应商失败：{err}"),
+        })
 }
 
 fn extract_cc_switch_row(agent_id: &AgentId, row: CcSwitchRow) -> ImportDraft {

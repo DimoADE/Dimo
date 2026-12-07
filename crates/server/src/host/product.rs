@@ -5,15 +5,13 @@ use application::{ApplicationError, DomainCommand};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use db::models::{
     attention as attention_model,
-    conversation_turn::ConversationTurnRecord,
-    image::TaskImage,
     repo::{Repo, UpdateRepo},
-    scratch::{CreateScratch, Scratch, ScratchType, UpdateScratch},
-    session::{CreateSession, Session, SessionStatus},
-    tag::{CreateTag, Tag, UpdateTag},
-    task::{CreateTask, Task, TaskStatus},
+    scratch::{CreateScratch, ScratchType, UpdateScratch},
+    session::{CreateSession, SessionStatus},
+    tag::{CreateTag, UpdateTag},
+    task::{CreateTask, TaskStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::WorkspaceRepo,
+    workspace_host_store::WorkspaceHostStore,
 };
 use deployment::Deployment;
 use serde::Deserialize;
@@ -296,6 +294,10 @@ struct RepoIssuesArgs {
 }
 
 impl ServerApplicationDomains {
+    pub(crate) fn workspace_host_store(&self) -> WorkspaceHostStore {
+        WorkspaceHostStore::new(self.db_service())
+    }
+
     pub(crate) async fn product_command(
         &self,
         command: DomainCommand,
@@ -316,7 +318,9 @@ impl ServerApplicationDomains {
                 result["active"] = json!(
                     services::services::workspace_lifecycle::initialization_is_active(workspace.id)
                 );
-                let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+                let repos = self
+                    .workspace_host_store()
+                    .find_repos_for_workspace(workspace.id)
                     .await
                     .map_err(internal_error)?;
                 let mut logs = Vec::new();
@@ -357,13 +361,12 @@ impl ServerApplicationDomains {
                         "Project root workspaces do not run initialization commands",
                     ));
                 }
-                if !ConversationTurnRecord::in_flight_conversation_ids_for_workspace(
-                    &self.pool,
-                    workspace.id,
-                )
-                .await
-                .map_err(internal_error)?
-                .is_empty()
+                if !self
+                    .workspace_host_store()
+                    .in_flight_conversation_ids_for_workspace(workspace.id)
+                    .await
+                    .map_err(internal_error)?
+                    .is_empty()
                 {
                     return Err(ApplicationError::conflict(
                         "Stop active turns before retrying initialization",
@@ -378,7 +381,8 @@ impl ServerApplicationDomains {
             }
             DomainCommand::WorkspaceMarkSeen => {
                 let args: WorkspaceIdArgs = parse(args)?;
-                Workspace::touch(&self.pool, args.workspace_id)
+                self.workspace_host_store()
+                    .touch_workspace(args.workspace_id)
                     .await
                     .map_err(internal_error)?;
                 Ok(Value::Null)
@@ -387,7 +391,8 @@ impl ServerApplicationDomains {
                 let args: WorkspaceIdArgs = parse(args)?;
                 let workspace = self.require_workspace(args.workspace_id).await?;
                 serialize(
-                    Task::find_relationships_for_workspace(&self.pool, &workspace)
+                    self.workspace_host_store()
+                        .find_task_relationships_for_workspace(&workspace)
                         .await
                         .map_err(internal_error)?,
                 )
@@ -476,7 +481,8 @@ impl ServerApplicationDomains {
                     git.rename_local_branch(path, &old_name, &new_name)
                 })
                 .await?;
-                Workspace::update_branch_name(&self.pool, args.workspace_id, &args.new_name)
+                self.workspace_host_store()
+                    .update_workspace_branch_name(args.workspace_id, &args.new_name)
                     .await
                     .map_err(internal_error)?;
                 serialize(json!({ "branch": args.new_name }))
@@ -488,7 +494,9 @@ impl ServerApplicationDomains {
                     Some(repo_id) => repo_id,
                     None => self.primary_repo(args.workspace_id).await?.id,
                 };
-                let repo = Repo::find_by_id(&self.pool, repo_id)
+                let store = self.workspace_host_store();
+                let repo = store
+                    .find_repo_by_id(repo_id)
                     .await
                     .map_err(internal_error)?
                     .ok_or_else(|| ApplicationError::not_found("repository not found"))?;
@@ -507,14 +515,14 @@ impl ServerApplicationDomains {
                         args.target_branch, repo.name
                     )));
                 }
-                WorkspaceRepo::update_target_branch(
-                    &self.pool,
-                    args.workspace_id,
-                    repo_id,
-                    &args.target_branch,
-                )
-                .await
-                .map_err(internal_error)?;
+                store
+                    .update_workspace_repo_target_branch(
+                        args.workspace_id,
+                        repo_id,
+                        &args.target_branch,
+                    )
+                    .await
+                    .map_err(internal_error)?;
                 let git = self.deployment.git().clone();
                 let repo_path = repo.path.clone();
                 let workspace_branch = workspace.branch.clone();
@@ -535,7 +543,8 @@ impl ServerApplicationDomains {
             DomainCommand::ScratchGet => {
                 let args: ScratchArgs = parse(args)?;
                 serialize(
-                    Scratch::find_by_id(&self.pool, args.id, &args.scratch_type)
+                    self.workspace_host_store()
+                        .find_scratch(args.id, &args.scratch_type)
                         .await
                         .map_err(internal_error)?
                         .ok_or_else(|| ApplicationError::not_found("scratch not found"))?,
@@ -548,7 +557,8 @@ impl ServerApplicationDomains {
                     .validate_type(args.scratch_type)
                     .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
                 serialize(
-                    Scratch::create(&self.pool, args.id, &args.payload)
+                    self.workspace_host_store()
+                        .create_scratch(args.id, &args.payload)
                         .await
                         .map_err(internal_error)?,
                 )
@@ -560,21 +570,27 @@ impl ServerApplicationDomains {
                     .validate_type(args.scratch_type)
                     .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
                 serialize(
-                    Scratch::update(&self.pool, args.id, &args.scratch_type, &args.payload)
+                    self.workspace_host_store()
+                        .update_scratch(args.id, &args.scratch_type, &args.payload)
                         .await
                         .map_err(internal_error)?,
                 )
             }
             DomainCommand::ScratchDelete => {
                 let args: ScratchArgs = parse(args)?;
-                Scratch::delete(&self.pool, args.id, &args.scratch_type)
+                self.workspace_host_store()
+                    .delete_scratch(args.id, &args.scratch_type)
                     .await
                     .map_err(internal_error)?;
                 Ok(Value::Null)
             }
             DomainCommand::TagList => {
                 let args: TagListArgs = parse(args).unwrap_or(TagListArgs { search: None });
-                let tags = Tag::find_all(&self.pool).await.map_err(internal_error)?;
+                let tags = self
+                    .workspace_host_store()
+                    .list_tags()
+                    .await
+                    .map_err(internal_error)?;
                 let Some(search) = args.search.filter(|value| !value.trim().is_empty()) else {
                     return serialize(tags);
                 };
@@ -591,35 +607,34 @@ impl ServerApplicationDomains {
             DomainCommand::TagCreate => {
                 let args: CreateTagArgs = parse(args)?;
                 serialize(
-                    Tag::create(
-                        &self.pool,
-                        &CreateTag {
+                    self.workspace_host_store()
+                        .create_tag(&CreateTag {
                             tag_name: args.tag_name,
                             content: args.content,
-                        },
-                    )
-                    .await
-                    .map_err(internal_error)?,
+                        })
+                        .await
+                        .map_err(internal_error)?,
                 )
             }
             DomainCommand::TagUpdate => {
                 let args: UpdateTagArgs = parse(args)?;
                 serialize(
-                    Tag::update(
-                        &self.pool,
-                        args.id,
-                        &UpdateTag {
-                            tag_name: args.tag_name,
-                            content: args.content,
-                        },
-                    )
-                    .await
-                    .map_err(internal_error)?,
+                    self.workspace_host_store()
+                        .update_tag(
+                            args.id,
+                            &UpdateTag {
+                                tag_name: args.tag_name,
+                                content: args.content,
+                            },
+                        )
+                        .await
+                        .map_err(internal_error)?,
                 )
             }
             DomainCommand::TagDelete => {
                 let args: IdArgs = parse(args)?;
-                Tag::delete(&self.pool, args.id)
+                self.workspace_host_store()
+                    .delete_tag(args.id)
                     .await
                     .map_err(internal_error)?;
                 Ok(Value::Null)
@@ -627,7 +642,8 @@ impl ServerApplicationDomains {
             DomainCommand::TaskGet => {
                 let args: IdArgs = parse(args)?;
                 serialize(
-                    Task::find_by_id(&self.pool, args.id)
+                    self.workspace_host_store()
+                        .find_task_by_id(args.id)
                         .await
                         .map_err(internal_error)?
                         .ok_or_else(|| ApplicationError::not_found("task not found"))?,
@@ -635,7 +651,9 @@ impl ServerApplicationDomains {
             }
             DomainCommand::TaskCreate => {
                 let payload: CreateTask = parse_payload_or_value(args)?;
-                let task = Task::create(&self.pool, &payload, Uuid::new_v4())
+                let task = self
+                    .workspace_host_store()
+                    .create_task(&payload, Uuid::new_v4())
                     .await
                     .map_err(internal_error)?;
                 serialize(task)
@@ -643,26 +661,26 @@ impl ServerApplicationDomains {
             DomainCommand::TaskCreateAndStart => self.create_task_and_start_host(args).await,
             DomainCommand::TaskUpdate => {
                 let args: UpdateTaskArgs = parse(args)?;
-                let existing = Task::find_by_id(&self.pool, args.id)
+                let store = self.workspace_host_store();
+                let existing = store
+                    .find_task_by_id(args.id)
                     .await
                     .map_err(internal_error)?
                     .ok_or_else(|| ApplicationError::not_found("task not found"))?;
-                let updated = Task::update(
-                    &self.pool,
-                    args.id,
-                    existing.project_id,
-                    args.title.unwrap_or(existing.title),
-                    args.description.or(existing.description),
-                    args.status.unwrap_or(existing.status),
-                    args.parent_workspace_id.or(existing.parent_workspace_id),
-                )
-                .await
-                .map_err(internal_error)?;
+                let updated = store
+                    .update_task(
+                        args.id,
+                        existing.project_id,
+                        args.title.unwrap_or(existing.title),
+                        args.description.or(existing.description),
+                        args.status.unwrap_or(existing.status),
+                        args.parent_workspace_id.or(existing.parent_workspace_id),
+                    )
+                    .await
+                    .map_err(internal_error)?;
                 if let Some(image_ids) = args.image_ids.as_deref() {
-                    TaskImage::delete_by_task_id(&self.pool, args.id)
-                        .await
-                        .map_err(internal_error)?;
-                    TaskImage::associate_many_dedup(&self.pool, args.id, image_ids)
+                    store
+                        .replace_task_images(args.id, image_ids)
                         .await
                         .map_err(internal_error)?;
                 }
@@ -670,7 +688,8 @@ impl ServerApplicationDomains {
             }
             DomainCommand::TaskDelete => {
                 let args: IdArgs = parse(args)?;
-                Task::delete(&self.pool, args.id)
+                self.workspace_host_store()
+                    .delete_task(args.id)
                     .await
                     .map_err(internal_error)?;
                 Ok(Value::Null)
@@ -678,7 +697,8 @@ impl ServerApplicationDomains {
             DomainCommand::RepoUpdate => {
                 let args: UpdateRepoArgs = parse(args)?;
                 serialize(
-                    Repo::update(&self.pool, args.repo_id, &args.payload)
+                    self.workspace_host_store()
+                        .update_repo(args.repo_id, &args.payload)
                         .await
                         .map_err(internal_error)?,
                 )
@@ -865,7 +885,10 @@ impl ServerApplicationDomains {
                         .collect::<Vec<_>>(),
                 )
             }
-            DomainCommand::AgentPlanUsage => read_agent_plan_usage(Some(&self.pool), args).await,
+            DomainCommand::AgentPlanUsage => {
+                let store = self.workspace_host_store();
+                read_agent_plan_usage(Some(&store), args).await
+            }
             DomainCommand::FrontendPreferencesGet => {
                 let prefs: serde_json::Map<String, Value> =
                     read_section(&utils::assets::settings_path(), "frontend")
@@ -998,13 +1021,16 @@ impl ServerApplicationDomains {
                 "At least one repository is required",
             ));
         }
-        let task = Task::find_by_id(&self.pool, args.task_id)
+        let store = self.workspace_host_store();
+        let task = store
+            .find_task_by_id(args.task_id)
             .await
             .map_err(internal_error)?
             .ok_or_else(|| ApplicationError::not_found("task not found"))?;
         let mut resolved_repos = Vec::with_capacity(args.repos.len());
         for repo_input in &args.repos {
-            let repo = Repo::find_by_id(&self.pool, repo_input.repo_id)
+            let repo = store
+                .find_repo_by_id(repo_input.repo_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| ApplicationError::not_found("repository not found"))?;
@@ -1038,35 +1064,30 @@ impl ServerApplicationDomains {
             .container()
             .git_branch_from_workspace(&attempt_id, &task.title)
             .await;
-        let workspace = Workspace::create(
-            &self.pool,
-            &CreateWorkspace {
-                project_id: task.project_id,
-                parent_workspace_id: task.parent_workspace_id,
-                branch,
-                container_ref: None,
-                use_worktree: true,
-                agent_working_dir,
-            },
-            attempt_id,
-            args.task_id,
-        )
-        .await
-        .map_err(internal_error)?;
-        Workspace::update(
-            &self.pool,
-            workspace.id,
-            None,
-            None,
-            Some(task.title.as_str()),
-        )
-        .await
-        .map_err(internal_error)?;
+        let workspace = store
+            .create_workspace(
+                &CreateWorkspace {
+                    project_id: task.project_id,
+                    parent_workspace_id: task.parent_workspace_id,
+                    branch,
+                    container_ref: None,
+                    use_worktree: true,
+                    agent_working_dir,
+                },
+                attempt_id,
+                args.task_id,
+            )
+            .await
+            .map_err(internal_error)?;
+        store
+            .update_workspace(workspace.id, None, None, Some(task.title.as_str()))
+            .await
+            .map_err(internal_error)?;
         let workspace_repos = resolved_repos
             .iter()
             .enumerate()
-            .map(
-                |(idx, (repo, target_branch))| db::models::workspace_repo::CreateWorkspaceRepoMember {
+            .map(|(idx, (repo, target_branch))| {
+                db::models::workspace_repo::CreateWorkspaceRepoMember {
                     repo_id: repo.id,
                     target_branch: target_branch.clone(),
                     member_dir_name: dir_names
@@ -1075,10 +1096,11 @@ impl ServerApplicationDomains {
                         .cloned(),
                     source_project_id: Some(task.project_id),
                     is_primary: idx == 0,
-                },
-            )
+                }
+            })
             .collect::<Vec<_>>();
-        WorkspaceRepo::create_many_members(&self.pool, workspace.id, &workspace_repos)
+        store
+            .create_workspace_repo_members(workspace.id, &workspace_repos)
             .await
             .map_err(internal_error)?;
         let _ = self
@@ -1091,25 +1113,25 @@ impl ServerApplicationDomains {
             .executor_profile_id
             .as_ref()
             .and_then(|profile| AgentId::parse(&profile.executor).ok());
-        let session = Session::create(
-            &self.pool,
-            &CreateSession {
-                executor: args
-                    .executor_profile_id
-                    .as_ref()
-                    .map(|profile| profile.executor.clone()),
-                agent_id: parsed_agent_id.clone(),
-                provider_instance_id: None,
-                task_id: Some(task.id),
-                name: Some(task.title.clone()),
-                initial_prompt: task.description.clone(),
-                status: Some(SessionStatus::Todo),
-            },
-            Uuid::new_v4(),
-            workspace.id,
-        )
-        .await
-        .map_err(internal_error)?;
+        let session = store
+            .create_session(
+                &CreateSession {
+                    executor: args
+                        .executor_profile_id
+                        .as_ref()
+                        .map(|profile| profile.executor.clone()),
+                    agent_id: parsed_agent_id.clone(),
+                    provider_instance_id: None,
+                    task_id: Some(task.id),
+                    name: Some(task.title.clone()),
+                    initial_prompt: task.description.clone(),
+                    status: Some(SessionStatus::Todo),
+                },
+                Uuid::new_v4(),
+                workspace.id,
+            )
+            .await
+            .map_err(internal_error)?;
         if let (Some(_profile), Some(agent_id)) = (args.executor_profile_id, parsed_agent_id) {
             let text = session
                 .initial_prompt
@@ -1163,15 +1185,15 @@ impl ServerApplicationDomains {
         let args: UpdateWorkspaceArgs = parse(args)?;
         let workspace = self.require_workspace(args.workspace_id).await?;
         let archiving = args.archived == Some(true) && !workspace.archived;
-        Workspace::update(
-            &self.pool,
-            args.workspace_id,
-            args.archived,
-            args.pinned,
-            args.name.as_deref(),
-        )
-        .await
-        .map_err(internal_error)?;
+        self.workspace_host_store()
+            .update_workspace(
+                args.workspace_id,
+                args.archived,
+                args.pinned,
+                args.name.as_deref(),
+            )
+            .await
+            .map_err(internal_error)?;
         if archiving {
             let _ = self
                 .deployment
@@ -1210,12 +1232,14 @@ impl ServerApplicationDomains {
                 .collect()
         };
         let pending_ids: Vec<Uuid> = pending.iter().map(|(id, _)| *id).collect();
-        let (pending_contexts, failed, in_review) = tokio::try_join!(
-            attention_model::session_contexts(&self.pool, &pending_ids),
-            attention_model::failed_last_turns(&self.pool),
-            attention_model::sessions_in_review(&self.pool),
-        )
-        .map_err(internal_error)?;
+        let sources = self
+            .workspace_host_store()
+            .load_attention_inbox_sources(&pending_ids)
+            .await
+            .map_err(internal_error)?;
+        let pending_contexts = sources.pending_contexts;
+        let failed = sources.failed_last_turns;
+        let in_review = sources.sessions_in_review;
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let contexts: std::collections::HashMap<_, _> = pending_contexts
@@ -1341,12 +1365,11 @@ impl ServerApplicationDomains {
             .and_then(Value::as_str)
             .and_then(|value| Uuid::parse_str(value).ok());
         let mut workspace = self.require_workspace(workspace_id).await?;
-        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
-            &self.pool,
-            workspace_id,
-        )
-        .await
-        .map_err(internal_error)?;
+        let store = self.workspace_host_store();
+        let members = store
+            .find_repos_with_target_branch_for_workspace(workspace_id)
+            .await
+            .map_err(internal_error)?;
         let matched_member = match repo_id {
             Some(repo_id) => members.into_iter().find(|member| member.repo.id == repo_id),
             None => members.into_iter().next(),
@@ -1365,7 +1388,8 @@ impl ServerApplicationDomains {
             return Ok((workspace, member.repo, member.target_branch, path));
         }
         let repo = match repo_id {
-            Some(repo_id) => Repo::find_by_id(&self.pool, repo_id)
+            Some(repo_id) => store
+                .find_repo_by_id(repo_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| ApplicationError::not_found("repository not found"))?,
@@ -1457,8 +1481,10 @@ impl ServerApplicationDomains {
     async fn rebase_workspace(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: RebaseWorkspaceArgs = parse(args)?;
         let workspace = self.require_workspace(args.workspace_id).await?;
+        let store = self.workspace_host_store();
         let repo = match args.repo_id {
-            Some(repo_id) => Repo::find_by_id(&self.pool, repo_id)
+            Some(repo_id) => store
+                .find_repo_by_id(repo_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| ApplicationError::not_found("repository not found"))?,
@@ -1487,7 +1513,8 @@ impl ServerApplicationDomains {
                 "Branch '{new_base}' does not exist in the repository"
             )));
         }
-        WorkspaceRepo::update_target_branch(&self.pool, workspace.id, repo.id, &new_base)
+        store
+            .update_workspace_repo_target_branch(workspace.id, repo.id, &new_base)
             .await
             .map_err(internal_error)?;
         let path = self
@@ -1531,14 +1558,14 @@ impl ServerApplicationDomains {
         workspace: &Workspace,
         repo: &Repo,
     ) -> Result<String, ApplicationError> {
-        Ok(
-            WorkspaceRepo::find_by_workspace_and_repo_id(&self.pool, workspace.id, repo.id)
-                .await
-                .map_err(internal_error)?
-                .map(|row| row.target_branch)
-                .filter(|branch| !branch.is_empty())
-                .unwrap_or_else(|| workspace.branch.clone()),
-        )
+        Ok(self
+            .workspace_host_store()
+            .find_workspace_repo(workspace.id, repo.id)
+            .await
+            .map_err(internal_error)?
+            .map(|row| row.target_branch)
+            .filter(|branch| !branch.is_empty())
+            .unwrap_or_else(|| workspace.branch.clone()))
     }
 
     async fn repo_git_write(
@@ -1636,7 +1663,8 @@ impl ServerApplicationDomains {
     }
 
     async fn primary_repo(&self, workspace_id: Uuid) -> Result<Repo, ApplicationError> {
-        WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.pool, workspace_id)
+        self.workspace_host_store()
+            .find_repos_with_target_branch_for_workspace(workspace_id)
             .await
             .map_err(internal_error)?
             .into_iter()
@@ -1687,14 +1715,16 @@ fn repo_remote(
 }
 
 async fn read_agent_plan_usage(
-    pool: Option<&sqlx::SqlitePool>,
+    store: Option<&WorkspaceHostStore>,
     args: Value,
 ) -> Result<Value, ApplicationError> {
     let args: AgentIdArgs = parse_payload_or_value(args)?;
     let agent_id = AgentId::parse(&args.agent_id)
         .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
-    let result = match pool {
-        Some(pool) => AgentPlanUsageApplicationService::read_with_pool(pool, &agent_id).await,
+    let result = match store {
+        Some(store) => {
+            AgentPlanUsageApplicationService::read_with_pool(store.pool(), &agent_id).await
+        }
         None => AgentPlanUsageApplicationService::read(&agent_id).await,
     };
     serialize(result)

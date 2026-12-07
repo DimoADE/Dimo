@@ -634,7 +634,7 @@ async fn collect_response_text(
 
 async fn validated_enabled_agent(
     configured_agent: Option<&str>,
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
 ) -> Result<AgentId, ApplicationError> {
     let Some(raw_agent_id) = configured_agent else {
         return Err(ApplicationError::bad_request(
@@ -646,21 +646,10 @@ async fn validated_enabled_agent(
             "The saved prompt enhancement Agent `{raw_agent_id}` is not valid."
         ))
     })?;
-    let enabled = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*)
-           FROM agent_membership membership
-           JOIN agent_installation installation
-             ON installation.agent_id = membership.agent_id
-           WHERE membership.agent_id = ?
-             AND membership.enabled = 1
-             AND membership.retired = 0
-             AND installation.current_lock_id IS NOT NULL"#,
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(pool)
-    .await
-    .map_err(internal_error)?;
-    if enabled == 0 {
+    let enabled = db::models::agent_host_store::is_installed_enabled_agent(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
+    if !enabled {
         return Err(ApplicationError::bad_request(format!(
             "The saved prompt enhancement Agent `{agent_id}` is not enabled."
         )));
@@ -671,11 +660,9 @@ async fn validated_enabled_agent(
 pub(super) async fn list_prompt_enhancement_models(
     domains: &ServerApplicationDomains,
 ) -> Result<Value, ApplicationError> {
-    let documents =
-        sqlx::query_scalar::<_, String>("SELECT controls_json FROM agent_capability_catalog")
-            .fetch_all(&domains.pool)
-            .await
-            .map_err(internal_error)?;
+    let documents = db::models::agent_host_store::list_capability_catalog_controls(&domains.pool)
+        .await
+        .map_err(internal_error)?;
     let mut models = Vec::new();
     for document in documents {
         let Ok(value) = serde_json::from_str::<Value>(&document) else {

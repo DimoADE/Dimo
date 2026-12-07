@@ -13,7 +13,6 @@ use automation::{
     WorkspacePreparationRequest, WorkspacePreparerPort, WorkspaceRetentionPort,
 };
 use db::models::{
-    automation_v2::{AutomationRunRecord, SqliteAutomationStore},
     conversation_turn::ConversationTurnRecord,
     project_repo::ProjectRepo,
     session::{CreateSession, Session},
@@ -25,6 +24,8 @@ use deployment::Deployment;
 use local_deployment::LocalDeployment;
 use plugins::PromptBlock;
 use uuid::Uuid;
+
+use crate::automation_store::{AutomationRunRecord, SqliteAutomationStore};
 
 #[derive(Clone)]
 pub struct HeadlessAutomationRuntime {

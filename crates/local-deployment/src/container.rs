@@ -22,7 +22,7 @@ use db::{
 };
 use deployment::DeploymentError;
 use executors::{
-    actions::ExecutorAction,
+    actions::{ExecutorAction, ExecutorActionExt},
     env::{ExecutionEnv, RepoContext},
     executors::{CancellationToken, ExecutorExitSignal, SpawnedChild},
 };

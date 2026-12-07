@@ -6,7 +6,7 @@ use automation::{
     WorkspaceTarget,
 };
 use chrono::Utc;
-use db::models::automation_v2::SqliteAutomationStore;
+use server::automation_store::SqliteAutomationStore;
 use sqlx::{
     Executor,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -90,7 +90,7 @@ async fn automation_v2_migration_preserves_intent_safely() {
     .expect("legacy run");
 
     pool.execute(include_str!(
-        "../migrations/20260730110000_automation_v2.sql"
+        "../../db/migrations/20260730110000_automation_v2.sql"
     ))
     .await
     .expect("v2 migration");
@@ -154,7 +154,7 @@ async fn sqlite_claim_is_transactional_across_concurrent_ticks() {
         .connect_with(options)
         .await
         .expect("temp database");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../db/migrations")
         .run(&pool)
         .await
         .expect("migrations");
@@ -206,7 +206,7 @@ async fn automation_record_projects_last_status_and_unseen_failures() {
         .connect_with(options)
         .await
         .expect("memory database");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../db/migrations")
         .run(&pool)
         .await
         .expect("migrations");
@@ -247,7 +247,7 @@ async fn workflow_automation_round_trips_and_links_its_run() {
         .connect_with(options)
         .await
         .expect("memory database");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../db/migrations")
         .run(&pool)
         .await
         .expect("migrations");
@@ -331,7 +331,7 @@ async fn sqlite_shared_root_lease_excludes_other_runs_until_release() {
         .connect_with(options)
         .await
         .expect("temp database");
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("../db/migrations")
         .run(&pool)
         .await
         .expect("migrations");

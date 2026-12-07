@@ -1,8 +1,7 @@
-use std::path::Path;
+use std::{future::Future, path::Path};
 
-use serde::{Deserialize, Serialize};
+pub use api_types::{ScriptContext, ScriptRequest, ScriptRequestLanguage};
 use tokio::process::Command;
-use ts_rs::TS;
 use workspace_utils::{process::group_spawn_no_window, shell::get_shell_command};
 
 use crate::{
@@ -11,33 +10,16 @@ use crate::{
     executors::{ExecutorError, SpawnedChild},
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-pub enum ScriptRequestLanguage {
-    Bash,
+pub trait ScriptRequestExt {
+    fn spawn(
+        &self,
+        current_dir: &Path,
+        env: &ExecutionEnv,
+    ) -> impl Future<Output = Result<SpawnedChild, ExecutorError>> + Send;
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-pub enum ScriptContext {
-    SetupScript,
-    CleanupScript,
-    ArchiveScript,
-    DevServer,
-    ToolInstallScript,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-pub struct ScriptRequest {
-    pub script: String,
-    pub language: ScriptRequestLanguage,
-    pub context: ScriptContext,
-    /// Optional relative path to execute the script in (relative to container_ref).
-    /// If None, uses the container_ref directory directly.
-    #[serde(default)]
-    pub working_dir: Option<String>,
-}
-
-impl ScriptRequest {
-    pub async fn spawn(
+impl ScriptRequestExt for ScriptRequest {
+    async fn spawn(
         &self,
         current_dir: &Path,
         env: &ExecutionEnv,

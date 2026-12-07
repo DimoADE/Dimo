@@ -5,9 +5,7 @@ edition = "2024"
 
 [dependencies]
 utils = { path = "../utils" }
-executors = { path = "../executors" }
 api-types = { path = "../api-types" }
-automation = { path = "../automation" }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

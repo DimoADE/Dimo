@@ -1,10 +1,9 @@
-use std::path::Path;
+use std::{future::Future, path::Path};
 
-use serde::{Deserialize, Serialize};
-use ts_rs::TS;
+pub use api_types::{ExecutorAction, ExecutorActionType};
 
 use crate::{
-    actions::script::ScriptRequest,
+    actions::script::ScriptRequestExt,
     env::ExecutionEnv,
     executors::{ExecutorError, SpawnedChild},
 };
@@ -20,40 +19,16 @@ pub(crate) fn effective_working_dir(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[serde(tag = "type")]
-pub enum ExecutorActionType {
-    ScriptRequest(ScriptRequest),
+pub trait ExecutorActionExt {
+    fn spawn(
+        &self,
+        current_dir: &Path,
+        env: &ExecutionEnv,
+    ) -> impl Future<Output = Result<SpawnedChild, ExecutorError>> + Send;
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ExecutorAction {
-    pub typ: ExecutorActionType,
-    pub next_action: Option<Box<ExecutorAction>>,
-}
-
-impl ExecutorAction {
-    pub fn new(typ: ExecutorActionType, next_action: Option<Box<ExecutorAction>>) -> Self {
-        Self { typ, next_action }
-    }
-    pub fn append_action(mut self, action: ExecutorAction) -> Self {
-        if let Some(next) = self.next_action {
-            self.next_action = Some(Box::new(next.append_action(action)));
-        } else {
-            self.next_action = Some(Box::new(action));
-        }
-        self
-    }
-
-    pub fn typ(&self) -> &ExecutorActionType {
-        &self.typ
-    }
-
-    pub fn next_action(&self) -> Option<&ExecutorAction> {
-        self.next_action.as_deref()
-    }
-
-    pub async fn spawn(
+impl ExecutorActionExt for ExecutorAction {
+    async fn spawn(
         &self,
         current_dir: &Path,
         env: &ExecutionEnv,

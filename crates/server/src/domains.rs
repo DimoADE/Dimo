@@ -21,11 +21,7 @@ use automation::{
 };
 use chrono::{DateTime, Utc};
 use conversations::{ConversationContext, ConversationSessionService};
-use db::models::{
-    automation_v2::{AutomationRecord, AutomationRunRecord, SqliteAutomationStore},
-    project::Project,
-    project_repo::ProjectRepo,
-};
+use db::models::{project::Project, project_repo::ProjectRepo};
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
 use plugins::CapabilityBroker;
@@ -41,6 +37,7 @@ pub(crate) use self::plugins_marketplace::{is_legacy_plugin_api_error, plugin_co
 use crate::{
     PreviewProxyRegistry,
     automation_runtime::HeadlessAutomationRuntime,
+    automation_store::{AutomationRecord, AutomationRunRecord, SqliteAutomationStore},
     host::events::{HostEventBus, TerminalBridgeRegistry},
     host_runtime::AutomationOwnership,
 };

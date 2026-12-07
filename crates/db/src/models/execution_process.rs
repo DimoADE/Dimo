@@ -1,5 +1,5 @@
+use api_types::ExecutorAction;
 use chrono::{DateTime, Utc};
-use executors::actions::ExecutorAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, SqlitePool, Type};
