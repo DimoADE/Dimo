@@ -337,4 +337,26 @@ describe('WorktreeSettings', () => {
     );
     await waitFor(() => expect(allowPrimarySwitch).not.toBeChecked());
   });
+
+  it('filters out Home and hidden projects from the project selector', async () => {
+    api.getAll.mockResolvedValue([
+      { id: 'home-proj', name: 'Global Home', is_home: true, hidden: false },
+      { id: 'hidden-proj', name: 'Secret Proj', is_home: false, hidden: true },
+      { id: 'visible-1', name: 'VisibleApp', is_home: false, hidden: false },
+    ]);
+
+    render(<WorktreeSettings />);
+
+    const selected = await screen.findByRole('option', {
+      name: 'VisibleApp',
+      selected: true,
+    });
+    expect(selected).toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'Global Home' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'Secret Proj' })
+    ).not.toBeInTheDocument();
+  });
 });

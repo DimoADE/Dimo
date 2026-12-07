@@ -506,7 +506,12 @@
     "editBlocked": "编辑阻塞",
     "blockedByEdit": "已阻塞",
     "cancelEdit": "取消编辑",
-    "attachmentOnly": "仅附件"
+    "attachmentOnly": "仅附件",
+    "delaySend": "转为延时消息",
+    "delayMinutesPlaceholder": "分钟",
+    "delayMinutesUnit": "分",
+    "confirmDelay": "确认延时",
+    "delayedDescriptionCount": "延时消息队列 ({{count}})"
   },
   "usageDashboard": {
     "today": "今天",

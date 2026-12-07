@@ -241,7 +241,7 @@ async fn workspace_path_test_pool() -> SqlitePool {
         r#"
         CREATE TABLE workspace_bundle_intents (
             id BLOB PRIMARY KEY,
-            workspace_id BLOB NOT NULL,
+            workspace_id BLOB,
             operation TEXT NOT NULL CHECK (operation IN ('create', 'add_member', 'delete')),
             status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'failed', 'rolled_back')),
             manifest_json TEXT NOT NULL,
@@ -1492,7 +1492,7 @@ fn workspace_repo_path_preserves_git_checkout_root() {
     .unwrap();
 
     assert_eq!(
-        LocalContainerService::workspace_repo_path(&workspace, &checkout_root, repo_name),
+        LocalContainerService::workspace_repo_path(&workspace, &checkout_root, repo_name, None),
         checkout_root
     );
 }

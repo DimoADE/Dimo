@@ -513,6 +513,54 @@ describe('session hub data helpers', () => {
         repoBranchConfigs: [{ repoId: 'repo-1', targetBranch: '' }],
       })
     ).toBe(false);
+
+    expect(
+      getCanCreateKanbanSession({
+        executorProfile: executorProfile('codex' as const),
+        isPending: false,
+        isLoadingLinkedWorktrees: true,
+        mode: 'new_workspace',
+        selectedWorkspaceOption: null,
+        projectRepoCount: 1,
+        repoBranchConfigs: [{ repoId: 'repo-1', targetBranch: 'main' }],
+      })
+    ).toBe(false);
+
+    expect(
+      getCanCreateKanbanSession({
+        executorProfile: executorProfile('codex' as const),
+        isPending: false,
+        isLoadingLinkedWorktrees: true,
+        mode: 'existing_workspace',
+        selectedWorkspaceOption: workspaceOption({}),
+        projectRepoCount: 1,
+        repoBranchConfigs: [],
+      })
+    ).toBe(true);
+  });
+
+  it('attaches canonical linked_worktree_repos on new-workspace create requests only', () => {
+    const linkedRepos = [
+      {
+        project_id: 'proj-api',
+        base_branch: 'develop',
+        include_uncommitted: false,
+      },
+    ];
+    expect(
+      getCreateProjectSessionRequest({
+        projectId: 'project-1',
+        mode: 'new_workspace',
+        workspaceValue: '',
+        workspaceBranchOptions: [],
+        executorProfile: executorProfile('codex' as const),
+        repoInputs: [{ repo_id: 'repo-1', target_branch: 'main' }],
+        linkedWorktreeRepos: linkedRepos,
+      })
+    ).toMatchObject({
+      create_workspace: true,
+      linked_worktree_repos: linkedRepos,
+    });
   });
 
   it('maps execution and monitor placements onto session list markers', () => {

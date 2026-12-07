@@ -109,15 +109,22 @@ pub fn normalize_agent_working_dir(
     Some(raw.to_string())
 }
 
+/// Resolve a workspace repository path, preferring an explicit disambiguated
+/// `member_dir_name` over `repo_name` when present.
 pub fn workspace_repo_path(
     workspace_root: &Path,
     use_worktree: bool,
     agent_working_dir: Option<&str>,
     repo_name: &str,
+    member_dir_name: Option<&str>,
     workspace_root_is_git_checkout: bool,
 ) -> PathBuf {
     if !use_worktree {
         return workspace_root.to_path_buf();
+    }
+
+    if let Some(dir_name) = member_dir_name.map(str::trim).filter(|dir| !dir.is_empty()) {
+        return workspace_root.join(dir_name);
     }
 
     if workspace_root_is_git_checkout {
@@ -135,40 +142,13 @@ pub fn workspace_repo_path(
     workspace_root.join(repo_name)
 }
 
-/// Resolve a workspace member repository path, preferring an explicit disambiguated
-/// `member_dir_name` over `repo_name` when present.
-pub fn workspace_member_repo_path(
-    workspace_root: &Path,
-    use_worktree: bool,
-    agent_working_dir: Option<&str>,
-    repo_name: &str,
-    member_dir_name: Option<&str>,
-    workspace_root_is_git_checkout: bool,
-) -> PathBuf {
-    if !use_worktree {
-        return workspace_root.to_path_buf();
-    }
-
-    if let Some(dir_name) = member_dir_name.map(str::trim).filter(|dir| !dir.is_empty()) {
-        return workspace_root.join(dir_name);
-    }
-
-    workspace_repo_path(
-        workspace_root,
-        use_worktree,
-        agent_working_dir,
-        repo_name,
-        workspace_root_is_git_checkout,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
         WorkspacePathRepo, local_runtime_workspace_base_dir, normalize_agent_working_dir,
-        workspace_base_dir, workspace_member_repo_path, workspace_repo_path,
+        workspace_base_dir, workspace_repo_path,
     };
 
     fn repo<'a>(name: &'a str, path: &'a Path) -> WorkspacePathRepo<'a> {
@@ -272,7 +252,7 @@ mod tests {
     #[test]
     fn workspace_repo_path_preserves_direct_checkout_root() {
         assert_eq!(
-            workspace_repo_path(Path::new("C:/workspace/repo"), true, None, "repo", true),
+            workspace_repo_path(Path::new("C:/workspace/repo"), true, None, "repo", None, true),
             PathBuf::from("C:/workspace/repo")
         );
     }
@@ -285,6 +265,7 @@ mod tests {
                 true,
                 Some("repo/crates/services"),
                 "repo",
+                None,
                 false
             ),
             PathBuf::from("C:/workspace/repo")
@@ -299,6 +280,7 @@ mod tests {
                 true,
                 Some("crates/services"),
                 "repo",
+                None,
                 false
             ),
             PathBuf::from("C:/workspace")
@@ -306,9 +288,9 @@ mod tests {
     }
 
     #[test]
-    fn workspace_member_repo_path_prefers_disambiguated_member_dir_name() {
+    fn workspace_repo_path_prefers_disambiguated_member_dir_name() {
         assert_eq!(
-            workspace_member_repo_path(
+            workspace_repo_path(
                 Path::new("C:/workspace/bundle-1"),
                 true,
                 Some("crates/services"),
@@ -319,7 +301,7 @@ mod tests {
             PathBuf::from("C:/workspace/bundle-1/team-a-api")
         );
         assert_eq!(
-            workspace_member_repo_path(
+            workspace_repo_path(
                 Path::new("C:/source/api"),
                 false,
                 None,

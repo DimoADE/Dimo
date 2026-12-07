@@ -205,9 +205,6 @@ export function useSpaceComposerAndMenus({
     crypto.randomUUID()
   );
   const [sending, setSending] = useState(false);
-  const [spaceQueuedMessages, setSpaceQueuedMessages] = useState<
-    QueuedMessage[]
-  >([]);
   const [editingSpaceMessageId, setEditingSpaceMessageId] = useState<
     string | null
   >(null);
@@ -646,6 +643,29 @@ export function useSpaceComposerAndMenus({
     setIsAtThreadBottom(true);
     setSending(true);
     try {
+      if (editingSpaceMessageId) {
+        const targetId = editingSpaceMessageId;
+        const spaceId = selected.space_id;
+        const updated = await collaborationCall<{
+          scheduled?: ScheduledSpaceMessage | null;
+        }>('collaboration', 'space.updateScheduledMessage', {
+          spaceId,
+          id: targetId,
+          content,
+        });
+        setScheduledMessages((current) =>
+          current.map((item) => {
+            const itemId = item.id ?? item.delayed_input_id;
+            if (itemId !== targetId) return item;
+            return updated?.scheduled
+              ? { ...item, ...updated.scheduled }
+              : { ...item, content };
+          })
+        );
+        setEditingSpaceMessageId(null);
+        finishSuccessfulSend();
+        return;
+      }
       const directThreadId =
         directThreadRef.current ||
         (selected.space_id.startsWith('direct:') ? selected.space_id : null);
@@ -886,45 +906,48 @@ export function useSpaceComposerAndMenus({
     [restoreDraft]
   );
 
+  const handleCancelEditSpaceQueuedMessage = useCallback(() => {
+    setEditingSpaceMessageId(null);
+    restoreDraft('');
+  }, [restoreDraft]);
+
   const handleDeleteSpaceQueuedMessage = useCallback(
     async (message: QueuedMessage) => {
       if (!selected) return;
-      if (message.deliverAt) {
-        setScheduledMessages((current) =>
-          current.filter(
-            (item) => (item.id ?? item.delayed_input_id) !== message.id
-          )
+      setScheduledMessages((current) =>
+        current.filter(
+          (item) => (item.id ?? item.delayed_input_id) !== message.id
+        )
+      );
+      try {
+        await collaborationCall(
+          'collaboration',
+          'space.cancelScheduledMessage',
+          {
+            spaceId: selected.space_id,
+            id: message.id,
+          }
         );
-        try {
-          await collaborationCall(
-            'collaboration',
-            'space.cancelScheduledMessage',
-            {
-              spaceId: selected.space_id,
-              id: message.id,
-            }
-          );
-        } catch (cause) {
-          setError(surfaceErrorCopy(cause));
-        }
-      } else {
-        setSpaceQueuedMessages((current) =>
-          current.filter((item) => item.id !== message.id)
-        );
+      } catch (cause) {
+        setError(surfaceErrorCopy(cause));
       }
       if (editingSpaceMessageId === message.id) {
         setEditingSpaceMessageId(null);
+        restoreDraft('');
       }
     },
-    [editingSpaceMessageId, selected, setError, setScheduledMessages]
+    [
+      editingSpaceMessageId,
+      restoreDraft,
+      selected,
+      setError,
+      setScheduledMessages,
+    ]
   );
 
   const handleDelaySpaceQueuedMessage = useCallback(
     async (message: QueuedMessage, delaySeconds: number) => {
       if (!selected || delaySeconds <= 0) return;
-      setSpaceQueuedMessages((current) =>
-        current.filter((item) => item.id !== message.id)
-      );
       try {
         const recipients = postRecipients(
           message.data.message,
@@ -979,8 +1002,6 @@ export function useSpaceComposerAndMenus({
     setOperationId,
     sending,
     setSending,
-    spaceQueuedMessages,
-    setSpaceQueuedMessages,
     editingSpaceMessageId,
     setEditingSpaceMessageId,
     hoveredDelayedMemberKey,
@@ -1010,6 +1031,7 @@ export function useSpaceComposerAndMenus({
     scheduleCloseDelayedMemberPopover,
     userDelayedSpaceMessages,
     handleEditSpaceQueuedMessage,
+    handleCancelEditSpaceQueuedMessage,
     handleDeleteSpaceQueuedMessage,
     handleDelaySpaceQueuedMessage,
   };

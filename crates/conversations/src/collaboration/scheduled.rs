@@ -67,17 +67,45 @@ pub(crate) fn notify_delayed_input_changed() {
     }
 }
 
-async fn next_delayed_input_sleep(pool: &SqlitePool) -> std::time::Duration {
+fn is_delayed_input_edit_locked(
+    delivery: &DeliveryContext,
+    conversation_id: &str,
+    input_id: &str,
+) -> bool {
+    let Some(locks) = delivery.input_edit_locks.as_ref() else {
+        return false;
+    };
+    let (Ok(conversation_id), Ok(input_id)) =
+        (Uuid::parse_str(conversation_id), Uuid::parse_str(input_id))
+    else {
+        return false;
+    };
+    locks.is_locked(conversation_id, input_id)
+}
+
+async fn next_delayed_input_sleep(
+    pool: &SqlitePool,
+    delivery: &DeliveryContext,
+) -> std::time::Duration {
     const IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
     const MIN_DUE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
-    let next_deliver_at: Option<String> = sqlx::query_scalar(
-        "SELECT MIN(deliver_at) FROM conversation_delayed_inputs WHERE status = 'scheduled'",
+    let scheduled_rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT id, conversation_id, deliver_at
+         FROM conversation_delayed_inputs
+         WHERE status = 'scheduled'
+         ORDER BY deliver_at ASC",
     )
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_default();
+
+    let next_deliver_at = scheduled_rows
+        .into_iter()
+        .find(|(id, conversation_id, _)| {
+            !is_delayed_input_edit_locked(delivery, conversation_id, id)
+        })
+        .map(|(_, _, deliver_at)| deliver_at);
 
     let Some(raw) = next_deliver_at else {
         return IDLE_POLL_INTERVAL;
@@ -206,7 +234,7 @@ pub fn spawn_delayed_input_promoter(pool: SqlitePool, delivery: DeliveryContext)
             if let Err(error) = promote_due_delayed_inputs_with(&pool, &delivery).await {
                 tracing::warn!(%error, "delayed input promotion failed");
             }
-            let wait = next_delayed_input_sleep(&pool).await;
+            let wait = next_delayed_input_sleep(&pool, &delivery).await;
             tokio::select! {
                 _ = &mut notified => {}
                 _ = tokio::time::sleep(wait) => {}
@@ -229,6 +257,9 @@ pub(crate) async fn promote_one(
     row: &DueDelay,
     delivery: &DeliveryContext,
 ) -> Result<bool, CollaborationError> {
+    if is_delayed_input_edit_locked(delivery, &row.conversation_id, &row.id) {
+        return Ok(false);
+    }
     let principal: Value = serde_json::from_str(&row.principal_json).unwrap_or_else(|_| json!({}));
     if principal.get("kind").and_then(Value::as_str) == Some("collaboration_space_post") {
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or_else(|_| json!({}));

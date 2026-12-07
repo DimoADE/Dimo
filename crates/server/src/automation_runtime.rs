@@ -18,7 +18,7 @@ use db::models::{
     session::{CreateSession, Session},
     task::{CreateTask, Task, TaskStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
@@ -567,7 +567,8 @@ async fn create_run_workspace(
         .map_err(adapter_error)?;
     let links = repos
         .iter()
-        .map(|repo| CreateWorkspaceRepo {
+        .enumerate()
+        .map(|(idx, repo)| CreateWorkspaceRepoMember {
             repo_id: repo.id,
             target_branch: request
                 .target
@@ -575,9 +576,12 @@ async fn create_run_workspace(
                 .clone()
                 .or_else(|| repo.default_target_branch.clone())
                 .unwrap_or_else(|| "main".to_string()),
+            member_dir_name: None,
+            source_project_id: Some(request.target.project_id),
+            is_primary: idx == 0,
         })
         .collect::<Vec<_>>();
-    WorkspaceRepo::create_many(pool, workspace.id, &links)
+    WorkspaceRepo::create_many_members(pool, workspace.id, &links)
         .await
         .map_err(adapter_error)?;
     Ok(workspace)
@@ -632,12 +636,13 @@ async fn find_or_create_shared_workspace(
     )
     .await
     .map_err(adapter_error)?;
-    WorkspaceRepo::create_many(
+    WorkspaceRepo::create_many_members(
         pool,
         workspace.id,
         &repos
             .iter()
-            .map(|repo| CreateWorkspaceRepo {
+            .enumerate()
+            .map(|(idx, repo)| CreateWorkspaceRepoMember {
                 repo_id: repo.id,
                 target_branch: request
                     .target
@@ -645,6 +650,9 @@ async fn find_or_create_shared_workspace(
                     .clone()
                     .or_else(|| repo.default_target_branch.clone())
                     .unwrap_or_else(|| "main".to_string()),
+                member_dir_name: None,
+                source_project_id: Some(request.target.project_id),
+                is_primary: idx == 0,
             })
             .collect::<Vec<_>>(),
     )

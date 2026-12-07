@@ -22,13 +22,6 @@ impl LinkedDirectoryAccessMode {
             Self::ReadOnly => "read_only",
         }
     }
-
-    pub fn from_str_lossy(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "read_only" => Self::ReadOnly,
-            _ => Self::ReadWrite,
-        }
-    }
 }
 
 impl fmt::Display for LinkedDirectoryAccessMode {
@@ -189,7 +182,7 @@ impl ProjectLink {
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(&format!(
             "UPDATE project_links
-             SET access_mode = ?, updated_at = datetime('now', 'subsec')
+             SET access_mode = ?, updated_at = datetime('now')
              WHERE id = ?
              RETURNING {PROJECT_LINK_COLUMNS}"
         ))
@@ -437,22 +430,6 @@ mod tests {
     fn access_mode_string_helpers_and_serde() {
         assert_eq!(LinkedDirectoryAccessMode::ReadWrite.as_str(), "read_write");
         assert_eq!(LinkedDirectoryAccessMode::ReadOnly.as_str(), "read_only");
-        assert_eq!(
-            LinkedDirectoryAccessMode::from_str_lossy("read_only"),
-            LinkedDirectoryAccessMode::ReadOnly
-        );
-        assert_eq!(
-            LinkedDirectoryAccessMode::from_str_lossy(" READ_ONLY "),
-            LinkedDirectoryAccessMode::ReadOnly
-        );
-        assert_eq!(
-            LinkedDirectoryAccessMode::from_str_lossy("read_write"),
-            LinkedDirectoryAccessMode::ReadWrite
-        );
-        assert_eq!(
-            LinkedDirectoryAccessMode::from_str_lossy("unknown"),
-            LinkedDirectoryAccessMode::ReadWrite
-        );
         assert_eq!(
             serde_json::to_string(&LinkedDirectoryAccessMode::ReadWrite).unwrap(),
             "\"read_write\""

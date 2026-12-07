@@ -709,7 +709,6 @@ export function useCollaborationSpaceRuntime(
     activeDraftKeyRef: composerState.activeDraftKeyRef,
     replaceDraftRef,
     setOperationId: composerState.setOperationId,
-    setSpaceQueuedMessages: composerState.setSpaceQueuedMessages,
     setEditingSpaceMessageId: composerState.setEditingSpaceMessageId,
     setHoveredDelayedMemberKey: composerState.setHoveredDelayedMemberKey,
     followThreadBottomRef,
@@ -1110,6 +1109,8 @@ export function useCollaborationSpaceRuntime(
     globalSearchResults: sidebarState.globalSearchResults,
     handleAddSelectionToCollection: stableHandleAddSelectionToCollection,
     handleAttachFiles: composerState.handleAttachFiles,
+    handleCancelEditSpaceQueuedMessage:
+      composerState.handleCancelEditSpaceQueuedMessage,
     handleComposerFileSelect: stableHandleComposerFileSelect,
     handleDelaySpaceQueuedMessage: composerState.handleDelaySpaceQueuedMessage,
     handleDeleteSpaceQueuedMessage:
@@ -1380,7 +1381,6 @@ export function useCollaborationSpaceRuntime(
     setSidebarItems: contactGroupsState.setSidebarItems,
     setSpaceCursor,
     setSpaceName: crudState.setSpaceName,
-    setSpaceQueuedMessages: composerState.setSpaceQueuedMessages,
     setSpaceTagColorId: crudState.setSpaceTagColorId,
     setSpaceTags,
     setSpaces,
@@ -1401,7 +1401,6 @@ export function useCollaborationSpaceRuntime(
     spaceCursorsRef,
     spaceMemberRefs: rosterState.spaceMemberRefs,
     spaceName: crudState.spaceName,
-    spaceQueuedMessages: composerState.spaceQueuedMessages,
     spaceTagColorId: crudState.spaceTagColorId,
     spaceTags,
     spaces,

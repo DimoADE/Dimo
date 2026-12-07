@@ -130,6 +130,9 @@ function ManagedWorkspace({
     WorkspaceRepoMemberStatus[]
   >([]);
   const [loadingDeleteStatuses, setLoadingDeleteStatuses] = useState(false);
+  const [deleteStatusesError, setDeleteStatusesError] = useState<string | null>(
+    null
+  );
   const [forceDelete, setForceDelete] = useState(false);
   const mountedRef = useRef(true);
   const deleteBusyRef = useRef(false);
@@ -200,12 +203,12 @@ function ManagedWorkspace({
     }
   };
 
-  const openDeleteDialog = async () => {
+  const fetchDeleteStatuses = async (
+    cachedMembers: WorkspaceRepoMemberStatus[]
+  ) => {
     const reqSeq = ++openDeleteSeqRef.current;
-    setForceDelete(false);
-    setDeleteMembers(memberStatuses);
-    setDeleteDialogOpen(true);
     setLoadingDeleteStatuses(true);
+    setDeleteStatusesError(null);
     try {
       const fresh = await attemptsApi.getRepoStatuses(workspace.id);
       if (!mountedRef.current || reqSeq !== openDeleteSeqRef.current) {
@@ -213,13 +216,27 @@ function ManagedWorkspace({
       }
       setDeleteMembers(fresh);
       queryClient.setQueryData(['workspaceRepoStatuses', workspace.id], fresh);
-    } catch {
-      // Keep cached memberStatuses without downgrading worktree bundle deletion.
+    } catch (err) {
+      if (!mountedRef.current || reqSeq !== openDeleteSeqRef.current) {
+        return;
+      }
+      if (cachedMembers.length === 0) {
+        setDeleteStatusesError(
+          err instanceof Error ? err.message : String(err)
+        );
+      }
     } finally {
       if (mountedRef.current && reqSeq === openDeleteSeqRef.current) {
         setLoadingDeleteStatuses(false);
       }
     }
+  };
+
+  const openDeleteDialog = () => {
+    setForceDelete(false);
+    setDeleteMembers(memberStatuses);
+    setDeleteDialogOpen(true);
+    void fetchDeleteStatuses(memberStatuses);
   };
 
   const confirmDelete = async () => {
@@ -228,20 +245,15 @@ function ManagedWorkspace({
     setBusy(true);
     setError('');
     try {
-      let keptUnmergedBranches: string[] = [];
-      if (workspace.use_worktree || deleteMembers.length > 0) {
-        const keepUnmergedBranches =
-          userSystem?.config?.worktree_settings
-            ?.keep_unmerged_branches_on_cleanup ?? true;
-        const result = await attemptsApi.deleteBundle(workspace.id, {
-          force: forceDelete,
-          keepUnmergedBranches,
-          deleteBranches: true,
-        });
-        keptUnmergedBranches = result?.kept_unmerged_branches ?? [];
-      } else {
-        await attemptsApi.delete(workspace.id, false);
-      }
+      const keepUnmergedBranches =
+        userSystem?.config?.worktree_settings
+          ?.keep_unmerged_branches_on_cleanup ?? true;
+      const result = await attemptsApi.deleteBundle(workspace.id, {
+        force: forceDelete,
+        keepUnmergedBranches,
+        deleteBranches: true,
+      });
+      const keptUnmergedBranches = result?.kept_unmerged_branches ?? [];
       if (mountedRef.current) {
         setDeleteDialogOpen(false);
       }
@@ -256,7 +268,6 @@ function ManagedWorkspace({
       if (keptUnmergedBranches.length > 0) {
         toast.success(t('worktrees.workspaceDeleted'), {
           description: t('worktrees.keptUnmergedBranchesNotice', {
-            defaultValue: 'Preserved unmerged branches: {{branches}}',
             branches: keptUnmergedBranches.join(', '),
           }),
         });
@@ -446,6 +457,41 @@ function ManagedWorkspace({
             <p className="text-xs text-muted-foreground">
               {t('worktrees.loadingMemberStatuses')}
             </p>
+          ) : null}
+
+          {!loadingDeleteStatuses &&
+          deleteStatusesError &&
+          deleteMembers.length === 0 ? (
+            <div
+              role="alert"
+              data-testid="bundle-delete-status-error"
+              className="flex items-start justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium">
+                    {t('worktrees.memberStatusesLoadFailed')}
+                  </p>
+                  <p className="break-words text-destructive/80">
+                    {deleteStatusesError}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void fetchDeleteStatuses([])}
+                className="shrink-0"
+              >
+                {t('worktrees.retry')}
+              </Button>
+            </div>
           ) : null}
 
           {deleteMembers.length > 0 && (

@@ -99,6 +99,11 @@ pub(in crate::manager) struct AgentConnectionRunner {
     /// session via `session/new`, `session/resume`, or `session/load`.
     pub(in crate::manager) bound_additional_directories:
         Arc<RwLock<HashMap<AgentSessionId, Vec<PathBuf>>>>,
+    /// Snapshot of `additional_directories` for which mid-session ACP rebind
+    /// failed both `session/resume` and `session/load`, suppressing identical
+    /// per-turn retries until `additional_directories` changes.
+    pub(in crate::manager) last_failed_additional_directories:
+        Arc<RwLock<HashMap<AgentSessionId, Vec<PathBuf>>>>,
 }
 
 /// Non-standard wire surface an ACP agent requires for its vendor-advertised
@@ -368,6 +373,7 @@ impl AgentConnectionRunner {
             session_wants_prompt_suggestions: Arc::new(RwLock::new(HashMap::new())),
             additional_directories,
             bound_additional_directories: Arc::new(RwLock::new(HashMap::new())),
+            last_failed_additional_directories: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -384,6 +390,24 @@ impl AgentConnectionRunner {
             .write()
             .await
             .insert(session_id, normalize_additional_directories(&dirs));
+        self.last_failed_additional_directories
+            .write()
+            .await
+            .remove(&session_id);
+    }
+
+    pub(in crate::manager) async fn clear_bound_additional_directories(
+        &self,
+        session_id: AgentSessionId,
+    ) {
+        self.bound_additional_directories
+            .write()
+            .await
+            .remove(&session_id);
+        self.last_failed_additional_directories
+            .write()
+            .await
+            .remove(&session_id);
     }
 
     pub(in crate::manager) fn allocate_permission_revision(&self) -> u64 {
@@ -682,10 +706,7 @@ impl AgentConnectionRunner {
 
     pub(in crate::manager) async fn cleanup_discarded_session(&self, session_id: AgentSessionId) {
         let acp_session_id = self.session_map.write().await.remove(&session_id);
-        self.bound_additional_directories
-            .write()
-            .await
-            .remove(&session_id);
+        self.clear_bound_additional_directories(session_id).await;
         self.session_controls.write().await.remove(&session_id);
         self.preferred_controls.write().await.remove(&session_id);
         self.session_wants_prompt_suggestions

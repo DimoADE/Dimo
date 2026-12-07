@@ -354,4 +354,97 @@ describe('ResendCheckpointDialog', () => {
       screen.getByTestId('checkpoint-unscoped-files-group')
     ).toHaveTextContent('notes/scratch.md');
   });
+
+  it('resets repo selections and expanded sections on reopen and renders localized timeline.otherFiles', async () => {
+    const { vi } = await import('vitest');
+    const files = [
+      {
+        path: 'src/app.ts',
+        change_kind: 'modified' as const,
+        repo_id: 'repo-primary',
+        repo_name: 'dimo-app',
+      },
+      {
+        path: 'lib/client.ts',
+        change_kind: 'added' as const,
+        repo_id: 'repo-sdk',
+        repo_name: 'dimo-sdk',
+      },
+      {
+        path: 'notes/scratch.md',
+        change_kind: 'modified' as const,
+        repo_id: null,
+        repo_name: null,
+      },
+    ];
+
+    function ReopenHarness() {
+      return (
+        <button
+          type="button"
+          data-testid="open-reopen-dialog"
+          onClick={() => {
+            void ResendCheckpointDialog.show({
+              title: '重发这条消息',
+              files,
+            });
+          }}
+        >
+          open
+        </button>
+      );
+    }
+
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <NiceModal.Provider>
+          <ReopenHarness />
+        </NiceModal.Provider>
+      </HotkeysProvider>
+    );
+
+    // Open first time
+    fireEvent.click(screen.getByTestId('open-reopen-dialog'));
+    const sdkCheckbox = await screen.findByTestId(
+      'checkpoint-repo-checkbox-repo-sdk'
+    );
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'true');
+
+    // Verify localized timeline.otherFiles label is rendered
+    const unscopedGroup = screen.getByTestId('checkpoint-unscoped-files-group');
+    expect(unscopedGroup).toHaveTextContent(
+      i18n.t('panels:timeline.otherFiles')
+    );
+
+    // Mutate state: uncheck repo-sdk, expand primary repo, expand unscoped group
+    fireEvent.click(sdkCheckbox);
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    const primaryToggle = screen.getByText('dimo-app').closest('button');
+    expect(primaryToggle).not.toBeNull();
+    fireEvent.click(primaryToggle!);
+    expect(screen.getByText('src/app.ts')).toBeInTheDocument();
+
+    const unscopedToggle = unscopedGroup.querySelector('button');
+    expect(unscopedToggle).not.toBeNull();
+    fireEvent.click(unscopedToggle!);
+    expect(screen.getByText('notes/scratch.md')).toBeInTheDocument();
+
+    // Close dialog via Cancel
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('common:buttons.cancel') })
+    );
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('resend-checkpoint-repo-list')).toBeNull();
+    });
+
+    // Reopen with identical files — all selections and expansions must reset
+    fireEvent.click(screen.getByTestId('open-reopen-dialog'));
+    const reopenedSdkCheckbox = await screen.findByTestId(
+      'checkpoint-repo-checkbox-repo-sdk'
+    );
+    expect(reopenedSdkCheckbox).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('src/app.ts')).toBeNull();
+    expect(screen.queryByText('notes/scratch.md')).toBeNull();
+  });
 });

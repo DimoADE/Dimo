@@ -87,17 +87,13 @@ export function extractLatestCrossDirectorySandboxBlocked(
       const meta = asRecord(block.meta);
       const blocked = asRecord(meta?.crossDirectorySandboxBlocked);
       if (!blocked) continue;
-      const targetPath = readStringField(blocked, 'targetPath', 'target_path');
+      const targetPath = readStringField(blocked, 'targetPath');
       if (!targetPath) continue;
       const reason = readStringField(blocked, 'reason') ?? '';
       const toolName =
-        readStringField(blocked, 'toolName', 'tool_name') ??
-        block.tool_name ??
-        null;
+        readStringField(blocked, 'toolName') ?? block.tool_name ?? null;
       const toolCallId =
-        readStringField(blocked, 'toolCallId', 'tool_call_id') ??
-        block.tool_use_id ??
-        null;
+        readStringField(blocked, 'toolCallId') ?? block.tool_use_id ?? null;
       return {
         key: `${row.turn.id}:${toolCallId ?? j}:${targetPath}`,
         targetPath,

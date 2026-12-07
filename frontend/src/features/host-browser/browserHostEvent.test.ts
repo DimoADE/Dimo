@@ -18,7 +18,7 @@ describe('BROWSER_HOST_EVENT', () => {
     const files = [
       'frontend/src/features/host-browser/HostBrowserPanel.tsx',
       'frontend/src/features/host-browser/openBrowserTab.ts',
-      'frontend/src/contexts/PanelActionsContext.tsx',
+      'frontend/src/contexts/panel-actions/usePluginPanelActions.ts',
     ];
 
     for (const file of files) {

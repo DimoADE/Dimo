@@ -116,6 +116,26 @@ pub fn path_dedup_key(path: &str) -> String {
     }
 }
 
+fn canonicalize_existing_directory_path(path: &Path) -> String {
+    match dunce::canonicalize(path) {
+        Ok(canonical) => normalize_directory_path(&canonical.to_string_lossy()),
+        Err(_) => normalize_directory_path(&path.to_string_lossy()),
+    }
+}
+
+fn canonical_path_dedup_key(raw: &str) -> String {
+    let normalized = normalize_directory_path(raw);
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let path = Path::new(&normalized);
+    if path.exists() {
+        path_dedup_key(&canonicalize_existing_directory_path(path))
+    } else {
+        path_dedup_key(&normalized)
+    }
+}
+
 pub fn is_git_directory(path: &Path) -> bool {
     path.join(".git").exists()
 }
@@ -153,9 +173,15 @@ impl ProjectIndex {
         let mut visible_id_by_path_key = HashMap::new();
         for project in projects {
             if !project.hidden {
-                let key = path_dedup_key(&project.root_path);
-                if !key.is_empty() {
-                    visible_id_by_path_key.entry(key).or_insert(project.id);
+                let raw_key = path_dedup_key(&project.root_path);
+                if !raw_key.is_empty() {
+                    visible_id_by_path_key.entry(raw_key).or_insert(project.id);
+                }
+                let canonical_key = canonical_path_dedup_key(&project.root_path);
+                if !canonical_key.is_empty() {
+                    visible_id_by_path_key
+                        .entry(canonical_key)
+                        .or_insert(project.id);
                 }
             }
             by_id.insert(project.id, project);
@@ -228,7 +254,7 @@ impl ProjectLinkService {
             ));
         }
 
-        let owner_path_key = path_dedup_key(&owner.root_path);
+        let owner_path_key = canonical_path_dedup_key(&owner.root_path);
         let (mut seen_ids, mut seen_keys) = (HashSet::new(), HashSet::new());
         let mut normalized = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
@@ -294,7 +320,7 @@ impl ProjectLinkService {
         let (mut seen_ids, mut seen_keys) = (HashSet::new(), HashSet::new());
         seed_seen_from_links(&existing, &index.by_id, &mut seen_ids, &mut seen_keys);
 
-        let owner_path_key = path_dedup_key(&owner.root_path);
+        let owner_path_key = canonical_path_dedup_key(&owner.root_path);
         let validated = validate_single_item(
             owner.id,
             &owner_path_key,
@@ -378,7 +404,7 @@ impl ProjectLinkService {
         let index = ProjectIndex::load(pool).await?;
         let owner_path_key = owner_project_id
             .and_then(|pid| index.by_id.get(&pid))
-            .map(|p| path_dedup_key(&p.root_path));
+            .map(|p| canonical_path_dedup_key(&p.root_path));
 
         let mut violations = Vec::new();
         let resolved = resolve_validated_target(
@@ -403,7 +429,11 @@ impl ProjectLinkService {
                 .await?;
         let already_effective = current_effective
             .iter()
-            .any(|e| path_dedup_key(&e.path) == target.dedup_key);
+            .any(|e| canonical_path_dedup_key(&e.path) == target.dedup_key);
+        let already_overridden = current_effective.iter().any(|e| {
+            e.source == SessionDirectorySource::SessionOverride
+                && canonical_path_dedup_key(&e.path) == target.dedup_key
+        });
 
         if persist_to_project && let Some(project_id) = owner_project_id {
             let existing = ProjectLink::find_by_project_id(pool, project_id).await?;
@@ -456,16 +486,16 @@ impl ProjectLinkService {
                 let overrides = SessionExtraDirectory::find_by_session_id(pool, session_id).await?;
                 for entry in overrides {
                     let entry_view = resolve_session_override_view(&entry, &index.by_id);
-                    if path_dedup_key(&entry.path) == persisted_dedup_key
-                        || path_dedup_key(&entry_view.path) == persisted_dedup_key
+                    if canonical_path_dedup_key(&entry.path) == persisted_dedup_key
+                        || canonical_path_dedup_key(&entry_view.path) == persisted_dedup_key
                     {
                         SessionExtraDirectory::delete_for_session(pool, session_id, entry.id)
                             .await?;
                     }
                 }
             }
-        } else if !already_effective {
-            if current_effective.len() >= MAX_SESSION_EXTRA_DIRECTORIES {
+        } else if !already_overridden {
+            if !already_effective && current_effective.len() >= MAX_SESSION_EXTRA_DIRECTORIES {
                 return Err(ProjectLinkServiceError::ValidationFailed(vec![
                     ProjectLinkValidationViolation::new(
                         None,
@@ -536,12 +566,12 @@ pub async fn resolve_effective_session_extra_directories(
     let effective_session_id = session_id.unwrap_or(Uuid::nil());
 
     // 1. Resolve and deduplicate persistent project links, recording key -> index
-    //    so any overlapping session override preserves `ProjectLink` source metadata.
+    //    so any overlapping session override upgrades that slot in place.
     let mut project_views = Vec::with_capacity(project_links.len());
     let mut project_index_by_key = HashMap::with_capacity(project_links.len());
     for link in &project_links {
         let v = resolve_project_link_view(link, &index.by_id);
-        let key = path_dedup_key(&v.resolved_path);
+        let key = canonical_path_dedup_key(&v.resolved_path);
         if !key.is_empty() && project_index_by_key.contains_key(&key) {
             continue;
         }
@@ -563,8 +593,9 @@ pub async fn resolve_effective_session_extra_directories(
     }
 
     // 2. Prioritize session overrides ahead of project links when truncating at
-    //    `MAX_SESSION_EXTRA_DIRECTORIES` (Spec §5.4). If an override matches a
-    //    project link path, retain the `ProjectLink` view and protect it from truncation.
+    //    `MAX_SESSION_EXTRA_DIRECTORIES` (Spec §5.4). When an override matches an
+    //    existing project link path, upgrade the entry to `SessionOverride` so
+    //    explicit session grants are never silently shadowed by project-link filtering.
     let mut prioritized_project_indices = HashSet::new();
     let mut kept_overrides = Vec::new();
     let mut seen_override_keys = HashSet::new();
@@ -575,13 +606,22 @@ pub async fn resolve_effective_session_extra_directories(
             break;
         }
         let v = resolve_session_override_view(entry, &index.by_id);
-        let key = path_dedup_key(&v.path);
+        let key = canonical_path_dedup_key(&v.path);
         if !key.is_empty() && !seen_override_keys.insert(key.clone()) {
             continue;
         }
         if !key.is_empty()
             && let Some(&project_idx) = project_index_by_key.get(&key)
         {
+            let existing = &mut project_views[project_idx];
+            existing.id = v.id;
+            existing.session_id = v.session_id;
+            existing.target_project_id = existing.target_project_id.or(v.target_project_id);
+            existing.access_mode = v.access_mode;
+            existing.source = SessionDirectorySource::SessionOverride;
+            if normalize_label(entry.label.as_deref()).is_some() {
+                existing.display_name = v.display_name;
+            }
             if prioritized_project_indices.insert(project_idx) {
                 selected_count += 1;
             }
@@ -592,7 +632,7 @@ pub async fn resolve_effective_session_extra_directories(
     }
 
     // 3. Fill remaining slots with non-overlapping project links in persisted sort order,
-    //    emitting project links followed by session overrides.
+    //    emitting project links (and upgraded slots) followed by additional session overrides.
     let mut remaining_project_slots = MAX_SESSION_EXTRA_DIRECTORIES.saturating_sub(selected_count);
     let mut views = Vec::with_capacity(
         (project_views.len() + kept_overrides.len()).min(MAX_SESSION_EXTRA_DIRECTORIES),
@@ -715,7 +755,7 @@ fn resolve_validated_target(
                 return None;
             }
             let resolved_path = normalize_directory_path(&project.root_path);
-            let dedup_key = path_dedup_key(&resolved_path);
+            let dedup_key = canonical_path_dedup_key(&resolved_path);
             if matches_owner_path(&dedup_key) {
                 violations.push(ProjectLinkValidationViolation::new(
                     item_index,
@@ -753,8 +793,8 @@ fn resolve_validated_target(
                 ));
                 return None;
             }
-            let dedup_key = path_dedup_key(&normalized);
-            if matches_owner_path(&dedup_key) {
+            let raw_dedup_key = path_dedup_key(&normalized);
+            if matches_owner_path(&raw_dedup_key) {
                 violations.push(ProjectLinkValidationViolation::new(
                     item_index,
                     path_field,
@@ -782,8 +822,24 @@ fn resolve_validated_target(
                 return None;
             }
 
+            let canonical_path = canonicalize_existing_directory_path(path_ref);
+            let dedup_key = path_dedup_key(&canonical_path);
+            if matches_owner_path(&dedup_key) {
+                violations.push(ProjectLinkValidationViolation::new(
+                    item_index,
+                    path_field,
+                    "self_path",
+                    "Cannot link the current project's own root directory",
+                ));
+                return None;
+            }
+
             // Auto-normalize external paths matching an existing project into a target_project_id link.
-            if let Some(&matched_id) = index.visible_id_by_path_key.get(&dedup_key) {
+            if let Some(&matched_id) = index
+                .visible_id_by_path_key
+                .get(&dedup_key)
+                .or_else(|| index.visible_id_by_path_key.get(&raw_dedup_key))
+            {
                 if owner_project_id == Some(matched_id) {
                     violations.push(ProjectLinkValidationViolation::new(
                         item_index,
@@ -797,7 +853,7 @@ fn resolve_validated_target(
                     .by_id
                     .get(&matched_id)
                     .map(|p| normalize_directory_path(&p.root_path))
-                    .unwrap_or(normalized);
+                    .unwrap_or(canonical_path);
                 return Some(ResolvedTarget {
                     target_project_id: Some(matched_id),
                     resolved_path: matched_path,
@@ -808,7 +864,7 @@ fn resolve_validated_target(
 
             Some(ResolvedTarget {
                 target_project_id: None,
-                resolved_path: normalized,
+                resolved_path: canonical_path,
                 dedup_key,
                 violation_field: path_field,
             })
@@ -826,13 +882,13 @@ fn seed_seen_from_links(
         if let Some(target_id) = link.target_project_id {
             seen_ids.insert(target_id);
             if let Some(p) = projects_by_id.get(&target_id) {
-                let key = path_dedup_key(&p.root_path);
+                let key = canonical_path_dedup_key(&p.root_path);
                 if !key.is_empty() {
                     seen_keys.insert(key);
                 }
             }
         } else if let Some(ext) = link.external_path.as_deref() {
-            let key = path_dedup_key(ext);
+            let key = canonical_path_dedup_key(ext);
             if !key.is_empty() {
                 seen_keys.insert(key);
             }
@@ -904,686 +960,5 @@ fn resolve_session_override_view(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use db::DBService;
-    use tempfile::TempDir;
-
-    use super::*;
-
-    fn target_input(id: Uuid) -> ProjectLinkInput {
-        ProjectLinkInput {
-            target_project_id: Some(id),
-            ..Default::default()
-        }
-    }
-
-    fn path_input(path: impl Into<String>) -> ProjectLinkInput {
-        ProjectLinkInput {
-            external_path: Some(path.into()),
-            ..Default::default()
-        }
-    }
-
-    async fn setup_test_db() -> DBService {
-        let db = DBService::new_in_memory_for_tests().await.expect("test db");
-        sqlx::query("PRAGMA foreign_keys = ON")
-            .execute(&db.pool)
-            .await
-            .expect("fk on");
-        db
-    }
-
-    async fn insert_project(pool: &SqlitePool, name: &str, root_path: &Path) -> Uuid {
-        let id = Uuid::new_v4();
-        let path_str = normalize_directory_path(&root_path.to_string_lossy());
-        sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?, ?, ?, 0)")
-            .bind(id)
-            .bind(name)
-            .bind(path_str)
-            .execute(pool)
-            .await
-            .expect("insert project");
-        id
-    }
-
-    async fn insert_session(pool: &SqlitePool, project_id: Uuid) -> Uuid {
-        let (task_id, workspace_id, session_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        sqlx::query("INSERT INTO tasks (id, project_id, title) VALUES (?, ?, 'test task')")
-            .bind(task_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .expect("insert task");
-        sqlx::query(
-            "INSERT INTO workspaces (id, task_id, project_id, branch) VALUES (?, ?, ?, 'main')",
-        )
-        .bind(workspace_id)
-        .bind(task_id)
-        .bind(project_id)
-        .execute(pool)
-        .await
-        .expect("insert workspace");
-        sqlx::query("INSERT INTO sessions (id, workspace_id, task_id) VALUES (?, ?, ?)")
-            .bind(session_id)
-            .bind(workspace_id)
-            .bind(task_id)
-            .execute(pool)
-            .await
-            .expect("insert session");
-        session_id
-    }
-
-    #[test]
-    fn path_normalization_and_helpers_handle_roots_and_extended_prefixes() {
-        assert_eq!(normalize_directory_path("   "), "");
-        assert_eq!(normalize_directory_path("/"), "/");
-        assert_eq!(normalize_directory_path("///"), "/");
-        assert_eq!(normalize_directory_path("  /tmp/demo/// "), "/tmp/demo");
-        assert_eq!(
-            normalize_directory_path(r"\\?\C:\Users\dev\repo\"),
-            r"C:\Users\dev\repo"
-        );
-        assert_eq!(normalize_directory_path(r"\\?\C:\"), r"C:\");
-        assert_eq!(normalize_directory_path(r"C:\\\"), r"C:\");
-        assert_eq!(normalize_directory_path(r"C:/"), r"C:/");
-        assert_eq!(
-            normalize_directory_path(r"\\?\UNC\server\share\dir\"),
-            r"\\server\share\dir"
-        );
-
-        #[cfg(windows)]
-        {
-            assert_eq!(
-                path_dedup_key(r"\\?\C:\Users\Dev\Repo\"),
-                path_dedup_key("c:/users/dev/repo")
-            );
-            assert_eq!(path_dedup_key(r"C:\"), path_dedup_key("c:/"));
-        }
-        #[cfg(not(windows))]
-        {
-            assert_eq!(path_dedup_key("/tmp/Repo/"), "/tmp/Repo");
-            assert_ne!(path_dedup_key("/tmp/Repo"), path_dedup_key("/tmp/repo"));
-        }
-
-        assert_eq!(
-            display_name_for_path(Path::new("/a/b/my-folder")),
-            "my-folder"
-        );
-        assert_eq!(display_name_for_path(Path::new("/")), "/");
-    }
-
-    #[tokio::test]
-    async fn validate_batch_is_exhaustive_non_fail_fast() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (owner_dir, valid_dir, regular_file, missing_dir) = (
-            tmp.path().join("owner"),
-            tmp.path().join("external"),
-            tmp.path().join("notes.txt"),
-            tmp.path().join("does-not-exist"),
-        );
-        fs::create_dir_all(&owner_dir).unwrap();
-        fs::create_dir_all(&valid_dir).unwrap();
-        fs::write(&regular_file, "hello").unwrap();
-
-        let owner_id = insert_project(&db.pool, "owner", &owner_dir).await;
-        let unknown_id = Uuid::new_v4();
-        let valid_str = valid_dir.to_string_lossy().into_owned();
-
-        let items = vec![
-            target_input(owner_id),
-            path_input(missing_dir.to_string_lossy()),
-            path_input(valid_str.clone()),
-            path_input(format!("{valid_str}/")),
-            path_input("relative/folder"),
-            ProjectLinkInput {
-                target_project_id: Some(unknown_id),
-                external_path: Some(valid_str),
-                ..Default::default()
-            },
-            ProjectLinkInput::default(),
-            target_input(unknown_id),
-            path_input(regular_file.to_string_lossy()),
-            path_input(owner_dir.to_string_lossy()),
-        ];
-
-        let err = ProjectLinkService::validate_batch(&db.pool, owner_id, &items)
-            .await
-            .expect_err("batch must collect all violations");
-        let ProjectLinkServiceError::ValidationFailed(violations) = err else {
-            panic!("expected ValidationFailed, got {err:?}");
-        };
-        let summary: Vec<(Option<usize>, &str)> = violations
-            .iter()
-            .map(|v| (v.index, v.code.as_str()))
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                (Some(0), "self_link"),
-                (Some(1), "path_not_found"),
-                (Some(3), "duplicate_link"),
-                (Some(4), "invalid_path"),
-                (Some(5), "ambiguous_target"),
-                (Some(6), "missing_target"),
-                (Some(7), "target_project_not_found"),
-                (Some(8), "not_a_directory"),
-                (Some(9), "self_path"),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn external_path_auto_normalizes_to_existing_project_and_catches_cross_duplicates() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (frontend_dir, backend_dir) = (tmp.path().join("frontend"), tmp.path().join("backend"));
-        fs::create_dir_all(&frontend_dir).unwrap();
-        fs::create_dir_all(backend_dir.join(".git")).unwrap();
-
-        let frontend_id = insert_project(&db.pool, "frontend", &frontend_dir).await;
-        let backend_id = insert_project(&db.pool, "backend", &backend_dir).await;
-        let backend_with_trailing = format!("{}/", backend_dir.to_string_lossy());
-
-        let normalized = ProjectLinkService::validate_batch(
-            &db.pool,
-            frontend_id,
-            &[ProjectLinkInput {
-                target_project_id: None,
-                external_path: Some(backend_with_trailing.clone()),
-                label: Some("  Backend API  ".to_string()),
-                access_mode: Some(LinkedDirectoryAccessMode::ReadOnly),
-            }],
-        )
-        .await
-        .expect("external path matching project should auto-normalize");
-        assert_eq!(normalized[0].target_project_id, Some(backend_id));
-        assert_eq!(normalized[0].external_path, None);
-        assert_eq!(normalized[0].label.as_deref(), Some("Backend API"));
-        assert_eq!(
-            normalized[0].access_mode,
-            Some(LinkedDirectoryAccessMode::ReadOnly)
-        );
-
-        let dup_err = ProjectLinkService::validate_batch(
-            &db.pool,
-            frontend_id,
-            &[target_input(backend_id), path_input(backend_with_trailing)],
-        )
-        .await
-        .expect_err("duplicate after auto-normalization must fail");
-        let ProjectLinkServiceError::ValidationFailed(violations) = dup_err else {
-            panic!("expected ValidationFailed");
-        };
-        assert_eq!(violations.len(), 1);
-        assert_eq!(
-            (violations[0].index, violations[0].code.as_str()),
-            (Some(1), "duplicate_link")
-        );
-
-        let views = ProjectLinkService::set_links_batch(&db.pool, frontend_id, normalized)
-            .await
-            .expect("set_links_batch");
-        assert_eq!(views.len(), 1);
-        assert_eq!(views[0].target_project_id, Some(backend_id));
-        assert_eq!(views[0].display_name, "Backend API");
-        assert!(views[0].path_exists && views[0].is_git);
-    }
-
-    #[tokio::test]
-    async fn missing_directory_on_disk_does_not_fail_list_methods() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (main_dir, ephemeral_dir, session_dir) = (
-            tmp.path().join("main"),
-            tmp.path().join("ephemeral"),
-            tmp.path().join("session-temp"),
-        );
-        for d in [&main_dir, &ephemeral_dir, &session_dir] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let main_id = insert_project(&db.pool, "main", &main_dir).await;
-        let session_id = insert_session(&db.pool, main_id).await;
-
-        ProjectLinkService::add_link(
-            &db.pool,
-            main_id,
-            path_input(ephemeral_dir.to_string_lossy()),
-        )
-        .await
-        .expect("add external link");
-        ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(session_dir.to_string_lossy().into_owned()),
-            None,
-            None,
-            false,
-        )
-        .await
-        .expect("add session extra dir");
-
-        fs::remove_dir_all(&ephemeral_dir).unwrap();
-        fs::remove_dir_all(&session_dir).unwrap();
-
-        let project_views = ProjectLinkService::list_for_project(&db.pool, main_id)
-            .await
-            .expect("list_for_project must not fail for deleted dir");
-        assert_eq!(project_views.len(), 1);
-        assert!(!project_views[0].path_exists && !project_views[0].is_git);
-
-        let session_views = ProjectLinkService::list_for_session(&db.pool, session_id)
-            .await
-            .expect("list_for_session must not fail for deleted dir");
-        assert_eq!(session_views.len(), 2);
-        assert!(session_views.iter().all(|v| !v.path_exists && !v.is_git));
-    }
-
-    #[tokio::test]
-    async fn session_extra_directories_lifecycle_persist_dedup_and_remove() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (main_dir, peer_dir, scratch_dir) = (
-            tmp.path().join("main"),
-            tmp.path().join("peer"),
-            tmp.path().join("scratch"),
-        );
-        fs::create_dir_all(&main_dir).unwrap();
-        fs::create_dir_all(peer_dir.join(".git")).unwrap();
-        fs::create_dir_all(&scratch_dir).unwrap();
-
-        let main_id = insert_project(&db.pool, "main", &main_dir).await;
-        let peer_id = insert_project(&db.pool, "peer", &peer_dir).await;
-        let session_id = insert_session(&db.pool, main_id).await;
-
-        let after_session = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(scratch_dir.to_string_lossy().into_owned()),
-            Some("Scratch".to_string()),
-            Some(LinkedDirectoryAccessMode::ReadOnly),
-            false,
-        )
-        .await
-        .expect("add session-only dir");
-        assert_eq!(after_session.len(), 1);
-        assert_eq!(
-            after_session[0].source,
-            SessionDirectorySource::SessionOverride
-        );
-        assert_eq!(after_session[0].display_name, "Scratch");
-        assert_eq!(
-            after_session[0].access_mode,
-            LinkedDirectoryAccessMode::ReadOnly
-        );
-        assert!(
-            ProjectLinkService::list_for_project(&db.pool, main_id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        let scratch_entry_id = after_session[0].id;
-        let after_persist = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(peer_dir.to_string_lossy().into_owned()),
-            None,
-            None,
-            true,
-        )
-        .await
-        .expect("add persisted dir");
-        assert_eq!(after_persist.len(), 2);
-        assert_eq!(after_persist[0].source, SessionDirectorySource::ProjectLink);
-        assert_eq!(after_persist[0].target_project_id, Some(peer_id));
-        assert!(after_persist[0].is_git);
-        assert_eq!(after_persist[1].id, scratch_entry_id);
-
-        let after_dup = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            Some(peer_id),
-            None,
-            None,
-            None,
-            true,
-        )
-        .await
-        .expect("idempotent re-persist");
-        assert_eq!(after_dup.len(), 2);
-
-        SessionExtraDirectory::create_or_get(
-            &db.pool,
-            session_id,
-            Some(peer_id),
-            &normalize_directory_path(&peer_dir.to_string_lossy()),
-            None,
-            LinkedDirectoryAccessMode::ReadWrite,
-        )
-        .await
-        .expect("insert overlapping override");
-        let deduped = ProjectLinkService::list_for_session(&db.pool, session_id)
-            .await
-            .unwrap();
-        assert_eq!(deduped.len(), 2);
-        assert_eq!(deduped[0].source, SessionDirectorySource::ProjectLink);
-
-        let after_remove = ProjectLinkService::remove_session_extra_directory(
-            &db.pool,
-            session_id,
-            scratch_entry_id,
-        )
-        .await
-        .expect("remove session override");
-        assert_eq!(after_remove.len(), 1);
-        assert_eq!(after_remove[0].target_project_id, Some(peer_id));
-
-        let helper_views =
-            resolve_effective_session_extra_directories(&db.pool, Some(main_id), Some(session_id))
-                .await
-                .expect("helper views");
-        assert_eq!(helper_views, after_remove);
-    }
-
-    #[tokio::test]
-    async fn enforces_max_project_links_limit() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let owner_dir = tmp.path().join("owner");
-        fs::create_dir_all(&owner_dir).unwrap();
-        let owner_id = insert_project(&db.pool, "owner", &owner_dir).await;
-
-        let over_limit_items: Vec<ProjectLinkInput> = (0..=MAX_PROJECT_LINKS)
-            .map(|i| {
-                let dir = tmp.path().join(format!("link-{i:02}"));
-                fs::create_dir_all(&dir).unwrap();
-                path_input(dir.to_string_lossy())
-            })
-            .collect();
-
-        let err = ProjectLinkService::validate_batch(&db.pool, owner_id, &over_limit_items)
-            .await
-            .expect_err("33 links must exceed MAX_PROJECT_LINKS");
-        let ProjectLinkServiceError::ValidationFailed(violations) = err else {
-            panic!("expected ValidationFailed");
-        };
-        assert!(violations.iter().any(|v| v.code == "limit_exceeded"));
-
-        let saved = ProjectLinkService::set_links_batch(
-            &db.pool,
-            owner_id,
-            over_limit_items[..MAX_PROJECT_LINKS].to_vec(),
-        )
-        .await
-        .expect("32 links must succeed");
-        assert_eq!(saved.len(), MAX_PROJECT_LINKS);
-
-        let add_err = ProjectLinkService::add_link(
-            &db.pool,
-            owner_id,
-            over_limit_items[MAX_PROJECT_LINKS].clone(),
-        )
-        .await
-        .expect_err("33rd link via add_link must fail");
-        let ProjectLinkServiceError::ValidationFailed(add_violations) = add_err else {
-            panic!("expected ValidationFailed");
-        };
-        assert!(add_violations.iter().any(|v| v.code == "limit_exceeded"));
-
-        ProjectLinkService::remove_link(&db.pool, owner_id, saved[0].id)
-            .await
-            .expect("remove first link");
-        let added = ProjectLinkService::add_link(
-            &db.pool,
-            owner_id,
-            over_limit_items[MAX_PROJECT_LINKS].clone(),
-        )
-        .await
-        .expect("adding after removal should succeed");
-        assert_eq!(added.display_name, format!("link-{MAX_PROJECT_LINKS:02}"));
-    }
-
-    #[tokio::test]
-    async fn workspaceless_session_resolves_none_and_falls_back_to_session_override() {
-        let db = DBService::new_in_memory_for_tests().await.expect("test db");
-        let tmp = TempDir::new().expect("tempdir");
-        let extra_dir = tmp.path().join("extra");
-        fs::create_dir_all(&extra_dir).unwrap();
-
-        let (session_id, missing_ws_id) = (Uuid::new_v4(), Uuid::new_v4());
-        sqlx::query("INSERT INTO sessions (id, workspace_id) VALUES (?, ?)")
-            .bind(session_id)
-            .bind(missing_ws_id)
-            .execute(&db.pool)
-            .await
-            .expect("insert detached session");
-
-        assert_eq!(
-            ProjectLinkService::resolve_project_id_for_session(&db.pool, session_id)
-                .await
-                .unwrap(),
-            None
-        );
-
-        let views = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(extra_dir.to_string_lossy().into_owned()),
-            None,
-            None,
-            true,
-        )
-        .await
-        .expect("persist_to_project on workspaceless session falls back to session override");
-        assert_eq!(views.len(), 1);
-        assert_eq!(views[0].source, SessionDirectorySource::SessionOverride);
-    }
-
-    #[tokio::test]
-    async fn persisting_session_override_deletes_matching_override_preventing_zombie() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (main_dir, extra_dir) = (tmp.path().join("main"), tmp.path().join("extra"));
-        fs::create_dir_all(&main_dir).unwrap();
-        fs::create_dir_all(&extra_dir).unwrap();
-
-        let main_id = insert_project(&db.pool, "main", &main_dir).await;
-        let session_id = insert_session(&db.pool, main_id).await;
-        let extra_path = extra_dir.to_string_lossy().into_owned();
-
-        // 1. Add as session-scoped override first.
-        let after_override = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(extra_path.clone()),
-            Some("Extra".to_string()),
-            None,
-            false,
-        )
-        .await
-        .expect("add session override");
-        assert_eq!(after_override.len(), 1);
-        assert_eq!(
-            after_override[0].source,
-            SessionDirectorySource::SessionOverride
-        );
-        assert_eq!(
-            SessionExtraDirectory::find_by_session_id(&db.pool, session_id)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // 2. Promote the same path (with trailing slash) to a persistent project link.
-        let after_persist = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            None,
-            Some(format!("{extra_path}/")),
-            Some("Extra".to_string()),
-            None,
-            true,
-        )
-        .await
-        .expect("persist override to project");
-        assert_eq!(after_persist.len(), 1);
-        assert_eq!(after_persist[0].source, SessionDirectorySource::ProjectLink);
-        assert!(
-            SessionExtraDirectory::find_by_session_id(&db.pool, session_id)
-                .await
-                .unwrap()
-                .is_empty(),
-            "persisting to project_links must delete the matching session_extra_directories row"
-        );
-
-        // 3. Removing the project link later must NOT resurrect the deleted override.
-        let project_links = ProjectLinkService::list_for_project(&db.pool, main_id)
-            .await
-            .unwrap();
-        assert_eq!(project_links.len(), 1);
-        ProjectLinkService::remove_link(&db.pool, main_id, project_links[0].id)
-            .await
-            .expect("remove project link");
-
-        let after_remove = ProjectLinkService::list_for_session(&db.pool, session_id)
-            .await
-            .unwrap();
-        assert!(
-            after_remove.is_empty(),
-            "removing the project link must not resurrect a zombie session override"
-        );
-    }
-
-    #[tokio::test]
-    async fn rejects_hidden_target_project_in_validation_and_session_add() {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let (owner_dir, hidden_dir) = (tmp.path().join("owner"), tmp.path().join("hidden-proj"));
-        fs::create_dir_all(&owner_dir).unwrap();
-        fs::create_dir_all(&hidden_dir).unwrap();
-
-        let owner_id = insert_project(&db.pool, "owner", &owner_dir).await;
-        let hidden_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?, ?, ?, 1)")
-            .bind(hidden_id)
-            .bind("hidden-proj")
-            .bind(normalize_directory_path(&hidden_dir.to_string_lossy()))
-            .execute(&db.pool)
-            .await
-            .expect("insert hidden project");
-        let session_id = insert_session(&db.pool, owner_id).await;
-
-        let batch_err =
-            ProjectLinkService::validate_batch(&db.pool, owner_id, &[target_input(hidden_id)])
-                .await
-                .expect_err("hidden target project must be rejected in validate_batch");
-        let ProjectLinkServiceError::ValidationFailed(batch_violations) = batch_err else {
-            panic!("expected ValidationFailed, got {batch_err:?}");
-        };
-        assert_eq!(batch_violations.len(), 1);
-        assert_eq!(batch_violations[0].code, "target_project_hidden");
-
-        let session_err = ProjectLinkService::add_session_extra_directory(
-            &db.pool,
-            session_id,
-            Some(hidden_id),
-            None,
-            None,
-            None,
-            false,
-        )
-        .await
-        .expect_err("hidden target project must be rejected in add_session_extra_directory");
-        let ProjectLinkServiceError::ValidationFailed(session_violations) = session_err else {
-            panic!("expected ValidationFailed, got {session_err:?}");
-        };
-        assert_eq!(session_violations.len(), 1);
-        assert_eq!(session_violations[0].code, "target_project_hidden");
-    }
-
-    #[tokio::test]
-    async fn resolve_effective_prioritizes_session_overrides_at_cap_and_preserves_project_link_dedup()
-    {
-        let db = setup_test_db().await;
-        let tmp = TempDir::new().expect("tempdir");
-        let owner_dir = tmp.path().join("owner");
-        fs::create_dir_all(&owner_dir).unwrap();
-        let owner_id = insert_project(&db.pool, "owner", &owner_dir).await;
-        let session_id = insert_session(&db.pool, owner_id).await;
-
-        // Fill project_links to MAX_SESSION_EXTRA_DIRECTORIES (32).
-        let mut link_inputs = Vec::with_capacity(MAX_SESSION_EXTRA_DIRECTORIES);
-        let mut last_project_link_path = String::new();
-        for idx in 0..MAX_SESSION_EXTRA_DIRECTORIES {
-            let dir = tmp.path().join(format!("proj-{idx:02}"));
-            fs::create_dir_all(&dir).unwrap();
-            let normalized = normalize_directory_path(&dir.to_string_lossy());
-            if idx == MAX_SESSION_EXTRA_DIRECTORIES - 1 {
-                last_project_link_path = normalized.clone();
-            }
-            link_inputs.push(path_input(normalized));
-        }
-        ProjectLinkService::set_links_batch(&db.pool, owner_id, link_inputs)
-            .await
-            .expect("seed 32 project links");
-
-        // Add 2 distinct session overrides plus 1 override overlapping the last project link (proj-31).
-        let override_a = tmp.path().join("override-a");
-        let override_b = tmp.path().join("override-b");
-        fs::create_dir_all(&override_a).unwrap();
-        fs::create_dir_all(&override_b).unwrap();
-        let override_a_norm = normalize_directory_path(&override_a.to_string_lossy());
-        let override_b_norm = normalize_directory_path(&override_b.to_string_lossy());
-
-        for path in [&override_a_norm, &override_b_norm, &last_project_link_path] {
-            SessionExtraDirectory::create_or_get(
-                &db.pool,
-                session_id,
-                None,
-                path,
-                None,
-                LinkedDirectoryAccessMode::ReadWrite,
-            )
-            .await
-            .expect("insert session override");
-        }
-
-        let effective =
-            resolve_effective_session_extra_directories(&db.pool, Some(owner_id), Some(session_id))
-                .await
-                .expect("resolve effective");
-        assert_eq!(effective.len(), MAX_SESSION_EXTRA_DIRECTORIES);
-
-        // Distinct session overrides must be preserved ahead of excess project links.
-        let find_by_name = |name: &str| effective.iter().find(|v| v.display_name == name);
-        assert_eq!(
-            find_by_name("override-a").map(|v| v.source),
-            Some(SessionDirectorySource::SessionOverride)
-        );
-        assert_eq!(
-            find_by_name("override-b").map(|v| v.source),
-            Some(SessionDirectorySource::SessionOverride)
-        );
-
-        // Overlapping override for proj-31 must be retained AND preserve ProjectLink metadata.
-        assert_eq!(
-            find_by_name("proj-31").map(|v| v.source),
-            Some(SessionDirectorySource::ProjectLink)
-        );
-
-        // Earliest 29 non-overridden project links stay; proj-29 and proj-30 are truncated.
-        assert!(find_by_name("proj-00").is_some());
-        assert!(find_by_name("proj-28").is_some());
-        assert!(find_by_name("proj-29").is_none());
-        assert!(find_by_name("proj-30").is_none());
-    }
-}
+#[path = "project_link_tests.rs"]
+mod tests;

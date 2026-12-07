@@ -184,7 +184,12 @@ pub(crate) async fn deliver_pending(
         },
     );
     let mut in_flight = in_flight_delivery_count(pool, space_id).await?;
+    let user_insert_mode = match turn_delivery.steerer.as_ref() {
+        Some(steerer) => steerer.should_insert_user_messages().await,
+        None => false,
+    };
     let mut receipts = Vec::new();
+    let mut steer_batches: Vec<(Uuid, Vec<PreparedSteerDelivery>)> = Vec::new();
     for delivery in pending {
         let Ok(mut conversation_id) = Uuid::parse_str(&delivery.conversation_id) else {
             continue;
@@ -207,6 +212,7 @@ pub(crate) async fn deliver_pending(
             .await?
             .unwrap_or_else(|| conversation_id.to_string());
         if delivery.input_id.is_some()
+            || delivery.status == "dispatched"
             || delivery.status == "failed"
             || delivery.status == "skipped_chain_limit"
         {
@@ -294,12 +300,19 @@ pub(crate) async fn deliver_pending(
                 }
             },
         };
+        let origin = origin_from_envelope(space_id, envelope, &space_members);
+        let is_user_insert_steer = user_insert_mode
+            && origin.sender_kind == "user"
+            && active_turn_id(pool, conversation_id).await?.is_some();
         let current_round_slot = delivery
             .round_id
             .as_deref()
             .is_some_and(|id| !id.trim().is_empty())
             && delivery.round_ready == 1;
-        if in_flight >= MAX_IN_FLIGHT_DELIVERIES_PER_SPACE && !current_round_slot {
+        if !is_user_insert_steer
+            && in_flight >= MAX_IN_FLIGHT_DELIVERIES_PER_SPACE
+            && !current_round_slot
+        {
             receipts.push(DeliveryReceipt {
                 conversation_id,
                 nickname,
@@ -344,7 +357,7 @@ pub(crate) async fn deliver_pending(
                 }
             }
         }
-        if !try_acquire_member_write(pool, conversation_id).await? {
+        if !is_user_insert_steer && !try_acquire_member_write(pool, conversation_id).await? {
             receipts.push(DeliveryReceipt {
                 conversation_id,
                 nickname,
@@ -372,7 +385,7 @@ pub(crate) async fn deliver_pending(
             .await?
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| space_id.to_string());
-        let packed = compose_space_delivery_prompt(
+        let packed_prompt = compose_space_delivery_prompt(
             pool,
             conversation_id,
             &dest_thread,
@@ -382,139 +395,66 @@ pub(crate) async fn deliver_pending(
             display_text,
         )
         .await?;
-        let origin = origin_from_envelope(space_id, envelope, &space_members);
-        match deliver_text(
-            pool,
+        let prepared = PreparedSteerDelivery {
+            receipt_index: receipts.len(),
             conversation_id,
+            nickname: nickname.clone(),
+            delivery_message_id,
             operation_id,
-            &packed,
-            Some(display_text.to_string()),
-            Some(origin),
-            &target,
-            json!({
-                "kind": "collaboration_space",
-                "spaceId": space_id,
-                "messageId": delivery_message_id,
-            }),
-            turn_delivery,
-        )
-        .await
-        {
-            Ok(receipt) => {
-                let mut delivered_status = receipt.delivered.clone();
-                if delivered_status == "queued"
-                    && let Some(input_id) = receipt.input_id
-                {
-                    let input_status: Option<String> =
-                        sqlx::query_scalar("SELECT status FROM conversation_inputs WHERE id = ?")
-                            .bind(input_id)
-                            .fetch_optional(pool)
-                            .await
-                            .ok()
-                            .flatten();
-                    if input_status.as_deref() == Some("dispatched") {
-                        delivered_status = "dispatched".to_string();
-                    }
-                }
-                let state = if delivered_status == "dispatched" {
-                    "processing"
-                } else {
-                    "queued"
-                };
-                if state == "processing" {
-                    in_flight = in_flight.saturating_add(1);
-                }
-                let turn_id = if receipt.input_id.is_some() {
-                    bind_delivery_turn(
-                        pool,
-                        &dest_thread,
-                        &delivery_message_id,
-                        conversation_id,
-                        envelope,
-                        delivery.round_id.as_deref(),
-                        delivery.round_ordinal,
-                    )
-                    .await?
-                } else {
-                    None
-                };
-                // The queue may already have dispatched the input (trigger),
-                // so never move a receipt backwards.
-                sqlx::query(
-                    r#"UPDATE collaboration_space_deliveries
-                       SET input_id = ?,
-                           status = CASE
-                             WHEN ? = 'dispatched' THEN 'dispatched'
-                             WHEN ? IS NOT NULL AND EXISTS (
-                               SELECT 1 FROM conversation_inputs ci
-                               WHERE ci.id = ? AND ci.status = 'dispatched'
-                             ) THEN 'dispatched'
-                             ELSE ?
-                           END,
-                           wake_deferred_turn_key = NULL,
-                           turn_id = COALESCE(?, turn_id),
-                           receipt_state = CASE
-                             WHEN ? = 'processing' THEN 'processing'
-                             WHEN ? IS NOT NULL AND EXISTS (
-                               SELECT 1 FROM conversation_inputs ci
-                               WHERE ci.id = ? AND ci.status = 'dispatched'
-                             ) THEN 'processing'
-                             WHEN receipt_state = 'queued' THEN ?
-                             ELSE receipt_state
-                           END,
-                           receipt_updated_at = ?
-                       WHERE space_message_id = ? AND conversation_id = ?"#,
-                )
-                .bind(receipt.input_id.map(|id| id.to_string()))
-                .bind(&delivered_status)
-                .bind(receipt.input_id)
-                .bind(receipt.input_id)
-                .bind(&delivered_status)
-                .bind(turn_id.as_deref())
-                .bind(state)
-                .bind(receipt.input_id)
-                .bind(receipt.input_id)
-                .bind(state)
-                .bind(now_stamp())
-                .bind(&delivery_message_id)
-                .bind(conversation_id.to_string())
-                .execute(pool)
-                .await
-                .map_err(db)?;
-                advance_last_seen(pool, space_id, conversation_id, &delivery_message_id, seq)
-                    .await?;
-                touch_session_activity(pool, conversation_id).await?;
-                let state: String = sqlx::query_scalar(
-                    r#"SELECT receipt_state FROM collaboration_space_deliveries
-                       WHERE space_message_id = ? AND conversation_id = ?"#,
-                )
-                .bind(&delivery_message_id)
-                .bind(conversation_id.to_string())
-                .fetch_one(pool)
-                .await
-                .map_err(db)?;
-                receipts.push(DeliveryReceipt {
-                    conversation_id,
-                    nickname,
-                    delivered: receipt.delivered,
-                    state,
-                    input_id: receipt.input_id,
-                    error_code: None,
-                });
+            seq,
+            dest_thread,
+            packed_prompt,
+            display_text: display_text.to_string(),
+            origin,
+            target,
+            envelope: envelope.clone(),
+            round_id: delivery.round_id.clone(),
+            round_ordinal: delivery.round_ordinal,
+            initial_receipt_state: delivery.receipt_state.clone(),
+        };
+        if is_user_insert_steer {
+            receipts.push(DeliveryReceipt {
+                conversation_id,
+                nickname,
+                delivered: "queued".to_string(),
+                state: delivery.receipt_state.clone(),
+                input_id: None,
+                error_code: None,
+            });
+            if let Some((_, batch)) = steer_batches
+                .iter_mut()
+                .find(|(conv_id, _)| *conv_id == conversation_id)
+            {
+                batch.push(prepared);
+            } else {
+                steer_batches.push((conversation_id, vec![prepared]));
             }
-            Err(error) => {
-                if error.code != "limit_exceeded" {
-                    mark_delivery_failed(pool, &delivery_message_id, conversation_id).await?;
-                    finish_open_turn(pool, &delivery_message_id, conversation_id, "error").await?;
+        } else {
+            let (receipt, became_processing) =
+                execute_pending_delivery(pool, space_id, prepared, turn_delivery).await?;
+            if became_processing {
+                in_flight = in_flight.saturating_add(1);
+            }
+            receipts.push(receipt);
+        }
+    }
+    if !steer_batches.is_empty() {
+        let batch_results = futures::future::join_all(steer_batches.into_iter().map(
+            |(_conv_id, items)| async move {
+                let mut completed = Vec::with_capacity(items.len());
+                for item in items {
+                    let idx = item.receipt_index;
+                    let (receipt, _) =
+                        execute_pending_delivery(pool, space_id, item, turn_delivery).await?;
+                    completed.push((idx, receipt));
                 }
-                receipts.push(DeliveryReceipt {
-                    conversation_id,
-                    nickname,
-                    delivered: "failed".to_string(),
-                    state: delivery.receipt_state.clone(),
-                    input_id: None,
-                    error_code: Some(error.code.to_string()),
-                });
+                Ok::<_, CollaborationError>(completed)
+            },
+        ))
+        .await;
+        for batch in batch_results {
+            for (idx, receipt) in batch? {
+                receipts[idx] = receipt;
             }
         }
     }
@@ -523,6 +463,198 @@ pub(crate) async fn deliver_pending(
         seq,
         receipts,
     })
+}
+
+struct PreparedSteerDelivery {
+    receipt_index: usize,
+    conversation_id: Uuid,
+    nickname: String,
+    delivery_message_id: String,
+    operation_id: Uuid,
+    seq: i64,
+    dest_thread: String,
+    packed_prompt: String,
+    display_text: String,
+    origin: agents::CollaborationOrigin,
+    target: SessionHead,
+    envelope: Value,
+    round_id: Option<String>,
+    round_ordinal: Option<i64>,
+    initial_receipt_state: String,
+}
+
+async fn execute_pending_delivery(
+    pool: &SqlitePool,
+    space_id: &str,
+    prepared: PreparedSteerDelivery,
+    turn_delivery: &DeliveryContext,
+) -> Result<(DeliveryReceipt, bool), CollaborationError> {
+    let PreparedSteerDelivery {
+        conversation_id,
+        nickname,
+        delivery_message_id,
+        operation_id,
+        seq,
+        dest_thread,
+        packed_prompt,
+        display_text,
+        origin,
+        target,
+        envelope,
+        round_id,
+        round_ordinal,
+        initial_receipt_state,
+        ..
+    } = prepared;
+    match deliver_text(
+        pool,
+        conversation_id,
+        operation_id,
+        &packed_prompt,
+        Some(display_text),
+        Some(origin),
+        &target,
+        json!({
+            "kind": "collaboration_space",
+            "spaceId": space_id,
+            "messageId": delivery_message_id,
+        }),
+        turn_delivery,
+    )
+    .await
+    {
+        Ok(receipt) => {
+            let mut delivered_status = receipt.delivered.clone();
+            if delivered_status == "queued"
+                && let Some(input_id) = receipt.input_id
+            {
+                let input_status: Option<String> =
+                    sqlx::query_scalar("SELECT status FROM conversation_inputs WHERE id = ?")
+                        .bind(input_id)
+                        .fetch_optional(pool)
+                        .await
+                        .ok()
+                        .flatten();
+                if input_status.as_deref() == Some("dispatched") {
+                    delivered_status = "dispatched".to_string();
+                }
+            }
+            let state = if delivered_status == "dispatched" {
+                "processing"
+            } else {
+                "queued"
+            };
+            // Native steer consumes the temporary input (`receipt.input_id == None`)
+            // into the already-running turn; do not create a spurious new
+            // `collaboration_turns` row or bind the cancelled input_id.
+            let turn_id = if receipt.input_id.is_some() {
+                bind_delivery_turn(
+                    pool,
+                    &dest_thread,
+                    &delivery_message_id,
+                    conversation_id,
+                    &envelope,
+                    round_id.as_deref(),
+                    round_ordinal,
+                )
+                .await?
+            } else {
+                sqlx::query_scalar::<_, String>(
+                    r#"SELECT id FROM collaboration_turns
+                       WHERE space_id = ? AND conversation_id = ? AND state = 'running'
+                       ORDER BY created_at DESC LIMIT 1"#,
+                )
+                .bind(&dest_thread)
+                .bind(conversation_id.to_string())
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?
+            };
+            // The queue may already have dispatched the input (trigger),
+            // so never move a receipt backwards.
+            sqlx::query(
+                r#"UPDATE collaboration_space_deliveries
+                   SET input_id = ?,
+                       status = CASE
+                         WHEN ? = 'dispatched' THEN 'dispatched'
+                         WHEN ? IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM conversation_inputs ci
+                           WHERE ci.id = ? AND ci.status = 'dispatched'
+                         ) THEN 'dispatched'
+                         ELSE ?
+                       END,
+                       wake_deferred_turn_key = NULL,
+                       turn_id = COALESCE(?, turn_id),
+                       receipt_state = CASE
+                         WHEN ? = 'processing' THEN 'processing'
+                         WHEN ? IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM conversation_inputs ci
+                           WHERE ci.id = ? AND ci.status = 'dispatched'
+                         ) THEN 'processing'
+                         WHEN receipt_state = 'queued' THEN ?
+                         ELSE receipt_state
+                       END,
+                       receipt_updated_at = ?
+                   WHERE space_message_id = ? AND conversation_id = ?"#,
+            )
+            .bind(receipt.input_id.map(|id| id.to_string()))
+            .bind(&delivered_status)
+            .bind(receipt.input_id)
+            .bind(receipt.input_id)
+            .bind(&delivered_status)
+            .bind(turn_id.as_deref())
+            .bind(state)
+            .bind(receipt.input_id)
+            .bind(receipt.input_id)
+            .bind(state)
+            .bind(now_stamp())
+            .bind(&delivery_message_id)
+            .bind(conversation_id.to_string())
+            .execute(pool)
+            .await
+            .map_err(db)?;
+            advance_last_seen(pool, space_id, conversation_id, &delivery_message_id, seq).await?;
+            touch_session_activity(pool, conversation_id).await?;
+            let final_state: String = sqlx::query_scalar(
+                r#"SELECT receipt_state FROM collaboration_space_deliveries
+                   WHERE space_message_id = ? AND conversation_id = ?"#,
+            )
+            .bind(&delivery_message_id)
+            .bind(conversation_id.to_string())
+            .fetch_one(pool)
+            .await
+            .map_err(db)?;
+            let became_processing = state == "processing" && receipt.input_id.is_some();
+            Ok((
+                DeliveryReceipt {
+                    conversation_id,
+                    nickname,
+                    delivered: receipt.delivered,
+                    state: final_state,
+                    input_id: receipt.input_id,
+                    error_code: None,
+                },
+                became_processing,
+            ))
+        }
+        Err(error) => {
+            if error.code != "limit_exceeded" {
+                mark_delivery_failed(pool, &delivery_message_id, conversation_id).await?;
+                finish_open_turn(pool, &delivery_message_id, conversation_id, "error").await?;
+            }
+            Ok((
+                DeliveryReceipt {
+                    conversation_id,
+                    nickname,
+                    delivered: "failed".to_string(),
+                    state: initial_receipt_state,
+                    input_id: None,
+                    error_code: Some(error.code.to_string()),
+                },
+                false,
+            ))
+        }
+    }
 }
 
 /// Most recent missed group messages packed verbatim into one delivery;

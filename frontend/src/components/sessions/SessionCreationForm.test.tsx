@@ -1727,6 +1727,104 @@ describe('useLinkedWorktreeSelection & SessionCreationForm linked repos', () => 
     ]);
   });
 
+  it('reports combined isLoading across links, repos, and branches queries', async () => {
+    let resolveLinks!: (value: ProjectLinkView[]) => void;
+    let resolveRepos!: (value: Array<{ id: string }>) => void;
+    let resolveBranches!: (
+      value: Array<{
+        name: string;
+        is_current: boolean;
+        is_remote: boolean;
+        is_worktree: boolean;
+        worktree_path: string | null;
+        last_commit_date: Date;
+      }>
+    ) => void;
+
+    vi.mocked(projectsApi.listLinks).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLinks = resolve;
+        })
+    );
+    vi.mocked(projectsApi.getRepositories).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRepos = resolve as never;
+        })
+    );
+    vi.mocked(repoApi.getBranches).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBranches = resolve as never;
+        })
+    );
+
+    const { result } = renderHook(
+      () =>
+        useLinkedWorktreeSelection({
+          projectId: 'proj-main',
+          enabled: true,
+        }),
+      { wrapper: createWrapper() }
+    );
+
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveLinks([
+        {
+          id: 'link-1',
+          project_id: 'proj-main',
+          target_project_id: 'proj-api',
+          resolved_path: '/repos/api',
+          display_name: 'Backend API',
+          is_git: true,
+          path_exists: true,
+          access_mode: 'read_write',
+          sort_order: 0n,
+        },
+      ]);
+      await Promise.resolve();
+    });
+
+    // Still loading while linked repo metadata is pending
+    await waitFor(() => {
+      expect(projectsApi.getRepositories).toHaveBeenCalledWith('proj-api');
+    });
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveRepos([{ id: 'repo-proj-api' }]);
+      await Promise.resolve();
+    });
+
+    // Still loading while branches query for the linked repo is pending
+    await waitFor(() => {
+      expect(repoApi.getBranches).toHaveBeenCalledWith('repo-proj-api');
+    });
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveBranches([
+        {
+          name: 'main',
+          is_current: true,
+          is_remote: false,
+          is_worktree: false,
+          worktree_path: null,
+          last_commit_date: new Date('2026-01-01T00:00:00Z'),
+        },
+      ]);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    expect(result.current.items[0]?.baseBranch).toBe('main');
+  });
+
   it('does not auto-select when eligible count exceeds limit or limit is null', async () => {
     userSystemConfig.autoSelectLinkedRepoLimit = 1;
     const overLimit = renderHook(

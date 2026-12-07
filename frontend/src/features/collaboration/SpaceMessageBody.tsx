@@ -14,10 +14,10 @@ import { Input } from '@/components/ui/input';
 
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { AstryxMarkdown } from '@/components/NormalizedConversation/AstryxMarkdown';
-import { HtmlPreviewBlock } from '@/components/NormalizedConversation/HtmlPreviewBlock';
+import { InlineVisualBlock } from '@/components/NormalizedConversation/visuals/InlineVisualBlock';
 import { PermissionRequestCard } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { AskQuestionToolCard } from '@/components/NormalizedConversation/tools/AskQuestionToolCard';
-import { splitMessageHtmlSegments } from '@/lib/conversation-rendering/splitMessageHtmlBlocks';
+import { splitMessageVisualSegments } from '@/lib/conversation-rendering/visuals/splitMessageVisualSegments';
 import type {
   AgentElicitationResponse,
   AgentPermissionResponse,
@@ -1045,9 +1045,9 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
       ? handoffSurroundingText(handoff)
       : text;
   const segments = markdownValue
-    ? splitMessageHtmlSegments(markdownValue, { workspacePath })
+    ? splitMessageVisualSegments(markdownValue, { workspacePath })
     : [];
-  const hasHtmlSegment = segments.some((seg) => seg.kind === 'html');
+  const hasVisualSegment = segments.some((seg) => seg.kind === 'visual');
   const isStandaloneQuestionCard = Boolean(
     card?.kind === 'ask' && card.questions && card.questions.length > 0
   );
@@ -1079,7 +1079,7 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
     />
   ) : null;
 
-  if (hasHtmlSegment) {
+  if (hasVisualSegment) {
     let firstMarkdownSeen = false;
     return (
       <CollaborationMemberMentionContext.Provider value={effectiveMentionCtx}>
@@ -1101,15 +1101,14 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
           {segments.map((seg, idx) => {
             const isLast = idx === segments.length - 1;
             const showTailMeta = isLast && !isStandaloneQuestionCard;
-            if (seg.kind === 'html') {
+            if (seg.kind === 'visual') {
               return (
                 <div
-                  key={`seg-html-${idx}`}
+                  key={`seg-visual-${idx}`}
                   className="collaboration-standalone-html-block px-4 py-1 text-sm"
-                  data-testid="collaboration-standalone-html-block"
+                  data-testid="collaboration-standalone-visual-block"
                 >
-                  <HtmlPreviewBlock
-                    code={seg.code}
+                  <InlineVisualBlock
                     filePath={seg.filePath}
                     displayPath={seg.displayPath}
                     title={seg.title}

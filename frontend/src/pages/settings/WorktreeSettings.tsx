@@ -332,10 +332,17 @@ export function WorktreeSettings() {
     let cancelled = false;
     const loadProjects = async () => {
       try {
-        const nextProjects = await projectsApi.getAll();
+        const allProjects = await projectsApi.getAll();
+        const nextProjects = allProjects.filter(
+          (project) => !project.is_home && !project.hidden
+        );
         if (cancelled) return;
         setProjects(nextProjects);
-        setProjectId((current) => current || nextProjects[0]?.id || '');
+        setProjectId((current) =>
+          nextProjects.some((project) => project.id === current)
+            ? current
+            : nextProjects[0]?.id || ''
+        );
       } catch (error) {
         toast.error(t('worktrees.loadFailed'), {
           description: error instanceof Error ? error.message : String(error),

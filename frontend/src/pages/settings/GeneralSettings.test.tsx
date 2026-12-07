@@ -763,7 +763,7 @@ describe('GeneralSettings Agent model catalogs', () => {
     });
   });
 
-  it('shows collaboration send mode when multi_agent_enabled is true, inherits message_send_mode by default, and allows independent override', async () => {
+  it('shows collaboration send mode when multi_agent_enabled is true, inherits message_send_mode by default, allows override, and restores inherit', async () => {
     const user = userEvent.setup();
     const { updateAndSaveConfig } = renderSettings('unused', {
       multi_agent_enabled: true,
@@ -776,13 +776,13 @@ describe('GeneralSettings Agent model catalogs', () => {
       name: '协作空间发送方式',
     });
     expect(mainSelect).toHaveTextContent('排队');
-    expect(collabSelect).toHaveTextContent('排队');
+    expect(collabSelect).toHaveTextContent('跟随默认（排队）');
 
     // Changing main send mode updates inherited collaboration send mode display.
     await user.click(mainSelect);
     await user.click(screen.getByRole('option', { name: '插入' }));
     expect(mainSelect).toHaveTextContent('插入');
-    expect(collabSelect).toHaveTextContent('插入');
+    expect(collabSelect).toHaveTextContent('跟随默认（插入）');
 
     // Independently overriding collaboration send mode back to Queue.
     await user.click(collabSelect);
@@ -795,6 +795,22 @@ describe('GeneralSettings Agent model catalogs', () => {
         expect.objectContaining({
           message_send_mode: 'insert',
           collaboration_message_send_mode: 'queue',
+        })
+      );
+    });
+
+    // Restoring inheritance sets collaboration_message_send_mode back to null.
+    await user.click(collabSelect);
+    await user.click(
+      screen.getByRole('option', { name: '跟随默认（插入）' })
+    );
+    expect(collabSelect).toHaveTextContent('跟随默认（插入）');
+
+    await waitFor(() => {
+      expect(updateAndSaveConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          message_send_mode: 'insert',
+          collaboration_message_send_mode: null,
         })
       );
     });

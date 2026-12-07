@@ -463,7 +463,7 @@ export function GeneralSettings() {
 
               {draft.multi_agent_enabled ? (
                 <div
-                  className="settings-row border-l-2 border-border/60 pl-4"
+                  className="settings-row border-l border-border/60 pl-4"
                   data-testid="collaboration-message-send-mode-row"
                 >
                   <div>
@@ -473,25 +473,32 @@ export function GeneralSettings() {
                     </p>
                   </div>
                   <Select
-                    value={
-                      draft.collaboration_message_send_mode ??
-                      draft.message_send_mode ??
-                      'queue'
-                    }
+                    value={draft.collaboration_message_send_mode ?? 'inherit'}
                     onValueChange={(value) =>
                       updateDraft({
                         collaboration_message_send_mode:
-                          value as MessageSendMode,
+                          value === 'inherit'
+                            ? null
+                            : (value as MessageSendMode),
                       })
                     }
                   >
                     <SelectTrigger
-                      className="!w-40"
+                      className="!w-44"
                       aria-label={t('general.collaborationMessageSendMode')}
                     >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent align="start">
+                      <SelectItem value="inherit">
+                        {t('general.collaborationMessageSendModeFollowDefault', {
+                          mode: t(
+                            draft.message_send_mode === 'insert'
+                              ? 'general.messageSendModeInsert'
+                              : 'general.messageSendModeQueue'
+                          ),
+                        })}
+                      </SelectItem>
                       <SelectItem value="queue">
                         {t('general.messageSendModeQueue')}
                       </SelectItem>

@@ -16,6 +16,24 @@ function exists(relativePath) {
   return fs.existsSync(path.join(repoRoot, relativePath));
 }
 
+function readHostBrowserPanelSources() {
+  const panelDir = path.join(
+    repoRoot,
+    'frontend/src/features/host-browser/panel'
+  );
+  const panelFiles = fs.existsSync(panelDir)
+    ? fs
+        .readdirSync(panelDir)
+        .filter((name) => /\.(ts|tsx)$/.test(name))
+        .sort()
+        .map((name) => fs.readFileSync(path.join(panelDir, name), 'utf8'))
+    : [];
+  return [
+    readRepoFile('frontend/src/features/host-browser/HostBrowserPanel.tsx'),
+    ...panelFiles,
+  ].join('\n');
+}
+
 test('desktop browser is browser-host plus the official plugin, not CEF', () => {
   assert.equal(exists('crates/browser-cef'), false);
   assert.equal(exists('crates/browser-runtime'), false);
@@ -89,9 +107,7 @@ test('frontend shell opens the host-browser plugin panel instead of WEB_PREVIEW'
   const pluginPanel = readRepoFile(
     'frontend/src/components/layout/panels/PluginDockviewPanel.tsx'
   );
-  const hostPanel = readRepoFile(
-    'frontend/src/features/host-browser/HostBrowserPanel.tsx'
-  );
+  const hostPanel = readHostBrowserPanelSources();
   assert.match(hostPanel, /surface.freeze/);
   assert.match(hostPanel, /dv-connected-chrome/);
   assert.match(hostPanel, /snapBrowserSurfaceRect/);
@@ -197,9 +213,7 @@ test('floating layers occlude native browser surfaces from the design scope', ()
   assert.match(floatingLayer, /data-floating-layer/);
   const dialog = readRepoFile('frontend/src/components/ui/dialog.tsx');
   assert.match(dialog, /data-floating-layer="modal"/);
-  const hostPanel = readRepoFile(
-    'frontend/src/features/host-browser/HostBrowserPanel.tsx'
-  );
+  const hostPanel = readHostBrowserPanelSources();
   assert.match(hostPanel, /lastFreezeRef/);
   assert.match(hostPanel, /occludedRef.current = true/);
   assert.match(hostPanel, /decodeOffscreen/);

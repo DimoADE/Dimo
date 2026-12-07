@@ -88,7 +88,13 @@ export function useSessionComposerSteer({
 
   const handleSteerQueuedMessage = useCallback(
     async (queuedMessage: QueuedMessage) => {
-      if (!sessionId || queuedMessage.status !== 'queued') return;
+      if (
+        isSteeringRef.current ||
+        !sessionId ||
+        queuedMessage.status !== 'queued'
+      ) {
+        return;
+      }
       const { agentMessage, message: displayMsg } = queuedMessage.data;
       const followUp = {
         message: agentMessage ?? displayMsg,
@@ -106,6 +112,7 @@ export function useSessionComposerSteer({
         steeringTarget,
         followUp,
       });
+      isSteeringRef.current = true;
       setIsSteering(true);
       try {
         await executeComposerSteer({
@@ -137,6 +144,7 @@ export function useSessionComposerSteer({
           },
         });
       } finally {
+        isSteeringRef.current = false;
         setIsSteering(false);
       }
     },
@@ -186,6 +194,8 @@ export function useSessionComposerSteer({
           onSubmitFollowUp(submittedMessage);
           return;
         }
+        isSteeringRef.current = true;
+        setIsSteering(true);
         clearStopping();
         cancelDebouncedSave();
         setFollowUpError(null);
@@ -208,6 +218,9 @@ export function useSessionComposerSteer({
           setFollowUpError(
             error instanceof Error ? error.message : String(error)
           );
+        } finally {
+          isSteeringRef.current = false;
+          setIsSteering(false);
         }
         return;
       }

@@ -109,11 +109,13 @@ const ResendCheckpointDialogImpl =
     const [unscopedExpanded, setUnscopedExpanded] = useState(false);
 
     useEffect(() => {
+      if (!modal.visible) return;
       const ids = repoGroupsKey ? repoGroupsKey.split('\0') : [];
       setSelectedRepoIds(new Set(ids));
       setExpandedRepoIds(new Set());
       setUnscopedExpanded(false);
-    }, [repoGroupsKey]);
+      setFilesExpanded(false);
+    }, [modal.visible, repoGroupsKey]);
 
     const safety = props.safetyReport;
     const isUnsafe = safety?.status === 'unsafe';
@@ -399,9 +401,7 @@ const ResendCheckpointDialogImpl =
                           />
                           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate">
-                            {t('timeline.otherFiles', {
-                              defaultValue: 'Other files',
-                            })}
+                            {t('timeline.otherFiles')}
                           </span>
                           <span className="shrink-0 rounded-full bg-muted/60 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums">
                             {t('timeline.repoFilesCount', {

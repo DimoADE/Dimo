@@ -386,12 +386,13 @@ export interface CreateProjectSessionRequest {
   create_workspace: boolean;
   include_uncommitted?: boolean;
   repos?: Array<{ repo_id: string; target_branch: string }>;
-  linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
+  linked_worktree_repos?: LinkedWorktreeRepoInput[];
 }
 
 export function getCanCreateKanbanSession({
   executorProfile,
   isPending,
+  isLoadingLinkedWorktrees = false,
   mode,
   selectedWorkspaceOption,
   projectRepoCount,
@@ -399,6 +400,7 @@ export function getCanCreateKanbanSession({
 }: {
   executorProfile: ExecutorProfileId | null;
   isPending: boolean;
+  isLoadingLinkedWorktrees?: boolean;
   mode: KanbanSessionCreationMode;
   selectedWorkspaceOption: WorkspaceBranchOption | null;
   projectRepoCount: number;
@@ -419,6 +421,7 @@ export function getCanCreateKanbanSession({
   }
 
   return (
+    !isLoadingLinkedWorktrees &&
     projectRepoCount > 0 &&
     repoBranchConfigs.length > 0 &&
     repoBranchConfigs.every((config) => Boolean(config.targetBranch))
@@ -489,7 +492,7 @@ export function getCreateProjectSessionRequest({
     ...(mode === 'new_workspace' &&
     linkedWorktreeRepos &&
     linkedWorktreeRepos.length > 0
-      ? { linkedWorktreeRepos }
+      ? { linked_worktree_repos: linkedWorktreeRepos }
       : {}),
   };
 }

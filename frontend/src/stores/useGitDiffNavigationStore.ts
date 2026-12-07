@@ -22,9 +22,10 @@ export type DiffReviewSource =
 
 interface GitDiffNavigationState {
   targetPath: string | null;
+  targetRepoId: string | null;
   requestToken: number;
   reviewSource: DiffReviewSource | null;
-  focusPath: (path: string) => void;
+  focusPath: (path: string, repoId?: string | null) => void;
   clearTargetPath: () => void;
   setReviewSource: (source: DiffReviewSource | null) => void;
   clearReviewSource: () => void;
@@ -37,14 +38,16 @@ function normalizePath(path: string): string {
 export const useGitDiffNavigationStore = create<GitDiffNavigationState>(
   (set) => ({
     targetPath: null,
+    targetRepoId: null,
     requestToken: 0,
     reviewSource: null,
-    focusPath: (path) =>
+    focusPath: (path, repoId) =>
       set((state) => ({
         targetPath: normalizePath(path),
+        targetRepoId: repoId ?? null,
         requestToken: state.requestToken + 1,
       })),
-    clearTargetPath: () => set({ targetPath: null }),
+    clearTargetPath: () => set({ targetPath: null, targetRepoId: null }),
     setReviewSource: (reviewSource) => set({ reviewSource }),
     clearReviewSource: () => set({ reviewSource: null }),
   })

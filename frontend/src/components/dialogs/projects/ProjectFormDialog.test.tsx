@@ -751,5 +751,66 @@ describe('ProjectFormDialog', () => {
     });
     expect(warnSpy).not.toHaveBeenCalled();
   });
+
+  it('ignores stale previewImport responses when a newer folder is picked', async () => {
+    const user = userEvent.setup();
+    const slowPreview: {
+      resolve:
+        | ((value: Awaited<ReturnType<typeof projectsApi.previewImport>>) => void)
+        | null;
+    } = { resolve: null };
+
+    vi.mocked(projectsApi.previewImport)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            slowPreview.resolve = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        path: '/Users/mac/Projects/newer-workspace',
+        is_git: false,
+        children: [
+          {
+            name: 'fresh-repo',
+            path: '/Users/mac/Projects/newer-workspace/fresh-repo',
+            existing_project_id: null,
+          },
+        ],
+      });
+
+    vi.spyOn(hostFs, 'pickHostDirectory').mockResolvedValueOnce(
+      '/Users/mac/Projects/newer-workspace'
+    );
+
+    renderDialog({
+      autoOpenFolderPicker: true,
+      initialFolderPath: '/Users/mac/Projects/older-workspace',
+    });
+
+    await screen.findByDisplayValue('/Users/mac/Projects/older-workspace');
+
+    await user.click(screen.getByRole('button', { name: '选择文件夹' }));
+
+    await screen.findByDisplayValue('/Users/mac/Projects/newer-workspace');
+    expect(await screen.findByText('fresh-repo')).toBeInTheDocument();
+
+    slowPreview.resolve?.({
+      path: '/Users/mac/Projects/older-workspace',
+      is_git: false,
+      children: [
+        {
+          name: 'stale-repo',
+          path: '/Users/mac/Projects/older-workspace/stale-repo',
+          existing_project_id: null,
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('fresh-repo')).toBeInTheDocument();
+      expect(screen.queryByText('stale-repo')).not.toBeInTheDocument();
+    });
+  });
 });
 

@@ -547,13 +547,65 @@ async fn add_linked_repo_member_and_delete_bundle_branch_policy() {
             .unwrap()
     );
 
-    let del_force =
+    // Once the container and `.dimo-workspace.json` are gone, a follow-up delete_bundle
+    // must never guess branch ownership and delete `feat/expand`.
+    let del_without_manifest =
         WorkspaceBundleOrchestrator::delete_bundle(&pool, &git, &workspace, true, false, true)
+            .await
+            .unwrap();
+    assert!(del_without_manifest.deleted_branches.is_empty());
+    assert!(
+        git.local_branch_exists(&repo_a.path, "feat/expand")
+            .unwrap()
+    );
+
+    // With an intact `.dimo-workspace.json` proving branch ownership, `keep_unmerged_branches = false`
+    // deletes the newly created branch even when it has unmerged commits.
+    let mut ws_force = insert_workspace(&pool, proj_a, "feat/force-delete").await;
+    let container_force = compute_bundle_container_dir(
+        &temp.path().join(".dimo-workspaces"),
+        "Service A",
+        ws_force.id,
+    );
+    WorkspaceBundleOrchestrator::create_bundle(
+        &pool,
+        &git,
+        &ws_force,
+        &container_force,
+        &[member_spec(&repo_a, Some(proj_a), "svc-a", true)],
+    )
+    .await
+    .unwrap();
+    let container_force_str = container_force.to_string_lossy().to_string();
+    Workspace::update_container_ref(&pool, ws_force.id, &container_force_str)
+        .await
+        .unwrap();
+    ws_force.container_ref = Some(container_force_str);
+    WorkspaceRepo::create_many_members(
+        &pool,
+        ws_force.id,
+        &[CreateWorkspaceRepoMember {
+            repo_id: repo_a.id,
+            target_branch: "main".into(),
+            member_dir_name: Some("svc-a".into()),
+            source_project_id: Some(proj_a),
+            is_primary: true,
+        }],
+    )
+    .await
+    .unwrap();
+    let wt_force = container_force.join("svc-a");
+    fs::write(wt_force.join("unmerged.txt"), "force delete me\n").unwrap();
+    git.commit(&wt_force, "unmerged commit for force delete")
+        .unwrap();
+
+    let del_force =
+        WorkspaceBundleOrchestrator::delete_bundle(&pool, &git, &ws_force, true, false, true)
             .await
             .unwrap();
     assert!(del_force.deleted_branches.contains(&repo_a.id));
     assert!(
-        !git.local_branch_exists(&repo_a.path, "feat/expand")
+        !git.local_branch_exists(&repo_a.path, "feat/force-delete")
             .unwrap()
     );
 }
@@ -942,14 +994,116 @@ async fn delete_bundle_removes_direct_single_repo_worktree_container() {
             .unwrap();
     assert!(!container_dir.exists());
     assert_eq!(del.removed_worktrees, vec![repo.id]);
-    assert_eq!(del.deleted_branches, vec![repo.id]);
+    assert!(
+        del.deleted_branches.is_empty(),
+        "deleting without .dimo-workspace.json must NEVER delete local branch even with delete_branches=true"
+    );
     assert!(
         git.find_worktree_path_for_branch(&repo.path, "feat/direct-wt")
             .unwrap()
             .is_none()
     );
     assert!(
-        !git.local_branch_exists(&repo.path, "feat/direct-wt")
+        git.local_branch_exists(&repo.path, "feat/direct-wt")
+            .unwrap(),
+        "local branch must remain intact when ownership manifest is missing"
+    );
+}
+
+#[tokio::test]
+async fn startup_recovery_cleans_up_in_progress_intent_even_after_workspace_row_deleted() {
+    let (pool, git, temp) = (
+        setup_test_pool().await,
+        GitService::new(),
+        TempDir::new().unwrap(),
+    );
+    let (proj, repo) = seed_repo(
+        &pool,
+        &git,
+        &temp.path().join("orphan-repo"),
+        "orphan-repo",
+        "Orphan Repo",
+    )
+    .await;
+
+    let workspace = insert_workspace(&pool, proj, "feat/deleted-ws-recovery").await;
+    let container_dir = compute_bundle_container_dir(
+        &temp.path().join(".dimo-workspaces"),
+        "Orphan Repo",
+        workspace.id,
+    );
+    fs::create_dir_all(&container_dir).unwrap();
+    let member_path = container_dir.join("orphan-repo");
+    git.add_worktree_from_ref(&repo.path, &member_path, "feat/deleted-ws-recovery", "main")
+        .unwrap();
+
+    let member = BundleOwnershipMember {
+        repo_id: repo.id,
+        source_project_id: Some(proj),
+        repo_path: repo.path.clone(),
+        member_dir_name: "orphan-repo".into(),
+        base_branch: "main".into(),
+        is_primary: true,
+        created_branch: true,
+    };
+    write_ownership_manifest(
+        &container_dir,
+        &BundleOwnershipManifest {
+            version: BUNDLE_MANIFEST_VERSION,
+            workspace_id: workspace.id,
+            branch: "feat/deleted-ws-recovery".into(),
+            created_at: Utc::now().to_rfc3339(),
+            members: vec![member.clone()],
+        },
+    )
+    .await
+    .unwrap();
+
+    let intent_manifest = BundleIntentManifest::new(
+        &workspace,
+        Some(container_dir.clone()),
+        vec![member],
+        None,
+        false,
+        false,
+    );
+    let intent = WorkspaceBundleIntent::create(
+        &pool,
+        workspace.id,
+        BundleIntentOperation::Create,
+        &serde_json::to_string(&intent_manifest).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    // Delete the workspace row while the intent is still in_progress; ON DELETE SET NULL keeps it.
+    sqlx::query("DELETE FROM workspaces WHERE id = ?")
+        .bind(workspace.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let surviving = WorkspaceBundleIntent::find_by_id(&pool, intent.id)
+        .await
+        .unwrap()
+        .expect("intent must survive workspace deletion");
+    assert_eq!(surviving.workspace_id, None);
+
+    let report = WorkspaceBundleOrchestrator::recover_in_progress_intents(&pool, &git)
+        .await
+        .unwrap();
+    assert_eq!(report.rolled_back_creates, 1);
+    assert_eq!(report.failed_recoveries, 0);
+    assert!(!container_dir.exists());
+    assert!(
+        !git.local_branch_exists(&repo.path, "feat/deleted-ws-recovery")
             .unwrap()
+    );
+    assert_eq!(
+        WorkspaceBundleIntent::find_by_id(&pool, intent.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        BundleIntentStatus::RolledBack
     );
 }

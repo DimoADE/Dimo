@@ -74,10 +74,7 @@ impl AgentConnectionRunner {
                         "ACP session map pointed at a different external id; restoring the conversation's stored session"
                     );
                     self.session_map.write().await.remove(&session_id);
-                    self.bound_additional_directories
-                        .write()
-                        .await
-                        .remove(&session_id);
+                    self.clear_bound_additional_directories(session_id).await;
                 }
             }
         }
@@ -361,7 +358,26 @@ impl AgentConnectionRunner {
             .as_deref()
             .is_some_and(|bound| additional_directories_equal(bound, &current_dirs))
         {
+            self.last_failed_additional_directories
+                .write()
+                .await
+                .remove(&session_id);
             return;
+        }
+        let last_failed_dirs = self
+            .last_failed_additional_directories
+            .read()
+            .await
+            .get(&session_id)
+            .cloned();
+        if let Some(failed) = last_failed_dirs.as_deref() {
+            if additional_directories_equal(failed, &current_dirs) {
+                return;
+            }
+            self.last_failed_additional_directories
+                .write()
+                .await
+                .remove(&session_id);
         }
 
         let session_working_dir = self
@@ -378,9 +394,19 @@ impl AgentConnectionRunner {
             )
             .await
         {
-            Ok((_, _, applied_dirs)) => {
+            Ok((response, raw_models, applied_dirs)) => {
                 self.record_bound_additional_directories(session_id, applied_dirs)
                     .await;
+                self.reconcile_rebound_session_controls(
+                    conn,
+                    acp_session_id,
+                    session_id,
+                    response.modes,
+                    response.config_options,
+                    response.meta.as_ref(),
+                    raw_models.as_ref(),
+                )
+                .await;
                 *self.pending_session_id.lock().await = None;
                 tracing::info!(
                     session_id = %session_id.0,
@@ -404,12 +430,22 @@ impl AgentConnectionRunner {
             .await;
         self.end_load_replay(session_id, acp_session_id, load_result.is_ok())
             .await;
-        *self.pending_session_id.lock().await = None;
 
         match load_result {
-            Ok((_, _, applied_dirs)) => {
+            Ok((response, raw_models, applied_dirs)) => {
                 self.record_bound_additional_directories(session_id, applied_dirs)
                     .await;
+                self.reconcile_rebound_session_controls(
+                    conn,
+                    acp_session_id,
+                    session_id,
+                    response.modes,
+                    response.config_options,
+                    response.meta.as_ref(),
+                    raw_models.as_ref(),
+                )
+                .await;
+                *self.pending_session_id.lock().await = None;
                 tracing::info!(
                     session_id = %session_id.0,
                     acp_session_id,
@@ -417,6 +453,11 @@ impl AgentConnectionRunner {
                 );
             }
             Err(load_err) => {
+                *self.pending_session_id.lock().await = None;
+                self.last_failed_additional_directories
+                    .write()
+                    .await
+                    .insert(session_id, normalize_additional_directories(&current_dirs));
                 tracing::warn!(
                     session_id = %session_id.0,
                     acp_session_id,
@@ -426,6 +467,83 @@ impl AgentConnectionRunner {
                 );
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_rebound_session_controls(
+        &self,
+        conn: &ConnectionTo<Agent>,
+        acp_session_id: &str,
+        session_id: AgentSessionId,
+        modes: Option<SessionModeState>,
+        config_options: Option<Vec<AcpSessionConfigOption>>,
+        meta: Option<&serde_json::Map<String, serde_json::Value>>,
+        raw_models: Option<&serde_json::Value>,
+    ) {
+        let (modes, config_options, vendor_config) =
+            session_controls_with_models_and_vendor_fallback(
+                modes,
+                config_options,
+                meta,
+                raw_models,
+                self.snapshot.agent_id.as_str(),
+            );
+        let has_returned_controls = modes.is_some()
+            || config_options
+                .as_ref()
+                .is_some_and(|options| !options.is_empty());
+        if !has_returned_controls {
+            if let Some(title) = acp_meta_session_title(meta) {
+                self.emit(
+                    Some(session_id),
+                    None,
+                    AgentEvent::SessionInfoUpdated {
+                        patch: serde_json::json!({ "title": title }),
+                    },
+                );
+            }
+            return;
+        }
+
+        // Preserve previously confirmed mode/config picks across a mid-session
+        // rebind while letting any explicit caller-queued overrides take precedence.
+        let retained_asserted = self
+            .session_controls
+            .read()
+            .await
+            .get(&session_id)
+            .map(|state| state.asserted_config_values.clone())
+            .unwrap_or_default();
+        if !retained_asserted.is_empty() {
+            let mut prefs = self.preferred_controls.write().await;
+            let entry = prefs.entry(session_id).or_default();
+            if entry.mode.as_deref().is_none_or(str::is_empty)
+                && let Some(mode) = retained_asserted.get("mode")
+            {
+                entry.mode = Some(mode.clone());
+            }
+            for (key, value) in retained_asserted {
+                if key == "mode" {
+                    continue;
+                }
+                if !entry.config.iter().any(|item| item.key == key) {
+                    entry.config.push(AgentSessionConfigOverride { key, value });
+                }
+            }
+        }
+
+        self.emit_session_controls(
+            conn,
+            acp_session_id,
+            session_id,
+            modes,
+            config_options,
+            vendor_config,
+            meta,
+            raw_models,
+            session_model_ids(raw_models),
+        )
+        .await;
     }
 
     /// Fork the live ACP session for `session_id`, returning the new (forked)
@@ -536,10 +654,7 @@ impl AgentConnectionRunner {
                 .await
         {
             self.session_map.write().await.remove(&session_id);
-            self.bound_additional_directories
-                .write()
-                .await
-                .remove(&session_id);
+            self.clear_bound_additional_directories(session_id).await;
             *self.pending_session_id.lock().await = None;
             self.emit_connection_status(
                 AgentConnectionStatus::Failed,
@@ -910,5 +1025,311 @@ mod tests {
                 .unwrap()
                 .exists()
         );
+    }
+
+    fn test_acp_runner(
+        working_dir: PathBuf,
+        initial_dirs: Vec<PathBuf>,
+        event_tx: ManagerEventSender,
+    ) -> AgentConnectionRunner {
+        let agent_id = AgentId::parse("test.rebind").unwrap();
+        AgentConnectionRunner::new(
+            ManagedAgentConnectionSnapshot {
+                connection_id: AgentConnectionId::new(),
+                agent_id: agent_id.clone(),
+                launch_lock: SessionLaunchLock {
+                    agent_id,
+                    absolute_acp_program: PathBuf::from("test-acp"),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    runtime_version: "1.0.0".to_string(),
+                    acp_version: "1.0.0".to_string(),
+                },
+                workspace_id: uuid::Uuid::nil(),
+                working_dir,
+                additional_directories: initial_dirs,
+                auto_approve_mode: AgentAutoApproveMode::Off,
+                env: HashMap::new(),
+            },
+            event_tx,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn rebind_reconciles_returned_session_controls_and_reapplies_asserted_selections() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        for (use_load_fallback, legacy_modes_only) in [(false, false), (true, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (event_tx, mut event_rx) = manager_event_channel();
+            let runner = test_acp_runner(
+                tmp.path().to_path_buf(),
+                vec![PathBuf::from("/linked/a")],
+                event_tx,
+            );
+            runner.capabilities.write().await.additional_directories = true;
+            let session_id = AgentSessionId::new();
+            runner
+                .session_map
+                .write()
+                .await
+                .insert(session_id, "acp-rebind-1".to_string());
+            runner
+                .record_bound_additional_directories(session_id, vec![PathBuf::from("/linked/a")])
+                .await;
+            {
+                let mut controls = runner.session_controls.write().await;
+                let state = controls.entry(session_id).or_default();
+                state
+                    .asserted_config_values
+                    .insert("mode".to_string(), "plan".to_string());
+                if !legacy_modes_only {
+                    state
+                        .asserted_config_values
+                        .insert("model".to_string(), "opus".to_string());
+                }
+            }
+            *runner.additional_directories.write().await =
+                vec![PathBuf::from("/linked/a"), PathBuf::from("/linked/b")];
+
+            let (client_to_agent, agent_from_client) = tokio::io::duplex(64 * 1024);
+            let (agent_to_client, client_from_agent) = tokio::io::duplex(64 * 1024);
+            let recorded_rpcs = Arc::new(std::sync::Mutex::new(
+                Vec::<(String, serde_json::Value)>::new(),
+            ));
+            let recorded_for_agent = Arc::clone(&recorded_rpcs);
+
+            let agent_task = tokio::spawn(async move {
+                let mut reader = BufReader::new(agent_from_client).lines();
+                let mut writer = agent_to_client;
+                let mut current_mode = "default".to_string();
+                let mut current_model = "sonnet".to_string();
+                let mut current_effort = "medium".to_string();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let id = req.get("id").cloned();
+                    let method = req
+                        .get("method")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let params = req
+                        .get("params")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    recorded_for_agent
+                        .lock()
+                        .unwrap()
+                        .push((method.to_string(), params.clone()));
+
+                    let make_config_options = |mode: &str, model: &str, effort: &str| {
+                        serde_json::json!([
+                            {
+                                "id": "mode",
+                                "name": "Mode",
+                                "category": "mode",
+                                "type": "select",
+                                "currentValue": mode,
+                                "options": [
+                                    { "value": "default", "name": "Default" },
+                                    { "value": "plan", "name": "Plan" }
+                                ]
+                            },
+                            {
+                                "id": "model",
+                                "name": "Model",
+                                "category": "model",
+                                "type": "select",
+                                "currentValue": model,
+                                "options": [
+                                    { "value": "sonnet", "name": "Sonnet" },
+                                    { "value": "opus", "name": "Opus" }
+                                ]
+                            },
+                            {
+                                "id": "effort",
+                                "name": "Effort",
+                                "category": "thought_level",
+                                "type": "select",
+                                "currentValue": effort,
+                                "options": [
+                                    { "value": "low", "name": "Low" },
+                                    { "value": "medium", "name": "Medium" },
+                                    { "value": "high", "name": "High" }
+                                ]
+                            }
+                        ])
+                    };
+
+                    let resp = match method {
+                        "session/resume" if use_load_fallback => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                        "session/resume" | "session/load" if legacy_modes_only => {
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "modes": {
+                                        "currentModeId": current_mode,
+                                        "availableModes": [
+                                            { "id": "default", "name": "Default" },
+                                            { "id": "plan", "name": "Plan" }
+                                        ]
+                                    }
+                                }
+                            })
+                        }
+                        "session/resume" | "session/load" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "configOptions": make_config_options(
+                                    &current_mode,
+                                    &current_model,
+                                    &current_effort
+                                )
+                            }
+                        }),
+                        "session/set_mode" => {
+                            if let Some(mode_id) =
+                                params.get("modeId").and_then(serde_json::Value::as_str)
+                            {
+                                current_mode = mode_id.to_string();
+                            }
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {}
+                            })
+                        }
+                        "session/set_config_option" => {
+                            let config_id = params
+                                .get("configId")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let value = params
+                                .get("value")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            match config_id {
+                                "mode" => current_mode = value.to_string(),
+                                "model" => current_model = value.to_string(),
+                                "effort" => current_effort = value.to_string(),
+                                _ => {}
+                            }
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "configOptions": make_config_options(
+                                        &current_mode,
+                                        &current_model,
+                                        &current_effort
+                                    )
+                                }
+                            })
+                        }
+                        _ => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                    };
+                    writer
+                        .write_all(format!("{resp}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    writer.flush().await.unwrap();
+                }
+            });
+
+            let transport =
+                acp::ByteStreams::new(client_to_agent.compat_write(), client_from_agent.compat());
+            let runner_for_conn = runner.clone();
+            let working_dir = tmp.path().to_path_buf();
+            acp::Client
+                .builder()
+                .name("test-rebind")
+                .connect_with(transport, |conn: ConnectionTo<Agent>| async move {
+                    runner_for_conn
+                        .maybe_rebind_acp_session_for_additional_directories(
+                            &conn,
+                            &working_dir,
+                            session_id,
+                            "acp-rebind-1",
+                            CompanionCapabilities::default(),
+                        )
+                        .await;
+                    Ok(())
+                })
+                .await
+                .expect("connect_with");
+            agent_task.abort();
+
+            let rpcs = recorded_rpcs.lock().unwrap();
+            let snapshot = runner.session_controls_snapshot(session_id).await;
+            assert_eq!(snapshot.current_mode.as_deref(), Some("plan"));
+
+            if legacy_modes_only {
+                assert!(
+                    rpcs.iter()
+                        .any(|(m, p)| m == "session/set_mode" && p["modeId"] == "plan"),
+                    "legacy-modes rebind should re-apply retained mode=plan via session/set_mode, saw {rpcs:?}"
+                );
+            } else {
+                assert!(
+                    rpcs.iter().any(|(m, p)| m == "session/set_config_option"
+                        && p["configId"] == "mode"
+                        && p["value"] == "plan"),
+                    "configOptions rebind should re-apply retained mode=plan, saw {rpcs:?}"
+                );
+                assert!(
+                    rpcs.iter().any(|(m, p)| m == "session/set_config_option"
+                        && p["configId"] == "model"
+                        && p["value"] == "opus"),
+                    "configOptions rebind should re-apply retained model=opus, saw {rpcs:?}"
+                );
+                assert!(
+                    snapshot.config_options.iter().any(|opt| {
+                        opt.key == "model"
+                            && opt.value.as_ref().and_then(serde_json::Value::as_str)
+                                == Some("opus")
+                    }),
+                    "rebound controls should settle model=opus, got {:?}",
+                    snapshot.config_options
+                );
+                assert!(
+                    snapshot
+                        .config_options
+                        .iter()
+                        .any(|opt| opt.key == "effort"),
+                    "rebound controls should include newly returned effort option, got {:?}",
+                    snapshot.config_options
+                );
+            }
+
+            let mut saw_modes = false;
+            let mut saw_config = false;
+            while let Ok(env) = event_rx.try_recv() {
+                match env.event {
+                    AgentEvent::SessionModes { current, .. }
+                        if current.as_deref() == Some("plan") =>
+                    {
+                        saw_modes = true;
+                    }
+                    AgentEvent::SessionConfigOptions { options }
+                        if legacy_modes_only || options.iter().any(|opt| opt.key == "effort") =>
+                    {
+                        saw_config = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(saw_modes, "expected SessionModes event with current=plan");
+            assert!(saw_config, "expected SessionConfigOptions event");
+        }
     }
 }

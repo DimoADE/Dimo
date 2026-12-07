@@ -1,38 +1,84 @@
 import { useState } from 'react';
-import { ChevronRight, ChevronDown, Folder, File } from 'lucide-react';
+import {
+  ChevronRight,
+  ChevronDown,
+  Folder,
+  FolderGit2,
+  File,
+} from 'lucide-react';
 
-interface DiffFile {
+export interface DiffFile {
   id: string;
   path: string;
+  repoId?: string | null;
+  repoLabel?: string | null;
   badge: { label: string; color: string };
   additions: number | null | undefined;
   deletions: number | null | undefined;
 }
 
 interface TreeNode {
+  key: string;
   name: string;
   fullPath: string;
+  isRepoGroup?: boolean;
+  repoId?: string | null;
   children: Record<string, TreeNode>;
   file?: DiffFile;
 }
 
-function buildTree(files: DiffFile[]): TreeNode {
-  const root: TreeNode = { name: '', fullPath: '', children: {} };
+function buildTree(files: DiffFile[], groupByRepo: boolean): TreeNode {
+  const root: TreeNode = {
+    key: '__root__',
+    name: '',
+    fullPath: '',
+    children: {},
+  };
+  const distinctRepoIds = new Set(
+    files.map((file) => file.repoId).filter((id): id is string => Boolean(id))
+  );
+  const shouldGroupByRepo = groupByRepo || distinctRepoIds.size > 1;
+
   for (const file of files) {
     const normalizedPath = file.path.replace(/\\/g, '/');
     const parts = normalizedPath.split('/');
     let node = root;
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (!node.children[part]) {
-        node.children[part] = {
-          name: part,
-          fullPath: parts.slice(0, i + 1).join('/'),
+    const repoPrefix =
+      shouldGroupByRepo && file.repoId ? `repo:${file.repoId}` : '';
+
+    if (shouldGroupByRepo && file.repoId) {
+      if (!node.children[repoPrefix]) {
+        node.children[repoPrefix] = {
+          key: repoPrefix,
+          name: file.repoLabel || file.repoId,
+          fullPath: repoPrefix,
+          isRepoGroup: true,
+          repoId: file.repoId,
           children: {},
         };
       }
-      node = node.children[part];
-      if (i === parts.length - 1) {
+      node = node.children[repoPrefix];
+    }
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const isLeaf = i === parts.length - 1;
+      const relativePath = parts.slice(0, i + 1).join('/');
+      const childKey = isLeaf
+        ? `file:${file.id}`
+        : `${repoPrefix ? `${repoPrefix}/` : ''}dir:${relativePath}`;
+
+      if (!node.children[childKey]) {
+        node.children[childKey] = {
+          key: childKey,
+          name: part,
+          fullPath: relativePath,
+          repoId: file.repoId ?? null,
+          children: {},
+        };
+      }
+      node = node.children[childKey];
+      if (isLeaf) {
         node.file = { ...file, path: normalizedPath };
       }
     }
@@ -51,7 +97,7 @@ function countFiles(node: TreeNode): number {
 interface TreeNodeViewProps {
   node: TreeNode;
   depth: number;
-  onFileClick: (id: string) => void;
+  onFileClick: (id: string, file: DiffFile) => void;
   activeFileId?: string | null;
 }
 
@@ -71,7 +117,10 @@ function TreeNodeView({
     const isActive = node.file.id === activeFileId;
     return (
       <button
-        onClick={() => onFileClick(node.file!.id)}
+        type="button"
+        data-file-id={node.file.id}
+        data-repo-id={node.file.repoId ?? undefined}
+        onClick={() => onFileClick(node.file!.id, node.file!)}
         className={`group flex w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-[3px] text-left transition-colors ${
           isActive
             ? 'border-primary/40 bg-accent/60'
@@ -89,7 +138,7 @@ function TreeNodeView({
           {node.name}
         </span>
         {hasStats && (
-          <span className="text-[10px] shrink-0 font-mono opacity-70 group-hover:opacity-100">
+          <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-70 group-hover:opacity-100">
             {(node.file.additions ?? 0) > 0 && (
               <span className="text-[hsl(var(--success))]">
                 +{node.file.additions}
@@ -109,8 +158,15 @@ function TreeNodeView({
   if (isDir) {
     const fileCount = countFiles(node);
     return (
-      <div>
+      <div
+        data-testid={
+          node.isRepoGroup && node.repoId
+            ? `diff-tree-repo-${node.repoId}`
+            : undefined
+        }
+      >
         <button
+          type="button"
           onClick={() => setCollapsed(!collapsed)}
           className="flex w-full min-w-0 items-center gap-1 rounded-md px-2 py-[3px] text-left transition-colors hover:bg-accent/30"
           style={{ paddingLeft: `${10 + indent}px` }}
@@ -120,8 +176,18 @@ function TreeNodeView({
           ) : (
             <ChevronDown className="h-3 w-3 text-muted-foreground/60 shrink-0" />
           )}
-          <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          {node.isRepoGroup ? (
+            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+          ) : (
+            <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
+          )}
+          <span
+            className={`min-w-0 flex-1 truncate text-xs ${
+              node.isRepoGroup
+                ? 'font-medium text-foreground/85'
+                : 'text-muted-foreground'
+            }`}
+          >
             {node.name}
           </span>
           <span className="text-[10px] text-muted-foreground/60 shrink-0 tabular-nums">
@@ -131,7 +197,7 @@ function TreeNodeView({
         {!collapsed &&
           children.map((child) => (
             <TreeNodeView
-              key={child.name}
+              key={child.key}
               node={child}
               depth={depth + 1}
               onFileClick={onFileClick}
@@ -147,23 +213,25 @@ function TreeNodeView({
 
 interface DiffFileTreeProps {
   files: DiffFile[];
-  onFileClick: (id: string) => void;
+  onFileClick: (id: string, file?: DiffFile) => void;
   activeFileId?: string | null;
+  groupByRepo?: boolean;
 }
 
 export function DiffFileTree({
   files,
   onFileClick,
   activeFileId,
+  groupByRepo = false,
 }: DiffFileTreeProps) {
-  const root = buildTree(files);
+  const root = buildTree(files, groupByRepo);
   const children = Object.values(root.children);
 
   return (
     <div className="flex flex-col">
       {children.map((child) => (
         <TreeNodeView
-          key={child.name}
+          key={child.key}
           node={child}
           depth={0}
           onFileClick={onFileClick}

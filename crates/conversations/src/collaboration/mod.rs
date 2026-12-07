@@ -195,16 +195,28 @@ pub struct CollaborationSteerRequest {
     pub promoted_input_expected_revision: Option<u64>,
 }
 
+/// Outcome returned by `TurnSteerer::steer_turn` so callers can distinguish
+/// native in-turn injection (which consumes the temporary queued input) from
+/// interrupt-and-restart (which promotes that input into a new turn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollaborationSteerOutcome {
+    pub delivery_mode: agents::ConversationSteeringDeliveryMode,
+    pub turn_id: Option<Uuid>,
+}
+
 /// Steers an active collaboration member turn when the configured collaboration
 /// send mode is `insert`.
 #[async_trait]
 pub trait TurnSteerer: Send + Sync {
     async fn should_insert_user_messages(&self) -> bool;
 
-    async fn steer_turn(&self, request: CollaborationSteerRequest) -> Result<Option<Uuid>, String>;
+    async fn steer_turn(
+        &self,
+        request: CollaborationSteerRequest,
+    ) -> Result<CollaborationSteerOutcome, String>;
 }
 
-/// Publisher, idle-start, turn-steer and turn-stop hooks for one host process.
+/// Publisher, idle-start, turn-steer, turn-stop, and edit-lock hooks for one host process.
 /// Tests omit them.
 #[derive(Clone, Default)]
 pub struct DeliveryContext {
@@ -212,6 +224,7 @@ pub struct DeliveryContext {
     pub dispatcher: Option<Arc<dyn IdleTurnDispatcher>>,
     pub interruptor: Option<Arc<dyn TurnInterruptor>>,
     pub steerer: Option<Arc<dyn TurnSteerer>>,
+    pub input_edit_locks: Option<crate::ConversationInputEditLocks>,
     pub space_changed: Option<Arc<dyn Fn(CollaborationSpaceChangedEvent) + Send + Sync>>,
 }
 

@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useState, type ReactNode } from 'react';
 import { Check, Copy, WrapText } from 'lucide-react';
 import FileIcon from '@/components/FileIcon';
 import { useTemporaryFlag } from '@/hooks/useTemporaryFlag';
@@ -17,6 +17,7 @@ type CodeBlockProps = {
   title?: string;
   isStreaming?: boolean;
   deferHighlight?: boolean;
+  headerExtra?: ReactNode;
 };
 
 const LANGUAGE_SYNTHETIC_FILENAMES: Record<string, string> = {
@@ -155,6 +156,7 @@ export const CodeBlock = memo(function CodeBlock({
   title,
   isStreaming = false,
   deferHighlight = false,
+  headerExtra,
 }: CodeBlockProps) {
   const [copied, triggerCopied] = useTemporaryFlag(1200);
   const [wrapped, setWrapped] = useState(false);
@@ -205,6 +207,7 @@ export const CodeBlock = memo(function CodeBlock({
           ) : null}
         </div>
         <div className="conv-md-codeblock-actions">
+          {headerExtra}
           <button
             type="button"
             className={`conv-md-codeblock-action${wrapped ? ' is-active' : ''}`}

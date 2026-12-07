@@ -27,6 +27,7 @@ import {
   settingsWindowLabelForCaller,
   type HostClientProfileView,
 } from "../shared/ipcContract";
+import { registerHostFrameNavigationGuard } from "./hostFrameNavigationGuard";
 
 const MAIN_WINDOW_LABEL = "main";
 const DESKTOP_TOAST_WINDOW_LABEL = "desktop-toast";
@@ -1131,6 +1132,8 @@ export class WindowManager {
         void shell.openExternal(targetUrl);
       }
     });
+
+    registerHostFrameNavigationGuard(win.webContents);
 
     void win.loadURL(this.resolveAppUrl(config.routePath));
     return win;

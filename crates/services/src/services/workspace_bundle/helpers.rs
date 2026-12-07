@@ -115,6 +115,7 @@ pub(super) async fn recover_create_intent(
     container_dir: Option<&Path>,
     disk_manifest: Option<&BundleOwnershipManifest>,
 ) -> Result<bool, WorkspaceBundleError> {
+    let workspace_id = intent.workspace_id.unwrap_or(manifest.workspace_id);
     let combined = merge_members_for_recovery(
         &manifest.members,
         disk_manifest.map(|m| m.members.as_slice()),
@@ -127,7 +128,7 @@ pub(super) async fn recover_create_intent(
             );
             warn!(
                 intent_id = %intent.id,
-                workspace_id = %intent.workspace_id,
+                %workspace_id,
                 path = %dir.display(),
                 "Refusing bundle create recovery outside Dimo-owned workspace storage"
             );
@@ -168,7 +169,7 @@ pub(super) async fn recover_create_intent(
     .await?;
     info!(
         intent_id = %intent.id,
-        workspace_id = %intent.workspace_id,
+        %workspace_id,
         "Recovered interrupted bundle create intent"
     );
     Ok(true)
@@ -182,6 +183,7 @@ pub(super) async fn recover_add_member_intent(
     container_dir: Option<&Path>,
     disk_manifest: Option<BundleOwnershipManifest>,
 ) -> Result<AddMemberRecoveryOutcome, WorkspaceBundleError> {
+    let workspace_id = intent.workspace_id.unwrap_or(manifest.workspace_id);
     if let Some(dir) = container_dir
         && !WorkspaceManager::is_app_owned_workspace_dir(dir)
     {
@@ -191,7 +193,7 @@ pub(super) async fn recover_add_member_intent(
         );
         warn!(
             intent_id = %intent.id,
-            workspace_id = %intent.workspace_id,
+            %workspace_id,
             path = %dir.display(),
             "Refusing bundle add_member recovery outside Dimo-owned workspace storage"
         );
@@ -236,8 +238,7 @@ pub(super) async fn recover_add_member_intent(
     }
 
     let db_row =
-        WorkspaceRepo::find_by_workspace_and_repo_id(pool, intent.workspace_id, target.repo_id)
-            .await?;
+        WorkspaceRepo::find_by_workspace_and_repo_id(pool, workspace_id, target.repo_id).await?;
     let worktree_valid = if let Some(dir) = container_dir {
         match resolve_safe_member_child_path(dir, &target.member_dir_name) {
             Ok(member_path) => {
@@ -279,7 +280,7 @@ pub(super) async fn recover_add_member_intent(
                 .await;
         }
         if db_row.is_some() {
-            let _ = WorkspaceRepo::delete_member(pool, intent.workspace_id, target.repo_id).await;
+            let _ = WorkspaceRepo::delete_member(pool, workspace_id, target.repo_id).await;
         }
         WorkspaceBundleIntent::update_status(
             pool,
@@ -300,6 +301,7 @@ pub(super) async fn recover_delete_intent(
     container_dir: Option<&Path>,
     disk_manifest: Option<&BundleOwnershipManifest>,
 ) -> Result<bool, WorkspaceBundleError> {
+    let workspace_id = intent.workspace_id.unwrap_or(manifest.workspace_id);
     if let Some(dir) = container_dir
         && !WorkspaceManager::is_app_owned_workspace_dir(dir)
     {
@@ -309,7 +311,7 @@ pub(super) async fn recover_delete_intent(
         );
         warn!(
             intent_id = %intent.id,
-            workspace_id = %intent.workspace_id,
+            %workspace_id,
             path = %dir.display(),
             "Refusing bundle delete recovery outside Dimo-owned workspace storage"
         );
@@ -329,7 +331,7 @@ pub(super) async fn recover_delete_intent(
     );
     let (_res, errors) = execute_bundle_member_deletions(
         git,
-        intent.workspace_id,
+        workspace_id,
         &manifest.branch,
         container_dir,
         &combined,
@@ -341,7 +343,7 @@ pub(super) async fn recover_delete_intent(
         if let Some(dir) = container_dir {
             cleanup_container_dir_and_empty_parent(dir).await;
         }
-        let _ = Workspace::clear_container_ref(pool, intent.workspace_id).await;
+        let _ = Workspace::clear_container_ref(pool, workspace_id).await;
         WorkspaceBundleIntent::update_status(pool, intent.id, BundleIntentStatus::Completed, None)
             .await?;
         Ok(true)

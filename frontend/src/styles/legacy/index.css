@@ -8910,49 +8910,18 @@ html.dark {
     .settings-sidebar,
     .settings-nav-groups,
     .settings-search-results
+  ) {
+    scrollbar-width: none;
+  }
+
+  :is(
+    .settings-sidebar,
+    .settings-nav-groups,
+    .settings-search-results
   )::-webkit-scrollbar {
-    width: 3px;
-    height: 3px;
-    background: transparent;
-  }
-
-  :is(
-    .settings-sidebar,
-    .settings-nav-groups,
-    .settings-search-results
-  )::-webkit-scrollbar-track,
-  :is(
-    .settings-sidebar,
-    .settings-nav-groups,
-    .settings-search-results
-  )::-webkit-scrollbar-track-piece,
-  :is(
-    .settings-sidebar,
-    .settings-nav-groups,
-    .settings-search-results
-  )::-webkit-scrollbar-corner {
-    margin-block: 2px;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  :is(
-    .settings-sidebar,
-    .settings-nav-groups,
-    .settings-search-results
-  )::-webkit-scrollbar-thumb {
-    border: 0;
-    border-radius: 999px;
-    background: hsl(var(--muted-foreground) / 0.28);
-  }
-
-  :is(
-      .settings-sidebar,
-      .settings-nav-groups,
-      .settings-search-results
-    )::-webkit-scrollbar-thumb:hover {
-    background: hsl(var(--muted-foreground) / 0.45);
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   .settings-search {
@@ -9070,9 +9039,7 @@ html.dark {
     flex-direction: column;
     gap: 2px;
     margin: 0;
-    margin-inline-end: -0.5rem;
     padding: 0;
-    padding-inline-end: 0.5rem;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -9162,17 +9129,10 @@ html.dark {
     flex: 1 1 auto;
     flex-direction: column;
     gap: 0.625rem;
-    margin-inline-end: -0.5rem;
-    padding-inline-end: 0.5rem;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: none;
     scrollbar-gutter: auto;
-  }
-
-  .settings-nav-groups::-webkit-scrollbar {
-    display: none;
   }
 
   .settings-nav-section {

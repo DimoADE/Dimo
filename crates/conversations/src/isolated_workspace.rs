@@ -4,7 +4,7 @@
 use db::models::{
     task::{CreateTask, Task, TaskStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::{CreateWorkspaceRepoMember, WorkspaceRepo},
 };
 use uuid::Uuid;
 
@@ -94,14 +94,18 @@ pub async fn create_isolated_workspace(
         )
         .await
         .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
-        WorkspaceRepo::create_many(
+        WorkspaceRepo::create_many_members(
             pool,
             workspace.id,
             &repos
                 .iter()
-                .map(|repo| CreateWorkspaceRepo {
+                .enumerate()
+                .map(|(idx, repo)| CreateWorkspaceRepoMember {
                     repo_id: repo.repo.id,
                     target_branch: repo.target_branch.clone(),
+                    member_dir_name: repo.member_dir_name.clone(),
+                    source_project_id: repo.source_project_id.or(Some(parent.project_id)),
+                    is_primary: repo.is_primary || (idx == 0 && repos.iter().all(|r| !r.is_primary)),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -391,14 +395,18 @@ pub async fn prepare_project_workspace_with_options(
                     .default_main_branch
                     .clone()
                     .unwrap_or_else(|| "main".to_string());
-                let create_repos: Vec<CreateWorkspaceRepo> = project_repos
+                let create_repos: Vec<CreateWorkspaceRepoMember> = project_repos
                     .iter()
-                    .map(|repo| CreateWorkspaceRepo {
+                    .enumerate()
+                    .map(|(idx, repo)| CreateWorkspaceRepoMember {
                         repo_id: repo.id,
                         target_branch: target_branch.clone(),
+                        member_dir_name: None,
+                        source_project_id: Some(project_id),
+                        is_primary: idx == 0,
                     })
                     .collect();
-                WorkspaceRepo::create_many(pool, workspace.id, &create_repos)
+                WorkspaceRepo::create_many_members(pool, workspace.id, &create_repos)
                     .await
                     .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
             }
@@ -485,14 +493,18 @@ pub async fn prepare_project_workspace_with_options(
             )
             .await
             .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
-            let create_repos: Vec<CreateWorkspaceRepo> = project_repos
+            let create_repos: Vec<CreateWorkspaceRepoMember> = project_repos
                 .iter()
-                .map(|repo| CreateWorkspaceRepo {
+                .enumerate()
+                .map(|(idx, repo)| CreateWorkspaceRepoMember {
                     repo_id: repo.id,
                     target_branch: default_target.clone(),
+                    member_dir_name: None,
+                    source_project_id: Some(project_id),
+                    is_primary: idx == 0,
                 })
                 .collect();
-            WorkspaceRepo::create_many(pool, workspace.id, &create_repos)
+            WorkspaceRepo::create_many_members(pool, workspace.id, &create_repos)
                 .await
                 .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
             let materialize_result = if include_uncommitted {
@@ -660,14 +672,18 @@ async fn ensure_root_workspace_for_project(
     .await
     .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
     if !project_repos.is_empty() {
-        let create_repos: Vec<CreateWorkspaceRepo> = project_repos
+        let create_repos: Vec<CreateWorkspaceRepoMember> = project_repos
             .iter()
-            .map(|repo| CreateWorkspaceRepo {
+            .enumerate()
+            .map(|(idx, repo)| CreateWorkspaceRepoMember {
                 repo_id: repo.id,
                 target_branch: branch.clone(),
+                member_dir_name: None,
+                source_project_id: Some(project.id),
+                is_primary: idx == 0,
             })
             .collect();
-        WorkspaceRepo::create_many(pool, workspace.id, &create_repos)
+        WorkspaceRepo::create_many_members(pool, workspace.id, &create_repos)
             .await
             .map_err(|error| IsolatedWorkspaceError::other(error.to_string()))?;
     }

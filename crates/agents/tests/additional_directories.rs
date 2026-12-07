@@ -864,6 +864,197 @@ async fn acp_directory_change_triggers_rebind_via_resume_or_load_iff_advertised(
     }
 }
 
+#[tokio::test]
+async fn acp_failed_rebind_suppresses_repeat_retries_until_directories_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let rpc_log = temp.path().join("rpc.jsonl");
+    let (event_tx, mut event_rx) = manager_event_channel();
+    let manager = AgentConnectionManager::new(event_tx);
+    let connection_id = AgentConnectionId::new();
+    let agent_id = AgentId::parse("fixture.rebind-fail").unwrap();
+
+    let (_snapshot, ready) = manager
+        .register_connection(AgentConnectionLaunch {
+            connection_id,
+            agent_id: agent_id.clone(),
+            launch_lock: SessionLaunchLock {
+                agent_id,
+                absolute_acp_program: PathBuf::from(env!("CARGO_BIN_EXE_management_fixture_acp")),
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    (
+                        "DIMO_FIXTURE_ADDITIONAL_DIRECTORIES".to_string(),
+                        "advertised".to_string(),
+                    ),
+                    // Any value other than "resume"/"load" enables session/prompt while
+                    // failing both session/resume and session/load with -32601.
+                    ("DIMO_FIXTURE_REBIND".to_string(), "fail".to_string()),
+                    (
+                        "DIMO_FIXTURE_RPC_LOG".to_string(),
+                        rpc_log.to_string_lossy().into_owned(),
+                    ),
+                ]),
+                runtime_version: "fixture".to_string(),
+                acp_version: "fixture".to_string(),
+            },
+            workspace_id: Uuid::new_v4(),
+            working_dir: temp.path().to_path_buf(),
+            additional_directories: vec![PathBuf::from("/fixture/linked-repo")],
+            auto_approve_mode: AgentAutoApproveMode::Off,
+            env: Default::default(),
+        })
+        .await;
+    ready.await.unwrap().unwrap();
+
+    let session_id = AgentSessionId::new();
+    manager
+        .prepare_session(connection_id, session_id, Default::default())
+        .await
+        .unwrap();
+
+    // Change dirs to [linked-repo, second-repo]: Turn 1 attempts resume+load and fails.
+    manager
+        .set_additional_directories(
+            connection_id,
+            vec![
+                PathBuf::from("/fixture/linked-repo"),
+                PathBuf::from("/fixture/second-repo"),
+            ],
+        )
+        .await
+        .unwrap();
+    let p1 = AgentPromptId::new();
+    manager
+        .send_prompt(
+            connection_id,
+            session_id,
+            p1,
+            vec![AgentContentBlock::Text { text: "t1".into() }],
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    wait_for_prompt_finished(&mut event_rx, p1).await;
+
+    // Turn 2 with identical dirs -> MUST NOT retry resume/load.
+    let p2 = AgentPromptId::new();
+    manager
+        .send_prompt(
+            connection_id,
+            session_id,
+            p2,
+            vec![AgentContentBlock::Text { text: "t2".into() }],
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    wait_for_prompt_finished(&mut event_rx, p2).await;
+
+    // Turn 3 with equivalent reordered/duplicate dirs -> MUST NOT retry resume/load.
+    manager
+        .set_additional_directories(
+            connection_id,
+            vec![
+                PathBuf::from("/fixture/second-repo"),
+                PathBuf::from("/fixture/linked-repo"),
+                PathBuf::from("/fixture/second-repo"),
+            ],
+        )
+        .await
+        .unwrap();
+    let p3 = AgentPromptId::new();
+    manager
+        .send_prompt(
+            connection_id,
+            session_id,
+            p3,
+            vec![AgentContentBlock::Text { text: "t3".into() }],
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    wait_for_prompt_finished(&mut event_rx, p3).await;
+
+    // Change dirs to [linked-repo, third-repo] -> Turn 4 MUST retry once for the new set.
+    manager
+        .set_additional_directories(
+            connection_id,
+            vec![
+                PathBuf::from("/fixture/linked-repo"),
+                PathBuf::from("/fixture/third-repo"),
+            ],
+        )
+        .await
+        .unwrap();
+    let p4 = AgentPromptId::new();
+    manager
+        .send_prompt(
+            connection_id,
+            session_id,
+            p4,
+            vec![AgentContentBlock::Text { text: "t4".into() }],
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    wait_for_prompt_finished(&mut event_rx, p4).await;
+
+    // Turn 5 with unchanged [linked-repo, third-repo] -> MUST NOT retry again.
+    let p5 = AgentPromptId::new();
+    manager
+        .send_prompt(
+            connection_id,
+            session_id,
+            p5,
+            vec![AgentContentBlock::Text { text: "t5".into() }],
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    wait_for_prompt_finished(&mut event_rx, p5).await;
+
+    manager.disconnect(connection_id).await.unwrap();
+
+    let log = read_rpc_log(&rpc_log);
+    let resume_calls: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["method"] == "session/resume")
+        .collect();
+    let load_calls: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["method"] == "session/load")
+        .collect();
+    let prompt_calls: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["method"] == "session/prompt")
+        .collect();
+
+    assert_eq!(prompt_calls.len(), 5, "all 5 turns should complete");
+    assert_eq!(
+        resume_calls.len(),
+        2,
+        "failed rebind should only retry session/resume when target dirs change, saw {resume_calls:?}"
+    );
+    assert_eq!(
+        load_calls.len(),
+        2,
+        "failed rebind should only retry session/load when target dirs change, saw {load_calls:?}"
+    );
+    assert_eq!(
+        resume_calls[0]["additionalDirectories"],
+        json!(["/fixture/linked-repo", "/fixture/second-repo"])
+    );
+    assert_eq!(
+        resume_calls[1]["additionalDirectories"],
+        json!(["/fixture/linked-repo", "/fixture/third-repo"])
+    );
+}
+
 #[test]
 fn codex_cross_directory_sandbox_blocked_diagnostic_export_contract() {
     let item = json!({

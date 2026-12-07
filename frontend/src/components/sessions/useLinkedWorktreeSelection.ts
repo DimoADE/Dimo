@@ -384,12 +384,23 @@ export function useLinkedWorktreeSelection({
     [toPayload]
   );
 
+  const isLoading = Boolean(
+    enabled &&
+      projectId &&
+      (linksQuery.isLoading ||
+        repoQueries.some((query) => query.isLoading) ||
+        branchQueries.some(
+          (query, index) =>
+            Boolean(repoQueries[index]?.data?.[0]?.id) && query.isLoading
+        ))
+  );
+
   return {
     items,
     selectedCount,
     totalCount,
     allSelected,
-    isLoading: linksQuery.isLoading,
+    isLoading,
     toggleItem,
     toggleAll,
     setBaseBranch,

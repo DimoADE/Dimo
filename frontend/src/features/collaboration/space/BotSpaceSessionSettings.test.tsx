@@ -126,7 +126,9 @@ function buildRuntime(
     ]),
     draft: '你好',
     draftMemberMetaByConvId: {},
+    editingSpaceMessageId: null,
     handleAttachFiles: vi.fn(),
+    handleCancelEditSpaceQueuedMessage: vi.fn(),
     handleComposerFileSelect: vi.fn(),
     handleDelaySpaceQueuedMessage: vi.fn(),
     handleDeleteSpaceQueuedMessage: vi.fn(),
@@ -168,7 +170,6 @@ function buildRuntime(
       },
     ] as CollaborationSpaceRuntime['sidebarItems'],
     spaceMemberRefs: [],
-    spaceQueuedMessages: [],
     t: ((_key: string, fallback?: string) =>
       fallback ?? _key) as CollaborationSpaceRuntime['t'],
     userDelayedSpaceMessages: [],

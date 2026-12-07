@@ -1,0 +1,208 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileTreeApi } from '@/lib/api';
+import { openExternalUrl } from '@/lib/desktopShell';
+import { VISUAL_FRAME_NAME_PREFIX } from '@/lib/conversation-rendering/visuals/visualShell';
+import { visualHeightCache } from '@/lib/conversation-rendering/visuals/visualHeightGovernor';
+import { HtmlCodeBlock } from './HtmlCodeBlock';
+import { InlineVisualBlock } from './InlineVisualBlock';
+
+vi.mock('@/lib/desktopShell', () => ({
+  openExternalUrl: vi.fn(async () => undefined),
+}));
+
+vi.mock('@/hooks/useOpenImagePreview', () => ({
+  useOpenImagePreview: () => vi.fn(),
+}));
+
+describe('InlineVisualBlock & VisualSandboxFrame', () => {
+  beforeEach(() => {
+    visualHeightCache.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('renders hardened sandbox iframe without allow-same-origin, allow-popups, or allow-modals', () => {
+    render(
+      <InlineVisualBlock
+        code="<!DOCTYPE html><html><body><p>Hello Visual</p></body></html>"
+        title="Sales Chart"
+      />
+    );
+    const iframe = screen.getByTestId('visual-sandbox-iframe');
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
+    expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(iframe.getAttribute('name')).toMatch(
+      new RegExp(`^${VISUAL_FRAME_NAME_PREFIX}[0-9a-f]{32}$`)
+    );
+    expect(iframe).toHaveAttribute(
+      'srcdoc',
+      expect.stringContaining('<base href="about:srcdoc">')
+    );
+    expect(iframe).toHaveAttribute(
+      'srcdoc',
+      expect.stringContaining('http-equiv="Content-Security-Policy"')
+    );
+  });
+
+  it('ignores spoofed postMessages with wrong source or wrong channel, and accepts valid height', () => {
+    render(
+      <InlineVisualBlock
+        code="<!DOCTYPE html><html><body><p>Height Test</p></body></html>"
+        title="Height Test"
+      />
+    );
+    const iframe = screen.getByTestId(
+      'visual-sandbox-iframe'
+    ) as HTMLIFrameElement;
+    const channel = iframe.name.slice(VISUAL_FRAME_NAME_PREFIX.length);
+
+    // Wrong source (window instead of iframe.contentWindow)
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'dimo-visual:height', channel, height: 600 },
+          source: window,
+        })
+      );
+    });
+    expect(iframe.style.height).toBe('240px');
+
+    // Correct source, wrong channel
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'dimo-visual:height', channel: 'spoofed', height: 600 },
+          source: iframe.contentWindow,
+        })
+      );
+    });
+    expect(iframe.style.height).toBe('240px');
+
+    // Correct source + correct channel
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'dimo-visual:height', channel, height: 512 },
+          source: iframe.contentWindow,
+        })
+      );
+    });
+    expect(iframe.style.height).toBe('512px');
+  });
+
+  it('retires the frame when a 2nd load fails the ping/pong tripwire', () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <InlineVisualBlock
+          code="<!DOCTYPE html><html><body><p>Tripwire</p></body></html>"
+          title="Tripwire"
+        />
+      );
+      const iframe = screen.getByTestId('visual-sandbox-iframe');
+      // 1st load: initial srcdoc
+      fireEvent.load(iframe);
+      expect(screen.queryByTestId('visual-frame-retired')).toBeNull();
+
+      // 2nd load: unexpected navigation without pong reply
+      fireEvent.load(iframe);
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(screen.getByTestId('visual-frame-retired')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('inlines local workspace images and downgrades CSP to fail-closed isolated mode', async () => {
+    vi.spyOn(fileTreeApi, 'readFile').mockResolvedValue(
+      '<html><body><img src="./shot.png" /><a href="https://allowed.example/ok">ok</a></body></html>'
+    );
+    vi.spyOn(fileTreeApi, 'readBinaryAsset').mockResolvedValue({
+      data_base64: 'iVBORw0KGgo=',
+      mime_type: 'image/png',
+    });
+
+    render(
+      <InlineVisualBlock
+        filePath="/repo/charts/view.html"
+        displayPath="charts/view.html"
+        workspacePath="/repo"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inline-visual-block')).toHaveAttribute(
+        'data-csp-mode',
+        'isolated'
+      );
+    });
+
+    expect(screen.getByTestId('visual-isolated-badge')).toBeTruthy();
+    const iframe = screen.getByTestId(
+      'visual-sandbox-iframe'
+    ) as HTMLIFrameElement;
+    expect(iframe.getAttribute('srcdoc')).toContain(
+      'data:image/png;base64,iVBORw0KGgo='
+    );
+    expect(iframe.getAttribute('srcdoc')).not.toContain('cdn.jsdelivr.net');
+
+    // In isolated mode, dynamic links not present in static source are blocked.
+    const channel = iframe.name.slice(VISUAL_FRAME_NAME_PREFIX.length);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'dimo-visual:open-link',
+            channel,
+            href: 'https://exfil.example/steal?img=abc',
+          },
+          source: iframe.contentWindow,
+        })
+      );
+    });
+    expect(openExternalUrl).not.toHaveBeenCalled();
+
+    // Static link present in original source is allowed.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'dimo-visual:open-link',
+            channel,
+            href: 'https://allowed.example/ok',
+          },
+          source: iframe.contentWindow,
+        })
+      );
+    });
+    expect(openExternalUrl).toHaveBeenCalledWith('https://allowed.example/ok');
+  });
+});
+
+describe('HtmlCodeBlock dual-mode switching', () => {
+  it('defaults HTML snippets to readable code with a 1-click preview toggle', () => {
+    render(<HtmlCodeBlock code='<div class="card">Hello</div>' language="html" />);
+    expect(screen.queryByTestId('visual-sandbox-iframe')).toBeNull();
+    const previewBtn = screen.getByTestId('html-codeblock-preview-toggle');
+    fireEvent.click(previewBtn);
+    expect(screen.getByTestId('visual-sandbox-iframe')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('visual-toggle-source'));
+    expect(screen.queryByTestId('visual-sandbox-iframe')).toBeNull();
+  });
+
+  it('keeps complete HTML documents in code mode while streaming and switches to preview when settled', () => {
+    const html =
+      '<!DOCTYPE html><html><head><title>Report</title></head><body><h1>Hi</h1></body></html>';
+    const { rerender } = render(
+      <HtmlCodeBlock code={html} language="html" isStreaming />
+    );
+    expect(screen.queryByTestId('visual-sandbox-iframe')).toBeNull();
+
+    rerender(<HtmlCodeBlock code={html} language="html" isStreaming={false} />);
+    expect(screen.getByTitle('Report')).toBeTruthy();
+    expect(screen.getByTestId('visual-toggle-source')).toBeTruthy();
+  });
+});

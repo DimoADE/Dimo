@@ -52,8 +52,10 @@ const COMPOSER_DOCK_PICK_KEYS = [
   'composerContainerRef',
   'composerFileInputRef',
   'draft',
+  'editingSpaceMessageId',
   'getMemberAvatar',
   'handleAttachFiles',
+  'handleCancelEditSpaceQueuedMessage',
   'handleComposerFileSelect',
   'handleDelaySpaceQueuedMessage',
   'handleDeleteSpaceQueuedMessage',
@@ -76,7 +78,6 @@ const COMPOSER_DOCK_PICK_KEYS = [
   'setDraft',
   'setReplyingTo',
   'spaceMemberRefs',
-  'spaceQueuedMessages',
   't',
   'userDelayedSpaceMessages',
   'visibleRoster',
@@ -93,8 +94,10 @@ export const ComposerDock = memo(function ComposerDock() {
     composerContainerRef,
     composerFileInputRef,
     draft,
+    editingSpaceMessageId,
     getMemberAvatar,
     handleAttachFiles,
+    handleCancelEditSpaceQueuedMessage,
     handleComposerFileSelect,
     handleDelaySpaceQueuedMessage,
     handleDeleteSpaceQueuedMessage,
@@ -117,7 +120,6 @@ export const ComposerDock = memo(function ComposerDock() {
     setDraft,
     setReplyingTo,
     spaceMemberRefs,
-    spaceQueuedMessages,
     t,
     userDelayedSpaceMessages,
     visibleRoster,
@@ -442,10 +444,11 @@ export const ComposerDock = memo(function ComposerDock() {
                 dismissalScope={
                   activeDirectThreadId ?? selected.space_id ?? null
                 }
-                queuedMessages={spaceQueuedMessages}
                 delayedMessages={userDelayedSpaceMessages}
+                editingMessageId={editingSpaceMessageId}
                 notices={tabNotices}
                 onEditQueuedMessage={handleEditSpaceQueuedMessage}
+                onCancelEditQueuedMessage={handleCancelEditSpaceQueuedMessage}
                 onDeleteQueuedMessage={(message) => {
                   void handleDeleteSpaceQueuedMessage(message);
                 }}

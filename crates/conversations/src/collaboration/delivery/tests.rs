@@ -46,6 +46,7 @@ async fn idle_send_dispatches_only_through_the_dispatcher() {
             dispatcher: Some(Arc::new(RecordingDispatcher { turn_id })),
             interruptor: None,
             steerer: None,
+            input_edit_locks: None,
             space_changed: None,
         },
     )
@@ -5169,6 +5170,7 @@ async fn supervisor_provision_activity_streams_live_and_persists_on_finalize() {
 
 struct RecordingSteerer {
     insert_enabled: bool,
+    delivery_mode: agents::ConversationSteeringDeliveryMode,
     steered_turn_id: Uuid,
     requests: Arc<tokio::sync::Mutex<Vec<CollaborationSteerRequest>>>,
 }
@@ -5179,9 +5181,15 @@ impl TurnSteerer for RecordingSteerer {
         self.insert_enabled
     }
 
-    async fn steer_turn(&self, request: CollaborationSteerRequest) -> Result<Option<Uuid>, String> {
+    async fn steer_turn(
+        &self,
+        request: CollaborationSteerRequest,
+    ) -> Result<CollaborationSteerOutcome, String> {
         self.requests.lock().await.push(request);
-        Ok(Some(self.steered_turn_id))
+        Ok(CollaborationSteerOutcome {
+            delivery_mode: self.delivery_mode,
+            turn_id: Some(self.steered_turn_id),
+        })
     }
 }
 
@@ -5209,9 +5217,11 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
         interruptor: None,
         steerer: Some(Arc::new(RecordingSteerer {
             insert_enabled: true,
+            delivery_mode: agents::ConversationSteeringDeliveryMode::InterruptRestart,
             steered_turn_id,
             requests: insert_requests.clone(),
         })),
+        input_edit_locks: None,
         space_changed: None,
     };
 
@@ -5284,9 +5294,11 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
         interruptor: None,
         steerer: Some(Arc::new(RecordingSteerer {
             insert_enabled: false,
+            delivery_mode: agents::ConversationSteeringDeliveryMode::InterruptRestart,
             steered_turn_id,
             requests: queue_requests.clone(),
         })),
+        input_edit_locks: None,
         space_changed: None,
     };
     let (queued_dm, _) = send_user_text_to_conversation(
@@ -5300,5 +5312,254 @@ async fn collaboration_insert_mode_steers_busy_user_direct_and_group_messages_bu
     .unwrap();
     assert_eq!(queued_dm.delivered, "queued");
     assert!(queue_requests.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without_binding_cancelled_input() {
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let bot_a = Uuid::new_v4();
+    let bot_b = Uuid::new_v4();
+    let bot_c = Uuid::new_v4();
+    create_session(&pool, bot_a, workspace, Some("BotA")).await;
+    create_session(&pool, bot_b, workspace, Some("BotB")).await;
+    create_session(&pool, bot_c, workspace, Some("BotC")).await;
+    let space = space_of(&pool, bot_a).await;
+    add_space_member(&pool, bot_a, &space, bot_b, "BotB", Uuid::new_v4())
+        .await
+        .unwrap();
+    add_space_member(&pool, bot_a, &space, bot_c, "BotC", Uuid::new_v4())
+        .await
+        .unwrap();
+
+    // Saturate MAX_IN_FLIGHT_DELIVERIES_PER_SPACE (2) and hold write lease on BotA.
+    let seed_msg = post_as(&pool, None, &space, "initial work", &["BotA", "BotB"]).await;
+    sqlx::query(
+        "UPDATE collaboration_space_deliveries SET receipt_state = 'processing' WHERE space_message_id = ?",
+    )
+    .bind(&seed_msg.message_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_member_write_access(&pool, &space, bot_a, MemberWriteAccess::WriteSerialized)
+        .await
+        .unwrap();
+    set_member_write_access(&pool, &space, bot_b, MemberWriteAccess::WriteSerialized)
+        .await
+        .unwrap();
+    assert!(try_acquire_member_write(&pool, bot_b).await.unwrap());
+    // BotA is busy with an active turn while BotB holds the workspace write lease.
+    mark_running(&pool, bot_a).await;
+    mark_running(&pool, bot_b).await;
+
+    let turns_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM collaboration_turns WHERE space_id = ?")
+            .bind(&space)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let steered_turn_id = Uuid::new_v4();
+    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let ctx = DeliveryContext {
+        publisher: None,
+        dispatcher: None,
+        interruptor: None,
+        steerer: Some(Arc::new(RecordingSteerer {
+            insert_enabled: true,
+            delivery_mode: agents::ConversationSteeringDeliveryMode::Native,
+            steered_turn_id,
+            requests: requests.clone(),
+        })),
+        input_edit_locks: None,
+        space_changed: None,
+    };
+
+    let posted = post_to_space_with(
+        &pool,
+        PostToSpace {
+            caller_id: None,
+            space_id: space.clone(),
+            content: "urgent steer bypassing cap and write lock".to_string(),
+            summary: None,
+            to: vec!["BotA".to_string()],
+            in_reply_to: None,
+            operation_id: Uuid::new_v4(),
+        },
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(posted.receipts.len(), 1);
+    assert_eq!(posted.receipts[0].delivered, "dispatched");
+    assert_eq!(
+        posted.receipts[0].input_id, None,
+        "native steer must not expose the consumed/cancelled input_id"
+    );
+    assert_eq!(requests.lock().await.len(), 1);
+    assert_eq!(requests.lock().await[0].conversation_id, bot_a);
+
+    let turns_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM collaboration_turns WHERE space_id = ?")
+            .bind(&space)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        turns_after, turns_before,
+        "native steer into an active turn must not create a spurious new collaboration_turns row"
+    );
+}
+
+#[tokio::test]
+async fn multi_member_broadcast_steer_runs_concurrently_across_members() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BarrierSteerer {
+        entered: Arc<AtomicUsize>,
+        notify: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl TurnSteerer for BarrierSteerer {
+        async fn should_insert_user_messages(&self) -> bool {
+            true
+        }
+
+        async fn steer_turn(
+            &self,
+            request: CollaborationSteerRequest,
+        ) -> Result<CollaborationSteerOutcome, String> {
+            let count = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+            if count >= 2 {
+                self.notify.notify_waiters();
+            } else {
+                // If deliveries were serialized, this would time out waiting for member #2.
+                tokio::time::timeout(std::time::Duration::from_secs(2), self.notify.notified())
+                    .await
+                    .map_err(|_| "member steer was serialized behind another member".to_string())?;
+            }
+            Ok(CollaborationSteerOutcome {
+                delivery_mode: agents::ConversationSteeringDeliveryMode::Native,
+                turn_id: Some(request.expected_turn_id),
+            })
+        }
+    }
+
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let bot_a = Uuid::new_v4();
+    let bot_b = Uuid::new_v4();
+    create_session(&pool, bot_a, workspace, Some("BotA")).await;
+    create_session(&pool, bot_b, workspace, Some("BotB")).await;
+    let space = space_of(&pool, bot_a).await;
+    add_space_member(&pool, bot_a, &space, bot_b, "BotB", Uuid::new_v4())
+        .await
+        .unwrap();
+    mark_running(&pool, bot_a).await;
+    mark_running(&pool, bot_b).await;
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let ctx = DeliveryContext {
+        steerer: Some(Arc::new(BarrierSteerer {
+            entered: entered.clone(),
+            notify,
+        })),
+        ..DeliveryContext::default()
+    };
+
+    let posted = post_to_space_with(
+        &pool,
+        PostToSpace {
+            caller_id: None,
+            space_id: space,
+            content: "broadcast steer to both busy members".to_string(),
+            summary: None,
+            to: vec!["BotA".to_string(), "BotB".to_string()],
+            in_reply_to: None,
+            operation_id: Uuid::new_v4(),
+        },
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(entered.load(Ordering::SeqCst), 2);
+    assert_eq!(posted.receipts.len(), 2);
+    assert!(
+        posted
+            .receipts
+            .iter()
+            .all(|r| r.delivered == "dispatched" && r.error_code.is_none()),
+        "both concurrent steer deliveries must succeed without serializing: {:?}",
+        posted.receipts
+    );
+}
+
+#[tokio::test]
+async fn delayed_input_promoter_skips_edit_locked_scheduled_input_until_unlocked() {
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    create_session(&pool, target, workspace, Some("Worker")).await;
+
+    let delayed_id = Uuid::new_v4();
+    let operation_id = Uuid::new_v4();
+    let past = (Utc::now() - Duration::seconds(10)).to_rfc3339();
+    sqlx::query(
+        r#"INSERT INTO conversation_delayed_inputs
+           (id, conversation_id, operation_id, payload_json, payload_digest, principal_json,
+            deliver_at, status, created_at)
+           VALUES (?, ?, ?, ?, 'digest', ?, ?, 'scheduled', ?)"#,
+    )
+    .bind(delayed_id.to_string())
+    .bind(target.to_string())
+    .bind(operation_id.to_string())
+    .bind(
+        json!({
+            "text": "scheduled while editing",
+            "agent_id": "codex",
+            "workspace_id": workspace,
+        })
+        .to_string(),
+    )
+    .bind(json!({"kind": "companion"}).to_string())
+    .bind(&past)
+    .bind(&past)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let edit_locks = crate::ConversationInputEditLocks::new();
+    edit_locks.lock(target, delayed_id, std::time::Duration::from_secs(60));
+    let ctx = DeliveryContext {
+        input_edit_locks: Some(edit_locks.clone()),
+        ..DeliveryContext::default()
+    };
+
+    // Locked scheduled input must NOT be promoted even when past due.
+    let promoted_while_locked = promote_due_delayed_inputs_with(&pool, &ctx).await.unwrap();
+    assert_eq!(promoted_while_locked, 0);
+    let status_while_locked: String =
+        sqlx::query_scalar("SELECT status FROM conversation_delayed_inputs WHERE id = ?")
+            .bind(delayed_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status_while_locked, "scheduled");
+
+    // Once unlocked, promoter immediately promotes it.
+    assert!(edit_locks.unlock(target, delayed_id));
+    let promoted_after_unlock = promote_due_delayed_inputs_with(&pool, &ctx).await.unwrap();
+    assert_eq!(promoted_after_unlock, 1);
+    let status_after_unlock: String =
+        sqlx::query_scalar("SELECT status FROM conversation_delayed_inputs WHERE id = ?")
+            .bind(delayed_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status_after_unlock, "promoted");
 }
 

@@ -29,9 +29,7 @@ use crate::{
         tag::{CreateTag, Tag, UpdateTag},
         task::{CreateTask, Task, TaskRelationships, TaskStatus},
         workspace::{CreateWorkspace, Workspace, WorkspaceError},
-        workspace_repo::{
-            CreateWorkspaceRepo, CreateWorkspaceRepoMember, RepoWithTargetBranch, WorkspaceRepo,
-        },
+        workspace_repo::{CreateWorkspaceRepoMember, RepoWithTargetBranch, WorkspaceRepo},
     },
 };
 
@@ -153,14 +151,6 @@ impl WorkspaceHostStore {
             .await
     }
 
-    pub async fn create_workspace_repos(
-        &self,
-        workspace_id: Uuid,
-        repos: &[CreateWorkspaceRepo],
-    ) -> Result<Vec<WorkspaceRepo>, sqlx::Error> {
-        WorkspaceRepo::create_many(&self.pool, workspace_id, repos).await
-    }
-
     pub async fn create_workspace_repo_members(
         &self,
         workspace_id: Uuid,
@@ -172,7 +162,7 @@ impl WorkspaceHostStore {
     pub async fn find_reusable_non_worktree_workspace_id(
         &self,
         project_id: Uuid,
-        repos: &[CreateWorkspaceRepo],
+        repos: &[CreateWorkspaceRepoMember],
     ) -> Result<Option<Uuid>, sqlx::Error> {
         WorkspaceRepo::find_reusable_non_worktree_workspace_id(&self.pool, project_id, repos).await
     }

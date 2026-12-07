@@ -11,6 +11,7 @@ import {
   GitBranch,
   Info,
   Link2,
+  Loader2,
   LoaderCircle,
   X,
 } from 'lucide-react';
@@ -554,6 +555,7 @@ export function SessionLinkedDirectoriesPopover({
 
   const effectiveCount = isWorktreeMode
     ? additionalIsolatedCount +
+      unisolatedLinkedProjects.length +
       visibleProjectLinks.length +
       sessionOverrides.length
     : directories.length;
@@ -923,7 +925,15 @@ export function SessionLinkedDirectoriesPopover({
 
             <div className="max-h-48 space-y-0.5 overflow-y-auto overscroll-contain">
               {loadingProjects ? (
-                <p className="px-2 py-2 text-xs text-muted-foreground">…</p>
+                <div
+                  className="flex items-center justify-center px-2 py-2 text-muted-foreground"
+                  data-testid="linked-dirs-projects-loading"
+                >
+                  <Loader2
+                    className="h-3 w-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                </div>
               ) : availableProjects.length > 0 ? (
                 availableProjects.map((project) => {
                   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
@@ -950,8 +960,14 @@ export function SessionLinkedDirectoriesPopover({
                         </span>
                       </span>
                       {isAdding ? (
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          …
+                        <span
+                          className="shrink-0 text-muted-foreground"
+                          data-testid={`linked-dirs-project-adding-${project.id}`}
+                        >
+                          <Loader2
+                            className="h-3 w-3 animate-spin"
+                            aria-hidden="true"
+                          />
                         </span>
                       ) : null}
                     </button>

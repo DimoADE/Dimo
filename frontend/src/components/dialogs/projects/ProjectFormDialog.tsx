@@ -229,6 +229,7 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
     const linkedPanelId = useId();
     const hasAutoOpenedFolderRef = useRef(false);
     const isPickingExternalFolderRef = useRef(false);
+    const previewRequestSeqRef = useRef(0);
     const folderName = toFolderName(projectName);
     const targetProjectPath = useMemo(() => {
       if (!parentFolderPath || !folderName) {
@@ -313,8 +314,10 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
       effectiveLinkedProjectIds.length + effectiveLinkedExternalPaths.length;
 
     useEffect(() => {
+      previewRequestSeqRef.current += 1;
       if (!modal.visible) {
         hasAutoOpenedFolderRef.current = false;
+        setIsScanningChildren(false);
         return;
       }
 
@@ -325,6 +328,7 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
       setSelectedFolderIsGitRepo(null);
       setInitGitRepo(false);
       setImportPreview(null);
+      setIsScanningChildren(false);
       setSelectedChildPaths([]);
       setCrossLinkChildren(true);
       setIsLinkedSectionOpen(false);
@@ -340,53 +344,76 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
     }, [modal.visible, isOpenExistingFolderMode]);
 
     const applyExistingFolderPath = useCallback(async (selected: string) => {
+      const reqSeq = ++previewRequestSeqRef.current;
       const normalizedSelected = normalizeDisplayPath(selected);
       const isGitRepo = await repoApi.checkGitRepoPath(normalizedSelected);
+      if (previewRequestSeqRef.current !== reqSeq) {
+        return;
+      }
       setSelectedFolderPath(normalizedSelected);
       setSelectedFolderIsGitRepo(isGitRepo);
       setProjectName(getPathName(normalizedSelected));
       setInitGitRepo(false);
+      setImportPreview(null);
       setSelectedChildPaths([]);
       setCrossLinkChildren(true);
       setIsScanningChildren(true);
       try {
         const preview = await projectsApi.previewImport(normalizedSelected);
+        if (previewRequestSeqRef.current !== reqSeq) {
+          return;
+        }
         setImportPreview(preview);
       } catch {
+        if (previewRequestSeqRef.current !== reqSeq) {
+          return;
+        }
         setImportPreview(null);
       } finally {
-        setIsScanningChildren(false);
+        if (previewRequestSeqRef.current === reqSeq) {
+          setIsScanningChildren(false);
+        }
       }
     }, []);
 
     const handlePickFolder = useCallback(async () => {
       setError('');
+      let selected: string | null = null;
       try {
         setIsPickingFolder(true);
-        const selected = await pickHostDirectory({
+        selected = await pickHostDirectory({
           title: isOpenExistingFolderMode
             ? t('projectForm.pickFolderTitleExisting')
             : t('projectForm.pickFolderTitleNew'),
         });
-        if (!selected || typeof selected !== 'string') {
-          return;
-        }
-
-        const normalizedSelected = normalizeDisplayPath(selected);
-
-        if (isOpenExistingFolderMode) {
-          await applyExistingFolderPath(normalizedSelected);
-          return;
-        }
-
-        setParentFolderPath(normalizedSelected);
       } catch (err) {
         setError(
           err instanceof Error ? err.message : t('projectForm.pickFolderFailed')
         );
+        return;
       } finally {
         setIsPickingFolder(false);
       }
+      if (!selected || typeof selected !== 'string') {
+        return;
+      }
+
+      const normalizedSelected = normalizeDisplayPath(selected);
+
+      if (isOpenExistingFolderMode) {
+        try {
+          await applyExistingFolderPath(normalizedSelected);
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : t('projectForm.pickFolderFailed')
+          );
+        }
+        return;
+      }
+
+      setParentFolderPath(normalizedSelected);
     }, [applyExistingFolderPath, isOpenExistingFolderMode, t]);
 
     const handleAddExternalFolder = useCallback(async () => {
@@ -448,18 +475,13 @@ const ProjectFormDialogImpl = NiceModal.create<ProjectFormDialogProps>(
 
       if (initialFolderPath) {
         hasAutoOpenedFolderRef.current = true;
-        setIsPickingFolder(true);
-        void applyExistingFolderPath(initialFolderPath)
-          .catch((err) => {
-            setError(
-              err instanceof Error
-                ? err.message
-                : t('projectForm.pickFolderFailed')
-            );
-          })
-          .finally(() => {
-            setIsPickingFolder(false);
-          });
+        void applyExistingFolderPath(initialFolderPath).catch((err) => {
+          setError(
+            err instanceof Error
+              ? err.message
+              : t('projectForm.pickFolderFailed')
+          );
+        });
         return;
       }
 

@@ -7,7 +7,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -910,6 +910,32 @@ impl ClaudeNativeDriver {
         handle
     }
 
+    /// Updates the stored `additional_directories` on `handle`'s spec so that
+    /// any future sidecar crash respawn via `ensure_sidecar` initializes with
+    /// the latest deduplicated directory list instead of the stale initial one.
+    pub fn update_additional_directories(
+        &self,
+        handle: &EngineHandle,
+        additional_directories: &[PathBuf],
+    ) {
+        let normalized = normalize_additional_directories(additional_directories);
+        if let Ok(mut map) = self.handles.write()
+            && let Some(entry) = map.get(&handle.connection_id)
+            && entry.spec.additional_directories != normalized
+        {
+            let mut updated_spec = entry.spec.clone();
+            updated_spec.additional_directories = normalized;
+            let sidecar = Arc::clone(&entry.sidecar);
+            map.insert(
+                handle.connection_id,
+                Arc::new(ClaudeHandleEntry {
+                    spec: updated_spec,
+                    sidecar,
+                }),
+            );
+        }
+    }
+
     async fn ensure_sidecar(
         &self,
         handle: &EngineHandle,
@@ -935,6 +961,19 @@ impl ClaudeNativeDriver {
         }
         Ok(respawned)
     }
+}
+
+fn normalize_additional_directories(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut normalized = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if !normalized.iter().any(|existing| existing == dir) {
+            normalized.push(dir.clone());
+        }
+    }
+    normalized
 }
 
 #[async_trait]
@@ -1041,6 +1080,8 @@ impl NativeEngineDriver for ClaudeNativeDriver {
         handle: &EngineHandle,
         request: EnginePromptRequest,
     ) -> Result<EngineEventStream, EngineError> {
+        let normalized_dirs = normalize_additional_directories(&request.additional_directories);
+        self.update_additional_directories(handle, &normalized_dirs);
         let sidecar = self.ensure_sidecar(handle).await?;
 
         let prompt_id_str = request.prompt_id.to_string();
@@ -1059,8 +1100,7 @@ impl NativeEngineDriver for ClaudeNativeDriver {
             Arc::clone(sidecar.stderr_tail()),
         );
 
-        let additional_dirs: Vec<String> = request
-            .additional_directories
+        let additional_dirs: Vec<String> = normalized_dirs
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
@@ -1720,5 +1760,149 @@ mod tests {
             read_cached_claude_provider_models(&cache_key).unwrap()[0].id,
             "claude-live-5-1"
         );
+    }
+
+    #[tokio::test]
+    async fn claude_native_update_additional_directories_updates_handle_spec_for_respawn() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut server_write) = tokio::io::split(server_io);
+
+        let captured_prompts = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_for_peer = Arc::clone(&captured_prompts);
+
+        let mock_sidecar = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).expect("valid jsonrpc");
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = req.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send_reply(
+                            &mut server_write,
+                            &id,
+                            json!({
+                                "protocolVersion": "1.0",
+                                "engineId": "claude-native",
+                                "models": []
+                            }),
+                        )
+                        .await;
+                    }
+                    "prompt/send" => {
+                        let params = req.get("params").cloned().unwrap_or(Value::Null);
+                        let pid = params["promptId"].as_str().unwrap_or("").to_string();
+                        captured_for_peer.lock().unwrap().push(params);
+                        send_reply(
+                            &mut server_write,
+                            &id,
+                            json!({
+                                "accepted": true,
+                                "promptId": pid,
+                                "sessionId": "claude-sess-respawn-spec"
+                            }),
+                        )
+                        .await;
+                        send_event(
+                            &mut server_write,
+                            json!({
+                                "kind": "turn_completed",
+                                "promptId": pid,
+                                "sessionId": "claude-sess-respawn-spec",
+                                "stopReason": "end_turn"
+                            }),
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut spec = test_spec(None);
+        spec.additional_directories = vec![PathBuf::from("/stale/initial")];
+        let (driver, handle) =
+            ClaudeNativeDriver::connect_duplex(spec, client_read, client_write, None)
+                .await
+                .unwrap();
+
+        driver.update_additional_directories(
+            &handle,
+            &[
+                PathBuf::from("/linked/a"),
+                PathBuf::from(""),
+                PathBuf::from("/linked/a"),
+                PathBuf::from("/linked/b"),
+            ],
+        );
+        {
+            let map = driver.handles.read().unwrap();
+            let entry = map.get(&handle.connection_id).expect("handle entry");
+            assert_eq!(
+                entry.spec.additional_directories,
+                vec![PathBuf::from("/linked/a"), PathBuf::from("/linked/b")]
+            );
+        }
+
+        let mut s1 = driver
+            .send_prompt(
+                &handle,
+                EnginePromptRequest {
+                    prompt_id: Uuid::new_v4(),
+                    blocks: vec![ContentBlock::Text { text: "t1".into() }],
+                    additional_directories: vec![
+                        PathBuf::from("/linked/c"),
+                        PathBuf::from("/linked/c"),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        while let Some(ev) = s1.next().await {
+            if matches!(ev, EngineEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+        {
+            let map = driver.handles.read().unwrap();
+            let entry = map.get(&handle.connection_id).expect("handle entry");
+            assert_eq!(
+                entry.spec.additional_directories,
+                vec![PathBuf::from("/linked/c")]
+            );
+        }
+
+        let mut s2 = driver
+            .send_prompt(
+                &handle,
+                EnginePromptRequest {
+                    prompt_id: Uuid::new_v4(),
+                    blocks: vec![ContentBlock::Text { text: "t2".into() }],
+                    additional_directories: Vec::new(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        while let Some(ev) = s2.next().await {
+            if matches!(ev, EngineEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+        {
+            let map = driver.handles.read().unwrap();
+            let entry = map.get(&handle.connection_id).expect("handle entry");
+            assert!(entry.spec.additional_directories.is_empty());
+        }
+
+        let _ = driver.shutdown(handle).await;
+        mock_sidecar.abort();
+
+        let prompts = captured_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0]["additionalDirectories"], json!(["/linked/c"]));
+        assert_eq!(prompts[1]["additionalDirectories"], json!([]));
     }
 }

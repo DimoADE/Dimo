@@ -7,7 +7,6 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 
 import type { SessionComposerImageAttachment } from '@/components/tasks/follow-up/sessionComposerImages';
-import type { QueuedMessage } from '@/components/tasks/follow-up/sessionComposerQueue';
 import { AGENT_EVENTS_CHANNEL } from '@/features/agents/events';
 import type { AgentEventEnvelope } from '@/features/agents/types';
 import { backendListen } from '@/lib/backendTransport';
@@ -99,7 +98,6 @@ export interface UseSpaceThreadSyncParams {
   activeDraftKeyRef: MutableRefObject<string>;
   replaceDraftRef: MutableRefObject<((next: string) => void) | null>;
   setOperationId: Dispatch<SetStateAction<string>>;
-  setSpaceQueuedMessages: Dispatch<SetStateAction<QueuedMessage[]>>;
   setEditingSpaceMessageId: Dispatch<SetStateAction<string | null>>;
   setHoveredDelayedMemberKey: Dispatch<SetStateAction<string | null>>;
   followThreadBottomRef: MutableRefObject<boolean>;
@@ -192,7 +190,6 @@ export function useSpaceThreadSync({
   activeDraftKeyRef,
   replaceDraftRef,
   setOperationId,
-  setSpaceQueuedMessages,
   setEditingSpaceMessageId,
   setHoveredDelayedMemberKey,
   followThreadBottomRef,
@@ -961,7 +958,6 @@ export function useSpaceThreadSync({
 
   useEffect(() => {
     if (sessionWorkspaceRef.current !== workspace) return;
-    setSpaceQueuedMessages([]);
     setEditingSpaceMessageId(null);
     setHoveredDelayedMemberKey(null);
     setReceiptsBySeq({});
@@ -1002,7 +998,6 @@ export function useSpaceThreadSync({
     setHoveredDelayedMemberKey,
     setOperationId,
     setReceiptsBySeq,
-    setSpaceQueuedMessages,
     workspace,
   ]);
 

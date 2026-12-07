@@ -72,10 +72,14 @@ export function TurnFileChangesCard({
 
   if (summary.files.length === 0) return null;
 
-  const handleOpenDiffFile = (event: MouseEvent<HTMLElement>, path: string) => {
+  const handleOpenDiffFile = (
+    event: MouseEvent<HTMLElement>,
+    path: string,
+    repoId?: string | null
+  ) => {
     event.stopPropagation();
     openDiffPreview();
-    focusDiffPath(path);
+    focusDiffPath(path, repoId);
   };
 
   return (
@@ -124,13 +128,15 @@ export function TurnFileChangesCard({
         <div className="px-2 pb-2">
           {summary.files.map((file) => (
             <div
-              key={`${file.change_kind}:${file.path}`}
+              key={`${file.repo_id ?? ''}:${file.change_kind}:${file.path}`}
               className="group flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/40"
             >
               {changeKindIcon(file.change_kind)}
               <span
                 className="min-w-0 flex-1 cursor-pointer truncate font-mono text-xs text-foreground hover:text-primary hover:underline"
-                onClick={(event) => handleOpenDiffFile(event, file.path)}
+                onClick={(event) =>
+                  handleOpenDiffFile(event, file.path, file.repo_id ?? null)
+                }
               >
                 {file.old_path ? `${file.old_path} -> ${file.path}` : file.path}
               </span>

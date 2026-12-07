@@ -26,12 +26,6 @@ pub struct WorkspaceRepo {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Deserialize, TS)]
-pub struct CreateWorkspaceRepo {
-    pub repo_id: Uuid,
-    pub target_branch: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CreateWorkspaceRepoMember {
     pub repo_id: Uuid,
@@ -42,6 +36,18 @@ pub struct CreateWorkspaceRepoMember {
     pub source_project_id: Option<Uuid>,
     #[serde(default)]
     pub is_primary: bool,
+}
+
+impl CreateWorkspaceRepoMember {
+    pub fn simple(repo_id: Uuid, target_branch: impl Into<String>, is_primary: bool) -> Self {
+        Self {
+            repo_id,
+            target_branch: target_branch.into(),
+            member_dir_name: None,
+            source_project_id: None,
+            is_primary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -180,26 +186,6 @@ const WORKSPACE_REPO_COLUMNS: &str = r#"
 "#;
 
 impl WorkspaceRepo {
-    pub async fn create_many(
-        pool: &SqlitePool,
-        workspace_id: Uuid,
-        repos: &[CreateWorkspaceRepo],
-    ) -> Result<Vec<Self>, sqlx::Error> {
-        let members: Vec<CreateWorkspaceRepoMember> = repos
-            .iter()
-            .enumerate()
-            .map(|(index, repo)| CreateWorkspaceRepoMember {
-                repo_id: repo.repo_id,
-                target_branch: repo.target_branch.clone(),
-                member_dir_name: None,
-                source_project_id: None,
-                is_primary: index == 0,
-            })
-            .collect();
-
-        Self::create_many_members(pool, workspace_id, &members).await
-    }
-
     pub async fn create_many_members(
         pool: &SqlitePool,
         workspace_id: Uuid,
@@ -362,7 +348,7 @@ impl WorkspaceRepo {
     pub async fn find_reusable_non_worktree_workspace_id(
         pool: &SqlitePool,
         project_id: Uuid,
-        repos: &[CreateWorkspaceRepo],
+        repos: &[CreateWorkspaceRepoMember],
     ) -> Result<Option<Uuid>, sqlx::Error> {
         if !repos.is_empty() {
             let mut query = String::from(
@@ -492,7 +478,7 @@ mod tests {
     };
     use uuid::Uuid;
 
-    use super::{CreateWorkspaceRepo, CreateWorkspaceRepoMember, WorkspaceRepo};
+    use super::{CreateWorkspaceRepoMember, WorkspaceRepo};
 
     async fn setup_test_pool() -> SqlitePool {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")
@@ -679,29 +665,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_create_many_marks_first_repo_as_primary() {
+    async fn simple_members_and_partial_unique_indexes_enforced() {
         let pool = setup_test_pool().await;
         let project = insert_project(&pool, "main-proj", "/repos/main-proj").await;
         let ws = insert_workspace(&pool, project).await;
         let repo_a = insert_repo(&pool, "repo-a", "Repo A", "/repos/repo-a").await;
         let repo_b = insert_repo(&pool, "repo-b", "Repo B", "/repos/repo-b").await;
+        let repo_c = insert_repo(&pool, "repo-c", "Repo C", "/repos/repo-c").await;
 
-        let created = WorkspaceRepo::create_many(
+        let created = WorkspaceRepo::create_many_members(
             &pool,
             ws,
             &[
-                CreateWorkspaceRepo {
-                    repo_id: repo_a,
-                    target_branch: "main".to_string(),
-                },
-                CreateWorkspaceRepo {
+                CreateWorkspaceRepoMember::simple(repo_a, "main", true),
+                CreateWorkspaceRepoMember {
                     repo_id: repo_b,
                     target_branch: "main".to_string(),
+                    member_dir_name: Some("shared-dir".to_string()),
+                    source_project_id: None,
+                    is_primary: false,
                 },
             ],
         )
         .await
-        .expect("legacy create_many");
+        .expect("create_many_members");
 
         assert_eq!(created.len(), 2);
         assert!(created[0].is_primary);
@@ -712,6 +699,36 @@ mod tests {
             .await
             .expect("find_repos_with_target_branch_for_workspace");
         assert_eq!(with_branches[0].effective_dir_name(), "repo-a");
-        assert_eq!(with_branches[1].effective_dir_name(), "repo-b");
+        assert_eq!(with_branches[1].effective_dir_name(), "shared-dir");
+
+        // Second primary repo in the same workspace must violate idx_workspace_repos_one_primary.
+        let dup_primary = WorkspaceRepo::insert_member(
+            &pool,
+            ws,
+            &CreateWorkspaceRepoMember::simple(repo_c, "main", true),
+        )
+        .await;
+        assert!(
+            dup_primary.is_err(),
+            "second is_primary = 1 repo in the same workspace must violate partial unique index"
+        );
+
+        // Duplicate non-null member_dir_name in the same workspace must violate idx_workspace_repos_member_dir_unique.
+        let dup_dir = WorkspaceRepo::insert_member(
+            &pool,
+            ws,
+            &CreateWorkspaceRepoMember {
+                repo_id: repo_c,
+                target_branch: "main".to_string(),
+                member_dir_name: Some("shared-dir".to_string()),
+                source_project_id: None,
+                is_primary: false,
+            },
+        )
+        .await;
+        assert!(
+            dup_dir.is_err(),
+            "duplicate non-null member_dir_name in the same workspace must violate partial unique index"
+        );
     }
 }

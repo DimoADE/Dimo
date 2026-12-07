@@ -14,7 +14,7 @@ use db::models::{
     session::{CreateSession, Session, SessionStatus},
     task::{CreateTask, Task, TaskStatus, TaskWithAttemptStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::CreateWorkspaceRepo,
+    workspace_repo::CreateWorkspaceRepoMember,
 };
 use deployment::Deployment;
 use executors::profile::ExecutorProfileId;
@@ -580,11 +580,14 @@ impl ServerApplicationDomains {
             .await
             .map_err(internal_error)?;
         store
-            .create_workspace_repos(
+            .create_workspace_repo_members(
                 workspace.id,
-                &[CreateWorkspaceRepo {
+                &[CreateWorkspaceRepoMember {
                     repo_id: payload.repo_id,
                     target_branch: target_branch_ref.clone(),
+                    member_dir_name: None,
+                    source_project_id: Some(task.project_id),
+                    is_primary: true,
                 }],
             )
             .await
@@ -684,26 +687,40 @@ impl ServerApplicationDomains {
             ));
         }
         let store = self.workspace_host_store();
-        let workspace_repos: Vec<CreateWorkspaceRepo> = payload
-            .repos
-            .iter()
-            .map(|repo| CreateWorkspaceRepo {
-                repo_id: repo.repo_id,
-                target_branch: repo.target_branch.clone(),
-            })
-            .collect();
-        let primary_repo = if payload.repos.len() == 1 {
-            Some(
-                store
-                    .find_repo_by_id(payload.repos[0].repo_id)
-                    .await
-                    .map_err(internal_error)?
-                    .ok_or(RepoError::NotFound)
-                    .map_err(internal_error)?,
-            )
+        let mut resolved_repos = Vec::with_capacity(payload.repos.len());
+        for repo_input in &payload.repos {
+            let repo = store
+                .find_repo_by_id(repo_input.repo_id)
+                .await
+                .map_err(internal_error)?
+                .ok_or(RepoError::NotFound)
+                .map_err(internal_error)?;
+            resolved_repos.push((repo, repo_input.target_branch.clone()));
+        }
+        let dir_names = if resolved_repos.len() > 1 {
+            let inputs: Vec<(Uuid, PathBuf, String)> = resolved_repos
+                .iter()
+                .map(|(repo, _)| (repo.id, repo.path.clone(), repo.name.clone()))
+                .collect();
+            Some(services::services::workspace_bundle::disambiguate_member_dir_names(&inputs))
         } else {
             None
         };
+        let workspace_repos: Vec<CreateWorkspaceRepoMember> = resolved_repos
+            .iter()
+            .enumerate()
+            .map(|(idx, (repo, target_branch))| CreateWorkspaceRepoMember {
+                repo_id: repo.id,
+                target_branch: target_branch.clone(),
+                member_dir_name: dir_names
+                    .as_ref()
+                    .and_then(|map| map.get(&repo.id))
+                    .cloned(),
+                source_project_id: Some(payload.task.project_id),
+                is_primary: idx == 0,
+            })
+            .collect();
+        let primary_repo = resolved_repos.first().map(|(repo, _)| repo);
         let reusable_workspace_id = if payload.use_worktree {
             None
         } else {
@@ -743,7 +760,7 @@ impl ServerApplicationDomains {
                     .git_branch_from_workspace(&attempt_id, &task.title)
                     .await
             } else {
-                let repo = primary_repo.as_ref().ok_or_else(|| {
+                let repo = primary_repo.ok_or_else(|| {
                     ApplicationError::bad_request(
                         "Opening the current branch without a worktree requires one repository",
                     )
@@ -757,7 +774,6 @@ impl ServerApplicationDomains {
             };
             let agent_working_dir = if payload.repos.len() == 1 {
                 let repo = primary_repo
-                    .as_ref()
                     .ok_or(RepoError::NotFound)
                     .map_err(internal_error)?;
                 match &repo.default_working_dir {
@@ -783,7 +799,6 @@ impl ServerApplicationDomains {
             } else {
                 Some(
                     primary_repo
-                        .as_ref()
                         .ok_or(RepoError::NotFound)
                         .map_err(internal_error)?
                         .path
@@ -807,7 +822,7 @@ impl ServerApplicationDomains {
                 .await
                 .map_err(internal_error)?;
             store
-                .create_workspace_repos(workspace.id, &workspace_repos)
+                .create_workspace_repo_members(workspace.id, &workspace_repos)
                 .await
                 .map_err(internal_error)?;
             store

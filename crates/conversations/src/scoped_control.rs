@@ -64,6 +64,7 @@ impl ScopedConversationControl {
             steerer: Some(Arc::new(ServiceTurnSteerer {
                 context: self.context.clone(),
             })),
+            input_edit_locks: Some(self.context.input_edit_locks.clone()),
             space_changed: None,
         }
     }
@@ -319,7 +320,7 @@ impl crate::collaboration::TurnSteerer for ServiceTurnSteerer {
     async fn steer_turn(
         &self,
         request: crate::collaboration::CollaborationSteerRequest,
-    ) -> Result<Option<Uuid>, String> {
+    ) -> Result<crate::collaboration::CollaborationSteerOutcome, String> {
         let receipt = ConversationSessionService::new(self.context.clone())
             .steer(crate::ConversationSteerInput {
                 conversation_id: request.conversation_id,
@@ -339,7 +340,19 @@ impl crate::collaboration::TurnSteerer for ServiceTurnSteerer {
             .await
             .map_err(|error| error.to_string())?;
         if receipt.status == crate::ConversationSteeringStatus::Accepted {
-            Ok(receipt.restarted_turn_id.or(Some(receipt.expected_turn_id)))
+            let delivery_mode = receipt
+                .delivery_mode
+                .unwrap_or(agents::ConversationSteeringDeliveryMode::InterruptRestart);
+            let turn_id = match delivery_mode {
+                agents::ConversationSteeringDeliveryMode::Native => Some(receipt.expected_turn_id),
+                agents::ConversationSteeringDeliveryMode::InterruptRestart => {
+                    receipt.restarted_turn_id
+                }
+            };
+            Ok(crate::collaboration::CollaborationSteerOutcome {
+                delivery_mode,
+                turn_id,
+            })
         } else {
             Err(receipt
                 .message

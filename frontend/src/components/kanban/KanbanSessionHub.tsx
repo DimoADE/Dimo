@@ -361,6 +361,7 @@ export function KanbanSessionHub({
   });
   const {
     items: linkedWorktreeItems,
+    isLoading: isLoadingLinkedWorktrees,
     toggleItem: toggleLinkedWorktree,
     toggleAll: toggleAllLinkedWorktrees,
     setBaseBranch: setLinkedWorktreeBaseBranch,
@@ -371,7 +372,8 @@ export function KanbanSessionHub({
     reset: resetLinkedWorktreeSelection,
   } = useLinkedWorktreeSelection({
     projectId,
-    enabled: isCreatePopoverVisible && isGitProject && createMode === 'new_workspace',
+    enabled:
+      isCreatePopoverVisible && isGitProject && createMode === 'new_workspace',
   });
 
   const updateCreateWorkspaceValue = useCallback((value: string) => {
@@ -744,6 +746,7 @@ export function KanbanSessionHub({
     executorProfile: selectedExecutorProfile,
     isPending:
       createSessionMutation.isPending || isPreflightingLinkedWorktrees,
+    isLoadingLinkedWorktrees,
     mode: createMode,
     selectedWorkspaceOption,
     projectRepoCount: project?.is_git ? projectRepos.length : 0,
@@ -858,7 +861,7 @@ export function KanbanSessionHub({
         return;
       }
       let linkedWorktreeRepos = undefined;
-      if (mode === 'new_workspace' && isGitProject && !overrides) {
+      if (mode === 'new_workspace' && isGitProject) {
         const preflight = await runLinkedWorktreePreflight({
           includeUncommitted: Boolean(input?.includeUncommitted),
           repos: getWorkspaceRepoInputs(),
@@ -1567,6 +1570,10 @@ export function KanbanSessionHub({
                     getCanCreateKanbanSession({
                       executorProfile,
                       isPending: createSessionMutation.isPending,
+                      isLoadingLinkedWorktrees:
+                        isLoadingLinkedWorktrees ||
+                        (defaultCreateMode === 'new_workspace' &&
+                          !isCreatePopoverVisible),
                       mode: defaultCreateMode,
                       selectedWorkspaceOption: findWorkspaceBranchOption(
                         workspaceBranchOptions,

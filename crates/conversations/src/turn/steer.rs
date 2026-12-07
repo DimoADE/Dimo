@@ -411,6 +411,9 @@ impl ConversationSessionService {
             Ok(receipt) => match receipt.outcome {
                 agents::AgentSteerOutcome::Injected => {
                     if let Some(promoted_id) = effective_input.promoted_input_id {
+                        self.ctx
+                            .input_edit_locks
+                            .unlock(effective_input.conversation_id, promoted_id);
                         inputs
                             .consume_for_native_steer(
                                 effective_input.conversation_id,
@@ -505,6 +508,9 @@ impl ConversationSessionService {
         // Step 1: Lock front-of-queue position BEFORE cancelling the active turn so
         // any terminal-event queue pump dispatches this steered input first.
         let target_input_view = if let Some(promoted_id) = input.promoted_input_id {
+            self.ctx
+                .input_edit_locks
+                .unlock(input.conversation_id, promoted_id);
             inputs
                 .promote_to_front(
                     input.conversation_id,

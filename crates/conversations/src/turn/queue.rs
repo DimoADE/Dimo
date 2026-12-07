@@ -304,7 +304,7 @@ impl ConversationSessionService {
                 .input_edit_locks
                 .lock(conversation_id, input_id, lease);
             let wakeup_ctx = self.ctx.clone();
-            tokio::spawn(async move {
+            let wakeup_handle = tokio::spawn(async move {
                 let now = std::time::Instant::now();
                 let wait = expires_at
                     .saturating_duration_since(now)
@@ -313,18 +313,27 @@ impl ConversationSessionService {
                 if !wakeup_ctx
                     .input_edit_locks
                     .is_locked(conversation_id, input_id)
-                    && let Err(error) = ConversationSessionService::new(wakeup_ctx)
+                {
+                    crate::collaboration::notify_delayed_input_changed();
+                    if let Err(error) = ConversationSessionService::new(wakeup_ctx)
                         .dispatch_next_queued_input(conversation_id)
                         .await
-                {
-                    tracing::warn!(
-                        %conversation_id,
-                        %input_id,
-                        %error,
-                        "failed to resume queued dispatch after edit lock expiry"
-                    );
+                    {
+                        tracing::warn!(
+                            %conversation_id,
+                            %input_id,
+                            %error,
+                            "failed to resume queued dispatch after edit lock expiry"
+                        );
+                    }
                 }
             });
+            self.ctx.input_edit_locks.set_wakeup(
+                conversation_id,
+                input_id,
+                expires_at,
+                wakeup_handle.abort_handle(),
+            );
             drop(_turn_guard);
         } else {
             self.ctx.input_edit_locks.unlock(conversation_id, input_id);

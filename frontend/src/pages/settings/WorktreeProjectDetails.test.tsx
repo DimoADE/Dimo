@@ -373,3 +373,40 @@ it('lists all bundle members in delete confirmation, requires force when dirty, 
     })
   );
 });
+
+it('shows explicit error notice and Retry button in delete dialog when getRepoStatuses fails without cache', async () => {
+  const user = userEvent.setup();
+  api.repoStatuses
+    .mockRejectedValueOnce(new Error('network blip'))
+    .mockRejectedValueOnce(new Error('network blip'))
+    .mockResolvedValueOnce([
+      makeMember({
+        repo_id: 'r1',
+        display_name: 'web-app',
+        has_uncommitted_changes: true,
+        changed_files: 3,
+      }),
+    ]);
+
+  renderDetails();
+  await user.click(await screen.findByRole('button', { name: '删除工作区' }));
+
+  const dialog = await screen.findByRole('dialog');
+  const alert = await within(dialog).findByTestId('bundle-delete-status-error');
+  expect(alert).toHaveAttribute('role', 'alert');
+
+  const retryBtn = within(alert).getByRole('button', { name: /重试|Retry/i });
+  await user.click(retryBtn);
+
+  await waitFor(() => {
+    expect(
+      within(dialog).queryByTestId('bundle-delete-status-error')
+    ).not.toBeInTheDocument();
+  });
+  expect(
+    within(dialog).getByText(/有未提交改动 \(3\)|Uncommitted changes \(3\)/)
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole('button', { name: /确认删除|Delete workspace/i })
+  ).toBeDisabled();
+});

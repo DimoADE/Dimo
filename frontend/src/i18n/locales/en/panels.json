@@ -324,6 +324,15 @@
     "manageRemoteConnections": "Manage Remote",
     "connectHostDialogTitle": "Connect to Host",
     "connectHostDialogDescription": "Enter the target Host address and connection code to establish an encrypted connection.",
+    "connectHostRecordsDescription": "Pick a saved or synced Host to connect, or create a new connection.",
+    "newConnection": "New Connection",
+    "backToRecords": "Back to records",
+    "accountSyncTitle": "Account Sync",
+    "localRecordsTitle": "Local Records",
+    "reconnectHost": "Reconnect",
+    "needsCodeBadge": "Code required",
+    "deleteLocalRecord": "Remove record",
+    "reconnectTargetTitle": "Reconnect · {{name}}",
     "newSshHostDialogTitle": "New SSH Host",
     "newSshHostDialogDescription": "Automatically provision and connect to a remote machine over SSH.",
     "desktopOnlyHostConnect": "Connect or switch remote Hosts in the desktop app",
@@ -795,7 +804,8 @@
     "restoreSelectedRepos": "Restore ({{selected}}/{{total}}) & resend",
     "undoTurnTitle": "Undo turn changes",
     "undoSelectedRepos": "Undo ({{selected}}/{{total}})",
-    "undoSelectedDescription": "Roll back files in the selected repositories"
+    "undoSelectedDescription": "Roll back files in the selected repositories",
+    "otherFiles": "Other files"
   },
   "desktopToast": {
     "resolveAgentTypeFailed": "Unable to determine the agent type for this session",
@@ -1192,7 +1202,14 @@
         "statusFailed": "Failed",
         "openPr": "Open PR",
         "close": "Close",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "prErrorFailed": "Failed to create pull request",
+        "prErrorCliNotInstalled": "{{provider}} CLI is not installed",
+        "prErrorCliNotLoggedIn": "{{provider}} CLI is not logged in",
+        "prErrorGitCliNotInstalled": "Git CLI is not installed",
+        "prErrorGitCliNotLoggedIn": "Git CLI is not logged in",
+        "prErrorTargetBranchNotFound": "Target branch \"{{branch}}\" not found",
+        "prErrorUnsupportedProvider": "Unsupported Git provider"
       }
     },
     "gitIssues": {

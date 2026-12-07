@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { IDockviewPanelProps } from 'dockview-react';
 import {
@@ -20,14 +21,18 @@ import { useProjectRepos } from '@/hooks/useProjectRepos';
 import { useWorktree } from '@/contexts/WorktreeContext';
 import { useAttempt } from '@/hooks/useAttempt';
 import { useAttemptRepo } from '@/hooks/useAttemptRepo';
-import { fileTreeApi } from '@/lib/api';
+import { attemptsApi, fileTreeApi } from '@/lib/api';
 import type { DirectoryChildrenResponse } from '@/lib/api';
 import { subscribeFileTreeChanges } from '@/lib/fileTreeChangeStream';
 import { FileTreePanel } from '@/components/file-tree/FileTreePanel';
 import type { FileOpenLocation } from '@/components/file-tree/file-tree-types';
 import { resolveFileTreeAbsolutePath } from '@/components/file-tree/file-tree-utils';
 import { getEditorOpenerService } from '@/features/plugins/providers/hostProviderServices';
-import type { EditorType, RepoWithTargetBranch } from 'shared/types';
+import type {
+  EditorType,
+  RepoWithTargetBranch,
+  WorkspaceRepoMemberStatus,
+} from 'shared/types';
 import { deriveWorkspaceRootPathCandidates } from './workspaceRootPath';
 import { replaceFilePathPrefix } from '@/utils/filePaths';
 
@@ -339,6 +344,24 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
     workspaceRepos.length > 1 &&
     !manualRootPath &&
     (!projectId || !workspace?.project_id || workspaceBelongsToCurrentProject);
+  const { data: workspaceRepoStatuses = [] } = useQuery<
+    WorkspaceRepoMemberStatus[]
+  >({
+    queryKey: ['workspaceRepoStatuses', activeWorktreeId],
+    queryFn: () => attemptsApi.getRepoStatuses(activeWorktreeId!),
+    enabled: isMultiRepoWorktree && Boolean(activeWorktreeId),
+    staleTime: 10_000,
+  });
+  const branchByRepoId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const status of workspaceRepoStatuses) {
+      const branch = status.branch?.trim();
+      if (branch) {
+        map.set(status.repo_id, branch);
+      }
+    }
+    return map;
+  }, [workspaceRepoStatuses]);
   const orderedWorkspaceRepos = useMemo(
     () =>
       [...workspaceRepos].sort(
@@ -790,7 +813,7 @@ function DockviewFileTreePanel(_props: IDockviewPanelProps) {
           <MultiRepoFileTreeSection
             key={repo.id}
             repo={repo}
-            branch={workspace?.branch ?? null}
+            branch={branchByRepoId.get(repo.id) ?? workspace?.branch ?? null}
             expanded={expandedRepoIds.has(repo.id)}
             onToggle={() => handleToggleRepoSection(repo.id)}
             onOpenFileForRoot={handleOpenFileForRoot}

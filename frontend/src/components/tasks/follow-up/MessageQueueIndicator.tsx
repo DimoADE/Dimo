@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronsDown,
   ChevronsUp,
@@ -200,52 +201,80 @@ export function MessageQueueIndicator({
                   <Pencil className="h-3.5 w-3.5" />
                 </QueueAction>
               )}
-              <QueueAction
-                label={t('messageQueue.delayMessage', {
-                  defaultValue: '转为延时消息',
-                })}
-                testId={`delay-queued-message-${message.id}`}
-                disabled={claimed || isBlocked || isEditing || !onDelayQueuedMessage}
-                onClick={() => {
-                  if (isDelayInputOpen) {
+              <div
+                className="inline-flex items-center gap-0.5"
+                onBlur={(event) => {
+                  if (
+                    isDelayInputOpen &&
+                    !event.currentTarget.contains(
+                      event.relatedTarget as Node | null
+                    )
+                  ) {
                     setDelayingMessageId(null);
-                  } else {
-                    setDelayMinutesInput('5');
-                    setDelayingMessageId(message.id);
                   }
                 }}
               >
-                <Clock className="h-3.5 w-3.5" />
-              </QueueAction>
-              {isDelayInputOpen ? (
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  autoFocus
-                  data-testid={`delay-minutes-input-${message.id}`}
-                  value={delayMinutesInput}
-                  onChange={(event) => setDelayMinutesInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      submitDelayMinutes(message);
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault();
-                      event.stopPropagation();
+                <QueueAction
+                  label={t('messageQueue.delaySend')}
+                  testId={`delay-queued-message-${message.id}`}
+                  disabled={
+                    claimed || isBlocked || isEditing || !onDelayQueuedMessage
+                  }
+                  onClick={() => {
+                    if (isDelayInputOpen) {
                       setDelayingMessageId(null);
+                    } else {
+                      setDelayMinutesInput('5');
+                      setDelayingMessageId(message.id);
                     }
                   }}
-                  placeholder={t('messageQueue.delayMinutesPlaceholder', {
-                    defaultValue: '分钟',
-                  })}
-                  aria-label={t('messageQueue.delayMinutesPlaceholder', {
-                    defaultValue: '分钟',
-                  })}
-                  className="h-6 w-14 rounded border border-border bg-background px-1.5 text-[11px] tabular-nums text-foreground focus:border-primary focus:outline-none"
-                />
-              ) : null}
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                </QueueAction>
+                {isDelayInputOpen ? (
+                  <>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      autoFocus
+                      data-testid={`delay-minutes-input-${message.id}`}
+                      value={delayMinutesInput}
+                      onChange={(event) =>
+                        setDelayMinutesInput(event.target.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          submitDelayMinutes(message);
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setDelayingMessageId(null);
+                        }
+                      }}
+                      placeholder={t('messageQueue.delayMinutesPlaceholder')}
+                      aria-label={t('messageQueue.delayMinutesPlaceholder')}
+                      className="h-6 w-12 rounded border border-border bg-background px-1.5 text-[11px] tabular-nums text-foreground focus:border-primary focus:outline-none"
+                    />
+                    <span className="select-none px-0.5 text-[11px] text-muted-foreground">
+                      {t('messageQueue.delayMinutesUnit')}
+                    </span>
+                    <QueueAction
+                      label={t('messageQueue.confirmDelay')}
+                      testId={`confirm-delay-queued-message-${message.id}`}
+                      disabled={
+                        !Number.isFinite(Number(delayMinutesInput.trim())) ||
+                        Number(delayMinutesInput.trim()) <= 0
+                      }
+                      onClick={() => submitDelayMinutes(message)}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </QueueAction>
+                  </>
+                ) : null}
+              </div>
               <QueueAction
                 label={t('messageQueue.deleteMessage')}
                 disabled={claimed || !onDeleteQueuedMessage}
@@ -258,12 +287,8 @@ export function MessageQueueIndicator({
                   testId={`steer-queued-message-${message.id}`}
                   label={
                     steerChannel === 'interrupt_restart'
-                      ? t('messageQueue.steerInterruptRestart', {
-                          defaultValue: 'Interrupt and send now',
-                        })
-                      : t('messageQueue.steer', {
-                          defaultValue: 'Steer',
-                        })
+                      ? t('messageQueue.steerInterruptRestart')
+                      : t('messageQueue.steer')
                   }
                   disabled={
                     claimed ||
@@ -312,55 +337,85 @@ export function MessageQueueIndicator({
 
   const renderDelayedItems = (listClassName: string) => (
     <ol className={listClassName}>
-      {delayedMessages.map((message, index) => (
-        <li
-          key={message.id}
-          className={
-            embedded
-              ? 'composer-cockpit-row'
-              : 'flex min-h-9 items-center gap-2 px-2.5 py-1.5'
-          }
-        >
-          <span className="w-4 flex-none text-center text-[11px] tabular-nums text-muted-foreground">
-            {index + 1}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-            {message.data.message || t('messageQueue.attachmentOnly')}
-          </span>
-          {message.data.images.length > 0 ? (
-            <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
-              +{message.data.images.length}
+      {delayedMessages.map((message, index) => {
+        const claimed = message.status === 'claimed';
+        const isEditing = Boolean(
+          message.isEditing || editingMessageId === message.id
+        );
+        return (
+          <li
+            key={message.id}
+            className={
+              embedded
+                ? 'composer-cockpit-row'
+                : 'flex min-h-9 items-center gap-2 px-2.5 py-1.5'
+            }
+          >
+            <span className="w-4 flex-none text-center text-[11px] tabular-nums text-muted-foreground">
+              {claimed ? (
+                <Loader2
+                  className="mx-auto h-3 w-3 animate-spin motion-reduce:animate-none"
+                  aria-label={t('messageQueue.sending')}
+                />
+              ) : (
+                index + 1
+              )}
             </span>
-          ) : null}
-          <div className="flex flex-none items-center gap-1">
-            <span
-              className="inline-flex items-center gap-1 rounded bg-info/10 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-info"
-              data-testid={`delayed-countdown-${message.id}`}
-            >
-              <Clock className="h-3 w-3" />
-              {formatCountdownTimer(message.deliverAt, nowMs)}
+            <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+              {message.data.message || t('messageQueue.attachmentOnly')}
             </span>
-            {onEditQueuedMessage ? (
-              <QueueAction
-                label={t('messageQueue.editMessage')}
-                disabled={false}
-                onClick={() => onEditQueuedMessage(message)}
+            {isEditing ? (
+              <span
+                data-testid={`queued-editing-badge-${message.id}`}
+                className="inline-flex flex-none items-center rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
               >
-                <Pencil className="h-3.5 w-3.5" />
-              </QueueAction>
+                {t('messageQueue.editing')}
+              </span>
             ) : null}
-            {onDeleteQueuedMessage ? (
-              <QueueAction
-                label={t('messageQueue.deleteMessage')}
-                disabled={false}
-                onClick={() => onDeleteQueuedMessage(message)}
+            {message.data.images.length > 0 ? (
+              <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
+                +{message.data.images.length}
+              </span>
+            ) : null}
+            <div className="flex flex-none items-center gap-1">
+              <span
+                className="inline-flex items-center gap-1 rounded bg-info/10 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-info"
+                data-testid={`delayed-countdown-${message.id}`}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-              </QueueAction>
-            ) : null}
-          </div>
-        </li>
-      ))}
+                <Clock className="h-3 w-3" />
+                {formatCountdownTimer(message.deliverAt, nowMs)}
+              </span>
+              {isEditing && onCancelEditQueuedMessage ? (
+                <QueueAction
+                  label={t('messageQueue.cancelEdit')}
+                  testId={`cancel-edit-queued-message-${message.id}`}
+                  disabled={claimed}
+                  onClick={onCancelEditQueuedMessage}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </QueueAction>
+              ) : onEditQueuedMessage ? (
+                <QueueAction
+                  label={t('messageQueue.editMessage')}
+                  disabled={claimed}
+                  onClick={() => onEditQueuedMessage(message)}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </QueueAction>
+              ) : null}
+              {onDeleteQueuedMessage ? (
+                <QueueAction
+                  label={t('messageQueue.deleteMessage')}
+                  disabled={claimed}
+                  onClick={() => onDeleteQueuedMessage(message)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </QueueAction>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
     </ol>
   );
 
@@ -380,7 +435,6 @@ export function MessageQueueIndicator({
                 <span>
                   {t('messageQueue.delayedDescriptionCount', {
                     count: delayedMessages.length,
-                    defaultValue: `延时消息队列 (${delayedMessages.length})`,
                   })}
                 </span>
               </div>
@@ -440,7 +494,6 @@ export function MessageQueueIndicator({
             <span className="min-w-0 flex-1 truncate font-medium text-foreground/90">
               {t('messageQueue.delayedDescriptionCount', {
                 count: delayedMessages.length,
-                defaultValue: `延时消息队列 (${delayedMessages.length})`,
               })}
             </span>
             <ChevronDown

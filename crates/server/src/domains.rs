@@ -481,10 +481,6 @@ impl ServerApplicationDomains {
             DomainCommand::ProviderInstanceTestConnection => {
                 Box::pin(crate::host::provider_instances::test_connection(self, args))
             }
-            DomainCommand::WorkspacePreflightBundle
-            | DomainCommand::WorkspaceAddLinkedRepo
-            | DomainCommand::WorkspaceRepoStatuses
-            | DomainCommand::WorkspaceBundleDelete => Box::pin(self.host_ops(command, args)),
             other if crate::pulse_runtime::is_pulse_domain_command(other) => {
                 Box::pin(self.execute_pulse_command(principal, other, args))
             }

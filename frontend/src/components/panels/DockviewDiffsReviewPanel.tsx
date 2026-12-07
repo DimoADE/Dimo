@@ -171,6 +171,9 @@ function DockviewDiffsReviewPanel() {
   );
   const isCommitMode = !!commitSha;
   const targetPath = useGitDiffNavigationStore((state) => state.targetPath);
+  const targetRepoId = useGitDiffNavigationStore(
+    (state) => state.targetRepoId ?? null
+  );
   const targetToken = useGitDiffNavigationStore((state) => state.requestToken);
   const clearTargetPath = useGitDiffNavigationStore(
     (state) => state.clearTargetPath
@@ -297,10 +300,7 @@ function DockviewDiffsReviewPanel() {
 
   const { data: repoStatuses = [] } = useQuery<WorkspaceRepoMemberStatus[]>({
     queryKey: ['workspaceRepoStatuses', streamWorkspaceId],
-    queryFn: () =>
-      typeof attemptsApi?.getRepoStatuses === 'function'
-        ? attemptsApi.getRepoStatuses(streamWorkspaceId!)
-        : Promise.resolve([]),
+    queryFn: () => attemptsApi.getRepoStatuses(streamWorkspaceId!),
     enabled: isMultiRepoDiff && Boolean(streamWorkspaceId),
     staleTime: 10_000,
   });
@@ -308,6 +308,17 @@ function DockviewDiffsReviewPanel() {
   const repoStatusById = useMemo(
     () => new Map(repoStatuses.map((status) => [status.repo_id, status])),
     [repoStatuses]
+  );
+
+  const repoLabelById = useMemo(
+    () =>
+      new Map(
+        workspaceRepos.map((repo) => [
+          repo.id,
+          repo.display_name || repo.name || repo.id,
+        ])
+      ),
+    [workspaceRepos]
   );
 
   const [selectedRepoFilter, setSelectedRepoFilter] = useState<string>('all');
@@ -351,6 +362,8 @@ function DockviewDiffsReviewPanel() {
     }
     return counts;
   }, [rawDiffs]);
+
+  const hasMultipleDiffRepos = diffCountByRepoId.size > 1;
 
   const diffs = useMemo(() => {
     if (!isMultiRepoDiff || selectedRepoFilter === 'all') {
@@ -398,9 +411,10 @@ function DockviewDiffsReviewPanel() {
   const [loadingTimedOut, setLoadingTimedOut] = useState(false);
   const [stickyFileId, setStickyFileId] = useState<string | null>(null);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const useCompositeDiffId = isMultiRepoDiff || hasMultipleDiffRepos;
   const resolveDiffId = useCallback(
-    (d: Diff, index: number) => getDiffId(d, index, isMultiRepoDiff),
-    [isMultiRepoDiff]
+    (d: Diff, index: number) => getDiffId(d, index, useCompositeDiffId),
+    [useCompositeDiffId]
   );
   const ids = useMemo(
     () => diffs.map((d, i) => resolveDiffId(d, i)),
@@ -484,12 +498,21 @@ function DockviewDiffsReviewPanel() {
       }
       // Subtract horizontal padding (px-3 => 24px)
       const innerWidth = Math.max(0, rawWidth - 24);
-      // Reserve space for the right-side Expand/Collapse All button when present
+      // Reserve space for the multi-repo selector and right-side Expand/Collapse All button when present
+      const reservedForRepoFilter = isMultiRepoDiff ? 184 : 0;
       const reservedForExpand = isLargeChangeSet ? 0 : 84;
-      const availableForGroup = Math.max(0, innerWidth - reservedForExpand);
-      const nextCount = computeDiffViewVisibleLabelCount(availableForGroup);
+      const availableForGroup = Math.max(
+        0,
+        innerWidth - reservedForRepoFilter - reservedForExpand
+      );
+      const nextCount =
+        availableForGroup <= 0
+          ? 0
+          : computeDiffViewVisibleLabelCount(availableForGroup);
       setVisibleLabelCount(nextCount);
-      setExpandIconOnly(!isLargeChangeSet && innerWidth < 196);
+      setExpandIconOnly(
+        !isLargeChangeSet && innerWidth < (isMultiRepoDiff ? 380 : 196)
+      );
     };
     updateLayout(el.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
@@ -499,7 +522,7 @@ function DockviewDiffsReviewPanel() {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [diffs.length, isLargeChangeSet]);
+  }, [diffs.length, isLargeChangeSet, isMultiRepoDiff]);
 
   // Auto-collapse large/deleted diffs
   useEffect(() => {
@@ -560,17 +583,31 @@ function DockviewDiffsReviewPanel() {
   useEffect(() => {
     if (!targetPath || rawDiffs.length === 0) return;
 
-    const targetEntryIndex = diffs.findIndex((diff) => {
+    const effectiveTargetRepoId =
+      targetRepoId ??
+      (isMultiRepoDiff && reviewSource?.kind === 'worktree'
+        ? reviewSource.repoId
+        : null);
+    const hasRepoTaggedDiffs = rawDiffs.some((diff) => Boolean(diff.repoId));
+    const requireRepoMatch =
+      Boolean(effectiveTargetRepoId) && hasRepoTaggedDiffs;
+
+    const matchesTargetDiff = (diff: Diff) => {
       const candidate = diff.newPath || diff.oldPath || '';
-      return pathsReferToSameDiffFile(candidate, targetPath);
-    });
+      if (!pathsReferToSameDiffFile(candidate, targetPath)) {
+        return false;
+      }
+      if (requireRepoMatch) {
+        return diff.repoId === effectiveTargetRepoId;
+      }
+      return true;
+    };
+
+    const targetEntryIndex = diffs.findIndex(matchesTargetDiff);
 
     if (targetEntryIndex < 0) {
       if (isMultiRepoDiff && selectedRepoFilter !== 'all') {
-        const matchingRawDiff = rawDiffs.find((diff) => {
-          const candidate = diff.newPath || diff.oldPath || '';
-          return pathsReferToSameDiffFile(candidate, targetPath);
-        });
+        const matchingRawDiff = rawDiffs.find(matchesTargetDiff);
         if (matchingRawDiff) {
           const matchedRepoId =
             matchingRawDiff.repoId &&
@@ -595,10 +632,12 @@ function DockviewDiffsReviewPanel() {
     isMultiRepoDiff,
     rawDiffs,
     resolveDiffId,
+    reviewSource,
     scrollToFile,
     selectedRepoFilter,
     sidebarCollapsed,
     targetPath,
+    targetRepoId,
     targetToken,
     workspaceRepos,
   ]);
@@ -1144,6 +1183,10 @@ function DockviewDiffsReviewPanel() {
                 <div className="flex-1 overflow-y-auto py-1">
                   <DiffFileTree
                     key={`diff-tree-${targetToken}-${selectedRepoFilter}`}
+                    groupByRepo={
+                      (isMultiRepoDiff && selectedRepoFilter === 'all') ||
+                      hasMultipleDiffRepos
+                    }
                     files={diffs.map((diff, idx) => {
                       const id = resolveDiffId(diff, idx);
                       const badge =
@@ -1151,13 +1194,19 @@ function DockviewDiffsReviewPanel() {
                       return {
                         id,
                         path: diff.newPath || diff.oldPath || id,
+                        repoId: diff.repoId ?? null,
+                        repoLabel: diff.repoId
+                          ? (repoLabelById.get(diff.repoId) ?? diff.repoId)
+                          : null,
                         badge,
                         additions: diff.additions,
                         deletions: diff.deletions,
                       };
                     })}
                     activeFileId={
-                      isLargeChangeSet ? activeLargeDiffId : selectedFileId
+                      isLargeChangeSet
+                        ? activeLargeDiffId
+                        : (selectedFileId ?? stickyFileId)
                     }
                     onFileClick={(id) => scrollToFile(id)}
                   />

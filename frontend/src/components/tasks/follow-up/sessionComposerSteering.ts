@@ -84,19 +84,13 @@ export function resolveQueuePromoteSteeringTarget(args: {
 }
 
 export function wasSteerPromotedAtomically(
-  receipt: unknown,
+  receipt: ConversationSteeringReceipt | null | undefined,
   promotedInputId?: string
 ): boolean {
-  if (!promotedInputId || !receipt || typeof receipt !== 'object') {
+  if (!promotedInputId || !receipt) {
     return false;
   }
-  const record = receipt as Record<string, unknown>;
-  return (
-    'deliveryMode' in record ||
-    'delivery_mode' in record ||
-    'restartedTurnId' in record ||
-    'restarted_turn_id' in record
-  );
+  return receipt.deliveryMode != null || receipt.restartedTurnId != null;
 }
 
 export type ComposerSteerAfterSuccessMeta = {

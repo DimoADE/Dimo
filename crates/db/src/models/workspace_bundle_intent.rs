@@ -60,7 +60,7 @@ impl fmt::Display for BundleIntentStatus {
 #[derive(Debug, Clone, PartialEq, Eq, FromRow, Serialize, Deserialize, TS)]
 pub struct WorkspaceBundleIntent {
     pub id: Uuid,
-    pub workspace_id: Uuid,
+    pub workspace_id: Option<Uuid>,
     pub operation: BundleIntentOperation,
     pub status: BundleIntentStatus,
     pub manifest_json: String,
@@ -280,7 +280,7 @@ mod tests {
         .await
         .expect("create intent");
 
-        assert_eq!(create_intent.workspace_id, ws_a);
+        assert_eq!(create_intent.workspace_id, Some(ws_a));
         assert_eq!(create_intent.operation, BundleIntentOperation::Create);
         assert_eq!(create_intent.status, BundleIntentStatus::InProgress);
         assert_eq!(create_intent.manifest_json, r#"{"members":["app","lib"]}"#);
@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bundle_intents_cascade_on_workspace_delete() {
+    async fn bundle_intents_preserve_in_progress_with_null_workspace_id_on_workspace_delete() {
         let pool = setup_test_pool().await;
         let ws = insert_workspace(&pool).await;
 
@@ -409,11 +409,18 @@ mod tests {
             .await
             .expect("delete workspace");
 
-        assert!(
-            WorkspaceBundleIntent::find_by_id(&pool, intent.id)
-                .await
-                .expect("find after cascade")
-                .is_none()
-        );
+        let preserved = WorkspaceBundleIntent::find_by_id(&pool, intent.id)
+            .await
+            .expect("find after workspace delete")
+            .expect("intent must survive workspace deletion via ON DELETE SET NULL");
+        assert_eq!(preserved.workspace_id, None);
+        assert_eq!(preserved.status, BundleIntentStatus::InProgress);
+
+        let in_progress = WorkspaceBundleIntent::find_in_progress(&pool)
+            .await
+            .expect("find_in_progress after workspace delete");
+        assert_eq!(in_progress.len(), 1);
+        assert_eq!(in_progress[0].id, intent.id);
+        assert_eq!(in_progress[0].workspace_id, None);
     }
 }
