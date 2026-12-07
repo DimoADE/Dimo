@@ -18,7 +18,6 @@ use automation::{
 use conversations::{
     ConversationContext, DefaultConversationHost, start_agent_event_persistence_with_observer,
 };
-use db::models::automation_v2::SqliteAutomationStore;
 use deployment::{Deployment, DeploymentError};
 use local_deployment::LocalDeployment;
 use plugins::{PluginControlPlane, PluginPreviewHost, SqlitePluginRegistry};
@@ -30,8 +29,8 @@ use tokio::{
 
 use crate::{
     PreviewProxyRegistry, ServerConfig, ServerRuntime, ServerToken, SqliteTokenHashStore,
-    automation_runtime::HeadlessAutomationRuntime, delegation_runtime::HeadlessDelegationRuntime,
-    plugin_artifact::start_plugin_artifact_http,
+    automation_runtime::HeadlessAutomationRuntime, automation_store::SqliteAutomationStore,
+    delegation_runtime::HeadlessDelegationRuntime, plugin_artifact::start_plugin_artifact_http,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -207,16 +206,39 @@ impl HeadlessServer {
         let application_deployment: Arc<dyn Deployment> = deployment.clone();
         let row_projectors = Arc::new(Mutex::new(HashMap::new()));
         let events = Arc::new(crate::HostEventBus::new());
+        let allow_primary_checkout_access = Arc::new(std::sync::atomic::AtomicBool::new(
+            deployment
+                .config()
+                .read()
+                .await
+                .worktree_settings
+                .allow_primary_checkout_access,
+        ));
         let conversation_context = ConversationContext {
             deployment: application_deployment,
             agent_runtime: agent_runtime.clone(),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             runtime_states: Arc::new(Mutex::new(HashMap::new())),
             row_projectors: row_projectors.clone(),
-            host: Arc::new(DefaultConversationHost::with_product_mcp_server_names({
-                let gate = plugin_control_plane.official_product_mcp_gate();
-                std::sync::Arc::new(move || gate.product_mcp_names())
-            })),
+            input_edit_locks: Default::default(),
+            host: Arc::new(
+                DefaultConversationHost::with_product_mcp_server_names({
+                    let gate = plugin_control_plane.official_product_mcp_gate();
+                    std::sync::Arc::new(move || gate.product_mcp_names())
+                })
+                .with_primary_checkout_access_provider({
+                    let config = deployment.config().clone();
+                    let cached = allow_primary_checkout_access.clone();
+                    Arc::new(move || match config.try_read() {
+                        Ok(guard) => {
+                            let allowed = guard.worktree_settings.allow_primary_checkout_access;
+                            cached.store(allowed, std::sync::atomic::Ordering::Relaxed);
+                            allowed
+                        }
+                        Err(_) => cached.load(std::sync::atomic::Ordering::Relaxed),
+                    })
+                }),
+            ),
             event_publisher: Arc::new(crate::chat_notify::ChatDeliveryPublisher::new(Arc::new(
                 crate::host::HostRowOpPublisher::new(pool.clone(), row_projectors, events.clone()),
             ))),
@@ -826,6 +848,15 @@ impl HeadlessServer {
         let pty = deployment.pty().clone();
         #[cfg(test)]
         let domains = host.domains.clone();
+        let mcp_oauth = match crate::mcp_oauth::McpOAuthStore::with_persistence_path(
+            config.data_dir.join("mcp_oauth.json"),
+        ) {
+            Ok(store) => Arc::new(store),
+            Err(error) => {
+                tracing::warn!(%error, "could not load mcp_oauth.json; using in-memory OAuth store");
+                Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory())
+            }
+        };
         let mut runtime = ServerRuntime::from_host(
             config.server,
             Arc::new(
@@ -834,7 +865,8 @@ impl HeadlessServer {
             ),
             host,
             pty.clone(),
-        );
+        )
+        .with_mcp_oauth(mcp_oauth);
         if let Some(desktop) = desktop_state {
             runtime = runtime.with_desktop(desktop);
         }

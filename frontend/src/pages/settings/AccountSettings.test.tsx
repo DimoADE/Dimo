@@ -88,6 +88,14 @@ function buildStubConfig(): Config {
     multi_agent_conversation_list_default_days: 7,
     multi_agent_delay_max_hours: 24,
     multi_agent_agent_defaults: {},
+    message_send_mode: 'queue',
+    collaboration_message_send_mode: null,
+    mcp_exposure_mode: 'auto',
+    worktree_settings: {
+      auto_select_linked_repo_limit: 8,
+      allow_primary_checkout_access: false,
+      keep_unmerged_branches_on_cleanup: true,
+    },
   };
 }
 

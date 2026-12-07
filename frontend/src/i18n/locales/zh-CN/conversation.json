@@ -250,6 +250,32 @@
     "viewDetails": "查看详情",
     "kindTag": "提问"
   },
+  "secretRequest": {
+    "title": "安全凭据请求",
+    "securityNotice": "输入值仅安全注入，绝不会保存到聊天记录。",
+    "required": "必填",
+    "optional": "可选",
+    "showValue": "显示 {{label}}",
+    "hideValue": "隐藏 {{label}}",
+    "submit": "提交",
+    "submitting": "提交中…",
+    "decline": "拒绝",
+    "declining": "处理中…",
+    "waitingForRequest": "正在等待安全输入请求…",
+    "status": {
+      "pending": "待输入",
+      "submitted": "已提交",
+      "declined": "已拒绝",
+      "expired": "已过期"
+    },
+    "delivery": {
+      "secret_ref": "secret_ref",
+      "file": "file",
+      "omitted": "omitted"
+    },
+    "submitFailed": "提交凭据失败：{{message}}",
+    "declineFailed": "拒绝请求失败：{{message}}"
+  },
   "permissionRequestCard": {
     "title": "权限申请",
     "types": {
@@ -279,7 +305,11 @@
     "copy": "复制",
     "copied": "已复制",
     "prevRequest": "上一条权限请求",
-    "nextRequest": "下一条权限请求"
+    "nextRequest": "下一条权限请求",
+    "linkForSession": "本会话关联此目录",
+    "linkPermanently": "永久关联到当前项目",
+    "outsideWorkspaceProject": "目标位于当前工作区之外 · 属于项目 {{name}}",
+    "outsideWorkspacePath": "目标位于当前工作区之外 · {{path}}"
   },
   "messageTurnView": {
     "streamingOutput": "AI 正在输出...",
@@ -763,5 +793,36 @@
     "editPrompt": "编辑继续指令",
     "savePrompt": "保存",
     "promptPlaceholder": "请接着刚才的进度继续。"
+  },
+  "linkedDirs": {
+    "title": "关联目录",
+    "titleWithCount": "关联目录（{{count}}）",
+    "fromProject": "来自项目关联",
+    "sessionOnly": "仅本次会话",
+    "manage": "管理",
+    "empty": "当前会话未关联额外目录",
+    "acpUnsupported": "当前 Agent 不支持自动目录放行，修改外部文件时仍需审批。",
+    "linkProject": "关联已有项目",
+    "chooseFolder": "选择文件夹",
+    "chooseFolderTitle": "选择要关联到本会话的文件夹",
+    "searchPlaceholder": "搜索已有项目…",
+    "noAvailableProjects": "暂无可关联的其他项目",
+    "back": "返回",
+    "pathMissing": "路径不存在",
+    "removeDirectory": "移除 {{name}}",
+    "isolatedMembers": "当前隔离成员",
+    "unisolatedLinkedProjects": "未加入隔离的关联项目",
+    "joinIsolation": "加入隔离",
+    "joinedSuccess": "已将 {{name}} 加入当前隔离工作区",
+    "joinFailed": "无法将 {{name}} 加入隔离工作区：{{error}}",
+    "primaryBadge": "主"
+  },
+  "sandboxBlocked": {
+    "message": "沙箱阻止了访问工作区外目录「{{name}}」。",
+    "linkToSession": "将 {{name}} 关联到本会话",
+    "linkAndRetry": "将 {{name}} 关联到本会话并重试",
+    "linkedCanRetry": "已将「{{name}}」关联到本会话，现在可以重试。",
+    "linkedAndRetrying": "已将「{{name}}」关联到本会话，正在重试…",
+    "dismiss": "关闭提示"
   }
 }

@@ -16,6 +16,7 @@ import {
   loadPluginDetailPage,
   loadPluginSettingsPage,
   loadPluginsPage,
+  loadProjectsSettings,
   loadShortcutSettings,
   loadSkillsSettings,
   loadSystemSettings,
@@ -60,6 +61,7 @@ const InstructionsSettings = lazyNamed(
 );
 const LogsSettings = lazyNamed(loadLogsSettings, 'LogsSettings');
 const McpSettings = lazyNamed(loadMcpSettings, 'McpSettings');
+const ProjectsSettings = lazyNamed(loadProjectsSettings, 'ProjectsSettings');
 const ShortcutSettings = lazyNamed(loadShortcutSettings, 'ShortcutSettings');
 const SkillsSettings = lazyNamed(loadSkillsSettings, 'SkillsSettings');
 const SystemSettings = lazyNamed(loadSystemSettings, 'SystemSettings');
@@ -123,6 +125,7 @@ export function SettingsAppRoutes() {
           <Route path="shortcuts" element={<ShortcutSettings />} />
           <Route path="editor" element={<EditorSettings />} />
           <Route path="version-control" element={<VersionControlSettings />} />
+          <Route path="projects" element={<ProjectsSettings />} />
           <Route path="worktrees" element={<WorktreeSettings />} />
           <Route path="chat-channels" element={<ChatChannelSettings />} />
           <Route path="plugins" element={<Navigate to="/plugins" replace />} />

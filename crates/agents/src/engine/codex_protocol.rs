@@ -423,6 +423,7 @@ pub fn parse_codex_server_request(
                 tool_name,
                 input: params.clone(),
                 decision_reason,
+                blocked_path: None,
                 options: if default_tool == "commandExecution" {
                     command_approval_options(params)
                 } else {
@@ -472,6 +473,7 @@ pub fn parse_codex_server_request(
                 tool_name: mcp_tool_approval_title(params),
                 input: params.clone(),
                 decision_reason: str_any(params, &["message"]),
+                blocked_path: None,
                 options: mcp_tool_approval_permission_options(meta),
             };
             Some((permission_id, record, event))

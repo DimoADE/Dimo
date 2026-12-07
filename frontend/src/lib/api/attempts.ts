@@ -32,7 +32,11 @@ import type {
 } from 'shared/types';
 
 import type {
+  BundleDeleteResult,
+  BundlePreflightResult,
   ConflictFileDetail,
+  LinkedWorktreeRepoInput,
+  WorkspaceRepoMemberStatus,
   WriteConflictResolutionResult,
 } from 'shared/types';
 import type { WorkspaceWithSession } from '@/types/attempt';
@@ -695,5 +699,68 @@ export const attemptsApi = {
       'create_workspace_from_pr',
       { payload: data }
     );
+  },
+
+  /** Non-fail-fast preflight validation for a multi-repo worktree bundle. */
+  preflightBundle: async (payload: {
+    projectId: string;
+    branch?: string | null;
+    baseBranch?: string | null;
+    includeUncommitted?: boolean;
+    repos?: Array<{ repoId: string; targetBranch: string }>;
+    linkedWorktreeRepos?: LinkedWorktreeRepoInput[];
+  }): Promise<BundlePreflightResult> => {
+    return backendCall<BundlePreflightResult>('preflight_workspace_bundle', {
+      projectId: payload.projectId,
+      branch: payload.branch ?? null,
+      baseBranch: payload.baseBranch ?? null,
+      includeUncommitted: payload.includeUncommitted ?? false,
+      repos: payload.repos ?? null,
+      linkedWorktreeRepos: payload.linkedWorktreeRepos ?? null,
+    });
+  },
+
+  /** Dynamically attach a linked project's repository worktree to an existing workspace bundle. */
+  addLinkedRepo: async (
+    workspaceId: string,
+    projectId: string,
+    baseBranch?: string | null,
+    sessionId?: string | null,
+    includeUncommitted?: boolean
+  ): Promise<RepoWithTargetBranch> => {
+    return backendCall<RepoWithTargetBranch>('add_workspace_linked_repo', {
+      workspaceId,
+      projectId,
+      baseBranch: baseBranch ?? null,
+      sessionId: sessionId ?? null,
+      includeUncommitted: includeUncommitted ?? false,
+    });
+  },
+
+  /** Fetch git dirty/ahead/behind/branch status across all repository members of a workspace. */
+  getRepoStatuses: async (
+    workspaceId: string
+  ): Promise<WorkspaceRepoMemberStatus[]> => {
+    return backendCall<WorkspaceRepoMemberStatus[]>(
+      'get_workspace_repo_statuses',
+      { workspaceId }
+    );
+  },
+
+  /** Delete a multi-repo worktree bundle (all member worktrees, optional branches, and DB records). */
+  deleteBundle: async (
+    workspaceId: string,
+    options?: {
+      force?: boolean;
+      keepUnmergedBranches?: boolean;
+      deleteBranches?: boolean;
+    }
+  ): Promise<BundleDeleteResult> => {
+    return backendCall<BundleDeleteResult>('delete_workspace_bundle', {
+      workspaceId,
+      force: options?.force ?? false,
+      keepUnmergedBranches: options?.keepUnmergedBranches ?? null,
+      deleteBranches: options?.deleteBranches ?? null,
+    });
   },
 };

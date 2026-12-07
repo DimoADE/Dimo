@@ -4,7 +4,8 @@
     "title": "文件管理器",
     "noFolderSelected": "未选择文件夹",
     "openFolder": "打开文件夹",
-    "autoOpenSkipped": "另有 {{count}} 个新增文件未自动打开"
+    "autoOpenSkipped": "另有 {{count}} 个新增文件未自动打开",
+    "multiRepoSectionAria": "展开或折叠 {{name}} 文件树"
   },
   "logsPanel": {
     "selectWorkspaceToViewLogs": "选择一个工作区以查看日志"
@@ -170,7 +171,10 @@
     "expandFileTree": "展开文件目录",
     "collapse": "收起",
     "filesCount": "{{count}} 个文件",
-    "resizeFileTree": "调整变更列表宽度"
+    "resizeFileTree": "调整变更列表宽度",
+    "allRepos": "全部仓库",
+    "repoFilterAria": "按仓库筛选差异",
+    "noChangesInRepo": "该仓库暂无更改"
   },
   "notesPanel": {
     "placeholder": "在这里记录工作区笔记",
@@ -261,7 +265,8 @@
     "createProjectDesc": "初始化一个新的本地项目目录",
     "cloneRepoDesc": "从 Git 远端地址克隆仓库并打开",
     "dropFolderHint": "支持将本地项目文件夹直接拖入窗口打开",
-    "enterGlobalProject": "进入全局临时空间（无需绑定代码目录）"
+    "enterGlobalProject": "进入全局临时空间（无需绑定代码目录）",
+    "manageLinkedProjects": "管理关联项目…"
   },
   "canvasSessionList": {
     "hide": "隐藏会话列表",
@@ -786,7 +791,13 @@
     "resendOnlyDescription": "不回滚文件直接发送",
     "rollbackFiles": "将回滚 {{count}} 个文件",
     "rollbackFilesUnavailable": "暂时无法读取将回滚的文件",
-    "noRollbackFiles": "没有文件需要回滚"
+    "noRollbackFiles": "没有文件需要回滚",
+    "selectReposToRollback": "选择要回滚的仓库",
+    "repoFilesCount": "{{count}} 个文件",
+    "restoreSelectedRepos": "恢复 ({{selected}}/{{total}}) 并重发",
+    "undoTurnTitle": "撤销本轮更改",
+    "undoSelectedRepos": "撤销 ({{selected}}/{{total}})",
+    "undoSelectedDescription": "回滚所选仓库中的文件更改"
   },
   "desktopToast": {
     "resolveAgentTypeFailed": "无法确定该会话的智能体类型",
@@ -1151,7 +1162,40 @@
       "detachedHead": "游离 HEAD",
       "backToWorkspaceDiff": "返回工作区差异",
       "viewingBranchDiff": "分支差异",
-      "viewingWorktreeDiff": "Worktree 差异"
+      "viewingWorktreeDiff": "Worktree 差异",
+      "repoSelector": {
+        "allRepos": "全部仓库",
+        "placeholder": "选择仓库",
+        "ariaLabel": "选择成员仓库",
+        "conflictsTooltip": "{{count}} 个冲突文件"
+      },
+      "bundle": {
+        "moreActions": "多仓操作",
+        "pushAll": "推送全部有提交的仓库",
+        "pushingAll": "正在推送仓库...",
+        "noCommittedRepos": "没有待推送提交的仓库。",
+        "pushAllSuccess": "已推送 {{pushed}}/{{total}} 个仓库。",
+        "pushAllPartial": "已推送 {{pushed}}/{{total}} 个仓库，失败：{{failed}}",
+        "createPrs": "逐仓创建关联 PR",
+        "createPrsTitle": "逐仓创建关联 PR",
+        "createPrsDescription": "选择有新提交的仓库，逐一创建 Pull Request。",
+        "prTitleLabel": "PR 标题",
+        "prTitlePlaceholder": "输入 Pull Request 标题",
+        "prBodyLabel": "描述（可选）",
+        "prBodyPlaceholder": "共享的 Pull Request 描述...",
+        "draftLabel": "创建为草稿 PR",
+        "commitsAhead": "+{{count}}",
+        "noReposForPr": "没有领先于基线分支的仓库。",
+        "createPrsAction": "创建 {{count}} 个 PR",
+        "creatingPrs": "创建中...",
+        "statusPending": "等待中",
+        "statusCreating": "创建中...",
+        "statusCreated": "已创建",
+        "statusFailed": "失败",
+        "openPr": "打开 PR",
+        "close": "关闭",
+        "cancel": "取消"
+      }
     },
     "gitIssues": {
       "githubCliSetupAndSign": "GitHub CLI 设置与登录",

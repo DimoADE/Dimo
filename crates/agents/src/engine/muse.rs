@@ -1312,11 +1312,7 @@ impl NativeEngineDriver for MuseNativeDriver {
             .or_else(|| handle.external_session_id());
         let effective_model = request.model.as_deref().or(ctx.spec.model.as_deref());
         let effective_mcp = request.mcp_servers.as_ref().or(Some(&ctx.spec.mcp_servers));
-        let effective_dirs = if request.additional_directories.is_empty() {
-            &ctx.spec.additional_directories
-        } else {
-            &request.additional_directories
-        };
+        let effective_dirs = &request.additional_directories;
 
         let (session_id, session_init_event) = server
             .ensure_session(

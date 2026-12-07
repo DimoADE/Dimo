@@ -1,5 +1,5 @@
+use api_types::{ExecutorConfig, ExecutorProfileId};
 use chrono::{DateTime, Utc};
-use executors::profile::{ExecutorConfig, ExecutorProfileId};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use strum_macros::{Display, EnumDiscriminants, EnumString};
@@ -507,7 +507,7 @@ mod tests {
         ScratchPayload::DraftFollowUp(DraftFollowUpData {
             message: message.to_string(),
             images: Vec::new(),
-            executor_config: executors::profile::ExecutorConfig::new(api_types::AgentKind::Codex),
+            executor_config: api_types::ExecutorConfig::new(api_types::AgentKind::Codex),
             queued: false,
             mode_override: None,
             config_overrides: Default::default(),

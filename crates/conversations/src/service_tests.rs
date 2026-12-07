@@ -1094,6 +1094,8 @@ fn checkpoint_file_summary_excludes_preexisting_worktree_changes() {
         additions: Some(2),
         deletions: Some(1),
         old_path: None,
+        repo_id: None,
+        repo_name: None,
     };
     let snapshot = serde_json::json!({
         "repos": [{ "repoId": "repo-1", "files": [existing.clone()] }]

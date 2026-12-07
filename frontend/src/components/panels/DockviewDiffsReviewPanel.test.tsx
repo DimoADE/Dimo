@@ -1,19 +1,33 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Diff } from 'shared/types';
+import type {
+  Diff,
+  RepoWithTargetBranch,
+  WorkspaceRepoMemberStatus,
+} from 'shared/types';
 import DockviewDiffsReviewPanel from './DockviewDiffsReviewPanel';
 
 import type { DiffReviewSource } from '@/stores/useGitDiffNavigationStore';
 
 const {
+  activeWorktreeIdState,
   diffState,
+  attemptReposState,
+  getRepoStatusesMock,
   commitDiffState,
+  targetPathState,
   clearTargetPathMock,
   reviewSourceState,
   clearReviewSourceMock,
   getWorktreeDiffsMock,
+  useDiffStreamSpy,
 } = vi.hoisted(() => ({
+  activeWorktreeIdState: { current: 'workspace-1' as string | null },
   diffState: { current: [] as Diff[] },
+  attemptReposState: { current: [] as RepoWithTargetBranch[] },
+  getRepoStatusesMock: vi.fn(async () => [] as WorkspaceRepoMemberStatus[]),
   commitDiffState: {
     current: {
       commitSha: null as string | null,
@@ -29,32 +43,115 @@ const {
       clearCommitDiff: vi.fn(),
     },
   },
+  targetPathState: {
+    current: {
+      targetPath: null as string | null,
+      requestToken: 0,
+    },
+  },
   clearTargetPathMock: vi.fn(),
   reviewSourceState: { current: null as DiffReviewSource | null },
   clearReviewSourceMock: vi.fn(),
   getWorktreeDiffsMock: vi.fn(async () => [] as Diff[]),
+  useDiffStreamSpy: vi.fn(),
 }));
 
 vi.mock('@/lib/api', () => ({
   repoApi: {
     getWorktreeDiffs: getWorktreeDiffsMock,
   },
+  attemptsApi: {
+    getRepoStatuses: getRepoStatusesMock,
+  },
 }));
 
+vi.mock('@/components/ui/select', () => {
+  const SelectContext = React.createContext<{
+    value?: string;
+    onValueChange?: (value: string) => void;
+  }>({});
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      onValueChange?: (value: string) => void;
+      children: React.ReactNode;
+    }) => (
+      <SelectContext.Provider value={{ value, onValueChange }}>
+        <div data-select-value={value}>{children}</div>
+      </SelectContext.Provider>
+    ),
+    SelectTrigger: ({
+      children,
+      ...props
+    }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+      <button type="button" {...props}>
+        {children}
+      </button>
+    ),
+    SelectValue: () => {
+      const { value } = React.useContext(SelectContext);
+      return <span>{value}</span>;
+    },
+    SelectContent: ({ children }: { children: React.ReactNode }) => (
+      <div role="listbox">{children}</div>
+    ),
+    SelectItem: ({
+      value,
+      children,
+      ...props
+    }: {
+      value: string;
+      children: React.ReactNode;
+    } & React.HTMLAttributes<HTMLButtonElement>) => {
+      const { onValueChange } = React.useContext(SelectContext);
+      return (
+        <button
+          type="button"
+          role="option"
+          onClick={() => onValueChange?.(value)}
+          {...props}
+        >
+          {children}
+        </button>
+      );
+    },
+  };
+});
+
 vi.mock('@/contexts/WorktreeContext', () => ({
-  useWorktree: () => ({ activeWorktreeId: 'workspace-1' }),
+  useWorktree: () => ({ activeWorktreeId: activeWorktreeIdState.current }),
 }));
 
 vi.mock('@/hooks/useAttempt', () => ({
-  useAttempt: () => ({ data: { id: 'workspace-1' } }),
+  useAttempt: () => ({
+    data: activeWorktreeIdState.current
+      ? { id: activeWorktreeIdState.current }
+      : null,
+  }),
+}));
+
+vi.mock('@/hooks/useAttemptRepo', () => ({
+  useAttemptRepo: () => ({
+    repos: attemptReposState.current,
+    selectedRepoId: attemptReposState.current[0]?.id ?? null,
+    setSelectedRepoId: vi.fn(),
+    isLoading: false,
+  }),
 }));
 
 vi.mock('@/hooks/useDiffStream', () => ({
-  useDiffStream: () => ({
-    diffs: diffState.current,
-    error: null,
-    isInitialized: true,
-  }),
+  useDiffStream: (workspaceId: string | null, enabled: boolean) => {
+    useDiffStreamSpy(workspaceId, enabled);
+    return {
+      diffs: diffState.current,
+      error: null,
+      isInitialized: true,
+    };
+  },
 }));
 
 vi.mock('@/stores/useCommitDiffStore', () => ({
@@ -64,8 +161,8 @@ vi.mock('@/stores/useCommitDiffStore', () => ({
 vi.mock('@/stores/useGitDiffNavigationStore', () => ({
   useGitDiffNavigationStore: (selector: (state: unknown) => unknown) =>
     selector({
-      targetPath: null,
-      requestToken: 0,
+      targetPath: targetPathState.current.targetPath,
+      requestToken: targetPathState.current.requestToken,
       clearTargetPath: clearTargetPathMock,
       reviewSource: reviewSourceState.current,
       clearReviewSource: clearReviewSourceMock,
@@ -114,7 +211,12 @@ vi.mock('@/components/diff/DiffFileTree', () => ({
   ),
 }));
 
-function diff(path: string, additions: number, deletions = 0): Diff {
+function diff(
+  path: string,
+  additions: number,
+  deletions = 0,
+  repoId: string | null = null
+): Diff {
   return {
     change: 'modified',
     oldPath: path,
@@ -124,16 +226,74 @@ function diff(path: string, additions: number, deletions = 0): Diff {
     contentOmitted: false,
     additions,
     deletions,
-    repoId: null,
+    repoId,
+  };
+}
+
+function makeWorkspaceRepo(
+  id: string,
+  displayName: string,
+  isPrimary = false
+): RepoWithTargetBranch {
+  return {
+    id,
+    path: `/worktrees/ws-1/${displayName}`,
+    name: displayName,
+    display_name: displayName,
+    setup_script: null,
+    cleanup_script: null,
+    archive_script: null,
+    copy_files: null,
+    parallel_setup_script: false,
+    dev_server_script: null,
+    default_target_branch: 'main',
+    default_working_dir: null,
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    updated_at: new Date('2026-01-01T00:00:00Z'),
+    target_branch: 'main',
+    member_dir_name: displayName,
+    source_project_id: isPrimary ? 'proj-1' : 'proj-2',
+    is_primary: isPrimary,
+  };
+}
+
+function renderPanel(queryClient?: QueryClient) {
+  const client =
+    queryClient ??
+    new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+      },
+    });
+  const utils = render(
+    <QueryClientProvider client={client}>
+      <DockviewDiffsReviewPanel />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    queryClient: client,
+    rerenderPanel: () =>
+      utils.rerender(
+        <QueryClientProvider client={client}>
+          <DockviewDiffsReviewPanel />
+        </QueryClientProvider>
+      ),
   };
 }
 
 describe('DockviewDiffsReviewPanel large changes', () => {
   beforeEach(() => {
+    activeWorktreeIdState.current = 'workspace-1';
+    attemptReposState.current = [];
+    getRepoStatusesMock.mockReset();
+    getRepoStatusesMock.mockResolvedValue([]);
+    targetPathState.current = { targetPath: null, requestToken: 0 };
     clearTargetPathMock.mockReset();
     clearReviewSourceMock.mockReset();
     getWorktreeDiffsMock.mockReset();
     getWorktreeDiffsMock.mockResolvedValue([]);
+    useDiffStreamSpy.mockReset();
     reviewSourceState.current = null;
     commitDiffState.current = {
       commitSha: null,
@@ -149,6 +309,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
         disconnect() {}
       }
     );
+    HTMLElement.prototype.scrollIntoView = vi.fn();
   });
 
   it('renders one expanded diff while keeping the complete file tree above 10,000 changed lines', async () => {
@@ -158,7 +319,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       diff('src/third.ts', 2),
     ];
 
-    render(<DockviewDiffsReviewPanel />);
+    renderPanel();
 
     await waitFor(() =>
       expect(screen.getAllByTestId('diff-card')).toHaveLength(1)
@@ -189,7 +350,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
   it('continues rendering every diff at or below 10,000 changed lines', () => {
     diffState.current = [diff('src/first.ts', 9_995), diff('src/second.ts', 5)];
 
-    render(<DockviewDiffsReviewPanel />);
+    renderPanel();
 
     expect(screen.getAllByTestId('diff-card')).toHaveLength(2);
   });
@@ -200,7 +361,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       diff('src/second.ts', 4, 2),
     ];
 
-    render(<DockviewDiffsReviewPanel />);
+    renderPanel();
 
     expect(screen.getByText('Changes')).toBeInTheDocument();
     expect(screen.getByText('2 Files')).toBeInTheDocument();
@@ -303,7 +464,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       clearCommitDiff: vi.fn(),
     };
 
-    const { container } = render(<DockviewDiffsReviewPanel />);
+    const { container } = renderPanel();
 
     const infoCard = screen.getByTestId('commit-diff-info-card');
     expect(infoCard.className).toContain('rounded-xl');
@@ -334,7 +495,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       isLoading: false,
     };
 
-    render(<DockviewDiffsReviewPanel />);
+    renderPanel();
 
     const banner = screen.getByTestId('diff-review-source-banner');
     expect(banner.textContent).toContain('feat/readonly-branch');
@@ -364,7 +525,7 @@ describe('DockviewDiffsReviewPanel large changes', () => {
       isMain: false,
     };
 
-    render(<DockviewDiffsReviewPanel />);
+    renderPanel();
 
     await waitFor(() =>
       expect(getWorktreeDiffsMock).toHaveBeenCalledWith(
@@ -381,5 +542,259 @@ describe('DockviewDiffsReviewPanel large changes', () => {
     const banner = screen.getByTestId('diff-review-source-banner');
     expect(banner.textContent).toContain('external-wt');
     expect(banner.textContent).toContain('hotfix/auth');
+  });
+
+  it('hides the repo filter selector in single-repo workspaces', () => {
+    attemptReposState.current = [makeWorkspaceRepo('repo-1', 'frontend', true)];
+    diffState.current = [diff('src/app.ts', 5, 1, 'repo-1')];
+
+    renderPanel();
+
+    expect(screen.queryByTestId('diff-repo-filter')).toBeNull();
+    expect(screen.getAllByTestId('diff-card')).toHaveLength(1);
+  });
+
+  it('shows All Repositories by default in multi-repo workspaces, filters diffs by member repo, and marks conflicting repos', async () => {
+    attemptReposState.current = [
+      makeWorkspaceRepo('repo-1', 'frontend', true),
+      makeWorkspaceRepo('repo-2', 'backend', false),
+    ];
+    getRepoStatusesMock.mockResolvedValue([
+      {
+        repo_id: 'repo-1',
+        source_project_id: 'proj-1',
+        display_name: 'frontend',
+        member_dir_name: 'frontend',
+        worktree_path: '/worktrees/ws-1/frontend',
+        primary_repo_path: '/repos/frontend',
+        branch: 'feat/multi',
+        target_branch: 'main',
+        changed_files: 1,
+        untracked_files: 0,
+        conflict_files: 0,
+        ahead: 1,
+        behind: 0,
+        has_uncommitted_changes: true,
+        has_unmerged_commits: true,
+        exists: true,
+        is_primary: true,
+      },
+      {
+        repo_id: 'repo-2',
+        source_project_id: 'proj-2',
+        display_name: 'backend',
+        member_dir_name: 'backend',
+        worktree_path: '/worktrees/ws-1/backend',
+        primary_repo_path: '/repos/backend',
+        branch: 'feat/multi',
+        target_branch: 'main',
+        changed_files: 2,
+        untracked_files: 0,
+        conflict_files: 1,
+        ahead: 1,
+        behind: 0,
+        has_uncommitted_changes: true,
+        has_unmerged_commits: true,
+        exists: true,
+        is_primary: false,
+      },
+    ]);
+    diffState.current = [
+      diff('src/ui.ts', 5, 1, 'repo-1'),
+      diff('src/server.rs', 12, 2, 'repo-2'),
+      diff('src/routes.rs', 8, 0, 'repo-2'),
+    ];
+
+    renderPanel();
+
+    expect(screen.getByTestId('diff-repo-filter')).toBeInTheDocument();
+    expect(screen.getByTestId('diff-repo-option-all')).toHaveTextContent('3');
+    expect(screen.getByTestId('diff-repo-option-repo-1')).toHaveTextContent(
+      'frontend'
+    );
+    expect(screen.getByTestId('diff-repo-option-repo-1')).toHaveTextContent(
+      '1'
+    );
+    expect(screen.getByTestId('diff-repo-option-repo-2')).toHaveTextContent(
+      'backend'
+    );
+    expect(screen.getByTestId('diff-repo-option-repo-2')).toHaveTextContent(
+      '2'
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('diff-repo-conflict-icon-repo-2')
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('diff-repo-conflict-icon-repo-1')).toBeNull();
+
+    // All 3 diffs visible by default
+    expect(screen.getAllByTestId('diff-card')).toHaveLength(3);
+
+    // Filter to repo-1
+    fireEvent.click(screen.getByTestId('diff-repo-option-repo-1'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('diff-card')).toHaveLength(1);
+    });
+    expect(screen.getByTestId('diff-card')).toHaveAttribute(
+      'data-path',
+      'src/ui.ts'
+    );
+
+    // Filter to repo-2
+    fireEvent.click(screen.getByTestId('diff-repo-option-repo-2'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('diff-card')).toHaveLength(2);
+    });
+
+    // Switch back to All Repositories
+    fireEvent.click(screen.getByTestId('diff-repo-option-all'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('diff-card')).toHaveLength(3);
+    });
+  });
+
+  it('switches selectedRepoFilter when targetPath matches a diff in another repo and refreshes conflicts on query invalidation', async () => {
+    attemptReposState.current = [
+      makeWorkspaceRepo('repo-1', 'frontend', true),
+      makeWorkspaceRepo('repo-2', 'backend', false),
+    ];
+    getRepoStatusesMock
+      .mockResolvedValueOnce([
+        {
+          repo_id: 'repo-1',
+          source_project_id: 'proj-1',
+          display_name: 'frontend',
+          member_dir_name: 'frontend',
+          worktree_path: '/worktrees/ws-1/frontend',
+          primary_repo_path: '/repos/frontend',
+          branch: 'feat/multi',
+          target_branch: 'main',
+          changed_files: 1,
+          untracked_files: 0,
+          conflict_files: 0,
+          ahead: 0,
+          behind: 0,
+          has_uncommitted_changes: true,
+          has_unmerged_commits: false,
+          exists: true,
+          is_primary: true,
+        },
+        {
+          repo_id: 'repo-2',
+          source_project_id: 'proj-2',
+          display_name: 'backend',
+          member_dir_name: 'backend',
+          worktree_path: '/worktrees/ws-1/backend',
+          primary_repo_path: '/repos/backend',
+          branch: 'feat/multi',
+          target_branch: 'main',
+          changed_files: 1,
+          untracked_files: 0,
+          conflict_files: 0,
+          ahead: 0,
+          behind: 0,
+          has_uncommitted_changes: true,
+          has_unmerged_commits: false,
+          exists: true,
+          is_primary: false,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          repo_id: 'repo-1',
+          source_project_id: 'proj-1',
+          display_name: 'frontend',
+          member_dir_name: 'frontend',
+          worktree_path: '/worktrees/ws-1/frontend',
+          primary_repo_path: '/repos/frontend',
+          branch: 'feat/multi',
+          target_branch: 'main',
+          changed_files: 1,
+          untracked_files: 0,
+          conflict_files: 0,
+          ahead: 0,
+          behind: 0,
+          has_uncommitted_changes: true,
+          has_unmerged_commits: false,
+          exists: true,
+          is_primary: true,
+        },
+        {
+          repo_id: 'repo-2',
+          source_project_id: 'proj-2',
+          display_name: 'backend',
+          member_dir_name: 'backend',
+          worktree_path: '/worktrees/ws-1/backend',
+          primary_repo_path: '/repos/backend',
+          branch: 'feat/multi',
+          target_branch: 'main',
+          changed_files: 1,
+          untracked_files: 0,
+          conflict_files: 2,
+          ahead: 0,
+          behind: 0,
+          has_uncommitted_changes: true,
+          has_unmerged_commits: false,
+          exists: true,
+          is_primary: false,
+        },
+      ]);
+    diffState.current = [
+      diff('src/ui.ts', 5, 1, 'repo-1'),
+      diff('src/server.rs', 12, 2, 'repo-2'),
+    ];
+
+    const { queryClient, rerenderPanel } = renderPanel();
+
+    // Narrow filter to repo-1
+    fireEvent.click(screen.getByTestId('diff-repo-option-repo-1'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('diff-card')).toHaveLength(1);
+    });
+
+    // Navigate to a diff belonging to repo-2
+    targetPathState.current = {
+      targetPath: 'src/server.rs',
+      requestToken: 1,
+    };
+    rerenderPanel();
+
+    await waitFor(() => {
+      expect(clearTargetPathMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('diff-card')).toHaveAttribute(
+        'data-path',
+        'src/server.rs'
+      );
+    });
+
+    // Invalidate workspaceRepoStatuses query (simulating workspace-repos-changed event)
+    expect(screen.queryByTestId('diff-repo-conflict-icon-repo-2')).toBeNull();
+    await queryClient.invalidateQueries({
+      queryKey: ['workspaceRepoStatuses', 'workspace-1'],
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('diff-repo-conflict-icon-repo-2')
+      ).toBeInTheDocument();
+    });
+
+    // Verify streamResubscribing resets cleanly if workspace changes mid-resubscribe
+    attemptReposState.current = [
+      makeWorkspaceRepo('repo-1', 'frontend', true),
+      makeWorkspaceRepo('repo-2', 'backend', false),
+      makeWorkspaceRepo('repo-3', 'sdk', false),
+    ];
+    rerenderPanel();
+    activeWorktreeIdState.current = 'workspace-2';
+    attemptReposState.current = [makeWorkspaceRepo('repo-4', 'other', true)];
+    rerenderPanel();
+
+    await waitFor(() => {
+      const lastCall =
+        useDiffStreamSpy.mock.calls[useDiffStreamSpy.mock.calls.length - 1];
+      expect(lastCall).toEqual(['workspace-2', true]);
+    });
   });
 });

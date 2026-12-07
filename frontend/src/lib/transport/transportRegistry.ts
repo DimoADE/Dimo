@@ -118,6 +118,18 @@ export const configuredBackendTransport: BackendTransport = {
     }
     return transport.emit(event, payload);
   },
+  requestJson<T>(
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T> {
+    const transport = getBackendTransport();
+    if (!transport.requestJson) {
+      throw new Error(
+        `Backend transport ${transport.environment} does not support direct REST JSON requests`
+      );
+    }
+    return transport.requestJson<T>(path, init);
+  },
   artifactPreviewUrl(lease) {
     const transport = getBackendTransport();
     if (!transport.artifactPreviewUrl) {

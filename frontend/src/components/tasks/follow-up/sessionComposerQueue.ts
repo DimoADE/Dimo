@@ -20,6 +20,8 @@ export type QueuedMessage = {
   sortKey: bigint;
   status: 'queued' | 'claimed' | 'scheduled';
   deliverAt?: string | null;
+  isEditing?: boolean;
+  blockedByEdit?: boolean;
   created_at: string;
   updated_at: string;
   executorProfileId: ExecutorProfileId;
@@ -65,6 +67,8 @@ export function inputViewToQueuedMessage(
           ? 'scheduled'
           : 'queued',
     deliverAt: input.deliverAt ?? null,
+    isEditing: Boolean(input.isEditing),
+    blockedByEdit: Boolean(input.blockedByEdit),
     created_at: input.createdAt,
     updated_at: input.updatedAt,
     executorProfileId,

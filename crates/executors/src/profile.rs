@@ -1,19 +1,15 @@
 use std::{
     collections::HashMap,
     fs,
-    str::FromStr,
     sync::{LazyLock, RwLock},
 };
 
-use api_types::AgentId;
-use serde::{Deserialize, Deserializer, Serialize, de::Error as DeError};
+pub use api_types::{ExecutorConfig, ExecutorProfileId};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
 
-use crate::{
-    executors::{AgentKind, CodingAgent},
-    model_selector::PermissionPolicy,
-};
+use crate::executors::{AgentKind, CodingAgent};
 
 /// Return the canonical form for variant keys.
 /// – "DEFAULT" is kept as-is  
@@ -68,154 +64,6 @@ static EXECUTOR_PROFILES_CACHE: LazyLock<RwLock<ExecutorConfigs>> =
 
 // New format default profiles (v3 - flattened)
 const DEFAULT_PROFILES_JSON: &str = include_str!("../default_profiles.json");
-
-// Executor-centric profile identifier
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS, Hash, Eq)]
-pub struct ExecutorProfileId {
-    /// Open Agent identity. Legacy built-in spellings remain accepted by the
-    /// AgentId grammar; new Registry ids are no longer constrained by an enum.
-    #[serde(alias = "profile", deserialize_with = "de_agent_id_compat")]
-    pub executor: AgentId,
-    /// Optional variant name (e.g., "PLAN", "ROUTER")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub variant: Option<String>,
-    /// Optional model override carried by UI/runtime selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Optional Codex fast mode override carried by UI/runtime selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast_mode: Option<bool>,
-    /// Optional reasoning effort override carried by UI/runtime selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-}
-
-fn de_agent_id_compat<'de, D>(de: D) -> Result<AgentId, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(de)?;
-    let normalized = AgentKind::from_lenient(&raw)
-        .map(|kind| kind.as_str().to_string())
-        .unwrap_or(raw);
-    AgentId::parse(normalized).map_err(D::Error::custom)
-}
-
-// Persisted profile payloads may still contain kebab-case executor ids.
-// Keep this reader-side normalization unless a migration proves old config,
-// scratch, and DB action payloads can no longer reach these serde boundaries.
-fn de_base_coding_agent_kebab<'de, D>(de: D) -> Result<AgentKind, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(de)?;
-    // kebab-case -> SCREAMING_SNAKE_CASE
-    let norm = raw.replace('-', "_").to_ascii_uppercase();
-    AgentKind::from_str(&norm)
-        .map_err(|_| D::Error::custom(format!("unknown executor '{raw}' (normalized to '{norm}')")))
-}
-
-impl ExecutorProfileId {
-    /// Create a new executor profile ID with default variant
-    pub fn new(executor: AgentKind) -> Self {
-        Self {
-            executor: AgentId::parse(executor.as_str())
-                .expect("built-in AgentKind values are valid AgentIds"),
-            variant: None,
-            model: None,
-            fast_mode: None,
-            reasoning_effort: None,
-        }
-    }
-}
-
-impl std::fmt::Display for ExecutorProfileId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.variant {
-            Some(variant) => write!(f, "{}:{}", self.executor, variant),
-            None => write!(f, "{}", self.executor),
-        }
-    }
-}
-
-/// Unified executor identity + user-selectable overrides.
-///
-/// This is the single object that flows through API requests, action types,
-/// scratch persistence, and frontend state whenever an executor is used.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-pub struct ExecutorConfig {
-    /// The executor type (e.g., CLAUDE_CODE, AMP)
-    #[serde(alias = "profile", deserialize_with = "de_base_coding_agent_kebab")]
-    pub executor: AgentKind,
-    /// Optional variant/preset name (e.g., "PLAN", "ROUTER")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub variant: Option<String>,
-    /// Model override (e.g., "anthropic/claude-sonnet-4-20250514")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_id: Option<String>,
-    /// Agent mode override
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    /// Reasoning effort override (e.g., "high", "medium")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_id: Option<String>,
-    /// Permission policy override
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_policy: Option<PermissionPolicy>,
-}
-
-impl ExecutorConfig {
-    /// Create from just an executor (default variant, no overrides)
-    pub fn new(executor: AgentKind) -> Self {
-        Self {
-            executor,
-            variant: None,
-            model_id: None,
-            agent_id: None,
-            reasoning_id: None,
-            permission_policy: None,
-        }
-    }
-
-    /// Extract the profile identity portion for profile lookup
-    pub fn profile_id(&self) -> ExecutorProfileId {
-        ExecutorProfileId {
-            executor: AgentId::parse(self.executor.as_str())
-                .expect("built-in AgentKind values are valid AgentIds"),
-            variant: self.variant.clone(),
-            model: self.model_id.clone(),
-            fast_mode: None,
-            reasoning_effort: self.reasoning_id.clone(),
-        }
-    }
-}
-
-impl TryFrom<ExecutorProfileId> for ExecutorConfig {
-    type Error = ProfileError;
-
-    fn try_from(id: ExecutorProfileId) -> Result<Self, Self::Error> {
-        let executor = AgentKind::from_lenient(id.executor.as_str()).ok_or_else(|| {
-            ProfileError::Validation(format!(
-                "Agent '{}' has no legacy executor configuration profile",
-                id.executor
-            ))
-        })?;
-        Ok(Self {
-            executor,
-            variant: id.variant,
-            model_id: id.model,
-            agent_id: None,
-            reasoning_id: id.reasoning_effort,
-            permission_policy: None,
-        })
-    }
-}
-
-impl std::fmt::Display for ExecutorConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.profile_id().fmt(f)
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 pub struct ExecutorProfile {

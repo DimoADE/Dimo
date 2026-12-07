@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { Workspace, WorkspaceWithStatus } from 'shared/types';
-import { usePatchStream } from './useTauriPatchStream';
+import { usePatchStream } from './useHostPatchStream';
 import { dateTimestamp } from '@/utils/date';
 
 type ProjectWorkspacesState = {

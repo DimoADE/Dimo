@@ -265,27 +265,14 @@ fn unwrap_named<T: DeserializeOwned>(args: Value, keys: &[&str]) -> Result<T, Ap
 }
 
 async fn saved_agent_environment(
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
     agent_type: Option<&str>,
 ) -> Result<std::collections::HashMap<String, String>, ApplicationError> {
-    let documents = if let Some(agent_type) = agent_type {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT env_json FROM agent_setting WHERE agent_type = ?",
-        )
-        .bind(agent_type)
-        .fetch_all(pool)
+    let documents = db::models::agent_host_store::list_agent_env_documents(pool, agent_type)
         .await
-        .map_err(crate::domains::internal_error)?
-    } else {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT env_json FROM agent_setting WHERE env_json IS NOT NULL",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(crate::domains::internal_error)?
-    };
+        .map_err(crate::domains::internal_error)?;
     let mut merged = std::collections::HashMap::new();
-    for document in documents.into_iter().flatten() {
+    for document in documents {
         let values: std::collections::HashMap<String, String> =
             serde_json::from_str(&document).map_err(crate::domains::internal_error)?;
         for (key, value) in values {

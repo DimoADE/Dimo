@@ -128,6 +128,13 @@ impl ConversationExecutionPort for PluginAwareConversationExecution {
         self.inner.cancel_input(request).await
     }
 
+    async fn set_input_editing(
+        &self,
+        request: application::SetConversationInputEditingRequest,
+    ) -> Result<conversations::ConversationInputView, ApplicationError> {
+        self.inner.set_input_editing(request).await
+    }
+
     async fn list_relations(
         &self,
         conversation_id: uuid::Uuid,

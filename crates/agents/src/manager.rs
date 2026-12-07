@@ -99,6 +99,8 @@ use protocol::*;
 pub(crate) use protocol::controls_snapshot_from_acp_handshake;
 use requests::*;
 pub use runner::LeadingEdgeThrottle;
+#[cfg(test)]
+pub(crate) use runner::native_event_helpers::build_permission_details;
 pub(crate) use runner::prepare_native_engine_launch_env;
 use runner::*;
 use terminal::*;
@@ -369,6 +371,8 @@ struct ManagedAgentConnection {
     child_pid: Arc<std::sync::Mutex<Option<u32>>>,
     process_job: Arc<std::sync::Mutex<Option<ProcessTreeJob>>>,
     status: Arc<std::sync::Mutex<AgentConnectionStatus>>,
+    additional_directories: Arc<RwLock<Vec<PathBuf>>>,
+    bound_additional_directories: Arc<RwLock<HashMap<AgentSessionId, Vec<PathBuf>>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -459,6 +463,8 @@ impl AgentConnectionManager {
         let child_pid = Arc::clone(&runner.child_pid);
         let process_job = Arc::clone(&runner.process_job);
         let status = Arc::clone(&runner.status);
+        let additional_directories = Arc::clone(&runner.additional_directories);
+        let bound_additional_directories = Arc::clone(&runner.bound_additional_directories);
 
         let task = if self.driver_enabled {
             tokio::spawn(async move {
@@ -490,6 +496,8 @@ impl AgentConnectionManager {
                 child_pid,
                 process_job,
                 status,
+                additional_directories,
+                bound_additional_directories,
                 task,
             },
         );
@@ -568,6 +576,45 @@ impl AgentConnectionManager {
         .await
     }
 
+    /// Dynamically updates the live `additional_directories` list for an active
+    /// connection without interrupting any in-flight turn. Subsequent turns on
+    /// native engines receive the updated list directly, and ACP connections
+    /// rebind via `session/resume` / `session/load` when the server advertises
+    /// `additionalDirectories`.
+    pub async fn set_additional_directories(
+        &self,
+        connection_id: AgentConnectionId,
+        additional_directories: Vec<PathBuf>,
+    ) -> AgentResult<()> {
+        let normalized = runner::normalize_additional_directories(&additional_directories);
+        let dirs_lock = {
+            let mut connections = self.connections.lock().await;
+            let connection = connections
+                .get_mut(&connection_id)
+                .ok_or_else(|| AgentError::ConnectionNotFound(connection_id.to_string()))?;
+            connection.snapshot.additional_directories = normalized.clone();
+            Arc::clone(&connection.additional_directories)
+        };
+        *dirs_lock.write().await = normalized;
+        Ok(())
+    }
+
+    /// Returns the live `additional_directories` list currently configured for
+    /// `connection_id`.
+    pub async fn additional_directories(
+        &self,
+        connection_id: AgentConnectionId,
+    ) -> AgentResult<Vec<PathBuf>> {
+        let dirs_lock = {
+            let connections = self.connections.lock().await;
+            let connection = connections
+                .get(&connection_id)
+                .ok_or_else(|| AgentError::ConnectionNotFound(connection_id.to_string()))?;
+            Arc::clone(&connection.additional_directories)
+        };
+        Ok(dirs_lock.read().await.clone())
+    }
+
     pub async fn bind_known_acp_session(
         &self,
         connection_id: AgentConnectionId,
@@ -577,7 +624,7 @@ impl AgentConnectionManager {
         if !crate::is_restorable_acp_session_id(&acp_session_id) {
             return;
         }
-        let session_map = {
+        let (session_map, dirs_lock, bound_dirs_lock) = {
             let connections = self.connections.lock().await;
             let Some(connection) = connections.get(&connection_id) else {
                 return;
@@ -585,9 +632,19 @@ impl AgentConnectionManager {
             if connection.task.is_finished() {
                 return;
             }
-            Arc::clone(&connection.session_map)
+            (
+                Arc::clone(&connection.session_map),
+                Arc::clone(&connection.additional_directories),
+                Arc::clone(&connection.bound_additional_directories),
+            )
         };
         session_map.write().await.insert(session_id, acp_session_id);
+        let current_dirs = dirs_lock.read().await.clone();
+        bound_dirs_lock
+            .write()
+            .await
+            .entry(session_id)
+            .or_insert(current_dirs);
     }
 
     pub async fn cancel_prompt(

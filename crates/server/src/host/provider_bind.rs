@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use db::{DbPool, models::plugin_host_store::PluginHostStore};
 use plugins::{
     PROVIDER_BIND_CONFIRMATION_TIMEOUT, PluginControlPlane, ProviderBindDecision,
     ProviderBindPrompts, ProviderBindRequest, ProviderPreset, ProviderPresetDraft,
@@ -8,7 +9,6 @@ use plugins::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use super::{
@@ -22,7 +22,7 @@ pub const PROVIDER_BIND_CONFIRM_CHANNEL: &str = "provider-bind-confirm";
 
 #[derive(Clone)]
 pub struct HostProviderPresetHost {
-    pool: SqlitePool,
+    store: PluginHostStore,
     events: Arc<HostEventBus>,
     prompts: Arc<ProviderBindPrompts>,
     plugins: Arc<PluginControlPlane>,
@@ -30,13 +30,13 @@ pub struct HostProviderPresetHost {
 
 impl HostProviderPresetHost {
     pub fn new(
-        pool: SqlitePool,
+        pool: DbPool,
         events: Arc<HostEventBus>,
         prompts: Arc<ProviderBindPrompts>,
         plugins: Arc<PluginControlPlane>,
     ) -> Self {
         Self {
-            pool,
+            store: PluginHostStore::from_pool(pool),
             events,
             prompts,
             plugins,
@@ -111,7 +111,7 @@ impl ProviderPresetHost for HostProviderPresetHost {
         })?;
         let value = self
             .run_with_events(dispatch_model_providers(
-                &self.pool,
+                self.store.pool(),
                 json!({ "agentId": agent_id }),
             ))
             .await
@@ -135,7 +135,7 @@ impl ProviderPresetHost for HostProviderPresetHost {
         let agent_id = draft.agent_id.clone();
         let (_id, _instance_id, value) = self
             .run_with_events(dispatch_model_provider_save(
-                &self.pool,
+                self.store.pool(),
                 json!({
                     "id": draft.id,
                     "name": draft.name,
@@ -224,7 +224,7 @@ impl ProviderPresetHost for HostProviderPresetHost {
             return Ok(ProviderBindDecision::Declined);
         }
         self.run_with_events(dispatch_model_provider_bind(
-            &self.pool,
+            self.store.pool(),
             json!({
                 "agentId": request.agent_id,
                 "providerId": request.preset_id,
@@ -250,9 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_provider_preset_binds_host_events_without_outer_scope() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
+        let pool = PluginHostStore::in_memory_pool_for_tests()
             .await
             .expect("in-memory sqlite");
 

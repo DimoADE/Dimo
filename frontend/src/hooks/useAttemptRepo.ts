@@ -1,7 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo } from 'react';
 import { attemptsApi } from '@/lib/api';
-import type { RepoWithTargetBranch } from 'shared/types';
+import { configuredBackendTransport } from '@/lib/backendTransport';
+import type {
+  RepoWithTargetBranch,
+  WorkspaceReposChanged,
+} from 'shared/types';
+
+const WORKSPACE_REPOS_CHANGED_EVENT = 'workspace-repos-changed';
 
 interface UseAttemptRepoOptions {
   enabled?: boolean;
@@ -23,6 +29,47 @@ export function useAttemptRepo(
     enabled: enabled && !!attemptId,
     staleTime: 15_000,
   });
+
+  useEffect(() => {
+    const listen = configuredBackendTransport.listen?.bind(
+      configuredBackendTransport
+    );
+    if (!enabled || !attemptId || !listen) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    const register = async () => {
+      try {
+        const stop = await listen<WorkspaceReposChanged>(
+          WORKSPACE_REPOS_CHANGED_EVENT,
+          (payload) => {
+            if (!active) return;
+            if (!payload?.workspace_id || payload.workspace_id === attemptId) {
+              void queryClient.invalidateQueries({
+                queryKey: ['attemptRepo', attemptId],
+              });
+              void queryClient.invalidateQueries({
+                queryKey: ['workspaceRepoStatuses', attemptId],
+              });
+            }
+          }
+        );
+        if (!active) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+      } catch {
+        // Ignore transport subscription errors in non-live environments.
+      }
+    };
+
+    void register();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [attemptId, enabled, queryClient]);
 
   const repos = useMemo(() => query.data ?? [], [query.data]);
 

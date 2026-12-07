@@ -192,4 +192,166 @@ describe('ResendCheckpointDialog', () => {
     fireEvent.click(restoreBtn);
     expect(resolvedChoice).toBeNull();
   });
+
+  it('renders grouped repos with checkboxes when 2+ repo_ids exist and passes only selected repoIds on restore', async () => {
+    const { vi } = await import('vitest');
+    const onRestoreRepoIds = vi.fn();
+    let resolvedChoice: string | null = null;
+
+    function MultiRepoHarness() {
+      return (
+        <button
+          type="button"
+          data-testid="open-multi-repo"
+          onClick={() => {
+            void ResendCheckpointDialog.show({
+              title: '重发这条消息',
+              files: [
+                {
+                  path: 'src/app.ts',
+                  change_kind: 'modified',
+                  repo_id: 'repo-primary',
+                  repo_name: 'dimo-app',
+                },
+                {
+                  path: 'src/util.ts',
+                  change_kind: 'modified',
+                  repo_id: 'repo-primary',
+                  repo_name: 'dimo-app',
+                },
+                {
+                  path: 'lib/client.ts',
+                  change_kind: 'added',
+                  repo_id: 'repo-sdk',
+                  repo_name: 'dimo-sdk',
+                },
+              ],
+              onRestoreRepoIds,
+            }).then((res) => {
+              resolvedChoice = res;
+            });
+          }}
+        >
+          open multi
+        </button>
+      );
+    }
+
+    render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <NiceModal.Provider>
+          <MultiRepoHarness />
+        </NiceModal.Provider>
+      </HotkeysProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('open-multi-repo'));
+
+    const repoList = await screen.findByTestId('resend-checkpoint-repo-list');
+    expect(repoList).toHaveTextContent('dimo-app');
+    expect(repoList).toHaveTextContent('dimo-sdk');
+    expect(repoList).toHaveTextContent('2 / 2');
+
+    const primaryCheckbox = screen.getByTestId(
+      'checkpoint-repo-checkbox-repo-primary'
+    );
+    const sdkCheckbox = screen.getByTestId('checkpoint-repo-checkbox-repo-sdk');
+    expect(primaryCheckbox).toHaveAttribute('aria-checked', 'true');
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'true');
+
+    // Uncheck secondary repo
+    fireEvent.click(sdkCheckbox);
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'false');
+    expect(repoList).toHaveTextContent('1 / 2');
+
+    // Unchecking both disables restore
+    fireEvent.click(primaryCheckbox);
+    const restoreBtn = screen.getByTestId('resend-checkpoint-restore-btn');
+    expect(restoreBtn).toBeDisabled();
+
+    // Re-check primary repo only and restore
+    fireEvent.click(primaryCheckbox);
+    expect(restoreBtn).not.toBeDisabled();
+    fireEvent.click(restoreBtn);
+
+    expect(onRestoreRepoIds).toHaveBeenCalledWith(['repo-primary']);
+    await vi.waitFor(() => {
+      expect(resolvedChoice).toBe('restore');
+    });
+  });
+
+  it('preserves checkbox state across parent re-renders with new files array reference and displays files without repo_id', async () => {
+    const baseFiles = [
+      {
+        path: 'src/app.ts',
+        change_kind: 'modified' as const,
+        repo_id: 'repo-primary',
+        repo_name: 'dimo-app',
+      },
+      {
+        path: 'lib/client.ts',
+        change_kind: 'added' as const,
+        repo_id: 'repo-sdk',
+        repo_name: 'dimo-sdk',
+      },
+      {
+        path: 'notes/scratch.md',
+        change_kind: 'modified' as const,
+        repo_id: null,
+        repo_name: null,
+      },
+    ];
+
+    const { rerender } = render(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <NiceModal.Provider>
+          <Dialog
+            id="resend-checkpoint-rerender"
+            defaultVisible
+            title="重发这条消息"
+            files={baseFiles}
+          />
+        </NiceModal.Provider>
+      </HotkeysProvider>
+    );
+
+    const sdkCheckbox = await screen.findByTestId(
+      'checkpoint-repo-checkbox-repo-sdk'
+    );
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'true');
+
+    // Uncheck repo-sdk
+    fireEvent.click(sdkCheckbox);
+    expect(sdkCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    // Expand unscoped fallback group and verify file without repo_id is not dropped
+    const unscopedGroup = screen.getByTestId('checkpoint-unscoped-files-group');
+    const unscopedToggle = unscopedGroup.querySelector('button');
+    expect(unscopedToggle).not.toBeNull();
+    fireEvent.click(unscopedToggle!);
+    expect(unscopedGroup).toHaveTextContent('notes/scratch.md');
+
+    // Parent re-renders with a new array reference containing the same repo IDs
+    const nextFiles = baseFiles.map((file) => ({ ...file }));
+    rerender(
+      <HotkeysProvider initiallyActiveScopes={['dialog', 'kanban', 'projects']}>
+        <NiceModal.Provider>
+          <Dialog
+            id="resend-checkpoint-rerender"
+            defaultVisible
+            title="重发这条消息"
+            files={nextFiles}
+          />
+        </NiceModal.Provider>
+      </HotkeysProvider>
+    );
+
+    // Checkbox and expanded fallback group state must survive the rerender
+    expect(
+      screen.getByTestId('checkpoint-repo-checkbox-repo-sdk')
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(
+      screen.getByTestId('checkpoint-unscoped-files-group')
+    ).toHaveTextContent('notes/scratch.md');
+  });
 });

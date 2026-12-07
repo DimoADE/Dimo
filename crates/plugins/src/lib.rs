@@ -130,9 +130,10 @@ pub use official_mcp::{
     RETIRED_PRODUCT_MCP_NAMES, SESSION_FEAT_ALL, SESSION_FEAT_ASK, SESSION_FEAT_FEEDBACK,
     SESSION_FEAT_SESSION_CONTROL, SESSION_FEAT_SESSIONS, SESSION_MCP_NAME, SUPERAGENT_MCP_NAME,
     WORKFLOW_MCP_NAME, advertised_mcp_tools, binding_has_delegation_mcp,
-    host_collaboration_mcp_row, host_family_product, host_family_stdio_spec, is_product_mcp_name,
-    legacy_projected_mcp_server_id, official_product_mcp_name, plugin_mcp_status_report,
-    projected_mcp_server_id, session_feature_arg, session_features_from_config,
+    host_collaboration_mcp_row, host_family_product, host_family_stdio_spec,
+    host_family_stdio_spec_with_exposure, is_product_mcp_name, legacy_projected_mcp_server_id,
+    official_product_mcp_name, plugin_mcp_status_report, projected_mcp_server_id,
+    resolve_mcp_exposure_mode, session_feature_arg, session_features_from_config,
     superagent_mcp_features, with_host_collaboration_mcp,
 };
 pub use package::{

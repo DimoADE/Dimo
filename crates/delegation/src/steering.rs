@@ -86,6 +86,10 @@ pub trait CompanionFeaturePort: std::fmt::Debug + Send + Sync {
         json!({ "declined": true, "answers": [] })
     }
 
+    async fn request_secret(&self, _scope: &DelegationScope, _request: Value) -> Value {
+        json!({ "status": "declined", "request_id": "" })
+    }
+
     async fn session_info(
         &self,
         _scope: &DelegationScope,

@@ -1,7 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionConfigOption } from 'shared/types';
+import { sessionsApi } from '@/lib/api';
+import { configuredBackendTransport } from '@/lib/backendTransport';
 import {
   ComposerContextFooter,
   isUnrestrictedPermissionMode,
@@ -406,5 +409,69 @@ describe('ComposerContextFooter', () => {
     expect(
       screen.queryByTestId('composer-footer-permission')
     ).not.toBeInTheDocument();
+  });
+
+  it('mounts the linked directories trigger in the left footer rail only when sessionId is provided', async () => {
+    const listSpy = vi
+      .spyOn(sessionsApi, 'listExtraDirectories')
+      .mockResolvedValue([
+        {
+          id: 'link-1',
+          session_id: 'sess-1',
+          source: 'session_override',
+          path: '/repo/shared-sdk',
+          display_name: 'shared-sdk',
+          target_project_id: null,
+          access_mode: 'read_write',
+          is_git: false,
+          path_exists: true,
+        },
+      ]);
+    const originalListen = configuredBackendTransport.listen;
+    configuredBackendTransport.listen = vi.fn().mockResolvedValue(() => {});
+
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <ComposerContextFooter
+            useWorktree={false}
+            projectName="Dimo"
+            branchName="main"
+          />
+        </QueryClientProvider>
+      );
+
+      expect(
+        screen.queryByTestId('composer-footer-linked-dirs')
+      ).not.toBeInTheDocument();
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <ComposerContextFooter
+            useWorktree={false}
+            projectName="Dimo"
+            branchName="main"
+            sessionId="sess-1"
+            projectId="proj-1"
+            additionalDirectoriesSupported
+          />
+        </QueryClientProvider>
+      );
+
+      const trigger = await screen.findByTestId('composer-footer-linked-dirs');
+      expect(
+        trigger.closest('.composer-cockpit-footer-left')
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(trigger).toHaveTextContent('1');
+      });
+    } finally {
+      listSpy.mockRestore();
+      configuredBackendTransport.listen = originalListen;
+    }
   });
 });

@@ -62,7 +62,7 @@ pub async fn compute_diff_stats(
 
     for repo_with_branch in workspace_repos {
         let worktree_path = workspace
-            .repo_path(&repo_with_branch.repo)
+            .repo_path_for_workspace_repo(&repo_with_branch)
             .unwrap_or_else(|| PathBuf::from(container_ref));
         let repo_path = repo_with_branch.repo.path.clone();
 

@@ -64,6 +64,9 @@ pub type LinkOpenBehavior = versions::v9::LinkOpenBehavior;
 pub type CommitReminderMode = versions::v9::CommitReminderMode;
 pub type NotificationWhen = versions::v9::NotificationWhen;
 pub type MultiAgentAgentDefault = versions::v9::MultiAgentAgentDefault;
+pub type McpExposureMode = versions::v9::McpExposureMode;
+pub type MessageSendMode = versions::v9::MessageSendMode;
+pub type MultiRepoWorktreeSettings = versions::v9::MultiRepoWorktreeSettings;
 
 /// Push settings that live processes read without a restart.
 pub async fn publish_config_runtime(config: &Config) {

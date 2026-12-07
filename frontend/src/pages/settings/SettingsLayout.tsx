@@ -22,6 +22,7 @@ import {
   BookOpenText,
   ChevronDown,
   FileText,
+  FolderKanban,
   GitBranch,
   GitFork,
   Globe,
@@ -111,6 +112,12 @@ export const SETTINGS_NAV_GROUPS: Omit<SettingsNavGroup, 'id'>[] = [
         path: '/settings/version-control',
         labelKey: 'versionControl',
         icon: GitBranch,
+        capability: 'application.call',
+      },
+      {
+        path: '/settings/projects',
+        labelKey: 'projects',
+        icon: FolderKanban,
         capability: 'application.call',
       },
       {

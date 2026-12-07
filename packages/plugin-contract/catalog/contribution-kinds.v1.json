@@ -144,9 +144,10 @@
     },
     {
       "id": "provider.remote.provisioner",
-      "status": "ready",
+      "status": "preview",
       "handler": true,
-      "consumer": "frontend/src/pages/settings/RemoteClientSettings.tsx"
+      "consumer": "frontend/src/pages/settings/RemoteClientSettings.tsx",
+      "notes": "Host consumer exists, but no official plugin ships this kind yet (ADR-0069 principle 3)."
     }
   ]
 }

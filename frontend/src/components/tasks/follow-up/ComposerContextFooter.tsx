@@ -39,6 +39,7 @@ import {
 import { ComposerContextUsageRing } from './ComposerContextUsageRing';
 import type { ComposerContextUsageSummary } from './composerContextUsage';
 import { compactSessionControlLabel } from './sessionControlLabels';
+import { SessionLinkedDirectoriesPopover } from './SessionLinkedDirectoriesPopover';
 import type { ComposerWorkspaceSwitcherConfig } from './useComposerWorkspaceSwitcher';
 
 const MAIN_DIRECTORY_CHIP_CLASS =
@@ -222,6 +223,10 @@ export function resolveComposerPermissionControl({
 
 export interface ComposerContextFooterProps {
   useWorktree: boolean;
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  projectId?: string | null;
+  additionalDirectoriesSupported?: boolean | null;
   projectName?: string | null;
   workspacePath?: string | null;
   branchName?: string | null;
@@ -238,6 +243,10 @@ export interface ComposerContextFooterProps {
 
 export function ComposerContextFooter({
   useWorktree,
+  workspaceId = null,
+  sessionId = null,
+  projectId = null,
+  additionalDirectoriesSupported,
   projectName = null,
   workspacePath = null,
   branchName = null,
@@ -667,6 +676,19 @@ export function ComposerContextFooter({
               <span className="truncate">{normalizedBranch}</span>
             </span>
           )
+        ) : null}
+
+        {sessionId ? (
+          <SessionLinkedDirectoriesPopover
+            sessionId={sessionId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+            workspaceBranch={normalizedBranch}
+            useWorktree={useWorktree}
+            additionalDirectoriesSupported={additionalDirectoriesSupported}
+            disabled={disabled}
+            align="start"
+          />
         ) : null}
       </div>
 

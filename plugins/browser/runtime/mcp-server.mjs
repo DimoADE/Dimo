@@ -8,7 +8,7 @@
  */
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -24,12 +24,13 @@ const SUPPORTED_PROTOCOLS = [
   '2026-07-28',
 ];
 
-const allTools = [
+export const allTools = [
   {
     name: 'browser_list_tabs',
     operation: 'tab.list',
     description:
       "List pages in Dimo's built-in browser. Reading a page requires the user to share that tab.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -37,6 +38,7 @@ const allTools = [
     operation: 'tab.create',
     description:
       'Open a new built-in browser tab on an http(s) address and wait for initial load.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['url'],
@@ -58,6 +60,7 @@ const allTools = [
     operation: 'tab.navigate',
     description:
       'Point an existing shared tab at a new http(s) address and wait for load.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['url'],
@@ -79,6 +82,7 @@ const allTools = [
     name: 'browser_close_tab',
     operation: 'tab.close',
     description: 'Close a built-in browser tab.',
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: {
       type: 'object',
       required: ['tabId'],
@@ -90,6 +94,7 @@ const allTools = [
     operation: 'snapshot',
     description:
       'Read a shared tab as an ARIA accessibility tree. Refs like e1 and the generation token are valid until the next snapshot or navigation.',
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -110,6 +115,7 @@ const allTools = [
     operation: 'console.read',
     description:
       'Read console messages and uncaught page errors recorded on a shared tab since the last navigation.',
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -140,6 +146,7 @@ const allTools = [
     operation: 'screenshot',
     description:
       'Capture the visible viewport of a shared tab, or crop to one snapshot ref. Optionally sample a contact sheet over a time window or apply deterministic rendering preferences.',
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -195,6 +202,7 @@ const allTools = [
     operation: 'prefer',
     description:
       'Apply deterministic rendering preferences (prefers-reduced-motion, prefers-color-scheme) on a shared tab and wait for two animation frames to settle.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -227,6 +235,7 @@ const allTools = [
     operation: 'act',
     description:
       'Click a snapshot ref on a control-shared tab. Scrolls into view first.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['ref', 'generation'],
@@ -247,6 +256,7 @@ const allTools = [
     operation: 'act',
     description:
       'Move pointer over a snapshot ref on a control-shared tab without clicking.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['ref', 'generation'],
@@ -265,10 +275,11 @@ const allTools = [
     name: 'browser_type',
     operation: 'act',
     description:
-      'Fill text into an input, textarea, or contenteditable snapshot ref on a control-shared tab.',
+      'Fill text (or an out-of-band secretRef handle) into an input, textarea, or contenteditable snapshot ref on a control-shared tab.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
-      required: ['ref', 'generation', 'text'],
+      required: ['ref', 'generation'],
       properties: {
         tabId: {
           type: 'string',
@@ -277,7 +288,16 @@ const allTools = [
         },
         ref: { type: 'string' },
         generation: { type: 'string' },
-        text: { type: 'string' },
+        text: {
+          type: 'string',
+          description:
+            'Text to type into the target element. Required unless secretRef is provided.',
+        },
+        secretRef: {
+          type: 'string',
+          description:
+            'Opaque secret handle returned by request_secret (resolved out-of-band by Dimo Host without exposing plaintext in model context).',
+        },
         submit: {
           type: 'boolean',
           description:
@@ -292,6 +312,7 @@ const allTools = [
     operation: 'act',
     description:
       'Send a keyboard key (e.g. Enter, Escape, Tab, ArrowDown) to a snapshot ref or the active element on a control-shared tab.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['generation', 'key'],
@@ -315,6 +336,7 @@ const allTools = [
     operation: 'act',
     description:
       'Select an option by value or visible label on a <select> snapshot ref on a control-shared tab.',
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object',
       required: ['ref', 'generation', 'value'],
@@ -335,6 +357,7 @@ const allTools = [
     operation: 'eval.run',
     description:
       'Run JavaScript on a control-shared tab. Depending on user settings, the snippet is either confirmed by the user or executed directly.',
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: {
       type: 'object',
       required: ['code'],
@@ -865,12 +888,155 @@ async function applyFallbackPrefer(tab, args) {
   };
 }
 
-async function executeBrowserTool(tool, args) {
+export function redactSecretString(input, secret) {
+  if (typeof input !== 'string' || typeof secret !== 'string' || !secret) {
+    return input;
+  }
+  const variants = new Set([secret]);
+  const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+  if (jsonEscaped && jsonEscaped !== secret) {
+    variants.add(jsonEscaped);
+  }
   try {
-    const result = await callHost('browser', tool.operation, args);
+    const encoded = encodeURIComponent(secret);
+    if (encoded && encoded !== secret) {
+      variants.add(encoded);
+    }
+  } catch {
+    // ignore malformed surrogate sequences
+  }
+  let out = input;
+  for (const variant of variants) {
+    if (out.includes(variant)) {
+      out = out.split(variant).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+export function redactSecretValue(value, secret) {
+  if (typeof secret !== 'string' || !secret) return value;
+  if (typeof value === 'string') return redactSecretString(value, secret);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSecretValue(item, secret));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = redactSecretValue(entry, secret);
+    }
+    return out;
+  }
+  return value;
+}
+
+export async function resolveSecretRefFromHost(
+  secretRef,
+  { env = process.env, fetchImpl = fetch } = {}
+) {
+  const ref = typeof secretRef === 'string' ? secretRef.trim() : '';
+  if (!ref) {
+    throw new Error('browser_invalid: secretRef must be a non-empty string');
+  }
+  const baseUrl = (env.DIMO_HOST_MCP_URL ?? '').trim().replace(/\/+$/, '');
+  const token = (env.DIMO_HOST_MCP_TOKEN ?? '').trim();
+  if (!baseUrl || !token) {
+    throw new Error(
+      'secret_ref_unavailable: Host did not inject DIMO_HOST_MCP_URL / DIMO_HOST_MCP_TOKEN for secret resolution'
+    );
+  }
+  const endpoint = `${baseUrl}/internal/secrets/${encodeURIComponent(ref)}`;
+  const headers = {
+    accept: 'application/json',
+    authorization: `Bearer ${token}`,
+  };
+  const conversationId = (env.DIMO_CONVERSATION_ID ?? '').trim();
+  if (conversationId) {
+    headers['x-dimo-conversation-id'] = conversationId;
+  }
+  let response;
+  try {
+    response = await fetchImpl(endpoint, { method: 'GET', headers });
+  } catch (error) {
+    throw new Error(
+      `secret_ref_unreachable: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const code = body.code ? `${body.code}: ` : '';
+    throw new Error(
+      `secret_ref_resolve_failed: ${code}${body.message ?? `http_${response.status}`}`
+    );
+  }
+  const resolved =
+    typeof body.value === 'string'
+      ? body.value
+      : typeof body.secret === 'string'
+        ? body.secret
+        : typeof body.plaintext === 'string'
+          ? body.plaintext
+          : null;
+  if (resolved === null) {
+    throw new Error(
+      'secret_ref_invalid_response: Host secret endpoint did not return a string value'
+    );
+  }
+  return resolved;
+}
+
+function validateAndPrepareBrowserTypeArgs(args) {
+  const hasText = typeof args.text === 'string';
+  const hasSecretRefProp = args.secretRef !== undefined && args.secretRef !== null;
+  const secretRef =
+    typeof args.secretRef === 'string' ? args.secretRef.trim() : '';
+  const hasSecretRef = secretRef.length > 0;
+
+  if (hasSecretRefProp && !hasSecretRef) {
+    throw new Error(
+      'browser_invalid: browser_type secretRef must be a non-empty string'
+    );
+  }
+  if (!hasText && !hasSecretRef) {
+    throw new Error(
+      'browser_invalid: browser_type requires either text or secretRef'
+    );
+  }
+  if (hasText && hasSecretRef) {
+    throw new Error(
+      'browser_invalid: browser_type accepts either text or secretRef, not both'
+    );
+  }
+  return { secretRef: hasSecretRef ? secretRef : null };
+}
+
+export async function executeBrowserTool(tool, args, deps = {}) {
+  const callHostImpl = deps.callHostImpl ?? callHost;
+  const resolveSecretRef = deps.resolveSecretRef ?? resolveSecretRefFromHost;
+
+  let forwardArgs = args;
+  let resolvedSecret = null;
+
+  if (tool.name === 'browser_type') {
+    const { secretRef } = validateAndPrepareBrowserTypeArgs(args);
+    if (secretRef) {
+      const value = await resolveSecretRef(secretRef);
+      if (typeof value !== 'string') {
+        throw new Error(
+          'secret_ref_invalid_response: resolved secret must be a string'
+        );
+      }
+      resolvedSecret = value;
+      forwardArgs = { ...args, kind: 'type', text: value };
+      delete forwardArgs.secretRef;
+    }
+  }
+
+  try {
+    const result = await callHostImpl('browser', tool.operation, forwardArgs);
     if (
       (tool.name === 'browser_open_tab' || tool.name === 'browser_navigate') &&
-      args.waitForLoad &&
+      forwardArgs.waitForLoad &&
       result?.loading &&
       result?.tabId
     ) {
@@ -878,7 +1044,7 @@ async function executeBrowserTool(tool, args) {
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 120));
         try {
-          const chrome = await callHost('browser', 'tab.chrome', {
+          const chrome = await callHostImpl('browser', 'tab.chrome', {
             tabId: result.tabId,
           });
           if (chrome && typeof chrome.url === 'string' && chrome.url) {
@@ -892,20 +1058,30 @@ async function executeBrowserTool(tool, args) {
         }
       }
     }
+    if (resolvedSecret !== null) {
+      return redactSecretValue(result, resolvedSecret);
+    }
     return result;
   } catch (error) {
+    if (resolvedSecret !== null) {
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      throw new Error(redactSecretString(rawMsg, resolvedSecret));
+    }
     if (!isUnimplementedHostError(error)) {
       throw error;
     }
     if (tool.operation === 'prefer') {
-      const tab = await resolveFallbackTab(args.tabId);
-      return await applyFallbackPrefer(tab, args);
+      const tab = await resolveFallbackTab(forwardArgs.tabId);
+      return await applyFallbackPrefer(tab, forwardArgs);
     }
     if (tool.operation === 'console.read') {
-      const tab = await resolveFallbackTab(args.tabId);
-      const since = Number(args.since ?? 0) || 0;
-      const limit = Math.min(200, Math.max(1, Number(args.limit ?? 100) || 100));
-      const evalRes = await callHost('browser', 'eval.run', {
+      const tab = await resolveFallbackTab(forwardArgs.tabId);
+      const since = Number(forwardArgs.since ?? 0) || 0;
+      const limit = Math.min(
+        200,
+        Math.max(1, Number(forwardArgs.limit ?? 100) || 100)
+      );
+      const evalRes = await callHostImpl('browser', 'eval.run', {
         tabId: tab.tabId,
         evalApproval: 'silent',
         code: `(function(){
@@ -951,12 +1127,12 @@ async function executeBrowserTool(tool, args) {
       }
     }
     if (tool.operation === 'screenshot') {
-      const tab = await resolveFallbackTab(args.tabId);
-      if (args.reducedMotion != null || args.colorScheme != null) {
-        await applyFallbackPrefer(tab, args).catch(() => null);
+      const tab = await resolveFallbackTab(forwardArgs.tabId);
+      if (forwardArgs.reducedMotion != null || forwardArgs.colorScheme != null) {
+        await applyFallbackPrefer(tab, forwardArgs).catch(() => null);
       }
-      const overMs = Number(args.overMs ?? 0) || 0;
-      const everyMs = Number(args.everyMs ?? 0) || 0;
+      const overMs = Number(forwardArgs.overMs ?? 0) || 0;
+      const everyMs = Number(forwardArgs.everyMs ?? 0) || 0;
       const isBurst = overMs > 0 && everyMs >= 50 && overMs >= everyMs;
       const timestampsMs = [];
       if (isBurst) {
@@ -965,16 +1141,18 @@ async function executeBrowserTool(tool, args) {
           timestampsMs.push(t);
         }
       }
-      const frame = await callHost('browser', 'surface.freeze', {
+      const frame = await callHostImpl('browser', 'surface.freeze', {
         tabId: tab.tabId,
       }).catch(() => null);
       return {
         tabId: tab.tabId,
         url: tab.url,
-        target: args.ref || null,
-        mime: frame?.mime || (args.format === 'jpeg' ? 'image/jpeg' : 'image/png'),
+        target: forwardArgs.ref || null,
+        mime:
+          frame?.mime ||
+          (forwardArgs.format === 'jpeg' ? 'image/jpeg' : 'image/png'),
         data: frame?.data || '',
-        width: Number(args.maxWidth) || 1280,
+        width: Number(forwardArgs.maxWidth) || 1280,
         height: 800,
         ...(timestampsMs.length > 1
           ? {
@@ -988,6 +1166,11 @@ async function executeBrowserTool(tool, args) {
     }
     throw error;
   }
+}
+
+export async function invokeBrowserTool(tool, args, deps = {}) {
+  const result = await executeBrowserTool(tool, args, deps);
+  return formatToolOutput(tool.name, result);
 }
 
 function handleMessage(message) {
@@ -1066,9 +1249,8 @@ function handleMessage(message) {
     } else if (tool.name === 'browser_eval') {
       args.evalApproval = config.evalApproval;
     }
-    executeBrowserTool(tool, args)
-      .then((result) => {
-        const content = formatToolOutput(tool.name, result);
+    invokeBrowserTool(tool, args)
+      .then((content) => {
         reply(id, modernize(params, { content }));
       })
       .catch((error) => {
@@ -1141,21 +1323,32 @@ function onStdin(chunk) {
   else consumeNdjson();
 }
 
-process.stdin.on('data', onStdin);
-process.stdin.on('error', (error) => {
-  try {
-    process.stderr.write(`[dimo-browser] stdin ${error}\n`);
-  } catch {
-    // stderr may already be closed with the parent.
-  }
-});
-process.on('uncaughtException', (error) => {
-  try {
-    process.stderr.write(
-      `[dimo-browser] ${error instanceof Error ? error.stack : String(error)}\n`
-    );
-  } catch {
-    // Keep the MCP process alive for the next request.
-  }
-});
-process.stdin.resume();
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const selfPath = resolvePath(fileURLToPath(import.meta.url));
+  const entryPath = resolvePath(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isMainModule()) {
+  process.stdin.on('data', onStdin);
+  process.stdin.on('error', (error) => {
+    try {
+      process.stderr.write(`[dimo-browser] stdin ${error}\n`);
+    } catch {
+      // stderr may already be closed with the parent.
+    }
+  });
+  process.on('uncaughtException', (error) => {
+    try {
+      process.stderr.write(
+        `[dimo-browser] ${error instanceof Error ? error.stack : String(error)}\n`
+      );
+    } catch {
+      // Keep the MCP process alive for the next request.
+    }
+  });
+  process.stdin.resume();
+}

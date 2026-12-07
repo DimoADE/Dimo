@@ -95,7 +95,13 @@ pub(super) async fn update_config(
             "Invalid git branch prefix. Use valid Git ref segments separated by '/', or leave it empty.",
         ));
     }
-    let previous_theme = domains.deployment.config().read().await.theme.clone();
+    let (previous_theme, previous_allow_primary_checkout) = {
+        let current = domains.deployment.config().read().await;
+        (
+            current.theme.clone(),
+            current.worktree_settings.allow_primary_checkout_access,
+        )
+    };
     let path = domains.deployment.settings_path();
     save_config_to_file(&new_config, path)
         .await
@@ -119,6 +125,12 @@ pub(super) async fn update_config(
             .as_ref()
             .map(|workspace_dir| utils::path::expand_tilde(workspace_dir)),
     );
+    refresh_worktree_sessions_for_primary_checkout_toggle(
+        domains,
+        previous_allow_primary_checkout,
+        new_config.worktree_settings.allow_primary_checkout_access,
+    )
+    .await;
     if std::mem::discriminant(&previous_theme) != std::mem::discriminant(&new_config.theme) {
         current_host_events().emit(
             "theme-changed",
@@ -126,6 +138,39 @@ pub(super) async fn update_config(
         );
     }
     serialize(new_config)
+}
+
+async fn refresh_worktree_sessions_for_primary_checkout_toggle(
+    domains: &ServerApplicationDomains,
+    previous_allow_primary_checkout: bool,
+    new_allow_primary_checkout: bool,
+) {
+    if previous_allow_primary_checkout == new_allow_primary_checkout {
+        return;
+    }
+    match db::models::workspace::Workspace::fetch_all(domains.reader_pool(), None).await {
+        Ok(workspaces) => {
+            for workspace in workspaces.into_iter().filter(|ws| ws.use_worktree) {
+                if let Err(error) = domains
+                    .conversations
+                    .refresh_workspace_sessions_additional_directories(workspace.id)
+                    .await
+                {
+                    tracing::warn!(
+                        workspace_id = %workspace.id,
+                        %error,
+                        "failed to refresh worktree session directories after primary checkout access toggle"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "failed to load workspaces after primary checkout access toggle"
+            );
+        }
+    }
 }
 
 pub(crate) async fn user_system_info(
@@ -156,16 +201,24 @@ pub(crate) async fn user_system_info(
         domains.delegation_broker.as_deref(),
         &config,
     );
-    {
+    let previous_allow_primary_checkout = {
         let mut current = domains.deployment.config().write().await;
+        let previous = current.worktree_settings.allow_primary_checkout_access;
         *current = config.clone();
-    }
+        previous
+    };
     WorktreeManager::set_workspace_dir_override(
         config
             .workspace_dir
             .as_ref()
             .map(|workspace_dir| utils::path::expand_tilde(workspace_dir)),
     );
+    refresh_worktree_sessions_for_primary_checkout_toggle(
+        domains,
+        previous_allow_primary_checkout,
+        config.worktree_settings.allow_primary_checkout_access,
+    )
+    .await;
     let profiles = ExecutorConfigs::get_cached();
     let mut capabilities = HashMap::new();
     for key in profiles.executors.keys() {
@@ -581,7 +634,7 @@ async fn collect_response_text(
 
 async fn validated_enabled_agent(
     configured_agent: Option<&str>,
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
 ) -> Result<AgentId, ApplicationError> {
     let Some(raw_agent_id) = configured_agent else {
         return Err(ApplicationError::bad_request(
@@ -593,21 +646,10 @@ async fn validated_enabled_agent(
             "The saved prompt enhancement Agent `{raw_agent_id}` is not valid."
         ))
     })?;
-    let enabled = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*)
-           FROM agent_membership membership
-           JOIN agent_installation installation
-             ON installation.agent_id = membership.agent_id
-           WHERE membership.agent_id = ?
-             AND membership.enabled = 1
-             AND membership.retired = 0
-             AND installation.current_lock_id IS NOT NULL"#,
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(pool)
-    .await
-    .map_err(internal_error)?;
-    if enabled == 0 {
+    let enabled = db::models::agent_host_store::is_installed_enabled_agent(pool, agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
+    if !enabled {
         return Err(ApplicationError::bad_request(format!(
             "The saved prompt enhancement Agent `{agent_id}` is not enabled."
         )));
@@ -618,11 +660,9 @@ async fn validated_enabled_agent(
 pub(super) async fn list_prompt_enhancement_models(
     domains: &ServerApplicationDomains,
 ) -> Result<Value, ApplicationError> {
-    let documents =
-        sqlx::query_scalar::<_, String>("SELECT controls_json FROM agent_capability_catalog")
-            .fetch_all(&domains.pool)
-            .await
-            .map_err(internal_error)?;
+    let documents = db::models::agent_host_store::list_capability_catalog_controls(&domains.pool)
+        .await
+        .map_err(internal_error)?;
     let mut models = Vec::new();
     for document in documents {
         let Ok(value) = serde_json::from_str::<Value>(&document) else {

@@ -4,6 +4,7 @@ mod account_link;
 mod agent_install;
 mod auth;
 mod automation_runtime;
+pub mod automation_store;
 pub mod bot_runtime;
 mod chat_inbound;
 mod chat_notify;
@@ -22,6 +23,7 @@ mod host_core;
 mod host_ops;
 mod host_runtime;
 mod host_token;
+pub mod mcp_oauth;
 mod pairing_cli;
 mod plugin_artifact;
 mod preview_proxy;
@@ -33,6 +35,7 @@ mod pulse_outbox;
 mod pulse_runtime;
 mod remote_mcp_forwarder;
 mod runtime;
+mod secret_routes;
 mod token_store;
 mod transport_session;
 mod update;
@@ -104,7 +107,9 @@ pub use host::{
     connectivity::host_identity,
     events::{
         BOT_V2_HOST_EVENT, COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS,
-        TerminalBridgeRegistry, current_host_events,
+        PROJECT_LINKS_CHANGED_EVENT, ProjectLinksChanged, SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
+        SessionExtraDirectoriesChanged, TerminalBridgeRegistry, WORKSPACE_REPOS_CHANGED_EVENT,
+        WorkspaceReposChanged, current_host_events,
     },
     local_history::assemble_local_history_scan_page,
     native, patch_stream_channel, patch_stream_subscribe_command, patch_stream_task_key,
@@ -128,6 +133,7 @@ pub use product_mcp::{
     ProductMcpCommandHost, ProductMcpSessionLookup, bot_coordinator_scopes,
     bot_coordinator_token_permissions, bot_worker_scopes, bot_worker_token_permissions,
     start_product_mcp_gateway, start_product_mcp_gateway_with_orchestration,
+    start_product_mcp_gateway_with_orchestration_and_secrets,
 };
 pub use pulse_connectors::{bridge_feishu_inbound_to_pulse, trigger_pulse_poll_for_source};
 pub use pulse_runtime::PULSE_DECK_CHANGED_EVENT;

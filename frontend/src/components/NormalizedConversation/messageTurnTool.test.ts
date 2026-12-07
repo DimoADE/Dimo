@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import i18n from '@/i18n';
 import type { ToolResultBlock, ToolUseBlock } from './messageTurnBlocks';
-import { getToolSummary } from './conversation-entry-utils';
+import {
+  getToolCallDescription,
+  getToolSummary,
+} from './conversation-entry-utils';
 import { toolBlockToNormalizedEntry } from './messageTurnTool';
+import { isAskQuestionToolEntry } from './tools/AskQuestionResultCard';
 
 function use(tool_name: string, input: unknown, kind?: string): ToolUseBlock {
   return {
@@ -711,5 +715,402 @@ describe('toolBlockToNormalizedEntry', () => {
     expect(proseDenied.entry_type).toMatchObject({
       status: { status: 'failed' },
     });
+  });
+
+  it('unwraps raw, MCP-prefixed, @server/tool, multiline meta.mcp, and Codex mcpToolCall tool_call proxies', () => {
+    const rawProxy = toolBlockToNormalizedEntry(
+      use('tool_call', {
+        name: 'thread_launch',
+        arguments: {
+          title: 'Audit MCP layer',
+          target: { agent_id: 'codex' },
+          workspace_strategy: { kind: 'worktree', branch: 'feat/mcp' },
+        },
+      }),
+      null,
+      null
+    );
+    expect(rawProxy.entry_type).toMatchObject({
+      tool_name: 'thread_launch',
+      action_type: {
+        action: 'tool',
+        tool_name: 'thread_launch',
+        arguments: {
+          title: 'Audit MCP layer',
+          target: { agent_id: 'codex' },
+        },
+      },
+    });
+    expect(rawProxy.toolArguments).toMatchObject({ title: 'Audit MCP layer' });
+    expect(rawProxy.toolMeta).toMatchObject({
+      mcp: { tool: 'thread_launch', proxyTool: 'tool_call' },
+    });
+    expect(getToolCallDescription(rawProxy)).toBe(
+      'Launch thread: Audit MCP layer · codex · feat/mcp'
+    );
+
+    const prefixed = toolBlockToNormalizedEntry(
+      use('mcp__Dimo-superagent-mcp__tool_call', {
+        name: 'workflow_validate',
+        arguments: { definition: { name: 'CI Pipeline' } },
+      }),
+      null,
+      null
+    );
+    expect(prefixed.entry_type).toMatchObject({
+      tool_name: 'workflow_validate',
+      action_type: { action: 'tool', tool_name: 'workflow_validate' },
+    });
+    expect(prefixed.toolMeta).toMatchObject({
+      mcp: {
+        server: 'Dimo-superagent-mcp',
+        tool: 'workflow_validate',
+        proxyTool: 'tool_call',
+      },
+    });
+    expect(getToolCallDescription(prefixed)).toBe(
+      'Workflow validate: CI Pipeline'
+    );
+
+    const doubleUnderscoreAlias = toolBlockToNormalizedEntry(
+      use('Dimo-superagent-mcp__tool_call', {
+        tool: 'pulse_event_emit',
+        arguments: { event_type: 'ci.coverage.dropped', payload: { pct: 72 } },
+      }),
+      null,
+      null
+    );
+    expect(doubleUnderscoreAlias.entry_type).toMatchObject({
+      tool_name: 'pulse_event_emit',
+    });
+    expect(doubleUnderscoreAlias.toolArguments).toEqual({
+      event_type: 'ci.coverage.dropped',
+      payload: { pct: 72 },
+    });
+    expect(doubleUnderscoreAlias.toolMeta).toMatchObject({
+      mcp: {
+        server: 'Dimo-superagent-mcp',
+        tool: 'pulse_event_emit',
+        proxyTool: 'tool_call',
+      },
+    });
+    expect(getToolCallDescription(doubleUnderscoreAlias)).toBe(
+      'Pulse event emit: ci.coverage.dropped'
+    );
+
+    const atServerTool = toolBlockToNormalizedEntry(
+      use('@Dimo-superagent-mcp/tool_call', {
+        tool_name: 'thread_transfer',
+        arguments: { action: 'merge_back', title: 'Merge audit notes' },
+      }),
+      null,
+      null
+    );
+    expect(atServerTool.entry_type).toMatchObject({
+      tool_name: 'thread_transfer',
+    });
+    expect(atServerTool.toolMeta).toMatchObject({
+      mcp: {
+        server: 'Dimo-superagent-mcp',
+        tool: 'thread_transfer',
+        proxyTool: 'tool_call',
+      },
+    });
+    expect(getToolCallDescription(atServerTool)).toBe(
+      'Transfer thread: merge back · Merge audit notes'
+    );
+
+    const windowsMultilineMeta = toolBlockToNormalizedEntry(
+      {
+        ...use('Call @Dimo-superagent-mcp/tool_call\r\nworktree_switch', {
+          name: 'worktree_switch',
+          arguments: { strategy: 'new_worktree', branch: 'feat/win-path' },
+        }),
+        meta: {
+          mcp: { server: 'Dimo-superagent-mcp', tool: 'tool_call' },
+        },
+      },
+      null,
+      null
+    );
+    expect(windowsMultilineMeta.entry_type).toMatchObject({
+      tool_name: 'worktree_switch',
+    });
+    expect(windowsMultilineMeta.toolArguments).toEqual({
+      strategy: 'new_worktree',
+      branch: 'feat/win-path',
+    });
+
+    const codexWrapped = toolBlockToNormalizedEntry(
+      use('mcpToolCall', {
+        server: 'Dimo-superagent-mcp',
+        tool: 'tool_call',
+        arguments: {
+          name: 'workflow_graph_patch',
+          arguments: {
+            path: 'ci.dimo-workflow.json',
+            operations: [{ op: 'add_step' }, { op: 'connect_steps' }],
+          },
+        },
+      }),
+      null,
+      null
+    );
+    expect(codexWrapped.entry_type).toMatchObject({
+      tool_name: 'workflow_graph_patch',
+      action_type: { action: 'tool', tool_name: 'workflow_graph_patch' },
+    });
+    expect(codexWrapped.toolMeta).toMatchObject({
+      mcp: {
+        server: 'Dimo-superagent-mcp',
+        tool: 'workflow_graph_patch',
+        proxyTool: 'tool_call',
+      },
+    });
+    expect(getToolCallDescription(codexWrapped)).toBe(
+      'Workflow graph patch: ci.dimo-workflow.json (2 ops)'
+    );
+  });
+
+  it('unwraps tool_call targeting ask_user_question and worktree_switch into specialized payloads', () => {
+    const askViaProxy = toolBlockToNormalizedEntry(
+      use('mcp__Dimo-superagent-mcp__tool_call', {
+        name: 'ask_user_question',
+        arguments: {
+          questions: [
+            {
+              question: 'Choose target worktree?',
+              header: 'Worktree',
+              multiSelect: false,
+              options: [
+                { label: 'New worktree', description: 'Isolated branch' },
+                { label: 'Project root', description: 'Main checkout' },
+              ],
+            },
+          ],
+        },
+      }),
+      null,
+      null
+    );
+    expect(askViaProxy.entry_type).toMatchObject({
+      tool_name: 'ask_user_question',
+      action_type: {
+        action: 'tool',
+        tool_name: 'ask_user_question',
+        arguments: {
+          questions: [{ question: 'Choose target worktree?' }],
+        },
+      },
+    });
+    expect(isAskQuestionToolEntry(askViaProxy)).toBe(true);
+    expect(askViaProxy.toolMeta).toMatchObject({
+      mcp: {
+        server: 'Dimo-superagent-mcp',
+        tool: 'ask_user_question',
+        proxyTool: 'tool_call',
+      },
+    });
+
+    const switchViaProxy = toolBlockToNormalizedEntry(
+      use('mcpToolCall', {
+        server: 'Dimo-superagent-mcp',
+        tool: 'tool_call',
+        arguments: {
+          name: 'worktree_switch',
+          arguments: {
+            strategy: 'new_worktree',
+            branch: 'feat/p0-unwrapping',
+            base_ref: 'main',
+          },
+        },
+      }),
+      result(
+        JSON.stringify({ status: 'scheduled', branch: 'feat/p0-unwrapping' })
+      ),
+      null
+    );
+    expect(switchViaProxy.entry_type).toMatchObject({
+      tool_name: 'worktree_switch',
+      action_type: {
+        action: 'tool',
+        tool_name: 'worktree_switch',
+        arguments: {
+          strategy: 'new_worktree',
+          branch: 'feat/p0-unwrapping',
+          base_ref: 'main',
+        },
+      },
+    });
+    expect(switchViaProxy.content).toBe('new worktree · feat/p0-unwrapping');
+    expect(getToolCallDescription(switchViaProxy)).toBe(
+      'Switch worktree: new worktree · feat/p0-unwrapping'
+    );
+  });
+
+  it('produces semantic summaries for tool_search, worktree_status, worktree_switch, and request_secret without leaking secrets', () => {
+    const searchEntry = toolBlockToNormalizedEntry(
+      use('mcp__Dimo-superagent-mcp__tool_search', {
+        query: 'worktree',
+        category: 'orchestration',
+      }),
+      null,
+      null
+    );
+    expect(searchEntry.entry_type).toMatchObject({
+      tool_name: 'tool_search',
+      action_type: { action: 'tool', tool_name: 'tool_search' },
+    });
+    expect(searchEntry.content).toBe('worktree (orchestration)');
+    expect(getToolCallDescription(searchEntry)).toBe(
+      'Search tools: worktree (orchestration)'
+    );
+
+    const statusEntry = toolBlockToNormalizedEntry(
+      use('worktree_status', {}),
+      result(
+        JSON.stringify({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ mode: 'worktree', branch: 'feat/p0' }),
+            },
+          ],
+        })
+      ),
+      null
+    );
+    expect(statusEntry.entry_type).toMatchObject({
+      tool_name: 'worktree_status',
+      action_type: { action: 'tool', tool_name: 'worktree_status' },
+    });
+    expect(statusEntry.content).toBe('worktree · feat/p0');
+    expect(getToolCallDescription(statusEntry)).toBe(
+      'Worktree status: worktree · feat/p0'
+    );
+
+    const rootSwitch = toolBlockToNormalizedEntry(
+      use('worktree_switch', { strategy: 'root' }),
+      null,
+      null
+    );
+    expect(rootSwitch.content).toBe('project root');
+    expect(getToolCallDescription(rootSwitch)).toBe(
+      'Switch worktree: project root'
+    );
+
+    const secretEntry = toolBlockToNormalizedEntry(
+      use('request_secret', {
+        title: 'OpenAI API Key',
+        secret_name: 'OPENAI_API_KEY',
+        value: 'sk-super-secret-input',
+      }),
+      result(
+        JSON.stringify({
+          status: 'provided',
+          secret_name: 'OPENAI_API_KEY',
+          secret: 'sk-super-secret-output',
+          secrets: { OPENAI_API_KEY: 'sk-super-secret-map' },
+        })
+      ),
+      null
+    );
+    expect(secretEntry.entry_type).toMatchObject({
+      tool_name: 'request_secret',
+      action_type: { action: 'tool', tool_name: 'request_secret' },
+    });
+    expect(secretEntry.content).toBe('OpenAI API Key');
+    expect(getToolCallDescription(secretEntry)).toBe(
+      'Request secret: OpenAI API Key'
+    );
+    const serialized = JSON.stringify(secretEntry);
+    expect(serialized).not.toContain('sk-super-secret-input');
+    expect(serialized).not.toContain('sk-super-secret-output');
+    expect(serialized).not.toContain('sk-super-secret-map');
+    expect(secretEntry.toolArguments).toEqual({
+      title: 'OpenAI API Key',
+      secret_name: 'OPENAI_API_KEY',
+      value: '[REDACTED]',
+    });
+
+    const plainSecretResult = toolBlockToNormalizedEntry(
+      use('request_secret', { title: 'GitHub PAT' }),
+      result('ghp_raw_secret_token_value'),
+      null
+    );
+    expect(JSON.stringify(plainSecretResult)).not.toContain(
+      'ghp_raw_secret_token_value'
+    );
+    expect(plainSecretResult.content).toBe('GitHub PAT');
+  });
+
+  it('guards against malformed tool_call proxy inputs gracefully without throwing', () => {
+    const missingName = toolBlockToNormalizedEntry(
+      use('tool_call', { arguments: { strategy: 'root' } }),
+      null,
+      null
+    );
+    expect(missingName.entry_type).toMatchObject({
+      tool_name: 'tool_call',
+      action_type: { action: 'tool', tool_name: 'tool_call' },
+    });
+
+    const nonObjectStringArgs = toolBlockToNormalizedEntry(
+      use('mcp__Dimo-superagent-mcp__tool_call', {
+        name: 'worktree_switch',
+        arguments: 'not-valid-json',
+      }),
+      null,
+      null
+    );
+    expect(nonObjectStringArgs.entry_type).toMatchObject({
+      tool_name: 'tool_call',
+      action_type: { action: 'tool', tool_name: 'tool_call' },
+    });
+
+    const arrayArgs = toolBlockToNormalizedEntry(
+      use('tool_call', {
+        name: 'worktree_switch',
+        arguments: ['bad'],
+      }),
+      null,
+      null
+    );
+    expect(arrayArgs.entry_type).toMatchObject({
+      tool_name: 'tool_call',
+      action_type: { action: 'tool', tool_name: 'tool_call' },
+    });
+
+    const numericArgs = toolBlockToNormalizedEntry(
+      use('tool_call', {
+        name: 'worktree_switch',
+        arguments: 42,
+      }),
+      null,
+      null
+    );
+    expect(numericArgs.entry_type).toMatchObject({
+      tool_name: 'tool_call',
+      action_type: { action: 'tool', tool_name: 'tool_call' },
+    });
+
+    const selfReferential = toolBlockToNormalizedEntry(
+      use('tool_call', { name: 'tool_call', arguments: {} }),
+      null,
+      null
+    );
+    expect(selfReferential.entry_type).toMatchObject({
+      tool_name: 'tool_call',
+    });
+
+    const emptyOmittedArgs = toolBlockToNormalizedEntry(
+      use('tool_call', { name: 'worktree_status' }),
+      null,
+      null
+    );
+    expect(emptyOmittedArgs.entry_type).toMatchObject({
+      tool_name: 'worktree_status',
+    });
+    expect(emptyOmittedArgs.toolArguments).toEqual({});
   });
 });

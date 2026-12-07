@@ -18,6 +18,12 @@
           "description": "Optional paired remote Host id."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -31,6 +37,12 @@
           "description": "Optional substring filter across environment ids, names, and origins."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -153,6 +165,12 @@
           "description": "Deterministic idempotency key to prevent duplicate delegations on retry."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -171,6 +189,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -192,6 +216,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -296,6 +326,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -312,13 +348,107 @@
           "minItems": 1,
           "maxItems": 16,
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "project_id": {
+                "type": "string"
+              },
+              "scratch": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "target": {
+                "type": "object",
+                "required": [
+                  "agent_id"
+                ],
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_instance_id": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "workspace_strategy": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "root",
+                      "worktree",
+                      "existing_worktree"
+                    ]
+                  },
+                  "base_ref": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "start_from_origin": {
+                    "type": "boolean"
+                  },
+                  "worktree_path": {
+                    "type": "string"
+                  }
+                }
+              },
+              "runtime_mode": {
+                "type": "string",
+                "enum": [
+                  "approval_required",
+                  "full_access"
+                ]
+              },
+              "interaction_mode": {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "plan"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "attachment_paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "client_request_id": {
+                "type": "string"
+              }
+            }
           }
         },
         "environment_id": {
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -348,6 +478,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -371,6 +507,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -404,6 +546,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -432,6 +580,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -453,6 +607,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -494,6 +654,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -509,6 +675,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -527,6 +699,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -551,6 +729,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -579,6 +763,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {
@@ -621,12 +811,19 @@
         },
         "answers": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Answers object when responding to ask_user_question."
         },
         "environment_id": {
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -635,6 +832,12 @@
     "inputSchema": {
       "type": "object",
       "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -690,6 +893,12 @@
           "description": "Optional prompt to enqueue and run automatically in the target workspace right after the switch commits."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -698,6 +907,12 @@
     "inputSchema": {
       "type": "object",
       "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -762,6 +977,91 @@
           }
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "request_secret",
+    "description": "Request one or more masked secret values (passwords, API keys, tokens) from the human user and BLOCK until they submit or decline. Plaintext is NEVER returned to the model or stored in conversation history: each submitted field returns either an opaque `secret_ref` handle (resolved out-of-band by trusted tools) or an owner-only temp `file_path`.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "title",
+        "fields"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Short heading shown on the masked secret entry card."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional explanation of why these credentials are needed."
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "1-8 masked input fields.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "Unique field key (ASCII letters, digits, _, -, .)."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Human-readable field label."
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "Optional helper text."
+              },
+              "required": {
+                "type": "boolean",
+                "default": true
+              },
+              "placeholder": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "delivery": {
+                "type": "string",
+                "enum": [
+                  "secret_ref",
+                  "file"
+                ],
+                "default": "secret_ref",
+                "description": "secret_ref returns an opaque sec_<uuid> handle; file writes exact bytes to a 0600 temp file."
+              }
+            }
+          }
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -807,6 +1107,12 @@
           "description": "Pass the previous page's revision; rewritten history rejects stale cursors."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -834,6 +1140,12 @@
           "description": "One or more historical row IDs or turn IDs to fetch in full."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -889,6 +1201,12 @@
           "description": "RFC3339 delivery time. Mutually exclusive with delay_seconds."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -910,6 +1228,12 @@
           "description": "Optional audit reason for the cancellation."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -938,6 +1262,12 @@
           "description": "Bounded wait in milliseconds; 0 means wait until the condition is met."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -965,6 +1295,12 @@
           "maximum": 100
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -989,9 +1325,17 @@
           "type": "string"
         },
         "config_values": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional key-value session config overrides."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -1005,6 +1349,12 @@
           "description": "Optional. A group UUID or direct:<identity_member_id>. When set, return that space's details and full member list instead of the workspace overview."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -1029,6 +1379,12 @@
           "maximum": 200
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -1066,6 +1422,12 @@
           "description": "Delay in seconds before posting (default 0 for immediate delivery)."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -1124,6 +1486,7 @@
         },
         "config_values": {
           "type": "object",
+          "additionalProperties": true,
           "description": "Additional key-value session config overrides for the bot (for 'create' and 'update')."
         },
         "reason": {
@@ -1131,6 +1494,12 @@
           "description": "Optional audit reason for interrupt."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -1172,6 +1541,12 @@
           "description": "Proposed nickname when adding a bot. Defaults to the bot's current name."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -1200,6 +1575,12 @@
           "type": "string"
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   },
   {
@@ -1226,6 +1607,12 @@
           "default": 8
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   {
@@ -1271,6 +1658,12 @@
           "description": "Optional title when writing a topic file."
         }
       }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     }
   }
 ]

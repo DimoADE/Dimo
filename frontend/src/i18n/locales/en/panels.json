@@ -4,7 +4,8 @@
     "title": "File Explorer",
     "noFolderSelected": "No folder selected",
     "openFolder": "Open Folder",
-    "autoOpenSkipped": "{{count}} more new file(s) were not opened automatically"
+    "autoOpenSkipped": "{{count}} more new file(s) were not opened automatically",
+    "multiRepoSectionAria": "Toggle {{name}} file tree"
   },
   "logsPanel": {
     "selectWorkspaceToViewLogs": "Select a workspace to view logs"
@@ -170,7 +171,10 @@
     "expandFileTree": "Expand file tree",
     "collapse": "Collapse",
     "filesCount": "{{count}} files",
-    "resizeFileTree": "Resize changes"
+    "resizeFileTree": "Resize changes",
+    "allRepos": "All Repositories",
+    "repoFilterAria": "Filter diffs by repository",
+    "noChangesInRepo": "No changes in this repository"
   },
   "notesPanel": {
     "placeholder": "Write workspace notes here...",
@@ -261,7 +265,8 @@
     "createProjectDesc": "Initialize a new local project folder",
     "cloneRepoDesc": "Clone from a remote Git repository URL",
     "dropFolderHint": "Drag and drop a local folder anywhere in this window to open",
-    "enterGlobalProject": "Enter global scratch space (without binding a folder)"
+    "enterGlobalProject": "Enter global scratch space (without binding a folder)",
+    "manageLinkedProjects": "Manage linked projects…"
   },
   "canvasSessionList": {
     "hide": "Hide session list",
@@ -786,7 +791,13 @@
     "resendOnlyDescription": "Send without rolling back files",
     "rollbackFiles": "{{count}} files will be rolled back",
     "rollbackFilesUnavailable": "Unable to read rollback files",
-    "noRollbackFiles": "No files need to be rolled back"
+    "noRollbackFiles": "No files need to be rolled back",
+    "selectReposToRollback": "Select repositories to roll back",
+    "repoFilesCount": "{{count}} files",
+    "restoreSelectedRepos": "Restore ({{selected}}/{{total}}) & resend",
+    "undoTurnTitle": "Undo turn changes",
+    "undoSelectedRepos": "Undo ({{selected}}/{{total}})",
+    "undoSelectedDescription": "Roll back files in the selected repositories"
   },
   "desktopToast": {
     "resolveAgentTypeFailed": "Unable to determine the agent type for this session",
@@ -1151,7 +1162,40 @@
       "detachedHead": "Detached HEAD",
       "backToWorkspaceDiff": "Back to workspace diff",
       "viewingBranchDiff": "Branch diff",
-      "viewingWorktreeDiff": "Worktree diff"
+      "viewingWorktreeDiff": "Worktree diff",
+      "repoSelector": {
+        "allRepos": "All Repositories",
+        "placeholder": "Select repository",
+        "ariaLabel": "Select member repository",
+        "conflictsTooltip": "{{count}} conflicted file(s)"
+      },
+      "bundle": {
+        "moreActions": "Bundle actions",
+        "pushAll": "Push All Committed Repositories",
+        "pushingAll": "Pushing repositories...",
+        "noCommittedRepos": "No repositories have unpushed commits.",
+        "pushAllSuccess": "Pushed {{pushed}}/{{total}} repositories.",
+        "pushAllPartial": "Pushed {{pushed}}/{{total}} repositories. Failed: {{failed}}",
+        "createPrs": "Create Linked PRs per Repository",
+        "createPrsTitle": "Create Linked PRs",
+        "createPrsDescription": "Select repositories with new commits to create a pull request for each.",
+        "prTitleLabel": "PR Title",
+        "prTitlePlaceholder": "Enter pull request title",
+        "prBodyLabel": "Description (optional)",
+        "prBodyPlaceholder": "Shared pull request description...",
+        "draftLabel": "Create as draft PRs",
+        "commitsAhead": "+{{count}}",
+        "noReposForPr": "No repositories have commits ahead of their base branch.",
+        "createPrsAction": "Create {{count}} PRs",
+        "creatingPrs": "Creating...",
+        "statusPending": "Pending",
+        "statusCreating": "Creating...",
+        "statusCreated": "Created",
+        "statusFailed": "Failed",
+        "openPr": "Open PR",
+        "close": "Close",
+        "cancel": "Cancel"
+      }
     },
     "gitIssues": {
       "githubCliSetupAndSign": "GitHub CLI setup and sign-in",

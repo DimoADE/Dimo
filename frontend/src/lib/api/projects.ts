@@ -3,6 +3,8 @@ import type {
   OpenEditorRequest,
   OpenEditorResponse,
   Project,
+  ProjectLinkInput,
+  ProjectLinkView,
   Repo,
   CreateProjectRepo,
   SearchMode,
@@ -19,6 +21,8 @@ export type HostCreateProject = {
   repositories?: CreateProjectRepo[];
   rootPath?: string;
   parentProjectId?: string | null;
+  linkedProjectIds?: string[];
+  linkedExternalPaths?: string[];
   init?: {
     parentPath: string;
     folderName: string;
@@ -28,6 +32,13 @@ export type HostCreateProject = {
       license?: string;
     };
   };
+};
+
+export type CreateProjectWithLinks = CreateProject & {
+  linkedProjectIds?: string[];
+  linkedExternalPaths?: string[];
+  linked_project_ids?: string[];
+  linked_external_paths?: string[];
 };
 
 export type ProjectImportPreview = {
@@ -46,7 +57,9 @@ export const projectsApi = {
     return backendCall<Project[]>('get_projects');
   },
 
-  create: async (data: HostCreateProject | CreateProject): Promise<Project> => {
+  create: async (
+    data: HostCreateProject | CreateProjectWithLinks
+  ): Promise<Project> => {
     return backendCall<Project>('create_project', { payload: data });
   },
 
@@ -131,6 +144,47 @@ export const projectsApi = {
     return backendCall<void>('delete_project_repository', {
       projectId,
       repoId,
+    });
+  },
+
+  listLinks: async (projectId: string): Promise<ProjectLinkView[]> => {
+    return backendCall<ProjectLinkView[]>('get_project_links', {
+      projectId,
+    });
+  },
+
+  addLink: async (
+    projectId: string,
+    input: Partial<ProjectLinkInput>
+  ): Promise<ProjectLinkView> => {
+    return backendCall<ProjectLinkView>('add_project_link', {
+      projectId,
+      targetProjectId: input.target_project_id ?? null,
+      externalPath: input.external_path ?? null,
+      label: input.label ?? null,
+      accessMode: input.access_mode ?? null,
+    });
+  },
+
+  removeLink: async (projectId: string, linkId: string): Promise<void> => {
+    return backendCall<void>('remove_project_link', {
+      projectId,
+      linkId,
+    });
+  },
+
+  setLinks: async (
+    projectId: string,
+    items: Array<Partial<ProjectLinkInput>>
+  ): Promise<ProjectLinkView[]> => {
+    return backendCall<ProjectLinkView[]>('set_project_links', {
+      projectId,
+      items: items.map((item) => ({
+        target_project_id: item.target_project_id ?? null,
+        external_path: item.external_path ?? null,
+        label: item.label ?? null,
+        access_mode: item.access_mode ?? null,
+      })),
     });
   },
 };

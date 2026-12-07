@@ -369,18 +369,41 @@ impl ConversationSessionService {
             .container()
             .ensure_container_exists(&workspace)
             .await?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
         let working_dir = self
             .ctx
             .host
-            .resolve_working_dir(&workspace, &container_ref, &repos)
+            .resolve_working_dir_for_members(&workspace, &container_ref, &members)
             .unwrap_or_else(|| container_ref.clone());
-        let additional_directories = self.ctx.host.resolve_additional_directories(
-            &workspace,
-            &container_ref,
-            &repos,
-            &working_dir,
-        );
+        let (additional_directories, linked_prompt_entries) = self
+            .resolve_session_linked_directories_for_members(
+                Some(&workspace),
+                Some(&container_ref),
+                &members,
+                &working_dir,
+                input.conversation_id,
+            )
+            .await;
+        let working_dir_is_git =
+            services::services::project_link::is_git_directory(std::path::Path::new(&working_dir));
+        let (linked_projects_context, linked_projects_fingerprint) =
+            if linked_prompt_entries.is_empty() {
+                (None, None)
+            } else {
+                let fingerprint = crate::linked_directories::linked_projects_fingerprint(
+                    &input.agent_id,
+                    &working_dir,
+                    working_dir_is_git,
+                    &linked_prompt_entries,
+                );
+                let context = crate::linked_directories::format_linked_projects_context(
+                    &working_dir,
+                    working_dir_is_git,
+                    &linked_prompt_entries,
+                );
+                (context, Some(fingerprint))
+            };
         let smart_reminder = crate::commit_reminder::pending_smart_reminder_prompt(
             &self.ctx,
             input.conversation_id,
@@ -446,7 +469,13 @@ impl ConversationSessionService {
         let agent_blocks = self
             .ctx
             .host
-            .build_prompt_blocks(&working_dir, agent_text, &input.images, &input.file_refs)
+            .build_prompt_blocks_with_additional_directories(
+                &working_dir,
+                &additional_directories,
+                agent_text,
+                &input.images,
+                &input.file_refs,
+            )
             .await?;
         let display_blocks = agent_blocks_with_display_text(&agent_blocks, &display_text);
         {
@@ -474,6 +503,8 @@ impl ConversationSessionService {
             agent_blocks,
             display_blocks,
             smart_reminder,
+            linked_projects_context,
+            linked_projects_fingerprint,
         })
     }
 }
@@ -514,18 +545,23 @@ async fn collect_checkpoint_file_changes<D: Deployment + ?Sized>(
         .ensure_container_exists(&workspace)
         .await?;
     workspace.container_ref = Some(container_ref.clone());
-    let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+    let members =
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
     let checkpoints =
         SessionCheckpoint::find_by_ordinal(pool, conversation_id, checkpoint.ordinal).await?;
 
     let mut files = Vec::new();
     let mut after_repos = Vec::new();
     for checkpoint_repo in checkpoints {
-        let Some(repo) = repos.iter().find(|repo| repo.id == checkpoint_repo.repo_id) else {
+        let Some(member) = members
+            .iter()
+            .find(|member| member.repo.id == checkpoint_repo.repo_id)
+        else {
             continue;
         };
+        let repo = &member.repo;
         let repo_path = workspace
-            .repo_path(repo)
+            .repo_path_for_workspace_repo(member)
             .unwrap_or_else(|| PathBuf::from(&container_ref));
         let after_head = deployment.container().git().get_head_info(&repo_path).ok();
         after_repos.push(serde_json::json!({
@@ -563,10 +599,10 @@ async fn collect_checkpoint_file_changes<D: Deployment + ?Sized>(
             }
         };
         let repo_id = repo.id.to_string();
-        if let Some(before_diffs) =
+        let mut repo_files: Vec<ConversationFileChange> = if let Some(before_diffs) =
             checkpoint_before_diffs(checkpoint.before_snapshot_json.as_deref(), &repo_id)
         {
-            files.extend(checkpoint_turn_file_changes(&before_diffs, &diffs));
+            checkpoint_turn_file_changes(&before_diffs, &diffs)
         } else {
             let before_files =
                 checkpoint_before_files(checkpoint.before_snapshot_json.as_deref(), &repo_id);
@@ -574,13 +610,17 @@ async fn collect_checkpoint_file_changes<D: Deployment + ?Sized>(
                 .iter()
                 .flat_map(|file| std::iter::once(&file.path).chain(file.old_path.as_ref()))
                 .collect::<std::collections::HashSet<_>>();
-            files.extend(
-                diffs
-                    .into_iter()
-                    .filter_map(diff_to_conversation_file_change)
-                    .filter(|file| !before_paths.contains(&file.path)),
-            );
+            diffs
+                .into_iter()
+                .filter_map(diff_to_conversation_file_change)
+                .filter(|file| !before_paths.contains(&file.path))
+                .collect()
+        };
+        for file in &mut repo_files {
+            file.repo_id = Some(member.repo.id);
+            file.repo_name = Some(member.repo.display_name.clone());
         }
+        files.extend(repo_files);
     }
 
     Ok(CollectedCheckpointFileChanges { files, after_repos })
@@ -781,7 +821,8 @@ pub(super) async fn record_conversation_checkpoint(
                 conversation.workspace_id
             ))
         })?;
-    let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+    let members =
+        WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id).await?;
     let container_ref = deployment
         .container()
         .ensure_container_exists(&workspace)
@@ -792,12 +833,12 @@ pub(super) async fn record_conversation_checkpoint(
         "repos": checkpoints
             .iter()
             .map(|checkpoint| {
-                let files = repos
+                let files = members
                     .iter()
-                    .find(|repo| repo.id == checkpoint.repo_id)
-                    .and_then(|repo| {
+                    .find(|member| member.repo.id == checkpoint.repo_id)
+                    .and_then(|member| {
                         let repo_path = workspace
-                            .repo_path(repo)
+                            .repo_path_for_workspace_repo(member)
                             .unwrap_or_else(|| PathBuf::from(&container_ref));
                         let oid = git2::Oid::from_str(&checkpoint.before_head_commit).ok()?;
                         let base_commit = Commit::new(oid);
@@ -988,6 +1029,8 @@ fn checkpoint_turn_file_change(
         old_path: after
             .and_then(|diff| diff.old_path.clone())
             .filter(|old_path| old_path != path),
+        repo_id: None,
+        repo_name: None,
     })
 }
 
@@ -1004,6 +1047,8 @@ pub(super) fn diff_to_conversation_file_change(
         additions: diff.additions.map(|value| value as i64),
         deletions: diff.deletions.map(|value| value as i64),
         old_path: diff.old_path,
+        repo_id: None,
+        repo_name: None,
     })
 }
 
@@ -1145,6 +1190,7 @@ mod workspace_lock_tests {
                 },
             )]))),
             row_projectors: Arc::new(Mutex::new(HashMap::new())),
+            input_edit_locks: Default::default(),
             host: Arc::new(DefaultConversationHost::default()),
             event_publisher: Arc::new(NoopConversationEventPublisher),
         };

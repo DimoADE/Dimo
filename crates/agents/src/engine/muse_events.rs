@@ -760,6 +760,7 @@ pub fn normalize_muse_notification(
                 tool_name,
                 input,
                 decision_reason: reason,
+                blocked_path: None,
                 options: build_muse_approval_options(&choices),
             });
             return (events, auto_approves);

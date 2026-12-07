@@ -67,6 +67,8 @@ pub(crate) struct ServerState<R> {
     pub(crate) bot_mcp_relay: Option<crate::bot_mcp_relay::BotMcpRelayState>,
     pub(crate) power_resume_handler: Option<PowerResumeHandler>,
     pub(crate) ws_tickets: crate::ws_ticket::WsTicketStore,
+    pub(crate) secret_vault: Arc<delegation::SecretVault>,
+    pub(crate) mcp_oauth: Arc<crate::mcp_oauth::McpOAuthStore>,
 }
 
 impl<R> ServerState<R> {
@@ -237,8 +239,32 @@ where
                 bot_mcp_relay: None,
                 power_resume_handler: None,
                 ws_tickets: crate::ws_ticket::WsTicketStore::new(),
+                secret_vault: Arc::new(delegation::SecretVault::new()),
+                mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory()),
             }),
         }
+    }
+
+    pub fn with_secret_vault(mut self, secret_vault: Arc<delegation::SecretVault>) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.secret_vault = secret_vault;
+        }
+        self
+    }
+
+    pub fn with_mcp_oauth(mut self, mcp_oauth: Arc<crate::mcp_oauth::McpOAuthStore>) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.mcp_oauth = mcp_oauth;
+        }
+        self
+    }
+
+    pub fn secret_vault(&self) -> Arc<delegation::SecretVault> {
+        Arc::clone(&self.state.secret_vault)
+    }
+
+    pub fn mcp_oauth(&self) -> Arc<crate::mcp_oauth::McpOAuthStore> {
+        Arc::clone(&self.state.mcp_oauth)
     }
 }
 
@@ -290,6 +316,8 @@ impl ServerRuntime<application::SqliteConversationRepository> {
                 bot_mcp_relay: Some(host.bots.relay_state.clone()),
                 power_resume_handler: Some(power_resume_handler),
                 ws_tickets: crate::ws_ticket::WsTicketStore::new(),
+                secret_vault: host.secret_vault.clone(),
+                mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory()),
             }),
         }
     }
@@ -333,7 +361,7 @@ where
                 "/call/{command}",
                 post(application_call::<R>).layer(DefaultBodyLimit::max(MAX_COMMAND_BODY_BYTES)),
             )
-            .route("/mcp", post(crate::product_mcp::remote_mcp_jsonrpc))
+            .merge(crate::secret_routes::secret_routes::<R>())
             .route("/auth/ws-ticket", post(issue_ws_ticket::<R>))
             .route("/auth/pairings", post(create_pairing::<R>))
             .route(
@@ -377,6 +405,11 @@ where
             ));
         let app = Router::new()
             .route("/health", get(health::<R>))
+            .route("/mcp", post(crate::secret_routes::dual_auth_mcp_handler::<R>))
+            .route(
+                "/api/v1/mcp",
+                post(crate::secret_routes::dual_auth_mcp_handler::<R>),
+            )
             .route("/api/v1/e2ee/handshake", get(health::<R>))
             .route("/api/v1/auth/pairings/redeem", post(redeem_pairing::<R>))
             .route(
@@ -404,9 +437,20 @@ where
                 "/api/pulse",
                 crate::pulse_http::pulse_router::<R>(Arc::clone(&self.state)),
             );
+        let mcp_oauth_admin = crate::mcp_oauth::mcp_oauth_admin_router(Arc::clone(
+            &self.state.mcp_oauth,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&self.state),
+            require_token::<R>,
+        ));
         let mut app = app
             .fallback(get(static_asset::<R>))
-            .with_state(Arc::clone(&self.state));
+            .with_state(Arc::clone(&self.state))
+            .merge(crate::mcp_oauth::mcp_oauth_public_router(Arc::clone(
+                &self.state.mcp_oauth,
+            )))
+            .nest("/api/v1/mcp-oauth", mcp_oauth_admin);
         if let Some(desktop) = self.state.desktop.clone() {
             app = app.nest(
                 "/api/v1/desktop",

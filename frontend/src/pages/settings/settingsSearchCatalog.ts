@@ -39,6 +39,9 @@ const PAGES = {
   versionControl: page('versionControl', '/settings/version-control', {
     capability: 'application.call',
   }),
+  projects: page('projects', '/settings/projects', {
+    capability: 'application.call',
+  }),
   worktrees: page('worktrees', '/settings/worktrees', {
     capability: 'application.call',
   }),
@@ -176,8 +179,17 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     'versionControl.githubAccountSectionTitle',
     'versionControl.loginStatusLabel',
   ]),
+  ...entriesFor('projects', [
+    'projects.linkedTitle',
+    'projects.linkExisting',
+    'projects.addFolder',
+  ]),
   ...entriesFor('worktrees', [
     'worktrees.title',
+    'worktrees.multiRepoSection',
+    'worktrees.autoSelectLimit',
+    'worktrees.allowPrimaryCheckout',
+    'worktrees.keepUnmergedBranch',
     'worktrees.projectTitle',
     'worktrees.commandsTitle',
     'worktrees.createCommand',

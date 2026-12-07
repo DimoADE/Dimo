@@ -19,8 +19,10 @@ pub mod handoff;
 pub mod host;
 pub mod host_isolation;
 pub mod input;
+pub mod input_edit_locks;
 pub mod isolated_workspace;
 pub mod jsonl_history;
+pub mod linked_directories;
 pub mod live_coalescer;
 pub mod live_pipeline;
 pub mod member_memory;
@@ -74,11 +76,16 @@ pub use handoff::{
     latest_agent_handoff_sequence,
 };
 pub use host::{
-    DefaultConversationHost, persist_agent_auto_approve_mode,
-    resolve_absolute_workspace_agent_working_dir, resolve_agent_runtime_launch_settings,
+    DefaultConversationHost, PrimaryCheckoutAccessProvider, persist_agent_auto_approve_mode,
+    resolve_absolute_workspace_agent_working_dir,
+    resolve_absolute_workspace_agent_working_dir_for_members,
+    resolve_agent_runtime_launch_settings,
     resolve_agent_runtime_launch_settings_for_provider_instance,
-    resolve_workspace_agent_working_dir, session_launch_rejection_from_pool,
-    workspace_prompt_blocks,
+    resolve_workspace_additional_directories,
+    resolve_workspace_additional_directories_for_members,
+    resolve_workspace_additional_directories_with_policy, resolve_workspace_agent_working_dir,
+    resolve_workspace_agent_working_dir_for_members, session_launch_rejection_from_pool,
+    workspace_prompt_blocks, workspace_prompt_blocks_with_additional_directories,
 };
 pub use host_isolation::resolve_effective_provider_instance_id;
 pub use input::{
@@ -88,11 +95,18 @@ pub use input::{
     ConversationInputView, ReorderConversationInput, SubmitConversationInput,
     UpdateConversationInput,
 };
+pub use input_edit_locks::{ConversationInputEditLocks, DEFAULT_INPUT_EDIT_LEASE};
 pub use isolated_workspace::{
     IsolatedWorkspaceError, PreparedProjectWorkspace, WorkspaceLaunchStrategy,
     ensure_orchestration_scratch_workspace, prepare_project_workspace,
     prepare_project_workspace_with_options, rollback_prepared_workspace,
     validate_existing_worktree_path,
+};
+pub use linked_directories::{
+    MAX_LINKED_PROJECTS_CONTEXT_BYTES, ResolvedLinkedDirectory, WorktreeIsolationContext,
+    clear_linked_projects_fingerprint, commit_linked_projects_fingerprint,
+    expand_dual_sandbox_roots, expand_dual_sandbox_roots_with_worktree_isolation,
+    format_linked_projects_context, linked_projects_fingerprint, should_inject_linked_projects,
 };
 pub use live_coalescer::{COALESCE_WINDOW, LiveRowOpCoalescer, MAX_PENDING_UPDATES};
 pub use live_pipeline::{

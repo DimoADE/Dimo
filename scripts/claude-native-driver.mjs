@@ -64,6 +64,10 @@ const JSONRPC_METHOD_NOT_FOUND = -32601;
 const JSONRPC_INVALID_PARAMS = -32602;
 const JSONRPC_ENGINE_ERROR = -32000;
 
+const normalizeAdditionalDirectories = (raw) =>
+  Array.isArray(raw) ? [...new Set(raw.map(readString).filter(Boolean))] : [];
+const additionalDirectoriesKey = (dirs) => [...dirs].sort().join('\0');
+
 const VALID_PERMISSION_MODES = new Set([
   'default',
   'acceptEdits',
@@ -312,6 +316,8 @@ export class ClaudeNativeSidecarServer {
     this.pendingQuestions = new Map();
     this.pendingSessionState = new Map();
     this.establishedSessions = new Set();
+    this.sessionAdditionalDirectories = new Map();
+    this.lastAdditionalDirectoriesRefreshed = false;
     this.permissionSeq = 0;
     this.questionSeq = 0;
     this.emittedLiveModels = false;
@@ -641,13 +647,16 @@ export class ClaudeNativeSidecarServer {
       options.mcpServers = mcpServers;
     }
 
-    const additionalDirsSource = Array.isArray(params.additionalDirectories)
-      ? params.additionalDirectories
-      : this.config.additionalDirectories;
-    if (Array.isArray(additionalDirsSource) && additionalDirsSource.length > 0) {
-      const cleanedDirs = additionalDirsSource.map(readString).filter(Boolean);
-      if (cleanedDirs.length > 0) options.additionalDirectories = cleanedDirs;
-    }
+    const hasExplicitDirs = Array.isArray(params.additionalDirectories);
+    const effectiveDirs = normalizeAdditionalDirectories(
+      hasExplicitDirs ? params.additionalDirectories : this.config.additionalDirectories
+    );
+    if (hasExplicitDirs) this.config.additionalDirectories = effectiveDirs;
+    if (effectiveDirs.length > 0) options.additionalDirectories = effectiveDirs;
+    const dirsKey = additionalDirectoriesKey(effectiveDirs);
+    const prevDirsKey = this.sessionAdditionalDirectories.get(targetSessionKey);
+    this.lastAdditionalDirectoriesRefreshed = prevDirsKey !== undefined && prevDirsKey !== dirsKey;
+    this.sessionAdditionalDirectories.set(targetSessionKey, dirsKey);
 
     const forkSession = readBoolean(params.forkSession) ?? staged?.forkSession;
     const stagedResume =
@@ -692,6 +701,7 @@ export class ClaudeNativeSidecarServer {
         : {};
 
     this.sdkPromise = null;
+    this.sessionAdditionalDirectories.clear();
     this.config = {
       workspaceId: readString(params.workspaceId) ?? null,
       workingDir: readString(params.workingDir ?? params.cwd) ?? this.config.workingDir,
@@ -710,9 +720,7 @@ export class ClaudeNativeSidecarServer {
         !Array.isArray(params.mcpServers)
           ? params.mcpServers
           : {},
-      additionalDirectories: Array.isArray(params.additionalDirectories)
-        ? params.additionalDirectories.map(readString).filter(Boolean)
-        : [],
+      additionalDirectories: normalizeAdditionalDirectories(params.additionalDirectories),
       cacheTtl: params.cacheTtl === '1h' ? '1h' : '5m',
     };
 
@@ -877,6 +885,8 @@ export class ClaudeNativeSidecarServer {
       () => currentSessionId,
       { isCliFallback: Boolean(sdk.isCliFallback) }
     );
+    const appliedDirsKey = additionalDirectoriesKey(options.additionalDirectories ?? []);
+    const additionalDirectoriesRefreshed = this.lastAdditionalDirectoriesRefreshed;
 
     const requestSentAtMs = this.cacheTracker.markRequestSent(this.now());
     const requestedCacheTtl =
@@ -930,6 +940,7 @@ export class ClaudeNativeSidecarServer {
           if (msgSessionId && !isPlaceholderSessionId(msgSessionId)) {
             currentSessionId = msgSessionId;
             this.establishedSessions.add(msgSessionId);
+            this.sessionAdditionalDirectories.set(msgSessionId, appliedDirsKey);
           }
 
           const observedModel = extractMessageModel(message);
@@ -1014,7 +1025,12 @@ export class ClaudeNativeSidecarServer {
       await turnState.completionPromise;
     }
 
-    return { accepted: true, promptId, sessionId: currentSessionId };
+    return {
+      accepted: true,
+      promptId,
+      sessionId: currentSessionId,
+      ...(additionalDirectoriesRefreshed ? { additionalDirectoriesRefreshed: true } : {}),
+    };
   }
 
   async handlePromptSteer(params = {}) {

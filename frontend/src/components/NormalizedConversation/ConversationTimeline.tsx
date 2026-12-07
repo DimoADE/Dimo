@@ -12,7 +12,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
-import { QueryClientContext } from '@tanstack/react-query';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { ConversationTimelineSkeleton } from '@/components/logs/ConversationTimelineSkeleton';
 import { ConversationFindBar } from '@/components/NormalizedConversation/conversation/ConversationFindBar';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +25,7 @@ import {
   type ConversationResourceTarget,
 } from '@/components/NormalizedConversation/conversationResourceContextMenu';
 import { desktopApi } from '@/lib/api/misc';
+import { projectsApi, sessionsApi } from '@/lib/api';
 import { openInSystemBrowser } from '@/hooks/useOpenLink';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
 import { copyConversationMarkdown } from '@/lib/copyConversationMarkdown';
@@ -45,7 +46,12 @@ import type {
   TimelineRow,
 } from 'shared/types';
 import type { WorkspaceWithSession } from '@/types/attempt';
-import { PermissionRequestCard } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { CrossDirectorySandboxNotice } from '@/components/NormalizedConversation/conversation/CrossDirectorySandboxNotice';
+import {
+  PermissionRequestCard,
+  type PermissionLinkAndAllowParams,
+} from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import { SESSION_EXTRA_DIRECTORIES_QUERY_KEY } from '@/components/tasks/follow-up/SessionLinkedDirectoriesPopover';
 import { SessionAsyncTaskBar } from '@/components/NormalizedConversation/conversation/SessionAsyncTaskBar';
 import { SessionGoalBar } from '@/components/NormalizedConversation/conversation/SessionGoalBar';
 import {
@@ -784,17 +790,59 @@ const AgentTimelineConversation = forwardRef<
       const ordinal = userOrdinalByTurnId.get(turnId);
       if (!session || ordinal === undefined) return;
 
-      const choice = await ConfirmDialog.show({
-        title: t('conversation:turnFileChanges.undoConfirmTitle'),
-        message: t('conversation:turnFileChanges.undoConfirmMessage'),
-        confirmText: t('conversation:turnFileChanges.undoConfirm'),
-        cancelText: t('common:cancel'),
-        variant: 'destructive',
-      });
-      if (choice !== 'confirmed') return;
+      let previewFiles: ConversationFileChange[] = [];
+      try {
+        const preview = await loadResendCheckpointPreview(() =>
+          conversationApi.previewCheckpointFileChanges({
+            conversationId: session.id,
+            ordinal,
+          })
+        );
+        previewFiles = preview.files;
+      } catch {
+        // Fall back to standard confirmation dialog when preview is unavailable.
+      }
+
+      const distinctRepoIds = new Set(
+        previewFiles.map((file) => file.repo_id).filter(Boolean)
+      );
+      let selectedRepoIds: string[] | undefined;
+
+      if (distinctRepoIds.size > 1) {
+        const choice = await ResendCheckpointDialog.show({
+          title: t('timeline.undoTurnTitle'),
+          files: previewFiles,
+          mode: 'undo',
+          onRestoreRepoIds: (repoIds) => {
+            if (repoIds.length < distinctRepoIds.size) {
+              selectedRepoIds = repoIds;
+            }
+          },
+        });
+        if (choice !== 'restore') return;
+      } else {
+        const choice = await ConfirmDialog.show({
+          title: t('conversation:turnFileChanges.undoConfirmTitle'),
+          message: t('conversation:turnFileChanges.undoConfirmMessage'),
+          confirmText: t('conversation:turnFileChanges.undoConfirm'),
+          cancelText: t('common:cancel'),
+          variant: 'destructive',
+        });
+        if (choice !== 'confirmed') return;
+      }
 
       try {
-        await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+        if (selectedRepoIds) {
+          await agentsApi.resetToCheckpoint(
+            session.id,
+            ordinal,
+            true,
+            false,
+            selectedRepoIds
+          );
+        } else {
+          await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+        }
       } catch (error) {
         toast.error(getErrorMessage(error));
       }
@@ -861,6 +909,7 @@ const AgentTimelineConversation = forwardRef<
       }
 
       let restoreFiles = false;
+      let selectedRepoIds: string[] | undefined;
       if (
         shouldConfirmResendCheckpoint({
           files: rollbackFiles,
@@ -868,11 +917,22 @@ const AgentTimelineConversation = forwardRef<
           safetyReport,
         })
       ) {
+        const distinctRepoIds = new Set(
+          rollbackFiles.map((file) => file.repo_id).filter(Boolean)
+        );
         const choice = await ResendCheckpointDialog.show({
           title: t('timeline.resendMessageTitle'),
           files: rollbackFiles,
           previewUnavailable,
           safetyReport,
+          onRestoreRepoIds: (repoIds) => {
+            if (
+              distinctRepoIds.size > 1 &&
+              repoIds.length < distinctRepoIds.size
+            ) {
+              selectedRepoIds = repoIds;
+            }
+          },
         });
         if (choice === 'dismissed') return false;
         restoreFiles = choice === 'restore';
@@ -881,7 +941,22 @@ const AgentTimelineConversation = forwardRef<
       try {
         if (restoreFiles) {
           try {
-            await agentsApi.resetToCheckpoint(session.id, ordinal, true, false);
+            if (selectedRepoIds) {
+              await agentsApi.resetToCheckpoint(
+                session.id,
+                ordinal,
+                true,
+                false,
+                selectedRepoIds
+              );
+            } else {
+              await agentsApi.resetToCheckpoint(
+                session.id,
+                ordinal,
+                true,
+                false
+              );
+            }
           } catch (error) {
             console.warn('checkpoint restore skipped', error);
           }
@@ -1000,6 +1075,28 @@ const AgentTimelineConversation = forwardRef<
     searchParams,
     setSearchParams,
   });
+
+  const { data: allProjects = [] } = useQuery({
+    queryKey: ['projects', 'all'],
+    queryFn: () => projectsApi.getAll(),
+    enabled: !usesComposerStatusDock && pendingPermissions.length > 0,
+    staleTime: 30_000,
+  });
+  const handleLinkAndAllowPermission = useCallback(
+    async ({ target, persistToProject }: PermissionLinkAndAllowParams) => {
+      if (!sessionId) return;
+      const updated = await sessionsApi.addExtraDirectory(sessionId, {
+        targetProjectId: target.matchedProject?.id ?? null,
+        path: target.matchedProject ? null : target.linkPath,
+        persistToProject,
+      });
+      queryClient?.setQueryData(
+        [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, sessionId],
+        updated
+      );
+    },
+    [queryClient, sessionId]
+  );
 
   const lastAssistantKey = useMemo(() => {
     for (let index = timeline.length - 1; index >= 0; index -= 1) {
@@ -1516,6 +1613,12 @@ const AgentTimelineConversation = forwardRef<
                       })()}
                       onReveal={scrollTailOverlayIntoView}
                     />
+                    <CrossDirectorySandboxNotice
+                      sessionId={sessionId}
+                      timeline={timeline}
+                      workingDir={workspaceRoot}
+                      onRetry={handleRetryLatestTurn}
+                    />
                     {!usesComposerStatusDock &&
                     pendingPermissions.length > 0 ? (
                       <div className="sticky bottom-0 z-10 space-y-2 pt-2">
@@ -1526,6 +1629,14 @@ const AgentTimelineConversation = forwardRef<
                             onRespond={handleRespondPermission}
                             responding={
                               respondingPermissionId === request.permission_id
+                            }
+                            workingDir={workspaceRoot}
+                            projects={allProjects}
+                            canLinkPermanently={Boolean(attempt.project_id)}
+                            onLinkAndAllow={
+                              sessionId
+                                ? handleLinkAndAllowPermission
+                                : undefined
                             }
                           />
                         ))}

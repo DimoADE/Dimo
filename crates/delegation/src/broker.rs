@@ -273,6 +273,8 @@ pub struct DelegationBroker {
     /// Unknown writers are serialized per canonical working directory. Weak
     /// values let idle directories disappear without a cleanup task.
     workspace_write_locks: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    /// Shared zero-context secret vault for `request_secret` flows.
+    secret_vault: Arc<crate::SecretVault>,
 }
 
 impl DelegationBroker {
@@ -294,7 +296,12 @@ impl DelegationBroker {
             pending: Arc::new(Mutex::new(PendingInner::default())),
             result_notify: Arc::new(Notify::new()),
             workspace_write_locks: Arc::new(Mutex::new(HashMap::new())),
+            secret_vault: Arc::new(crate::SecretVault::new()),
         }
+    }
+
+    pub fn secret_vault(&self) -> Arc<crate::SecretVault> {
+        Arc::clone(&self.secret_vault)
     }
 
     async fn acquire_workspace_write(

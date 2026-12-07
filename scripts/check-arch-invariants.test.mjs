@@ -40,7 +40,7 @@ function messages(entries) {
 const HOST_API = "packages/plugin-contract/catalog/host-api.v1.json";
 const HOST_BINDINGS =
   "packages/plugin-contract/catalog/host-bindings.v1.json";
-const BROKER = "crates/plugins/src/host_capability_broker.rs";
+const BROKER = "crates/plugins/src/host_capability_broker/mod.rs";
 
 test("I1 hits a missing op and both capability drift directions", () => {
   const api = `{
@@ -311,8 +311,13 @@ core-alias = { path = "../application" }
 test("ratchet data file is valid and every entry carries a reason", () => {
   const ratchet = loadRatchet();
   assert.equal(ratchet.schemaVersion, 1);
-  const entries = Object.entries(ratchet.i2HostSql ?? {});
-  assert.ok(entries.length > 0, "i2HostSql 不能为空");
+  assert.ok(
+    ratchet.i2HostSql &&
+      typeof ratchet.i2HostSql === "object" &&
+      !Array.isArray(ratchet.i2HostSql),
+    "i2HostSql 必须是对象",
+  );
+  const entries = Object.entries(ratchet.i2HostSql);
   for (const [file, entry] of entries) {
     assert.ok(Number.isInteger(entry.sqlx) && entry.sqlx >= 0, file);
     assert.ok(Number.isInteger(entry.pool) && entry.pool >= 0, file);
@@ -365,7 +370,7 @@ test("I5 hits executor spawn regressions and legacy Claude/Codex ACP profile shi
   const executorSource = `pub fn spawn() {
     let _ = std::process::Command::new("claude");
 }`;
-  const actionsPath = "crates/executors/src/actions/mod.rs";
+  const actionsPath = "crates/api-types/src/executor.rs";
   const actionsSource = `pub enum ExecutorActionType {
     ScriptRequest(ScriptRequest),
     CodingAgentInitialRequest,

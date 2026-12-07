@@ -20,6 +20,7 @@ import {
   type AgentSessionControlsSnapshot,
   type Config,
   type ExecutorProfileId,
+  type MessageSendMode,
   type NotificationWhen,
 } from 'shared/types';
 
@@ -425,6 +426,82 @@ export function GeneralSettings() {
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+
+            <div className="space-y-3" data-testid="message-send-mode-group">
+              <div className="settings-row">
+                <div>
+                  <Label>{t('general.messageSendMode')}</Label>
+                  <p className="settings-row__description">
+                    {t('general.messageSendModeDescription')}
+                  </p>
+                </div>
+                <Select
+                  value={draft.message_send_mode ?? 'queue'}
+                  onValueChange={(value) =>
+                    updateDraft({
+                      message_send_mode: value as MessageSendMode,
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    className="!w-40"
+                    aria-label={t('general.messageSendMode')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    <SelectItem value="queue">
+                      {t('general.messageSendModeQueue')}
+                    </SelectItem>
+                    <SelectItem value="insert">
+                      {t('general.messageSendModeInsert')}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {draft.multi_agent_enabled ? (
+                <div
+                  className="settings-row border-l-2 border-border/60 pl-4"
+                  data-testid="collaboration-message-send-mode-row"
+                >
+                  <div>
+                    <Label>{t('general.collaborationMessageSendMode')}</Label>
+                    <p className="settings-row__description">
+                      {t('general.collaborationMessageSendModeDescription')}
+                    </p>
+                  </div>
+                  <Select
+                    value={
+                      draft.collaboration_message_send_mode ??
+                      draft.message_send_mode ??
+                      'queue'
+                    }
+                    onValueChange={(value) =>
+                      updateDraft({
+                        collaboration_message_send_mode:
+                          value as MessageSendMode,
+                      })
+                    }
+                  >
+                    <SelectTrigger
+                      className="!w-40"
+                      aria-label={t('general.collaborationMessageSendMode')}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      <SelectItem value="queue">
+                        {t('general.messageSendModeQueue')}
+                      </SelectItem>
+                      <SelectItem value="insert">
+                        {t('general.messageSendModeInsert')}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
             </div>
           </div>
         </SettingsSection>

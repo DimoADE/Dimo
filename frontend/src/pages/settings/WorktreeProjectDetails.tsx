@@ -1,11 +1,65 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  FolderGit2,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Repo, Workspace } from 'shared/types';
-import { attemptsApi, projectsApi, repoApi } from '@/lib/api';
+import type {
+  Repo,
+  Workspace,
+  WorkspaceRepoMemberStatus,
+  WorkspaceReposChanged,
+} from 'shared/types';
+import { useOptionalUserSystem } from '@/components/ConfigProvider';
 import { ConfirmDialog } from '@/components/dialogs/shared/ConfirmDialog';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { toast } from '@/components/ui/toast';
+import { attemptsApi, projectsApi, repoApi } from '@/lib/api';
+import { configuredBackendTransport } from '@/lib/backendTransport';
+
+const WORKSPACE_REPOS_CHANGED_EVENT = 'workspace-repos-changed';
+
+function getMemberStatusMeta(
+  member: WorkspaceRepoMemberStatus,
+  t: (key: string) => string
+): { label: string; className: string } {
+  if (!member.exists) {
+    return {
+      label: t('worktrees.memberStatusMissing'),
+      className: 'text-destructive',
+    };
+  }
+  if (member.conflict_files > 0) {
+    return {
+      label: t('worktrees.memberStatusConflicts'),
+      className: 'text-destructive',
+    };
+  }
+  if (member.has_uncommitted_changes) {
+    return {
+      label: t('worktrees.memberStatusDirty'),
+      className: 'text-[var(--status-warning-text)]',
+    };
+  }
+  return {
+    label: t('worktrees.memberStatusClean'),
+    className: 'text-muted-foreground',
+  };
+}
 
 function RepositoryCopyFiles({ repo }: { repo: Repo }) {
   const { t } = useTranslation('settings');
@@ -55,17 +109,45 @@ function RepositoryCopyFiles({ repo }: { repo: Repo }) {
 
 function ManagedWorkspace({
   workspace,
+  projectId,
   onChanged,
 }: {
   workspace: Workspace;
+  projectId: string;
   onChanged: () => void;
 }) {
   const { t } = useTranslation('settings');
+  const userSystem = useOptionalUserSystem();
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<Awaited<
     ReturnType<typeof attemptsApi.getInitialization>
   > | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteMembers, setDeleteMembers] = useState<
+    WorkspaceRepoMemberStatus[]
+  >([]);
+  const [loadingDeleteStatuses, setLoadingDeleteStatuses] = useState(false);
+  const [forceDelete, setForceDelete] = useState(false);
+  const mountedRef = useRef(true);
+  const deleteBusyRef = useRef(false);
+  const openDeleteSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const { data: memberStatuses = [] } = useQuery<WorkspaceRepoMemberStatus[]>({
+    queryKey: ['workspaceRepoStatuses', workspace.id],
+    queryFn: () => attemptsApi.getRepoStatuses(workspace.id),
+    staleTime: 10_000,
+  });
+
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,36 +172,147 @@ function ManagedWorkspace({
     workspace.container_ref,
     busy,
   ]);
-  const act = async (action: 'retry' | 'delete') => {
+
+  const isMultiRepoBundle = memberStatuses.length > 1;
+  const hasDirtyMember = deleteMembers.some(
+    (member) => member.has_uncommitted_changes
+  );
+
+  const retryInitialization = async () => {
     const confirmed = await ConfirmDialog.show({
-      title: t(`worktrees.${action}Workspace`),
-      message: t(`worktrees.${action}WorkspaceConfirm`, {
+      title: t('worktrees.retryWorkspace'),
+      message: t('worktrees.retryWorkspaceConfirm', {
         branch: workspace.branch,
       }),
-      variant: action === 'delete' ? 'destructive' : 'info',
+      variant: 'info',
     });
     if (confirmed !== 'confirmed') return;
     setBusy(true);
     setError('');
     try {
-      if (action === 'delete') await attemptsApi.delete(workspace.id, false);
-      else {
-        await attemptsApi.retryInitialization(workspace.id);
-        setStatus(await attemptsApi.getInitialization(workspace.id));
-      }
+      await attemptsApi.retryInitialization(workspace.id);
+      setStatus(await attemptsApi.getInitialization(workspace.id));
       onChanged();
-    } catch (error) {
-      setError(String(error));
+    } catch (err) {
+      setError(String(err));
     } finally {
       setBusy(false);
     }
   };
+
+  const openDeleteDialog = async () => {
+    const reqSeq = ++openDeleteSeqRef.current;
+    setForceDelete(false);
+    setDeleteMembers(memberStatuses);
+    setDeleteDialogOpen(true);
+    setLoadingDeleteStatuses(true);
+    try {
+      const fresh = await attemptsApi.getRepoStatuses(workspace.id);
+      if (!mountedRef.current || reqSeq !== openDeleteSeqRef.current) {
+        return;
+      }
+      setDeleteMembers(fresh);
+      queryClient.setQueryData(['workspaceRepoStatuses', workspace.id], fresh);
+    } catch {
+      // Keep cached memberStatuses without downgrading worktree bundle deletion.
+    } finally {
+      if (mountedRef.current && reqSeq === openDeleteSeqRef.current) {
+        setLoadingDeleteStatuses(false);
+      }
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (busy || deleteBusyRef.current) return;
+    deleteBusyRef.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      let keptUnmergedBranches: string[] = [];
+      if (workspace.use_worktree || deleteMembers.length > 0) {
+        const keepUnmergedBranches =
+          userSystem?.config?.worktree_settings
+            ?.keep_unmerged_branches_on_cleanup ?? true;
+        const result = await attemptsApi.deleteBundle(workspace.id, {
+          force: forceDelete,
+          keepUnmergedBranches,
+          deleteBranches: true,
+        });
+        keptUnmergedBranches = result?.kept_unmerged_branches ?? [];
+      } else {
+        await attemptsApi.delete(workspace.id, false);
+      }
+      if (mountedRef.current) {
+        setDeleteDialogOpen(false);
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['projectWorkspaces', projectId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['workspaceRepoStatuses', workspace.id],
+        }),
+      ]);
+      if (keptUnmergedBranches.length > 0) {
+        toast.success(t('worktrees.workspaceDeleted'), {
+          description: t('worktrees.keptUnmergedBranchesNotice', {
+            defaultValue: 'Preserved unmerged branches: {{branches}}',
+            branches: keptUnmergedBranches.join(', '),
+          }),
+        });
+      } else {
+        toast.success(t('worktrees.workspaceDeleted'));
+      }
+      onChanged();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (mountedRef.current) {
+        setError(message);
+        setDeleteDialogOpen(false);
+      }
+      toast.error(t('worktrees.workspaceDeleteFailed'), {
+        description: message,
+      });
+    } finally {
+      deleteBusyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
+    }
+  };
+
   return (
     <li className="space-y-2 border-b border-border py-3 last:border-b-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 break-all text-sm font-medium">
-          {workspace.name || workspace.branch}
-        </span>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="min-w-0 break-all text-sm font-medium">
+            {workspace.name || workspace.branch}
+          </span>
+          {isMultiRepoBundle && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={t('worktrees.toggleRepoMembers')}
+              onClick={() => setExpanded((prev) => !prev)}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              {expanded ? (
+                <ChevronDown
+                  className="h-3 w-3 shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ChevronRight
+                  className="h-3 w-3 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {t('worktrees.repoCount', { count: memberStatuses.length })}
+              </span>
+            </button>
+          )}
+        </div>
         <div className="flex gap-2">
           {status?.active && (
             <Button
@@ -143,7 +336,7 @@ function ManagedWorkspace({
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => void act('retry')}
+                onClick={() => void retryInitialization()}
               >
                 {t('worktrees.retryWorkspace')}
               </Button>
@@ -152,7 +345,7 @@ function ManagedWorkspace({
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => void act('delete')}
+            onClick={() => void openDeleteDialog()}
           >
             {t('worktrees.deleteWorkspace')}
           </Button>
@@ -161,6 +354,50 @@ function ManagedWorkspace({
       <p className="break-all text-sm text-muted-foreground">
         {workspace.container_ref || t('worktrees.notMaterialized')}
       </p>
+      {isMultiRepoBundle && expanded && (
+        <ul className="space-y-1.5 rounded-md bg-secondary/40 p-2">
+          {memberStatuses.map((member) => {
+            const memberStatus = getMemberStatusMeta(member, t);
+            return (
+              <li
+                key={member.repo_id}
+                className="space-y-0.5 rounded-sm px-1.5 py-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <FolderGit2
+                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {member.display_name}
+                    </span>
+                    {member.is_primary && (
+                      <span className="shrink-0 rounded-full bg-background/80 px-1.5 py-0.5 text-2xs text-muted-foreground">
+                        {t('worktrees.primaryRepoBadge')}
+                      </span>
+                    )}
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {member.branch}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 text-xs font-medium ${memberStatus.className}`}
+                  >
+                    {memberStatus.label}
+                  </span>
+                </div>
+                <p
+                  className="truncate pl-5 font-mono text-2xs text-muted-foreground"
+                  title={member.worktree_path}
+                >
+                  {member.worktree_path}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {status && (
         <p className="text-sm text-muted-foreground">
           {t(`worktrees.phase.${status.phase}`, { defaultValue: status.phase })}
@@ -184,35 +421,260 @@ function ManagedWorkspace({
           </pre>
         </details>
       )}
+
+      <Dialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (!busy) setDeleteDialogOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('worktrees.deleteWorkspace')}</DialogTitle>
+            <DialogDescription>
+              {deleteMembers.length > 0
+                ? t('worktrees.bundleDeleteSummary', {
+                    count: deleteMembers.length,
+                  })
+                : t('worktrees.deleteWorkspaceConfirm', {
+                    branch: workspace.branch,
+                  })}
+            </DialogDescription>
+          </DialogHeader>
+
+          {loadingDeleteStatuses && deleteMembers.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {t('worktrees.loadingMemberStatuses')}
+            </p>
+          ) : null}
+
+          {deleteMembers.length > 0 && (
+            <ul className="max-h-60 space-y-2 overflow-y-auto">
+              {deleteMembers.map((member) => {
+                const uncommittedTotal =
+                  member.changed_files + member.untracked_files;
+                return (
+                  <li
+                    key={member.repo_id}
+                    className="space-y-1 rounded-md bg-secondary/40 px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <FolderGit2
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-xs font-medium text-foreground">
+                          {member.display_name}
+                        </span>
+                        {member.is_primary && (
+                          <span className="shrink-0 rounded-full bg-background/80 px-1.5 py-0.5 text-2xs text-muted-foreground">
+                            {t('worktrees.primaryRepoBadge')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="truncate font-mono text-xs text-muted-foreground">
+                        {member.branch}
+                      </span>
+                    </div>
+                    <p
+                      className="truncate font-mono text-2xs text-muted-foreground"
+                      title={member.worktree_path}
+                    >
+                      {member.worktree_path}
+                    </p>
+                    {(member.has_uncommitted_changes ||
+                      member.has_unmerged_commits ||
+                      member.conflict_files > 0 ||
+                      !member.exists) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
+                        {member.has_uncommitted_changes && (
+                          <span className="inline-flex items-center gap-1 tabular-nums text-[var(--status-warning-text)]">
+                            <AlertTriangle
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {uncommittedTotal > 0
+                                ? `${t('worktrees.memberStatusDirty')} (${uncommittedTotal})`
+                                : t('worktrees.memberStatusDirty')}
+                            </span>
+                          </span>
+                        )}
+                        {member.has_unmerged_commits && (
+                          <span className="inline-flex items-center gap-1 tabular-nums text-[var(--status-warning-text)]">
+                            <AlertTriangle
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {member.ahead > 0
+                                ? t('worktrees.unmergedCommitsCount', {
+                                    count: member.ahead,
+                                  })
+                                : t('worktrees.unmergedCommits')}
+                            </span>
+                          </span>
+                        )}
+                        {member.conflict_files > 0 && (
+                          <span className="inline-flex items-center gap-1 tabular-nums text-destructive">
+                            <AlertTriangle
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {`${t('worktrees.memberStatusConflicts')} (${member.conflict_files})`}
+                            </span>
+                          </span>
+                        )}
+                        {!member.exists && (
+                          <span className="text-destructive">
+                            {t('worktrees.memberStatusMissing')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {deleteMembers.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id={`force-delete-${workspace.id}`}
+                  checked={forceDelete}
+                  onCheckedChange={setForceDelete}
+                  disabled={busy}
+                />
+                <Label
+                  htmlFor={`force-delete-${workspace.id}`}
+                  className="cursor-pointer text-sm font-normal"
+                >
+                  {t('worktrees.forceDeleteUncommitted')}
+                </Label>
+              </div>
+              {hasDirtyMember && !forceDelete && (
+                <p className="text-xs text-[var(--status-warning-text)]">
+                  {t('worktrees.forceDeleteRequiredHint')}
+                </p>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleteDialogOpen(false)}
+            >
+              {t('worktrees.cancelDeleteWorkspace')}
+            </Button>
+            <Button
+              variant="destructive"
+              type="button"
+              data-dialog-primary="true"
+              disabled={
+                busy ||
+                loadingDeleteStatuses ||
+                (hasDirtyMember && !forceDelete)
+              }
+              onClick={() => void confirmDelete()}
+            >
+              {t('worktrees.confirmDeleteWorkspace')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </li>
   );
 }
 
 export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
   const { t } = useTranslation('settings');
-  const [repos, setRepos] = useState<Repo[]>([]);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
+  const queryClient = useQueryClient();
+
+  const { data: repos = [], error: reposError } = useQuery<Repo[]>({
+    queryKey: ['projectRepos', projectId],
+    queryFn: () => projectsApi.getRepositories(projectId),
+  });
+
+  const { data: allWorkspaces = [], error: workspacesError } = useQuery<
+    Workspace[]
+  >({
+    queryKey: ['projectWorkspaces', projectId],
+    queryFn: () => attemptsApi.getProjectWorkspaces(projectId),
+  });
+
   useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      projectsApi.getRepositories(projectId),
-      attemptsApi.getProjectWorkspaces(projectId),
-    ])
-      .then(([repos, workspaces]) => {
-        if (cancelled) return;
-        setRepos(repos);
-        setWorkspaces(workspaces.filter((workspace) => workspace.use_worktree));
-        setError('');
-      })
-      .catch((error) => {
-        if (!cancelled) setError(String(error));
-      });
-    return () => {
-      cancelled = true;
+    const listen = configuredBackendTransport.listen?.bind(
+      configuredBackendTransport
+    );
+    if (!listen) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    const register = async () => {
+      try {
+        const stop = await listen<WorkspaceReposChanged>(
+          WORKSPACE_REPOS_CHANGED_EVENT,
+          (payload) => {
+            if (!active) return;
+            if (payload?.workspace_id) {
+              void queryClient.invalidateQueries({
+                queryKey: ['workspaceRepoStatuses', payload.workspace_id],
+              });
+            } else {
+              void queryClient.invalidateQueries({
+                queryKey: ['workspaceRepoStatuses'],
+              });
+            }
+            if (!payload?.project_id || payload.project_id === projectId) {
+              void queryClient.invalidateQueries({
+                queryKey: ['projectWorkspaces', projectId],
+              });
+            }
+          }
+        );
+        if (!active) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+      } catch {
+        // Ignore transport subscription errors in non-live environments.
+      }
     };
-  }, [projectId, revision]);
+
+    void register();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [projectId, queryClient]);
+
+  const workspaces = allWorkspaces.filter(
+    (workspace) => workspace.use_worktree
+  );
+  const error = reposError
+    ? String(reposError)
+    : workspacesError
+      ? String(workspacesError)
+      : '';
+
+  const refreshAll = () => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['projectRepos', projectId] }),
+      queryClient.invalidateQueries({
+        queryKey: ['projectWorkspaces', projectId],
+      }),
+      queryClient.invalidateQueries({ queryKey: ['workspaceRepoStatuses'] }),
+    ]);
+  };
+
   return (
     <div className="space-y-5">
       <div className="space-y-3">
@@ -227,11 +689,7 @@ export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h4>{t('worktrees.manage')}</h4>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setRevision((value) => value + 1)}
-          >
+          <Button size="sm" variant="outline" onClick={refreshAll}>
             {t('worktrees.refresh')}
           </Button>
         </div>
@@ -245,7 +703,8 @@ export function WorktreeProjectDetails({ projectId }: { projectId: string }) {
             <ManagedWorkspace
               key={workspace.id}
               workspace={workspace}
-              onChanged={() => setRevision((value) => value + 1)}
+              projectId={projectId}
+              onChanged={refreshAll}
             />
           ))}
         </ul>

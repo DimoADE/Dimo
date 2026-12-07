@@ -414,6 +414,14 @@ export class ElectronTransport implements BackendTransport {
     return this.getShell().invoke(command, args);
   }
 
+  async requestJson<T>(
+    path: string,
+    init?: { method?: string; body?: unknown; timeoutMs?: number }
+  ): Promise<T> {
+    const web = await this.ensureWebTransport();
+    return web.requestJson<T>(path, init);
+  }
+
   async stream<T>(
     command: string,
     args: Record<string, unknown>,

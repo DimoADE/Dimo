@@ -250,6 +250,32 @@
     "viewDetails": "View details",
     "kindTag": "Questions"
   },
+  "secretRequest": {
+    "title": "Secret request",
+    "securityNotice": "Values are injected securely and never saved to chat history.",
+    "required": "Required",
+    "optional": "Optional",
+    "showValue": "Show {{label}}",
+    "hideValue": "Hide {{label}}",
+    "submit": "Submit",
+    "submitting": "Submitting…",
+    "decline": "Decline",
+    "declining": "Declining…",
+    "waitingForRequest": "Waiting for secure input request…",
+    "status": {
+      "pending": "Pending",
+      "submitted": "Submitted",
+      "declined": "Declined",
+      "expired": "Expired"
+    },
+    "delivery": {
+      "secret_ref": "secret_ref",
+      "file": "file",
+      "omitted": "omitted"
+    },
+    "submitFailed": "Could not submit secrets: {{message}}",
+    "declineFailed": "Could not decline request: {{message}}"
+  },
   "permissionRequestCard": {
     "title": "Permission Request",
     "types": {
@@ -279,7 +305,11 @@
     "copy": "Copy",
     "copied": "Copied",
     "prevRequest": "Previous permission request",
-    "nextRequest": "Next permission request"
+    "nextRequest": "Next permission request",
+    "linkForSession": "Link for Session",
+    "linkPermanently": "Link to Project",
+    "outsideWorkspaceProject": "Outside current workspace · Project {{name}}",
+    "outsideWorkspacePath": "Outside current workspace · {{path}}"
   },
   "messageTurnView": {
     "streamingOutput": "AI is responding...",
@@ -763,5 +793,36 @@
     "editPrompt": "Edit continuation prompt",
     "savePrompt": "Save",
     "promptPlaceholder": "Continue where you left off."
+  },
+  "linkedDirs": {
+    "title": "Linked Folders",
+    "titleWithCount": "Linked Folders ({{count}})",
+    "fromProject": "From Project",
+    "sessionOnly": "This Session Only",
+    "manage": "Manage",
+    "empty": "No extra folders linked for this session",
+    "acpUnsupported": "This agent does not support automatic extra-folder access and may still prompt for approval.",
+    "linkProject": "Link Project",
+    "chooseFolder": "Add Folder",
+    "chooseFolderTitle": "Select folder to link to this session",
+    "searchPlaceholder": "Search projects…",
+    "noAvailableProjects": "No other projects available to link",
+    "back": "Back",
+    "pathMissing": "Path Missing",
+    "removeDirectory": "Remove {{name}}",
+    "isolatedMembers": "Isolated Members",
+    "unisolatedLinkedProjects": "Linked Projects Not Yet Isolated",
+    "joinIsolation": "Add to Worktree",
+    "joinedSuccess": "Added {{name}} to worktree",
+    "joinFailed": "Failed to add {{name}} to worktree: {{error}}",
+    "primaryBadge": "Primary"
+  },
+  "sandboxBlocked": {
+    "message": "Sandbox blocked access to \"{{name}}\" outside this workspace.",
+    "linkToSession": "Link {{name}} to Session",
+    "linkAndRetry": "Link {{name}} & Retry",
+    "linkedCanRetry": "Linked \"{{name}}\" to this session. You can retry now.",
+    "linkedAndRetrying": "Linked \"{{name}}\" to this session and retrying…",
+    "dismiss": "Dismiss notice"
   }
 }

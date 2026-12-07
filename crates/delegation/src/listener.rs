@@ -96,7 +96,7 @@ impl DelegationListener {
         C: AsyncRead + AsyncWrite + Unpin,
     {
         let message: BrokerMessage = read_frame(conn).await?;
-        if matches!(message, BrokerMessage::Ask(_)) {
+        if matches!(message, BrokerMessage::Ask(_) | BrokerMessage::RequestSecret(_)) {
             let response = match message {
                 BrokerMessage::Ask(req) => BrokerResponse::Payload(
                     match self
@@ -114,6 +114,28 @@ impl DelegationListener {
                             }
                         }
                         None => json!({ "declined": true, "answers": [] }),
+                    },
+                ),
+                BrokerMessage::RequestSecret(req) => BrokerResponse::Payload(
+                    match self
+                        .authorized_any(
+                            &req.token,
+                            &[TokenFeature::Ask, TokenFeature::Collaboration],
+                        )
+                        .await
+                    {
+                        Some(entry) => {
+                            let scope = scope_for(&entry);
+                            tokio::select! {
+                                outcome = self.features.request_secret(&scope, req.request) => outcome,
+                                _ = wait_for_peer_close(conn) => return Ok(()),
+                            }
+                        }
+                        None => json!({
+                            "status": "declined",
+                            "request_id": "",
+                            "error_code": "invalid_token",
+                        }),
                     },
                 ),
                 _ => unreachable!(),
@@ -197,6 +219,26 @@ impl DelegationListener {
                 {
                     Some(entry) => self.features.ask(&scope_for(&entry), req.questions).await,
                     None => json!({ "declined": true, "answers": [] }),
+                },
+            ),
+            BrokerMessage::RequestSecret(req) => BrokerResponse::Payload(
+                match self
+                    .authorized_any(
+                        &req.token,
+                        &[TokenFeature::Ask, TokenFeature::Collaboration],
+                    )
+                    .await
+                {
+                    Some(entry) => {
+                        self.features
+                            .request_secret(&scope_for(&entry), req.request)
+                            .await
+                    }
+                    None => json!({
+                        "status": "declined",
+                        "request_id": "",
+                        "error_code": "invalid_token",
+                    }),
                 },
             ),
             BrokerMessage::SessionInfo(req) => BrokerResponse::Payload(

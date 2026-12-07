@@ -33,6 +33,9 @@ async fn main() -> std::io::Result<()> {
     let session_discovery = std::env::var_os("DIMO_FIXTURE_SESSION_DISCOVERY").is_some();
     let additional_directories_mode = std::env::var("DIMO_FIXTURE_ADDITIONAL_DIRECTORIES").ok();
     let mcp_http_mode = std::env::var("DIMO_FIXTURE_MCP_HTTP").ok();
+    let fork_enabled = std::env::var_os("DIMO_FIXTURE_FORK").is_some();
+    let rebind_mode = std::env::var("DIMO_FIXTURE_REBIND").ok();
+    let rpc_log_path = std::env::var_os("DIMO_FIXTURE_RPC_LOG");
 
     while let Some(line) = lines.next_line().await? {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -45,6 +48,21 @@ async fn main() -> std::io::Result<()> {
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if let Some(ref log_path) = rpc_log_path {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+            {
+                let entry = json!({
+                    "method": method,
+                    "additionalDirectories": message.pointer("/params/additionalDirectories").cloned(),
+                    "sessionId": message.pointer("/params/sessionId").cloned(),
+                });
+                let _ = writeln!(file, "{entry}");
+            }
+        }
         let response = match method {
             "initialize" => {
                 let protocol_version = message
@@ -61,6 +79,18 @@ async fn main() -> std::io::Result<()> {
                 }
                 if additional_directories_mode.as_deref() == Some("advertised") {
                     agent_capabilities["sessionCapabilities"]["additionalDirectories"] = json!({});
+                }
+                if fork_enabled {
+                    agent_capabilities["sessionCapabilities"]["fork"] = json!({});
+                }
+                match rebind_mode.as_deref() {
+                    Some("resume") => {
+                        agent_capabilities["sessionCapabilities"]["resume"] = json!({});
+                    }
+                    Some("load") => {
+                        agent_capabilities["loadSession"] = json!(true);
+                    }
+                    _ => {}
                 }
                 if mcp_http_mode.as_deref() == Some("advertised") {
                     agent_capabilities["mcpCapabilities"] = json!({"http": true});
@@ -179,6 +209,21 @@ async fn main() -> std::io::Result<()> {
                 "id": id,
                 "result": {"sessionId": "fixture-session"}
             }),
+            "session/fork" if fork_enabled => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"sessionId": "fixture-forked-session"}
+            }),
+            "session/resume" if rebind_mode.as_deref() == Some("resume") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            "session/load" if rebind_mode.as_deref() == Some("load") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
             "session/prompt" if std::env::var_os("DIMO_FIXTURE_PROMPT_SIDE_EFFECT").is_some() => {
                 use std::io::Write;
                 let path = std::env::var_os("DIMO_FIXTURE_PROMPT_SIDE_EFFECT").unwrap();
@@ -189,6 +234,11 @@ async fn main() -> std::io::Result<()> {
                 writeln!(file, "applied")?;
                 return Ok(());
             }
+            "session/prompt" if rebind_mode.is_some() => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"stopReason": "end_turn"}
+            }),
             "session/close" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             "session/list" if session_discovery => json!({
                 "jsonrpc": "2.0",

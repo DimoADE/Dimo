@@ -738,4 +738,66 @@ describe('GeneralSettings Agent model catalogs', () => {
       await screen.findByTestId('session-creation-status-card')
     ).toBeInTheDocument();
   });
+
+  it('hides collaboration send mode when multi_agent_enabled is false and updates message_send_mode', async () => {
+    const user = userEvent.setup();
+    const { updateAndSaveConfig } = renderSettings('unused', {
+      multi_agent_enabled: false,
+      message_send_mode: 'queue',
+      collaboration_message_send_mode: null,
+    });
+
+    const modeSelect = screen.getByRole('combobox', { name: '消息发送方式' });
+    expect(modeSelect).toHaveTextContent('排队');
+    expect(
+      screen.queryByTestId('collaboration-message-send-mode-row')
+    ).not.toBeInTheDocument();
+
+    await user.click(modeSelect);
+    await user.click(screen.getByRole('option', { name: '插入' }));
+
+    await waitFor(() => {
+      expect(updateAndSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ message_send_mode: 'insert' })
+      );
+    });
+  });
+
+  it('shows collaboration send mode when multi_agent_enabled is true, inherits message_send_mode by default, and allows independent override', async () => {
+    const user = userEvent.setup();
+    const { updateAndSaveConfig } = renderSettings('unused', {
+      multi_agent_enabled: true,
+      message_send_mode: 'queue',
+      collaboration_message_send_mode: null,
+    });
+
+    const mainSelect = screen.getByRole('combobox', { name: '消息发送方式' });
+    const collabSelect = screen.getByRole('combobox', {
+      name: '协作空间发送方式',
+    });
+    expect(mainSelect).toHaveTextContent('排队');
+    expect(collabSelect).toHaveTextContent('排队');
+
+    // Changing main send mode updates inherited collaboration send mode display.
+    await user.click(mainSelect);
+    await user.click(screen.getByRole('option', { name: '插入' }));
+    expect(mainSelect).toHaveTextContent('插入');
+    expect(collabSelect).toHaveTextContent('插入');
+
+    // Independently overriding collaboration send mode back to Queue.
+    await user.click(collabSelect);
+    await user.click(screen.getByRole('option', { name: '排队' }));
+    expect(mainSelect).toHaveTextContent('插入');
+    expect(collabSelect).toHaveTextContent('排队');
+
+    await waitFor(() => {
+      expect(updateAndSaveConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          message_send_mode: 'insert',
+          collaboration_message_send_mode: 'queue',
+        })
+      );
+    });
+  });
 });
+

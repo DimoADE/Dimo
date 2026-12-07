@@ -54,6 +54,7 @@ pub struct HostRuntime {
     pub plugin_control_plane: Arc<PluginControlPlane>,
     pub bots: crate::bot_runtime::BotRuntime,
     pub(crate) domains: Arc<crate::ServerApplicationDomains>,
+    pub secret_vault: Arc<delegation::SecretVault>,
 }
 
 pub struct HostRuntimeParts {
@@ -115,6 +116,11 @@ impl HostRuntime {
                 ));
             }
         }
+        let secret_vault = parts
+            .delegation_broker
+            .as_ref()
+            .map(|broker| broker.secret_vault())
+            .unwrap_or_else(|| Arc::new(delegation::SecretVault::new()));
         let (core, domains) = host_application_core_with_outbox_policy(
             parts.pool,
             parts.conversations,
@@ -155,6 +161,7 @@ impl HostRuntime {
             plugin_control_plane,
             bots,
             domains,
+            secret_vault,
         }
     }
 

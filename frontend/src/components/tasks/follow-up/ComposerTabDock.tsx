@@ -93,11 +93,14 @@ export interface ComposerTabDockProps {
   isQueued?: boolean;
   queuedMessages?: QueuedMessage[];
   delayedMessages?: QueuedMessage[];
+  editingMessageId?: string | null;
+  isAttemptRunning?: boolean;
   canSteerQueued?: boolean;
   steerChannel?: ComposerSteerChannel | null;
   steeringQueued?: boolean;
   onSteerQueuedMessage?: (message: QueuedMessage) => void;
   onEditQueuedMessage?: (message: QueuedMessage) => void;
+  onCancelEditQueuedMessage?: () => void;
   onDeleteQueuedMessage?: (message: QueuedMessage) => void;
   onMoveQueuedMessage?: (message: QueuedMessage, direction: -1 | 1) => void;
   onDelayQueuedMessage?: (message: QueuedMessage, delaySeconds: number) => void;
@@ -133,11 +136,14 @@ export function ComposerTabDock({
   isQueued,
   queuedMessages = [],
   delayedMessages = [],
+  editingMessageId = null,
+  isAttemptRunning,
   canSteerQueued = false,
   steerChannel = null,
   steeringQueued = false,
   onSteerQueuedMessage,
   onEditQueuedMessage,
+  onCancelEditQueuedMessage,
   onDeleteQueuedMessage,
   onMoveQueuedMessage,
   onDelayQueuedMessage,
@@ -234,11 +240,14 @@ export function ComposerTabDock({
           isQueued={isQueued}
           queuedMessages={queuedMessages}
           delayedMessages={delayedMessages}
+          editingMessageId={editingMessageId}
+          isAttemptRunning={isAttemptRunning}
           canSteerQueued={canSteerQueued}
           steerChannel={steerChannel}
           steeringQueued={steeringQueued}
           onSteerQueuedMessage={onSteerQueuedMessage}
           onEditQueuedMessage={onEditQueuedMessage}
+          onCancelEditQueuedMessage={onCancelEditQueuedMessage}
           onDeleteQueuedMessage={onDeleteQueuedMessage}
           onMoveQueuedMessage={onMoveQueuedMessage}
           onDelayQueuedMessage={onDelayQueuedMessage}

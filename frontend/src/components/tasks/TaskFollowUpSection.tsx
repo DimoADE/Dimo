@@ -1,7 +1,7 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentKind } from 'shared/types';
 import { useBranchStatus } from '@/hooks';
 import { useAttemptExecution } from '@/hooks/useAttemptExecution';
@@ -22,6 +22,7 @@ import { toast } from '@/components/ui/toast';
 import { conversationApi } from '@/features/conversation/conversationApi';
 import {
   clearConversationPromptSuggestion,
+  getConversationActiveBinding,
   getConversationAsyncTasks,
   getConversationControlsAgentId,
   getConversationHandoffPending,
@@ -31,7 +32,7 @@ import {
 } from '@/features/conversation/conversationTimelineRegistry';
 import { useConversationTimelineSelector } from '@/features/conversation/useConversationTimeline';
 import { normalizeAgentIdentity } from '@/features/conversation/conversationStore';
-import { sessionsApi } from '@/lib/api';
+import { projectsApi, sessionsApi } from '@/lib/api';
 import { listenToConversationEvents } from '@/features/conversation/events';
 
 import type { Session, Workspace } from 'shared/types';
@@ -46,6 +47,10 @@ import {
   splitConversationStatusNotices,
 } from './follow-up/ComposerTabDock';
 import { ComposerContextFooter } from './follow-up/ComposerContextFooter';
+import {
+  resolveAdditionalDirectoriesSupported,
+  SESSION_EXTRA_DIRECTORIES_QUERY_KEY,
+} from './follow-up/SessionLinkedDirectoriesPopover';
 import { useComposerWorkspaceContext } from './follow-up/useComposerWorkspaceContext';
 import { useComposerWorkspaceSwitcher } from './follow-up/useComposerWorkspaceSwitcher';
 import { ActionBar } from './follow-up/ActionBar';
@@ -62,7 +67,10 @@ import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { useNewSessionDefaultExecutorProfile } from '@/lib/lastSessionAgent';
 import { ConversationStatusDock } from './follow-up/ConversationStatusDock';
 import { AgentQuestionCard } from './follow-up/AgentQuestionCard';
-import { PermissionRequestStack } from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
+import {
+  PermissionRequestStack,
+  type PermissionLinkAndAllowParams,
+} from '@/components/NormalizedConversation/conversation/PermissionRequestCard';
 import { RateLimitRecoveryBanner } from '@/components/NormalizedConversation/RateLimitRecoveryBanner';
 import { sanitizeDependentConfigValues } from './follow-up/SessionConfigOptionSelectors';
 import {
@@ -98,11 +106,7 @@ import {
   isComposerExecutionActive,
   restoreComposerAttachmentsAfterSendFailure,
 } from './follow-up/sessionComposerSubmit';
-import {
-  executeComposerSteer,
-  getQueueSteerChannel,
-  resolveQueuePromoteSteeringTarget,
-} from './follow-up/sessionComposerSteering';
+import { useSessionComposerSteer } from './follow-up/useSessionComposerSteer';
 import { canEnhancePrompt as getCanEnhancePrompt } from './follow-up/sessionComposerPromptEnhancement';
 import { useSessionComposerPromptEnhancement } from './follow-up/useSessionComposerPromptEnhancement';
 import { useSessionComposerContextCompact } from './follow-up/useSessionComposerContextCompact';
@@ -216,6 +220,10 @@ export function TaskFollowUpSection({
   const timelineControlsAgentId = useConversationTimelineSelector(
     activeSessionId,
     getConversationControlsAgentId
+  );
+  const activeBinding = useConversationTimelineSelector(
+    activeSessionId,
+    getConversationActiveBinding
   );
   const previousSessionIdRef = useRef(sessionId);
   useEffect(() => {
@@ -540,6 +548,7 @@ export function TaskFollowUpSection({
     cancelQueue,
     refreshQueueStatus,
     beginEditQueue,
+    cancelEditQueue,
     editingInput,
     moveQueue,
     delayQueue,
@@ -595,15 +604,26 @@ export function TaskFollowUpSection({
   });
   const handleEditQueuedMessage = useCallback(
     (queuedMessage: QueuedMessage) => {
-      beginEditQueue(queuedMessage);
-      setLocalMessage(queuedMessage.data.message ?? '');
-      setAttachedImages((prev) => {
-        prev.forEach(revokeComposerImagePreviewUrl);
-        return queuedMessage.data.images.map(imageAttachmentFromPath);
+      void beginEditQueue(queuedMessage).then((locked) => {
+        if (!locked) return;
+        setLocalMessage(queuedMessage.data.message ?? '');
+        setAttachedImages((prev) => {
+          prev.forEach(revokeComposerImagePreviewUrl);
+          return queuedMessage.data.images.map(imageAttachmentFromPath);
+        });
       });
     },
     [beginEditQueue, setAttachedImages, setLocalMessage]
   );
+  const handleCancelEditQueuedMessage = useCallback(() => {
+    void cancelEditQueue();
+    setLocalMessage('');
+    setAttachedImages((prev) => {
+      const cleanup = clearComposerImageAttachments(prev);
+      cleanup.imagesToRevoke.forEach(revokeComposerImagePreviewUrl);
+      return cleanup.attachments;
+    });
+  }, [cancelEditQueue, setAttachedImages, setLocalMessage]);
 
   const {
     notices: conversationStatusNotices,
@@ -745,6 +765,27 @@ export function TaskFollowUpSection({
     selectedConfigValues,
     ignoreLiveControls: isChangingAgent || isChangingInstance || handoffPending,
   });
+  const liveAdditionalDirectoriesSupported = useMemo(() => {
+    const catalogSupported =
+      catalogQuery.data?.capabilities?.additional_directories ?? null;
+    if (isChangingAgent || handoffPending) {
+      return resolveAdditionalDirectoriesSupported({
+        agentId: executor,
+        catalogSupported,
+      });
+    }
+    return resolveAdditionalDirectoriesSupported({
+      binding: activeBinding,
+      agentId: executor,
+      catalogSupported,
+    });
+  }, [
+    activeBinding,
+    catalogQuery.data?.capabilities?.additional_directories,
+    executor,
+    handoffPending,
+    isChangingAgent,
+  ]);
   useEffect(() => {
     if (
       !isNewSessionMode &&
@@ -922,78 +963,65 @@ export function TaskFollowUpSection({
     onAfterSendCleanup: handleAfterSendWithSessionControlCleanup,
     onPendingOperationIdChange: setPendingSendOperationId,
   });
-  const [isSteering, setIsSteering] = useState(false);
-  const queueSteerChannel = getQueueSteerChannel({
-    isTurnInFlight: conversationTurnInFlight,
-    steeringSupported: steeringTarget?.mode === 'native',
-    currentTurnId: steeringTarget?.turnId ?? null,
-    deliveryChannel: conversationDeliveryChannel,
-    sessionEnhanceFeedbackOn: Boolean(liveFeedbackOn),
-  });
-  const handleSteerQueuedMessage = useCallback(
-    async (queuedMessage: QueuedMessage) => {
-      if (!sessionId || queuedMessage.status !== 'queued') return;
-      const { agentMessage, message: displayMsg } = queuedMessage.data;
-      const followUp = {
-        message: agentMessage ?? displayMsg,
-        ...(agentMessage !== undefined && agentMessage !== displayMsg
-          ? { displayText: displayMsg }
-          : {}),
-        images: queuedMessage.data.images,
-        pluginActions: queuedMessage.data.pluginActions,
-        fileRefs: queuedMessage.data.fileRefs,
-        modeOverride: queuedMessage.data.modeOverride,
-        configOverrides: queuedMessage.data.configOverrides,
-      };
-      const promoteTarget = resolveQueuePromoteSteeringTarget({
-        queueSteerChannel,
-        steeringTarget,
-        followUp,
-      });
-      setIsSteering(true);
-      try {
-        await executeComposerSteer({
-          sessionId,
-          previousDraft: queuedMessage.data.message,
-          followUp,
-          steeringTarget: promoteTarget,
-          promotedInputId: queuedMessage.id,
-          expectedRevision: Number(queuedMessage.revision),
-          allowInterruptRestart: promoteTarget?.mode === 'interrupt_restart',
-          steer: (args) => conversationApi.steer(args),
-          submitFeedback: (args) => conversationApi.submitFeedback(args),
-          onAfterSuccess: async (meta) => {
-            if (meta?.consumedPromotedInputAtomically) {
-              await refreshQueueStatus();
-            } else {
-              await cancelQueue(queuedMessage);
-            }
-          },
-          onRestoreDraft: () => undefined,
-          onError: setFollowUpError,
-          onToastError: (message) => toast.error(message),
-          messages: {
-            pluginBlocked: t('tasks:composer.steerPluginBlocked'),
-            imagesBlocked: t('tasks:composer.steerImagesBlocked'),
-            turnEnded: t('tasks:composer.steerTurnEnded'),
-            unknown: t('tasks:composer.steerUnknown'),
-            rejected: t('tasks:composer.steerRejected'),
-          },
-        });
-      } finally {
-        setIsSteering(false);
+  const composerReplaceValueRef = useRef<((next: string) => void) | null>(null);
+  const localMessageRef = useRef(localMessage);
+  localMessageRef.current = localMessage;
+
+  const handleClearQueueDraft = useCallback(() => {
+    setLocalMessage('');
+    setAttachedImages((prev) => {
+      const cleanup = clearComposerImageAttachments(prev);
+      cleanup.imagesToRevoke.forEach(revokeComposerImagePreviewUrl);
+      return cleanup.attachments;
+    });
+  }, [setAttachedImages, setLocalMessage]);
+
+  const handleRestoreFailedQueueDraft = useCallback(
+    (draftMessage: string, imagePaths: string[]) => {
+      if (!localMessageRef.current?.trim()) {
+        composerReplaceValueRef.current?.(draftMessage);
+        setLocalMessage(draftMessage);
+      }
+      if (imagePaths.length > 0) {
+        setAttachedImages((current) =>
+          current.length > 0 ? current : imagePaths.map(imageAttachmentFromPath)
+        );
       }
     },
-    [
-      cancelQueue,
-      queueSteerChannel,
-      refreshQueueStatus,
-      sessionId,
-      setFollowUpError,
-      steeringTarget,
-      t,
-    ]
+    [setAttachedImages, setLocalMessage]
   );
+
+  const {
+    isSteering,
+    queueSteerChannel,
+    handleSteerQueuedMessage,
+    handleSteerComposerSubmit,
+  } = useSessionComposerSteer({
+    sessionId,
+    conversationTurnInFlight,
+    isComposerExecutionRunning,
+    steeringTarget,
+    conversationDeliveryChannel,
+    liveFeedbackOn: Boolean(liveFeedbackOn),
+    conflictResolutionInstructions,
+    reviewMarkdown,
+    attachedImagePaths,
+    effectiveExecutorProfile,
+    selectedMode,
+    pendingConfigOverrides,
+    clearStopping,
+    cancelDebouncedSave,
+    saveToScratch,
+    queueMessage,
+    cancelQueue,
+    refreshQueueStatus,
+    onAfterCleanup: handleClearQueueDraft,
+    onSubmitFollowUp,
+    onRestoreDraft: handleRestoreFailedQueueDraft,
+    setFollowUpError,
+    t,
+  });
+
   const { isCompactingContext, canCompactContext, handleCompactContext } =
     useSessionComposerContextCompact({
       sessionId,
@@ -1070,10 +1098,6 @@ export function TaskFollowUpSection({
     isEditable,
   });
 
-  const composerReplaceValueRef = useRef<((next: string) => void) | null>(null);
-  const localMessageRef = useRef(localMessage);
-  localMessageRef.current = localMessage;
-
   const { handleComposerSubmit } = useSessionComposerSubmitActions({
     localMessage,
     conflictResolutionInstructions,
@@ -1083,32 +1107,17 @@ export function TaskFollowUpSection({
     isAttemptRunning: isComposerExecutionRunning,
     isQueued,
     isEditingQueued: Boolean(editingInput),
+    messageSendMode: config?.message_send_mode ?? 'queue',
     canSendFollowUp,
     clearStopping,
     cancelDebouncedSave,
     saveToScratch,
     queueMessage,
-    onAfterQueueCleanup: () => {
-      setLocalMessage('');
-      setAttachedImages((prev) => {
-        const cleanup = clearComposerImageAttachments(prev);
-        cleanup.imagesToRevoke.forEach(revokeComposerImagePreviewUrl);
-        return cleanup.attachments;
-      });
-    },
+    onAfterQueueCleanup: handleClearQueueDraft,
     onSubmitFollowUp,
+    onSteerFollowUp: handleSteerComposerSubmit,
     onQueueError: setFollowUpError,
-    onRestoreFailedQueueDraft: (draftMessage, imagePaths) => {
-      if (!localMessageRef.current?.trim()) {
-        composerReplaceValueRef.current?.(draftMessage);
-        setLocalMessage(draftMessage);
-      }
-      if (imagePaths.length > 0) {
-        setAttachedImages((current) =>
-          current.length > 0 ? current : imagePaths.map(imageAttachmentFromPath)
-        );
-      }
-    },
+    onRestoreFailedQueueDraft: handleRestoreFailedQueueDraft,
   });
 
   const { handleEditorChange } = useSessionComposerEditorChange({
@@ -1190,8 +1199,16 @@ export function TaskFollowUpSection({
 
   const onSendFollowUpRef = useRef(onSendFollowUp);
   onSendFollowUpRef.current = onSendFollowUp;
+  const handleComposerSubmitRef = useRef(handleComposerSubmit);
+  handleComposerSubmitRef.current = handleComposerSubmit;
+  const shouldRouteSendToQueueRef = useRef(false);
+  shouldRouteSendToQueueRef.current = Boolean(editingInput) || isQueued;
 
   const handleStableSendFollowUp = useCallback(() => {
+    if (shouldRouteSendToQueueRef.current) {
+      handleComposerSubmitRef.current(localMessageRef.current ?? '');
+      return;
+    }
     void onSendFollowUpRef.current();
   }, []);
 
@@ -1296,6 +1313,28 @@ export function TaskFollowUpSection({
   const composerContextUsage = useComposerContextUsage(activeSessionId, {
     hidden: isChangingAgent || isChangingInstance || handoffPending,
   });
+  const queryClient = useQueryClient();
+  const { data: allProjects = [] } = useQuery({
+    queryKey: ['projects', 'all'],
+    queryFn: () => projectsApi.getAll(),
+    enabled: pendingPermissions.length > 0,
+    staleTime: 30_000,
+  });
+  const handleLinkAndAllowPermission = useCallback(
+    async ({ target, persistToProject }: PermissionLinkAndAllowParams) => {
+      if (!sessionId) return;
+      const updated = await sessionsApi.addExtraDirectory(sessionId, {
+        targetProjectId: target.matchedProject?.id ?? null,
+        path: target.matchedProject ? null : target.linkPath,
+        persistToProject,
+      });
+      queryClient.setQueryData(
+        [SESSION_EXTRA_DIRECTORIES_QUERY_KEY, sessionId],
+        updated
+      );
+    },
+    [queryClient, sessionId]
+  );
 
   if (!workspaceId) return null;
 
@@ -1356,11 +1395,14 @@ export function TaskFollowUpSection({
               isQueued={queueIndicatorState.isQueued}
               queuedMessages={queueIndicatorState.queuedMessages}
               delayedMessages={queueIndicatorState.delayedMessages}
+              editingMessageId={editingInput?.id ?? null}
+              isAttemptRunning={isComposerExecutionRunning}
               canSteerQueued={Boolean(queueSteerChannel)}
               steerChannel={queueSteerChannel}
               steeringQueued={isSteering}
               onSteerQueuedMessage={handleSteerQueuedMessage}
               onEditQueuedMessage={handleEditQueuedMessage}
+              onCancelEditQueuedMessage={handleCancelEditQueuedMessage}
               onDeleteQueuedMessage={cancelQueue}
               onMoveQueuedMessage={moveQueue}
               onDelayQueuedMessage={delayQueue}
@@ -1382,7 +1424,17 @@ export function TaskFollowUpSection({
           overlay={
             pendingPermissions.length > 0 || visibleAgentQuestion ? (
               <div className="mb-2 space-y-2">
-                <PermissionRequestStack items={pendingPermissions} />
+                <PermissionRequestStack
+                  items={pendingPermissions}
+                  workingDir={composerWorkspacePath}
+                  projects={allProjects}
+                  canLinkPermanently={Boolean(
+                    composerWorkspace.effectiveProjectId
+                  )}
+                  onLinkAndAllow={
+                    sessionId ? handleLinkAndAllowPermission : undefined
+                  }
+                />
                 {visibleAgentQuestion ? (
                   <AgentQuestionCard
                     key={visibleAgentQuestion.request.question_id}
@@ -1407,6 +1459,12 @@ export function TaskFollowUpSection({
           footer={
             <ComposerContextFooter
               useWorktree={isWorktreeWorkspace}
+              workspaceId={workspaceId ?? null}
+              sessionId={sessionId ?? null}
+              projectId={composerWorkspace.effectiveProjectId ?? null}
+              additionalDirectoriesSupported={
+                liveAdditionalDirectoriesSupported ?? undefined
+              }
               projectName={composerProjectName}
               workspacePath={composerWorkspacePath}
               branchName={composerBranchName}

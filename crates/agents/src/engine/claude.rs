@@ -769,6 +769,8 @@ async fn run_sidecar_reader_loop<R>(
                         tool_name,
                         input,
                         decision_reason: str_opt(params, "decisionReason"),
+                        blocked_path: str_opt(params, "blockedPath")
+                            .or_else(|| str_opt(params, "blocked_path")),
                         options: default_claude_permission_options(),
                     }
                 };
@@ -1076,9 +1078,9 @@ impl NativeEngineDriver for ClaudeNativeDriver {
         if let Some(mcp) = request.mcp_servers.filter(|v| v.is_object()) {
             params["mcpServers"] = mcp;
         }
-        if !additional_dirs.is_empty() {
-            params["additionalDirectories"] = json!(additional_dirs);
-        }
+        // Always include `additionalDirectories` (even when empty) so clearing
+        // linked directories on a live session overrides the initial config.
+        params["additionalDirectories"] = json!(additional_dirs);
 
         let send_result = sidecar.request("prompt/send", params).await?;
         if let Some(returned_sid) =

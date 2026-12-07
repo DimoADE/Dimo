@@ -13,8 +13,11 @@ const uninstallLocal = vi.hoisted(() =>
   vi.fn<(id: string) => Promise<unknown[]>>()
 );
 const updateAndSaveConfig = vi.hoisted(() =>
-  vi.fn<(updates: { multi_agent_enabled: boolean }) => Promise<boolean>>()
+  vi.fn<(updates: Record<string, unknown>) => Promise<boolean>>()
 );
+const mockConfigState = vi.hoisted(() => ({
+  current: { multi_agent_enabled: true } as Record<string, unknown>,
+}));
 
 vi.mock('@/lib/api', () => ({
   mcpMarketApi: {
@@ -44,8 +47,8 @@ vi.mock('@/lib/transport', () => ({
 
 vi.mock('@/components/ConfigProvider', () => ({
   useUserSystem: () => ({
-    config: { multi_agent_enabled: true },
-    updateAndSaveConfig: (updates: { multi_agent_enabled: boolean }) =>
+    config: mockConfigState.current,
+    updateAndSaveConfig: (updates: Record<string, unknown>) =>
       updateAndSaveConfig(updates),
   }),
 }));
@@ -103,6 +106,7 @@ function mount() {
 
 describe('StatusBarMcp', () => {
   beforeEach(() => {
+    mockConfigState.current = { multi_agent_enabled: true };
     mcpStatus.mockReset();
     setEnabled.mockReset();
     scanLocal.mockReset();
@@ -376,5 +380,46 @@ describe('StatusBarMcp', () => {
     expect(
       screen.getByRole('button', { name: '管理连接器配置' })
     ).toBeInTheDocument();
+  });
+
+  it('renders current MCP exposure mode and persists updates when switched', async () => {
+    mockConfigState.current = {
+      multi_agent_enabled: true,
+      mcp_exposure_mode: 'deferred_proxy',
+    };
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    const autoRadio = await screen.findByRole('radio', { name: '自动' });
+    const compactRadio = screen.getByRole('radio', { name: '精简' });
+    const fullRadio = screen.getByRole('radio', { name: '完整' });
+
+    expect(compactRadio).toHaveAttribute('aria-checked', 'true');
+    expect(autoRadio).toHaveAttribute('aria-checked', 'false');
+    expect(fullRadio).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(fullRadio);
+    await waitFor(() =>
+      expect(updateAndSaveConfig).toHaveBeenCalledWith({
+        mcp_exposure_mode: 'full',
+      })
+    );
+  });
+
+  it('defaults MCP exposure mode to auto when unset in config', async () => {
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /MCP 服务/ }));
+
+    expect(await screen.findByRole('radio', { name: '自动' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '精简' }));
+    await waitFor(() =>
+      expect(updateAndSaveConfig).toHaveBeenCalledWith({
+        mcp_exposure_mode: 'deferred_proxy',
+      })
+    );
   });
 });

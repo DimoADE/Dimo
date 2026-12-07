@@ -18,10 +18,10 @@ use conversations::{
     },
     collaboration_sidebar as sidebar, member_memory,
 };
+use db::{DbPool, models::collaboration_host_store::CollaborationHostStore};
 use delegation::InMemoryCompanionFeatures;
 use plugins::{CollaborationHost, CollaborationHostError};
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::host::events::{
@@ -31,7 +31,7 @@ use crate::host::events::{
 const SESSION_PANEL_ID: &str = "ai-chat";
 
 pub struct HostCollaborationHost {
-    pool: SqlitePool,
+    store: CollaborationHostStore,
     events: Arc<HostEventBus>,
     runtime: Option<Arc<AgentRuntime>>,
     delivery: std::sync::Mutex<DeliveryContext>,
@@ -41,9 +41,13 @@ pub struct HostCollaborationHost {
 }
 
 impl HostCollaborationHost {
-    pub fn new(pool: SqlitePool, events: Arc<HostEventBus>) -> Self {
+    pub fn new(pool: DbPool, events: Arc<HostEventBus>) -> Self {
+        Self::from_store(CollaborationHostStore::from_pool(pool), events)
+    }
+
+    pub fn from_store(store: CollaborationHostStore, events: Arc<HostEventBus>) -> Self {
         Self {
-            pool,
+            store,
             events,
             runtime: None,
             delivery: std::sync::Mutex::new(DeliveryContext::default()),
@@ -225,15 +229,16 @@ impl CollaborationHost for HostCollaborationHost {
             ) => self.space_memory_op("distill_message", &input).await,
             ("collaboration", "member.config.get" | "member.config_get") => {
                 let member_id = required_text(&input, &["memberId", "member_id"])?;
-                let config = collaboration::load_member_session_config(&self.pool, &member_id)
-                    .await
-                    .map_err(host_error)?;
+                let config =
+                    collaboration::load_member_session_config(self.store.pool(), &member_id)
+                        .await
+                        .map_err(host_error)?;
                 Ok(json!({ "memberId": member_id, "config": config }))
             }
             ("collaboration", "member.config.update" | "member.config_update") => {
                 let member_id = required_text(&input, &["memberId", "member_id"])?;
                 let config = collaboration::set_member_session_config(
-                    &self.pool,
+                    self.store.pool(),
                     &member_id,
                     collaboration::MemberSessionConfig {
                         agent_id: optional_text(&input, &["agentId", "agent_id"]),
@@ -253,10 +258,13 @@ impl CollaborationHost for HostCollaborationHost {
             ("collaboration", "member.session.resolve" | "member.resolve_session") => {
                 let member_id = required_text(&input, &["memberId", "member_id"])?;
                 let thread_id = required_text(&input, &["threadId", "thread_id"])?;
-                let conversation_id =
-                    collaboration::resolve_thread_session(&self.pool, &member_id, &thread_id)
-                        .await
-                        .map_err(host_error)?;
+                let conversation_id = collaboration::resolve_thread_session(
+                    self.store.pool(),
+                    &member_id,
+                    &thread_id,
+                )
+                .await
+                .map_err(host_error)?;
                 Ok(json!({
                     "memberId": member_id,
                     "threadId": thread_id,
@@ -310,7 +318,7 @@ impl CollaborationHost for HostCollaborationHost {
                     })
                 };
                 sidebar::update_member_profile(
-                    &self.pool,
+                    self.store.pool(),
                     &member_id,
                     field("name").as_deref(),
                     field("avatar").as_deref(),
@@ -320,15 +328,11 @@ impl CollaborationHost for HostCollaborationHost {
                 .map_err(host_error)?;
                 self.emit_space_changed(&format!("direct:{member_id}"), Some(&member_id))
                     .await;
-                let group_threads: Vec<String> = sqlx::query_scalar(
-                    r#"SELECT DISTINCT thread_id
-                       FROM collaboration_thread_members
-                       WHERE member_id = ? AND status = 'active' AND thread_id NOT LIKE 'direct:%'"#,
-                )
-                .bind(&member_id)
-                .fetch_all(&self.pool)
-                .await
-                .unwrap_or_default();
+                let group_threads = self
+                    .store
+                    .list_active_group_thread_ids_for_member(&member_id)
+                    .await
+                    .unwrap_or_default();
                 for tid in group_threads {
                     self.emit_space_changed(&tid, Some(&member_id)).await;
                 }
@@ -396,7 +400,7 @@ impl CollaborationHost for HostCollaborationHost {
 
 impl HostCollaborationHost {
     async fn list_roles(&self) -> Result<Value, CollaborationHostError> {
-        let roles = collaboration::list_roles(&self.pool)
+        let roles = collaboration::list_roles(self.store.pool())
             .await
             .map_err(host_error)?;
         Ok(json!({ "roles": roles }))
@@ -422,8 +426,8 @@ impl HostCollaborationHost {
                 .unwrap_or_else(|| json!({})),
         };
         let role = match id {
-            Some(id) => collaboration::update_role(&self.pool, &id, saved).await,
-            None => collaboration::create_role(&self.pool, saved).await,
+            Some(id) => collaboration::update_role(self.store.pool(), &id, saved).await,
+            None => collaboration::create_role(self.store.pool(), saved).await,
         }
         .map_err(host_error)?;
         serde_json::to_value(role).map_err(|error| {
@@ -433,14 +437,14 @@ impl HostCollaborationHost {
 
     async fn delete_role(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let id = required_text(input, &["roleId", "role_id", "id"])?;
-        collaboration::delete_role(&self.pool, &id)
+        collaboration::delete_role(self.store.pool(), &id)
             .await
             .map_err(host_error)?;
         Ok(json!({ "deleted": true }))
     }
 
     async fn list_teams(&self) -> Result<Value, CollaborationHostError> {
-        let teams = collaboration::list_teams(&self.pool)
+        let teams = collaboration::list_teams(self.store.pool())
             .await
             .map_err(host_error)?;
         Ok(json!({ "teams": teams }))
@@ -457,8 +461,8 @@ impl HostCollaborationHost {
             summary: optional_text(input, &["summary"]),
         };
         let team = match id {
-            Some(id) => collaboration::update_team(&self.pool, &id, saved).await,
-            None => collaboration::create_team(&self.pool, saved).await,
+            Some(id) => collaboration::update_team(self.store.pool(), &id, saved).await,
+            None => collaboration::create_team(self.store.pool(), saved).await,
         }
         .map_err(host_error)?;
         serde_json::to_value(team).map_err(|error| {
@@ -468,7 +472,7 @@ impl HostCollaborationHost {
 
     async fn delete_team(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let id = required_text(input, &["teamId", "team_id", "id"])?;
-        collaboration::delete_team(&self.pool, &id)
+        collaboration::delete_team(self.store.pool(), &id)
             .await
             .map_err(host_error)?;
         Ok(json!({ "deleted": true }))
@@ -476,7 +480,7 @@ impl HostCollaborationHost {
 
     async fn list_spaces(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let workspace_id = required_uuid(input, &["workspaceId", "workspace_id"])?;
-        let spaces = collaboration::list_workspace_spaces(&self.pool, workspace_id)
+        let spaces = collaboration::list_workspace_spaces(self.store.pool(), workspace_id)
             .await
             .map_err(host_error)?;
         Ok(json!({ "spaces": spaces }))
@@ -486,7 +490,7 @@ impl HostCollaborationHost {
         let workspace_id = required_uuid(input, &["workspaceId", "workspace_id"])?;
         let operation_id = required_uuid(input, &["operationId", "operation_id"])?;
         let space = collaboration::create_workspace_space(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &text(input, &["name"]),
             operation_id,
@@ -494,7 +498,7 @@ impl HostCollaborationHost {
         .await
         .map_err(host_error)?;
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &space.space_id,
             None,
@@ -521,21 +525,21 @@ impl HostCollaborationHost {
             None
         };
         let mut space = if let Some(name) = name.as_deref() {
-            collaboration::rename_workspace_space(&self.pool, &space_id, name)
+            collaboration::rename_workspace_space(self.store.pool(), &space_id, name)
                 .await
                 .map_err(host_error)?
         } else {
-            collaboration::set_space_lead(&self.pool, &space_id, lead.as_deref())
+            collaboration::set_space_lead(self.store.pool(), &space_id, lead.as_deref())
                 .await
                 .map_err(host_error)?
         };
         if lead_present && name.is_some() {
-            space = collaboration::set_space_lead(&self.pool, &space_id, lead.as_deref())
+            space = collaboration::set_space_lead(self.store.pool(), &space_id, lead.as_deref())
                 .await
                 .map_err(host_error)?;
         }
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             space.workspace_id,
             &space.space_id,
             None,
@@ -554,7 +558,7 @@ impl HostCollaborationHost {
         let nickname = text(input, &["nickname"]);
         let during_create = truthy(input, &["duringCreate", "during_create"]);
         let member = collaboration::host_add_space_member_with_options(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             conversation_id,
             &nickname,
@@ -571,7 +575,7 @@ impl HostCollaborationHost {
         if input.get("teamId").is_some() || input.get("team_id").is_some() {
             let team_id = optional_text(input, &["teamId", "team_id"]);
             let _ = collaboration::set_conversation_persona_team(
-                &self.pool,
+                self.store.pool(),
                 seat_conversation_id,
                 &member.nickname,
                 team_id.as_deref(),
@@ -580,7 +584,7 @@ impl HostCollaborationHost {
             .map_err(host_error)?;
         }
         let identity_member_id = collaboration::identity_member_id_for_conversation(
-            &self.pool,
+            self.store.pool(),
             member.conversation_id.as_deref(),
         )
         .await
@@ -590,12 +594,12 @@ impl HostCollaborationHost {
             .filter(|p| !p.is_empty())
             && let Some(ref mid) = identity_member_id
         {
-            let existing_cfg = collaboration::load_member_session_config(&self.pool, mid)
+            let existing_cfg = collaboration::load_member_session_config(self.store.pool(), mid)
                 .await
                 .ok()
                 .flatten();
             let _ = collaboration::set_member_session_config(
-                &self.pool,
+                self.store.pool(),
                 mid,
                 collaboration::MemberSessionConfig {
                     agent_id: existing_cfg.as_ref().and_then(|c| c.agent_id.clone()),
@@ -609,17 +613,17 @@ impl HostCollaborationHost {
             .await;
         }
         let is_supervisor = if let Some(ref mid) = identity_member_id {
-            collaboration::is_member_supervisor(&self.pool, mid)
+            collaboration::is_member_supervisor(self.store.pool(), mid)
                 .await
                 .unwrap_or(false)
         } else {
             false
         };
-        let workspace_id = collaboration::space_workspace_id(&self.pool, &space_id)
+        let workspace_id = collaboration::space_workspace_id(self.store.pool(), &space_id)
             .await
             .map_err(host_error)?;
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &space_id,
             Some(member.member_id.clone()),
@@ -678,7 +682,7 @@ impl HostCollaborationHost {
             }
         }
         let member = collaboration::host_create_space_member(
-            &self.pool,
+            self.store.pool(),
             collaboration::HostCreateSpaceMember {
                 workspace_id,
                 space_id,
@@ -695,7 +699,7 @@ impl HostCollaborationHost {
         .await
         .map_err(host_error)?;
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &target_space_id,
             Some(member.member_id.clone()),
@@ -720,7 +724,7 @@ impl HostCollaborationHost {
             .map(str::to_string);
         if let Some(conversation) = conversation
             && let Some(identity_id) =
-                sidebar::identity_member_of_conversation(&self.pool, &conversation)
+                sidebar::identity_member_of_conversation(self.store.pool(), &conversation)
                     .await
                     .map_err(host_error)?
         {
@@ -732,7 +736,7 @@ impl HostCollaborationHost {
             let color = optional_text(input, &["color"]);
             if avatar.is_some() || color.is_some() {
                 sidebar::update_member_profile(
-                    &self.pool,
+                    self.store.pool(),
                     &identity_id,
                     None,
                     avatar.as_deref(),
@@ -741,9 +745,10 @@ impl HostCollaborationHost {
                 .await
                 .map_err(host_error)?;
             }
-            let is_supervisor = collaboration::is_member_supervisor(&self.pool, &identity_id)
-                .await
-                .unwrap_or(false);
+            let is_supervisor =
+                collaboration::is_member_supervisor(self.store.pool(), &identity_id)
+                    .await
+                    .unwrap_or(false);
             if let Some(object) = value.as_object_mut() {
                 object.insert("identity_member_id".into(), json!(identity_id));
                 object.insert(
@@ -763,7 +768,7 @@ impl HostCollaborationHost {
         let operation_id = required_uuid(input, &["operationId", "operation_id"])?;
         let nickname = optional_text(input, &["nickname"]);
         let member = collaboration::host_move_space_member(
-            &self.pool,
+            self.store.pool(),
             &from_space_id,
             &to_space_id,
             conversation_id,
@@ -772,11 +777,11 @@ impl HostCollaborationHost {
         )
         .await
         .map_err(host_error)?;
-        let workspace_id = collaboration::space_workspace_id(&self.pool, &to_space_id)
+        let workspace_id = collaboration::space_workspace_id(self.store.pool(), &to_space_id)
             .await
             .map_err(host_error)?;
         let from_evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &from_space_id,
             Some(member.member_id.clone()),
@@ -785,7 +790,7 @@ impl HostCollaborationHost {
         self.events
             .emit(COLLABORATION_SPACE_CHANGED_EVENT, from_evt);
         let to_evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &to_space_id,
             Some(member.member_id.clone()),
@@ -841,7 +846,7 @@ impl HostCollaborationHost {
             })
             .unwrap_or_default();
         let result = collaboration::host_batch_delete_space_items(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             space_ids,
             member_targets,
@@ -862,7 +867,7 @@ impl HostCollaborationHost {
         );
         for deleted_space_id in &result.deleted_space_ids {
             let evt = collaboration::latest_space_changed_event(
-                &self.pool,
+                self.store.pool(),
                 workspace_id,
                 deleted_space_id,
                 Some("batch_delete".to_string()),
@@ -883,7 +888,7 @@ impl HostCollaborationHost {
             &["conversationId", "conversation_id", "callerId", "caller_id"],
         )?;
         let member = collaboration::set_space_identity(
-            &self.pool,
+            self.store.pool(),
             caller_id,
             &space_id,
             &text(input, &["nickname"]),
@@ -891,11 +896,11 @@ impl HostCollaborationHost {
         )
         .await
         .map_err(host_error)?;
-        let workspace_id = collaboration::space_workspace_id(&self.pool, &space_id)
+        let workspace_id = collaboration::space_workspace_id(self.store.pool(), &space_id)
             .await
             .map_err(host_error)?;
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &space_id,
             Some(member.member_id.clone()),
@@ -910,12 +915,12 @@ impl HostCollaborationHost {
     async fn list_members(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let space_id = required_text(input, &["spaceId", "space_id"])?;
         let members =
-            collaboration::list_space_members(&self.pool, &space_id, MessageAudience::User)
+            collaboration::list_space_members(self.store.pool(), &space_id, MessageAudience::User)
                 .await
                 .map_err(host_error)?;
         // Seats are per-space projections; the bot identity is what owns the
         // name/avatar and is stable across DM and group seats.
-        let listed = sidebar::enrich_space_members_batch(&self.pool, &space_id, members)
+        let listed = sidebar::enrich_space_members_batch(self.store.pool(), &space_id, members)
             .await
             .map_err(host_error)?;
         Ok(json!({ "members": listed }))
@@ -941,7 +946,7 @@ impl HostCollaborationHost {
                 .and_then(Value::as_i64)
         };
         let window = collaboration::list_space_messages_window(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             since_seq,
             before_seq,
@@ -951,13 +956,16 @@ impl HostCollaborationHost {
         )
         .await
         .map_err(host_error)?;
-        let scheduled = collaboration::list_space_scheduled_messages(&self.pool, &space_id)
+        let scheduled = collaboration::list_space_scheduled_messages(self.store.pool(), &space_id)
             .await
             .unwrap_or_default();
-        let cards =
-            conversations::collaboration_cards::list_cards(&self.pool, Some(&space_id), false)
-                .await
-                .unwrap_or_default();
+        let cards = conversations::collaboration_cards::list_cards(
+            self.store.pool(),
+            Some(&space_id),
+            false,
+        )
+        .await
+        .unwrap_or_default();
         Ok(json!({
             "messages": window.messages,
             "scheduled": scheduled,
@@ -972,7 +980,7 @@ impl HostCollaborationHost {
         input: &Value,
     ) -> Result<Value, CollaborationHostError> {
         let space_id = required_text(input, &["spaceId", "space_id"])?;
-        let scheduled = collaboration::list_space_scheduled_messages(&self.pool, &space_id)
+        let scheduled = collaboration::list_space_scheduled_messages(self.store.pool(), &space_id)
             .await
             .map_err(host_error)?;
         Ok(json!({ "scheduled": scheduled }))
@@ -984,9 +992,10 @@ impl HostCollaborationHost {
     ) -> Result<Value, CollaborationHostError> {
         let space_id = required_text(input, &["spaceId", "space_id"])?;
         let id = required_text(input, &["id", "messageId", "message_id"])?;
-        let cancelled = collaboration::cancel_space_scheduled_message(&self.pool, &space_id, &id)
-            .await
-            .map_err(host_error)?;
+        let cancelled =
+            collaboration::cancel_space_scheduled_message(self.store.pool(), &space_id, &id)
+                .await
+                .map_err(host_error)?;
         self.emit_space_changed(&space_id, None).await;
         Ok(json!({ "cancelled": cancelled }))
     }
@@ -1003,7 +1012,7 @@ impl HostCollaborationHost {
             .or_else(|| input.get("delay_seconds"))
             .and_then(Value::as_i64);
         let updated = collaboration::update_space_scheduled_message(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             &id,
             content.as_deref(),
@@ -1024,7 +1033,7 @@ impl HostCollaborationHost {
         input: &Value,
         limit: Option<i64>,
     ) -> Result<Value, CollaborationHostError> {
-        let (conversation, member) = sidebar::dm_conversation(&self.pool, thread_id)
+        let (conversation, member) = sidebar::dm_conversation(self.store.pool(), thread_id)
             .await
             .map_err(host_error)?
             .ok_or_else(|| CollaborationHostError::new("not_found", "direct thread not found"))?;
@@ -1048,7 +1057,7 @@ impl HostCollaborationHost {
             limit
         };
         let dm_window = sidebar::list_dm_messages_window(
-            &self.pool,
+            self.store.pool(),
             conversation,
             since,
             before_seq,
@@ -1061,9 +1070,10 @@ impl HostCollaborationHost {
         let oldest_seq = dm_window.oldest_seq;
         let messages = dm_window.messages;
         let message_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
-        let receipts_by_msg = collaboration::list_message_receipts_batch(&self.pool, &message_ids)
-            .await
-            .unwrap_or_default();
+        let receipts_by_msg =
+            collaboration::list_message_receipts_batch(self.store.pool(), &message_ids)
+                .await
+                .unwrap_or_default();
         let mut messages = messages
             .into_iter()
             .map(|message| {
@@ -1126,13 +1136,20 @@ impl HostCollaborationHost {
                 item
             })
             .collect::<Vec<_>>();
-        collaboration::attach_reactions_to_json_messages(&self.pool, thread_id, &mut messages)
-            .await
-            .map_err(host_error)?;
-        let cards =
-            conversations::collaboration_cards::list_cards(&self.pool, Some(thread_id), false)
-                .await
-                .unwrap_or_default();
+        collaboration::attach_reactions_to_json_messages(
+            self.store.pool(),
+            thread_id,
+            &mut messages,
+        )
+        .await
+        .map_err(host_error)?;
+        let cards = conversations::collaboration_cards::list_cards(
+            self.store.pool(),
+            Some(thread_id),
+            false,
+        )
+        .await
+        .unwrap_or_default();
         Ok(json!({
             "messages": messages,
             "scheduled": [],
@@ -1154,7 +1171,7 @@ impl HostCollaborationHost {
         let operation_id = required_uuid(input, &["operationId", "operation_id"])?;
         let delivery = self.delivery.lock().expect("delivery").clone();
         let (posted, _workspace_id, member) = collaboration::post_direct_message_with(
-            &self.pool,
+            self.store.pool(),
             collaboration::PostDirectMessage {
                 thread_id: thread_id.to_string(),
                 content: text(input, &["content"]),
@@ -1181,7 +1198,7 @@ impl HostCollaborationHost {
             .collect();
         if !mention_targets.is_empty()
             && let Err(error) = collaboration::post_to_space_with(
-                &self.pool,
+                self.store.pool(),
                 collaboration::PostToSpace {
                     caller_id: None,
                     space_id: thread_id.to_string(),
@@ -1202,9 +1219,10 @@ impl HostCollaborationHost {
             );
         }
 
-        let real_receipts = collaboration::list_message_receipts(&self.pool, &posted.message_id)
-            .await
-            .map_err(host_error)?;
+        let real_receipts =
+            collaboration::list_message_receipts(self.store.pool(), &posted.message_id)
+                .await
+                .map_err(host_error)?;
         self.events.emit(
             COLLABORATION_RECEIPTS_CHANGED_EVENT,
             json!({ "spaceId": thread_id, "messageId": posted.message_id, "receipts": real_receipts }),
@@ -1240,7 +1258,7 @@ impl HostCollaborationHost {
             .and_then(Value::as_i64);
         let delivery = self.delivery.lock().expect("delivery").clone();
         let posted = collaboration::post_to_space_delayed_with(
-            &self.pool,
+            self.store.pool(),
             collaboration::PostToSpace {
                 caller_id: None,
                 space_id: space_id.clone(),
@@ -1255,12 +1273,16 @@ impl HostCollaborationHost {
         )
         .await
         .map_err(host_error)?;
-        let workspace_id = collaboration::space_workspace_id(&self.pool, &space_id)
+        let workspace_id = collaboration::space_workspace_id(self.store.pool(), &space_id)
             .await
             .map_err(host_error)?;
-        let evt =
-            collaboration::latest_space_changed_event(&self.pool, workspace_id, &space_id, None)
-                .await;
+        let evt = collaboration::latest_space_changed_event(
+            self.store.pool(),
+            workspace_id,
+            &space_id,
+            None,
+        )
+        .await;
         self.events.emit(COLLABORATION_SPACE_CHANGED_EVENT, evt);
         serde_json::to_value(posted).map_err(|error| {
             CollaborationHostError::new("conversation_control_failed", error.to_string())
@@ -1280,7 +1302,7 @@ impl HostCollaborationHost {
             ));
         }
         let reactions = collaboration::toggle_space_reaction(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             &message_id,
             collaboration::SPACE_REACTION_USER_ACTOR,
@@ -1312,7 +1334,7 @@ impl HostCollaborationHost {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let receipts = collaboration::list_message_receipts(&self.pool, &message_id)
+        let receipts = collaboration::list_message_receipts(self.store.pool(), &message_id)
             .await
             .map_err(host_error)?;
         self.events.emit(
@@ -1337,7 +1359,7 @@ impl HostCollaborationHost {
                 "writeAccess must be write_isolated or write_serialized",
             )
         })?;
-        collaboration::set_member_write_access(&self.pool, &member_id, access)
+        collaboration::set_member_write_access(self.store.pool(), &member_id, access)
             .await
             .map_err(host_error)?;
         Ok(json!({ "memberId": member_id, "writeAccess": access.as_str() }))
@@ -1356,13 +1378,16 @@ impl HostCollaborationHost {
                 "conversation_id",
             ],
         );
-        let supervisor_member_id =
-            sidebar::set_workspace_supervisor(&self.pool, workspace_id, member_ref.as_deref())
-                .await
-                .map_err(host_error)?;
+        let supervisor_member_id = sidebar::set_workspace_supervisor(
+            self.store.pool(),
+            workspace_id,
+            member_ref.as_deref(),
+        )
+        .await
+        .map_err(host_error)?;
         let unassigned_id = collaboration::unassigned_space_id(workspace_id);
         let evt = collaboration::latest_space_changed_event(
-            &self.pool,
+            self.store.pool(),
             workspace_id,
             &unassigned_id,
             supervisor_member_id.clone(),
@@ -1384,7 +1409,7 @@ impl HostCollaborationHost {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let cards = conversations::collaboration_cards::list_cards(
-            &self.pool,
+            self.store.pool(),
             space_id.as_deref(),
             pending_only,
         )
@@ -1412,7 +1437,7 @@ impl HostCollaborationHost {
             .unwrap_or(false);
         let answer = optional_text(input, &["answer", "note"]);
         let mut card = conversations::collaboration_cards::resolve_card(
-            &self.pool,
+            self.store.pool(),
             &card_id,
             // Host/UI calls are always the user (the human owner).
             conversations::collaboration_cards::CardActor::User,
@@ -1488,12 +1513,17 @@ impl HostCollaborationHost {
                     }
                     if !answered_in_memory {
                         let _ = conversations::collaboration_cards::deliver_card_reply(
-                            &self.pool, &card.id, None, &delivery,
+                            self.store.pool(),
+                            &card.id,
+                            None,
+                            &delivery,
                         )
                         .await;
-                        if let Ok(Some(reloaded)) =
-                            conversations::collaboration_cards::load_card(&self.pool, &card.id)
-                                .await
+                        if let Ok(Some(reloaded)) = conversations::collaboration_cards::load_card(
+                            self.store.pool(),
+                            &card.id,
+                        )
+                        .await
                         {
                             card = reloaded;
                         }
@@ -1564,12 +1594,17 @@ impl HostCollaborationHost {
                     }
                     if !answered_live {
                         let _ = conversations::collaboration_cards::deliver_card_reply(
-                            &self.pool, &card.id, None, &delivery,
+                            self.store.pool(),
+                            &card.id,
+                            None,
+                            &delivery,
                         )
                         .await;
-                        if let Ok(Some(reloaded)) =
-                            conversations::collaboration_cards::load_card(&self.pool, &card.id)
-                                .await
+                        if let Ok(Some(reloaded)) = conversations::collaboration_cards::load_card(
+                            self.store.pool(),
+                            &card.id,
+                        )
+                        .await
                         {
                             card = reloaded;
                         }
@@ -1583,7 +1618,7 @@ impl HostCollaborationHost {
     }
 
     async fn sidebar_op(&self, op: &str, input: &Value) -> Result<Value, CollaborationHostError> {
-        let (value, changed_space) = sidebar::execute_sidebar_op(&self.pool, op, input)
+        let (value, changed_space) = sidebar::execute_sidebar_op(self.store.pool(), op, input)
             .await
             .map_err(host_error)?;
         if let Some(space_id) = changed_space {
@@ -1597,7 +1632,7 @@ impl HostCollaborationHost {
         op: &str,
         input: &Value,
     ) -> Result<Value, CollaborationHostError> {
-        let (value, changed) = member_memory::execute_space_memory_op(&self.pool, op, input)
+        let (value, changed) = member_memory::execute_space_memory_op(self.store.pool(), op, input)
             .await
             .map_err(host_error)?;
         if let Some((space_id, member_id)) = changed {
@@ -1618,10 +1653,15 @@ impl HostCollaborationHost {
             .or_else(|| input.get("after_seq"))
             .and_then(Value::as_i64);
         let limit = input.get("limit").and_then(Value::as_i64);
-        let res =
-            collaboration::list_space_events(&self.pool, &space_id, caller_id, after_seq, limit)
-                .await
-                .map_err(host_error)?;
+        let res = collaboration::list_space_events(
+            self.store.pool(),
+            &space_id,
+            caller_id,
+            after_seq,
+            limit,
+        )
+        .await
+        .map_err(host_error)?;
         serde_json::to_value(res).map_err(|error| {
             CollaborationHostError::new("conversation_control_failed", error.to_string())
         })
@@ -1629,7 +1669,7 @@ impl HostCollaborationHost {
 
     async fn receipts(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let message_id = required_text(input, &["messageId", "message_id"])?;
-        let receipts = collaboration::list_message_receipts(&self.pool, &message_id)
+        let receipts = collaboration::list_message_receipts(self.store.pool(), &message_id)
             .await
             .map_err(host_error)?;
         Ok(json!({ "messageId": message_id, "receipts": receipts }))
@@ -1643,7 +1683,7 @@ impl HostCollaborationHost {
             .and_then(|raw| Uuid::parse_str(&raw).ok());
         let delivery = self.delivery.lock().expect("delivery").clone();
         let cancelled = collaboration::cancel_space_turn_with(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             message_id.as_deref(),
             turn_id.as_deref(),
@@ -1664,7 +1704,7 @@ impl HostCollaborationHost {
             .map(Ok)
             .unwrap_or_else(|| required_text(input, &["spaceId", "space_id"]))?;
         let preview = collaboration::preview_space_wake(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             None,
             &text(input, &["content"]),
@@ -1687,7 +1727,7 @@ impl HostCollaborationHost {
         let warmer = self.warmup.lock().expect("warmup").clone();
         let hot_groups = self.hot_groups.lock().expect("hot groups").clone();
         match collaboration::warmup_space_members(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             &text(input, &["content"]),
             &string_list(input, &["to"]),
@@ -1711,7 +1751,7 @@ impl HostCollaborationHost {
         let limit = input.get("limit").and_then(Value::as_i64);
         let delivery = self.delivery.lock().expect("delivery").clone();
         let items = collaboration::list_space_collection_with(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             None,
             limit,
@@ -1737,7 +1777,7 @@ impl HostCollaborationHost {
             .unwrap_or_else(Uuid::new_v4);
         let delivery = self.delivery.lock().expect("delivery").clone();
         let item = collaboration::add_to_space_collection_with(
-            &self.pool,
+            self.store.pool(),
             collaboration::AddSpaceCollectionItem {
                 caller_id: None,
                 space_id: space_id.clone(),
@@ -1763,7 +1803,7 @@ impl HostCollaborationHost {
         let item_id = required_text(input, &["itemId", "item_id", "id"])?;
         let delivery = self.delivery.lock().expect("delivery").clone();
         let item = collaboration::read_space_collection_item_with(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             &item_id,
             None,
@@ -1784,7 +1824,7 @@ impl HostCollaborationHost {
         let note = text(input, &["note"]);
         let delivery = self.delivery.lock().expect("delivery").clone();
         let item = collaboration::update_space_collection_item_note_with(
-            &self.pool,
+            self.store.pool(),
             &space_id,
             &item_id,
             &note,
@@ -1804,7 +1844,10 @@ impl HostCollaborationHost {
         let item_id = required_text(input, &["itemId", "item_id", "id"])?;
         let delivery = self.delivery.lock().expect("delivery").clone();
         collaboration::remove_space_collection_item_with(
-            &self.pool, &space_id, &item_id, &delivery,
+            self.store.pool(),
+            &space_id,
+            &item_id,
+            &delivery,
         )
         .await
         .map_err(host_error)?;
@@ -1814,28 +1857,23 @@ impl HostCollaborationHost {
 
     async fn list_conversations(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let workspace_id = required_uuid(input, &["workspaceId", "workspace_id"])?;
-        let conversations = collaboration::list_workspace_conversations(&self.pool, workspace_id)
-            .await
-            .map_err(host_error)?;
+        let conversations =
+            collaboration::list_workspace_conversations(self.store.pool(), workspace_id)
+                .await
+                .map_err(host_error)?;
         Ok(json!({ "conversations": conversations }))
     }
 
     async fn focus_conversation(&self, input: &Value) -> Result<Value, CollaborationHostError> {
         let conversation_id = required_uuid(input, &["conversationId", "conversation_id"])?;
-        let located = sqlx::query_as::<_, (Uuid, Uuid)>(
-            r#"SELECT s.workspace_id, w.project_id
-               FROM sessions s
-               JOIN workspaces w ON w.id = s.workspace_id
-               WHERE s.id = ? AND s.deleted_at IS NULL
-               LIMIT 1"#,
-        )
-        .bind(conversation_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| {
-            CollaborationHostError::new("conversation_control_failed", error.to_string())
-        })?;
-        let Some((workspace_id, project_id)) = located else {
+        let located = self
+            .store
+            .locate_conversation(conversation_id)
+            .await
+            .map_err(|error| {
+                CollaborationHostError::new("conversation_control_failed", error.to_string())
+            })?;
+        let Some(located) = located else {
             return Err(CollaborationHostError::new(
                 "not_found",
                 "conversation was not found",
@@ -1850,8 +1888,8 @@ impl HostCollaborationHost {
         self.events.emit(
             "workspace-focus-conversation",
             json!({
-                "project_id": project_id,
-                "workspace_id": workspace_id,
+                "project_id": located.project_id,
+                "workspace_id": located.workspace_id,
                 "conversation_id": conversation_id,
                 "panel_id": SESSION_PANEL_ID,
                 "window_label": window_label,
@@ -1863,9 +1901,11 @@ impl HostCollaborationHost {
 
 impl HostCollaborationHost {
     async fn emit_space_changed(&self, space_id: &str, member_id: Option<&str>) {
-        if let Ok(workspace_id) = collaboration::space_workspace_id(&self.pool, space_id).await {
+        if let Ok(workspace_id) =
+            collaboration::space_workspace_id(self.store.pool(), space_id).await
+        {
             let evt = collaboration::latest_space_changed_event(
-                &self.pool,
+                self.store.pool(),
                 workspace_id,
                 space_id,
                 member_id.map(str::to_string),
@@ -1877,32 +1917,21 @@ impl HostCollaborationHost {
 
     /// Default agent for a member created without role or agent (compat path).
     async fn default_member_agent(&self) -> String {
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT agent_id FROM agent_membership
-               WHERE enabled = 1 AND retired = 0
-               ORDER BY position ASC, agent_id ASC LIMIT 1"#,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "codex".to_string())
+        self.store
+            .first_enabled_agent_id()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "codex".to_string())
     }
 
     async fn enabled_agents(&self) -> Result<Value, CollaborationHostError> {
-        let rows = sqlx::query_as::<_, (String,)>(
-            r#"SELECT agent_id FROM agent_membership
-               WHERE enabled = 1 AND retired = 0
-               ORDER BY position ASC, agent_id ASC"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| {
+        let agent_ids = self.store.list_enabled_agent_ids().await.map_err(|error| {
             CollaborationHostError::new("conversation_control_failed", error.to_string())
         })?;
-        let agents: Vec<Value> = rows
+        let agents: Vec<Value> = agent_ids
             .into_iter()
-            .map(|(agent_id,)| json!({ "agent_id": agent_id, "name": agent_id }))
+            .map(|agent_id| json!({ "agent_id": agent_id, "name": agent_id }))
             .collect();
         Ok(json!({ "agents": agents }))
     }
@@ -1918,7 +1947,7 @@ impl HostCollaborationHost {
         let raw_instance_id = text(input, &["providerInstanceId", "provider_instance_id"]);
         let provider_instance_id =
             (!raw_instance_id.is_empty()).then_some(raw_instance_id.as_str());
-        let pool = &self.pool;
+        let pool = self.store.pool();
         let instant = match conversations::resolve_instant_capability_catalog_for_provider_instance(
             pool,
             &agent_id,
@@ -2123,63 +2152,23 @@ fn string_list(input: &Value, keys: &[&str]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
-
-    use db::models::session::{CreateSession, Session};
     use delegation::DelegationScope;
     use plugins::CollaborationHost;
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use super::*;
     use crate::host::events::COLLABORATION_SPACE_CHANGED_EVENT;
 
-    async fn setup_pool() -> SqlitePool {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+    async fn setup_pool() -> DbPool {
+        CollaborationHostStore::in_memory_migrated_pool_for_tests()
+            .await
             .unwrap()
-            .foreign_keys(false);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .unwrap();
-        sqlx::migrate!("../../crates/db/migrations")
-            .run(&pool)
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool
     }
 
-    async fn create_session(pool: &SqlitePool, id: Uuid, workspace: Uuid, title: &str) {
-        sqlx::query(
-            "INSERT OR IGNORE INTO workspaces (id, project_id, task_id, branch, name)
-             VALUES (?, ?, ?, 'main', 'ws')",
-        )
-        .bind(workspace)
-        .bind(Uuid::new_v4())
-        .bind(Uuid::new_v4())
-        .execute(pool)
-        .await
-        .unwrap();
-        Session::create(
-            pool,
-            &CreateSession {
-                executor: None,
-                agent_id: Some(AgentId::parse("codex").unwrap()),
-                provider_instance_id: None,
-                task_id: None,
-                name: Some(title.to_string()),
-                initial_prompt: None,
-                status: None,
-            },
-            id,
-            workspace,
-        )
-        .await
-        .unwrap();
+    async fn create_session(pool: &DbPool, id: Uuid, workspace: Uuid, title: &str) {
+        CollaborationHostStore::from_pool(pool.clone())
+            .seed_workspace_and_session_for_tests(id, workspace, title)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2267,14 +2256,10 @@ mod tests {
             a.to_string(),
             "group seat must not take the direct session"
         );
-        let direct_seat: Option<String> = sqlx::query_scalar(
-            "SELECT conversation_id FROM collaboration_space_members WHERE space_id = ? AND conversation_id = ?",
-        )
-        .bind(&direct_space)
-        .bind(a.to_string())
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
+        let direct_seat = CollaborationHostStore::from_pool(pool.clone())
+            .find_space_member_conversation_id(&direct_space, &a.to_string())
+            .await
+            .unwrap();
         assert_eq!(direct_seat.as_deref(), Some(a.to_string().as_str()));
         let member = db::models::collaboration_identity::member_id_for_conversation(a);
         let direct = host
@@ -3170,12 +3155,10 @@ mod tests {
         assert_eq!(members_arr.len(), 1);
         assert_eq!(members_arr[0]["nickname"], "KeepBot");
 
-        let archived_status: String =
-            sqlx::query_scalar("SELECT status FROM sessions WHERE id = ?")
-                .bind(conv_archive)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let archived_status = CollaborationHostStore::from_pool(pool.clone())
+            .find_session_status(conv_archive)
+            .await
+            .unwrap();
         assert_eq!(archived_status, "archived");
     }
 
@@ -3201,12 +3184,10 @@ mod tests {
         assert!(member["member_id"].as_str().is_some());
         assert!(member["space_id"].as_str().is_some());
         let conv = Uuid::parse_str(member["conversation_id"].as_str().unwrap()).unwrap();
-        let agent: Option<String> =
-            sqlx::query_scalar("SELECT agent_id FROM sessions WHERE id = ?")
-                .bind(conv)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let agent = CollaborationHostStore::from_pool(pool.clone())
+            .find_session_agent_id(conv)
+            .await
+            .unwrap();
         assert!(
             agent.is_some_and(|a| !a.is_empty()),
             "default agent applied"
@@ -3230,7 +3211,7 @@ mod tests {
         assert_eq!(explicit["nickname"], "Explicit");
     }
 
-    async fn card_fixture() -> (SqlitePool, HostCollaborationHost, String, Uuid) {
+    async fn card_fixture() -> (DbPool, HostCollaborationHost, String, Uuid) {
         let pool = setup_pool().await;
         let host = HostCollaborationHost::new(pool.clone(), Arc::new(HostEventBus::new()));
         let workspace = Uuid::new_v4();
@@ -3249,7 +3230,7 @@ mod tests {
         (pool, host, space.space_id, a)
     }
 
-    async fn post_ask(pool: &SqlitePool, space: &str, caller: Uuid, payload: Value) -> String {
+    async fn post_ask(pool: &DbPool, space: &str, caller: Uuid, payload: Value) -> String {
         conversations::collaboration_cards::post_card(
             pool,
             conversations::collaboration_cards::PostCard {
@@ -3412,7 +3393,7 @@ mod tests {
         }
     }
 
-    async fn sidebar_host() -> (SqlitePool, HostCollaborationHost, Uuid) {
+    async fn sidebar_host() -> (DbPool, HostCollaborationHost, Uuid) {
         let pool = setup_pool().await;
         let host = HostCollaborationHost::new(pool.clone(), Arc::new(HostEventBus::new()));
         let workspace = Uuid::new_v4();
@@ -3451,23 +3432,15 @@ mod tests {
     #[tokio::test]
     async fn space_warmup_starts_no_turn_and_writes_no_message() {
         let (pool, host, workspace) = sidebar_host().await;
+        let store = CollaborationHostStore::from_pool(pool);
         let space = new_space(&host, workspace, "g1").await;
         let warmer = Arc::new(RecordingWarmer {
             calls: std::sync::Mutex::new(Vec::new()),
         });
         host.install_session_warmup(warmer.clone());
         host.install_hot_groups(Arc::new(collaboration::HotGroupTracker::default()));
-        let before: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collaboration_space_messages WHERE space_id = ?",
-        )
-        .bind(&space)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let turns_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_turns")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let before = store.count_space_messages(&space).await.unwrap();
+        let turns_before = store.count_conversation_turns().await.unwrap();
         let result = call(
             &host,
             "space.warmup",
@@ -3475,17 +3448,8 @@ mod tests {
         )
         .await;
         assert!(result["nicknames"].as_array().is_some());
-        let after: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collaboration_space_messages WHERE space_id = ?",
-        )
-        .bind(&space)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let turns_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_turns")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let after = store.count_space_messages(&space).await.unwrap();
+        let turns_after = store.count_conversation_turns().await.unwrap();
         assert_eq!(after, before);
         assert_eq!(turns_after, turns_before);
         let dm = call(
@@ -3714,16 +3678,17 @@ mod tests {
         let items = first["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|item| item["unread_count"] == json!(0)));
-        sqlx::query(
-            "INSERT INTO collaboration_space_messages (id, space_id, seq, envelope_json, created_at, origin)
-             VALUES (?, ?, 2, ?, '2999-01-01T00:00:00Z', 'agent')",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&a)
-        .bind(json!({ "content": "hello  from\nagent" }).to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        CollaborationHostStore::from_pool(pool.clone())
+            .insert_space_message_for_tests(
+                &Uuid::new_v4().to_string(),
+                &a,
+                2,
+                &json!({ "content": "hello  from\nagent" }).to_string(),
+                "2999-01-01T00:00:00Z",
+                "agent",
+            )
+            .await
+            .unwrap();
         call(
             &host,
             "thread.update",
@@ -3765,18 +3730,10 @@ mod tests {
     #[tokio::test]
     async fn create_member_yields_one_dm_session_and_one_direct_thread_only() {
         let (pool, host, workspace) = sidebar_host().await;
+        let store = CollaborationHostStore::from_pool(pool);
         let space = new_space(&host, workspace, "g").await;
-        let count = |sql: &'static str| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, i64>(sql)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-            }
-        };
-        let sessions_before = count("SELECT COUNT(*) FROM sessions").await;
-        let spaces_before = count("SELECT COUNT(*) FROM collaboration_spaces").await;
+        let sessions_before = store.count_sessions().await.unwrap();
+        let spaces_before = store.count_collaboration_spaces().await.unwrap();
         // Current form payload, created from inside a group.
         let created = call(
             &host,
@@ -3789,17 +3746,12 @@ mod tests {
         )
         .await;
         let identity = created["identity_member_id"].as_str().unwrap().to_string();
+        assert_eq!(store.count_sessions().await.unwrap(), sessions_before + 1);
         assert_eq!(
-            count("SELECT COUNT(*) FROM sessions").await,
-            sessions_before + 1
-        );
-        assert_eq!(
-            count("SELECT COUNT(*) FROM collaboration_spaces").await,
+            store.count_collaboration_spaces().await.unwrap(),
             spaces_before
         );
-        let bindings = sqlx::query_as::<_, (String, String)>(
-            "SELECT thread_id, conversation_id FROM collaboration_thread_members WHERE member_id = ?")
-            .bind(&identity).fetch_all(&pool).await.unwrap();
+        let bindings = store.list_thread_member_bindings(&identity).await.unwrap();
         assert_eq!(
             bindings,
             vec![(
@@ -3807,16 +3759,12 @@ mod tests {
                 created["conversation_id"].as_str().unwrap().to_string()
             )]
         );
-        let kind: String =
-            sqlx::query_scalar("SELECT kind FROM collaboration_threads WHERE id = ?")
-                .bind(format!("direct:{identity}"))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let kind = store
+            .find_thread_kind(&format!("direct:{identity}"))
+            .await
+            .unwrap();
         assert_eq!(kind, "direct");
-        let in_group: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collaboration_space_members WHERE space_id = ? AND kind = 'agent'")
-            .bind(&space).fetch_one(&pool).await.unwrap();
+        let in_group = store.count_space_agent_members(&space).await.unwrap();
         assert_eq!(in_group, 0);
         assert_eq!(
             created["direct_thread_id"],
@@ -3824,26 +3772,11 @@ mod tests {
         );
     }
 
-    async fn dm_event(
-        pool: &SqlitePool,
-        conversation: Uuid,
-        sequence: i64,
-        kind: &str,
-        body: Value,
-    ) {
-        sqlx::query(
-            r#"INSERT INTO conversation_events
-               (id, conversation_id, sequence, source, event_kind, normalized_json)
-               VALUES (?, ?, ?, 'acp', ?, ?)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(conversation)
-        .bind(sequence)
-        .bind(kind)
-        .bind(body.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
+    async fn dm_event(pool: &DbPool, conversation: Uuid, sequence: i64, kind: &str, body: Value) {
+        CollaborationHostStore::from_pool(pool.clone())
+            .insert_conversation_event_for_tests(conversation, sequence, kind, &body.to_string())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -4117,21 +4050,10 @@ mod tests {
             json!({ "threadId": thread, "content": "pong", "operationId": Uuid::new_v4() }),
         )
         .await;
-        let inputs: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversation_inputs WHERE conversation_id = ?",
-        )
-        .bind(conversation)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let store = CollaborationHostStore::from_pool(pool.clone());
+        let inputs = store.count_conversation_inputs(conversation).await.unwrap();
         assert_eq!(inputs, 2, "replayed operation is idempotent");
-        let dm_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collaboration_space_messages WHERE space_id = ?",
-        )
-        .bind(&thread)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let dm_rows = store.count_space_messages(&thread).await.unwrap();
         assert_eq!(dm_rows, 2);
     }
 
@@ -4156,7 +4078,8 @@ mod tests {
         let thread = created["direct_thread_id"].as_str().unwrap().to_string();
         let conversation = Uuid::parse_str(created["conversation_id"].as_str().unwrap()).unwrap();
 
-        let sessions = Session::find_by_workspace_id(&pool, workspace)
+        let sessions = CollaborationHostStore::from_pool(pool.clone())
+            .find_sessions_by_workspace_id(workspace)
             .await
             .expect("workspace sessions");
         assert!(
@@ -4483,15 +4406,10 @@ mod tests {
             .await
             .unwrap();
         let message_id = posted["message_id"].as_str().unwrap().to_string();
-        sqlx::query(
-            r#"UPDATE collaboration_space_deliveries
-               SET receipt_state = 'processing'
-               WHERE space_message_id = ?"#,
-        )
-        .bind(&message_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        CollaborationHostStore::from_pool(pool.clone())
+            .set_space_delivery_receipt_state_for_tests(&message_id, "processing")
+            .await
+            .unwrap();
         let denied = host
             .call(
                 "host",

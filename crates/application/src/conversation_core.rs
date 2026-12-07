@@ -25,9 +25,9 @@ use super::{
     NOTIFICATION_SUMMARY_SCOPE, OFFLINE_READ_SCOPE, READ_CONVERSATIONS_SCOPE,
     RESPOND_PERMISSION_SCOPE, RESPOND_QUESTION_SCOPE, ReorderConversationInputRequest,
     RespondConversationPermission, RespondConversationQuestion, STEER_CONVERSATION_SCOPE,
-    SalvageConversationFeedback, StartConversationTurn, SteerConversationTurnRequest,
-    SubmitConversationFeedback, SubmitConversationInputRequest, UnavailableConversationExecution,
-    UpdateConversationInputRequest, WRITE_CONVERSATIONS_SCOPE,
+    SalvageConversationFeedback, SetConversationInputEditingRequest, StartConversationTurn,
+    SteerConversationTurnRequest, SubmitConversationFeedback, SubmitConversationInputRequest,
+    UnavailableConversationExecution, UpdateConversationInputRequest, WRITE_CONVERSATIONS_SCOPE,
 };
 use crate::{
     AcceptWorkflowCandidateRequest, ApplicationDomainPort, ApplicationError, CancelWorkflowRequest,
@@ -918,6 +918,19 @@ where
                 expected_revision: request.expected_revision,
             })
             .await
+    }
+
+    pub async fn set_conversation_input_editing(
+        &self,
+        principal: &Principal,
+        request: SetConversationInputEditingRequest,
+    ) -> Result<ConversationInputView, ApplicationError> {
+        if !principal.allows(WRITE_CONVERSATIONS_SCOPE) {
+            return Err(ApplicationError::forbidden(
+                "principal lacks conversation.write",
+            ));
+        }
+        self.execution.set_input_editing(request).await
     }
 
     pub async fn respond_conversation_permission(

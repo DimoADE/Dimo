@@ -8,15 +8,13 @@ use agents::{
 };
 use application::{ApplicationError, DomainCommand};
 use db::models::{
-    execution_process::{ExecutionProcess, ExecutionProcessRunReason},
-    image::TaskImage,
+    execution_process::ExecutionProcessRunReason,
     merge::{Merge, MergeStatus, PrMerge, PullRequestInfo},
-    project_repo::ProjectRepo,
     repo::{Repo, RepoError},
     session::{CreateSession, Session, SessionStatus},
     task::{CreateTask, Task, TaskStatus, TaskWithAttemptStatus},
     workspace::{CreateWorkspace, Workspace},
-    workspace_repo::{CreateWorkspaceRepo, WorkspaceRepo},
+    workspace_repo::CreateWorkspaceRepo,
 };
 use deployment::Deployment;
 use executors::profile::ExecutorProfileId;
@@ -227,16 +225,11 @@ impl ServerApplicationDomains {
     ) -> Result<Value, ApplicationError> {
         let args: WorkspaceIdArgs = parse(args)?;
         let mut workspace = self.require_workspace(args.workspace_id).await?;
-        let repositories = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+        let store = self.workspace_host_store();
+        let members = store
+            .find_repos_with_target_branch_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
-        let workspace_repos = WorkspaceRepo::find_by_workspace_id(&self.pool, workspace.id)
-            .await
-            .map_err(internal_error)?;
-        let target_branches: HashMap<_, _> = workspace_repos
-            .iter()
-            .map(|row| (row.repo_id, row.target_branch.clone()))
-            .collect();
         let container_ref = self
             .deployment
             .container()
@@ -245,7 +238,8 @@ impl ServerApplicationDomains {
             .map_err(internal_error)?;
         workspace.container_ref = Some(container_ref.clone());
         let workspace_dir = PathBuf::from(&container_ref);
-        let all_merges = Merge::find_by_workspace_id(&self.pool, workspace.id)
+        let all_merges = store
+            .find_merges_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
         let mut merges_by_repo: HashMap<Uuid, Vec<Merge>> = HashMap::new();
@@ -257,14 +251,13 @@ impl ServerApplicationDomains {
             merges_by_repo.entry(repo_id).or_default().push(merge);
         }
 
-        let mut results = Vec::with_capacity(repositories.len());
-        for repo in repositories {
-            let Some(target_branch) = target_branches.get(&repo.id).cloned() else {
-                continue;
-            };
+        let mut results = Vec::with_capacity(members.len());
+        for member in members {
+            let repo = member.repo.clone();
+            let target_branch = member.target_branch.clone();
             let repo_merges = merges_by_repo.get(&repo.id).cloned().unwrap_or_default();
             let worktree_path = workspace
-                .repo_path(&repo)
+                .repo_path_for_workspace_repo(&member)
                 .unwrap_or_else(|| workspace_dir.clone());
             let git = self.deployment.git().clone();
             let workspace_clone = workspace.clone();
@@ -297,6 +290,7 @@ impl ServerApplicationDomains {
     ) -> Result<Value, ApplicationError> {
         let args: WorkspaceIdArgs = parse(args)?;
         let mut workspace = self.require_workspace(args.workspace_id).await?;
+        let store = self.workspace_host_store();
         let reason = match command {
             DomainCommand::WorkspaceRunSetupScript => ExecutionProcessRunReason::SetupScript,
             DomainCommand::WorkspaceRunCleanupScript => ExecutionProcessRunReason::CleanupScript,
@@ -307,12 +301,10 @@ impl ServerApplicationDomains {
                 ));
             }
         };
-        if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
-            &self.pool,
-            workspace.id,
-        )
-        .await
-        .map_err(internal_error)?
+        if store
+            .has_running_non_dev_server_processes_for_workspace(workspace.id)
+            .await
+            .map_err(internal_error)?
         {
             return Err(run_script_error(RunScriptError::ProcessAlreadyRunning));
         }
@@ -323,7 +315,8 @@ impl ServerApplicationDomains {
             .await
             .map_err(internal_error)?;
         workspace.container_ref = Some(container_ref);
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+        let repos = store
+            .find_repos_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
         let executor_action = match command {
@@ -341,7 +334,10 @@ impl ServerApplicationDomains {
         let Some(executor_action) = executor_action else {
             return Err(run_script_error(RunScriptError::NoScriptConfigured));
         };
-        let session = ensure_workspace_session(&self.pool, workspace.id).await?;
+        let session = store
+            .ensure_workspace_session(workspace.id)
+            .await
+            .map_err(internal_error)?;
         let process = self
             .deployment
             .container()
@@ -357,13 +353,15 @@ impl ServerApplicationDomains {
     ) -> Result<Value, ApplicationError> {
         let args: CreatePrArgs = parse(args)?;
         let mut workspace = self.require_workspace(args.workspace_id).await?;
-        let workspace_repo =
-            WorkspaceRepo::find_by_workspace_and_repo_id(&self.pool, workspace.id, args.repo_id)
-                .await
-                .map_err(internal_error)?
-                .ok_or(RepoError::NotFound)
-                .map_err(internal_error)?;
-        let repo = Repo::find_by_id(&self.pool, workspace_repo.repo_id)
+        let store = self.workspace_host_store();
+        let workspace_repo = store
+            .find_workspace_repo(workspace.id, args.repo_id)
+            .await
+            .map_err(internal_error)?
+            .ok_or(RepoError::NotFound)
+            .map_err(internal_error)?;
+        let repo = store
+            .find_repo_by_id(workspace_repo.repo_id)
             .await
             .map_err(internal_error)?
             .ok_or(RepoError::NotFound)
@@ -381,7 +379,7 @@ impl ServerApplicationDomains {
         workspace.container_ref = Some(container_ref.clone());
         let workspace_path = PathBuf::from(&container_ref);
         let worktree_path = workspace
-            .repo_path(&repo)
+            .repo_path_for_member(&repo, workspace_repo.member_dir_name.as_deref())
             .unwrap_or_else(|| workspace_path.clone());
         let git = self.deployment.git().clone();
         let repo_path_for_git = repo.path.clone();
@@ -450,8 +448,8 @@ impl ServerApplicationDomains {
         let mut title = args.title;
         let mut body = args.body;
         if args.auto_generate_description.unwrap_or(false) {
-            let task = workspace
-                .parent_task(&self.pool)
+            let task = store
+                .find_workspace_parent_task(&workspace)
                 .await
                 .map_err(internal_error)?;
             let remote_base = format!("{}/{}", target_remote.name, base_branch);
@@ -486,15 +484,15 @@ impl ServerApplicationDomains {
             .await
         {
             Ok(pr_info) => {
-                if let Err(error) = Merge::create_pr(
-                    &self.pool,
-                    workspace.id,
-                    workspace_repo.repo_id,
-                    &base_branch,
-                    pr_info.number,
-                    &pr_info.url,
-                )
-                .await
+                if let Err(error) = store
+                    .create_pr_merge(
+                        workspace.id,
+                        workspace_repo.repo_id,
+                        &base_branch,
+                        pr_info.number,
+                        &pr_info.url,
+                    )
+                    .await
                 {
                     tracing::error!("Failed to update workspace PR status: {error}");
                 }
@@ -520,12 +518,15 @@ impl ServerApplicationDomains {
         args: Value,
     ) -> Result<Value, ApplicationError> {
         let payload: CreateWorkspaceFromPrRequest = parse(args)?;
-        let repo = Repo::find_by_id(&self.pool, payload.repo_id)
+        let store = self.workspace_host_store();
+        let repo = store
+            .find_repo_by_id(payload.repo_id)
             .await
             .map_err(internal_error)?
             .ok_or(RepoError::NotFound)
             .map_err(internal_error)?;
-        let project_repos = ProjectRepo::find_by_repo_id(&self.pool, payload.repo_id)
+        let project_repos = store
+            .find_project_repos_by_repo_id(payload.repo_id)
             .await
             .map_err(internal_error)?;
         let Some(project_id) = project_repos.first().map(|row| row.project_id) else {
@@ -545,49 +546,49 @@ impl ServerApplicationDomains {
         .map_err(internal_error)?
         .map_err(internal_error)?;
         let target_branch_ref = format!("{}/{}", remote.name, payload.base_branch);
-        let task = Task::create(
-            &self.pool,
-            &CreateTask {
-                project_id,
-                title: payload.pr_title.clone(),
-                description: Some(format!(
-                    "Created from PR #{}: {}",
-                    payload.pr_number, payload.pr_url
-                )),
-                status: Some(TaskStatus::InProgress),
-                parent_workspace_id: None,
-                image_ids: None,
-            },
-            Uuid::new_v4(),
-        )
-        .await
-        .map_err(internal_error)?;
+        let task = store
+            .create_task(
+                &CreateTask {
+                    project_id,
+                    title: payload.pr_title.clone(),
+                    description: Some(format!(
+                        "Created from PR #{}: {}",
+                        payload.pr_number, payload.pr_url
+                    )),
+                    status: Some(TaskStatus::InProgress),
+                    parent_workspace_id: None,
+                    image_ids: None,
+                },
+                Uuid::new_v4(),
+            )
+            .await
+            .map_err(internal_error)?;
         let workspace_id = Uuid::new_v4();
-        let mut workspace = Workspace::create(
-            &self.pool,
-            &CreateWorkspace {
-                project_id: task.project_id,
-                parent_workspace_id: task.parent_workspace_id,
-                branch: target_branch_ref.clone(),
-                container_ref: None,
-                use_worktree: true,
-                agent_working_dir: Some(repo.name.clone()),
-            },
-            workspace_id,
-            task.id,
-        )
-        .await
-        .map_err(internal_error)?;
-        WorkspaceRepo::create_many(
-            &self.pool,
-            workspace.id,
-            &[CreateWorkspaceRepo {
-                repo_id: payload.repo_id,
-                target_branch: target_branch_ref.clone(),
-            }],
-        )
-        .await
-        .map_err(internal_error)?;
+        let mut workspace = store
+            .create_workspace(
+                &CreateWorkspace {
+                    project_id: task.project_id,
+                    parent_workspace_id: task.parent_workspace_id,
+                    branch: target_branch_ref.clone(),
+                    container_ref: None,
+                    use_worktree: true,
+                    agent_working_dir: Some(repo.name.clone()),
+                },
+                workspace_id,
+                task.id,
+            )
+            .await
+            .map_err(internal_error)?;
+        store
+            .create_workspace_repos(
+                workspace.id,
+                &[CreateWorkspaceRepo {
+                    repo_id: payload.repo_id,
+                    target_branch: target_branch_ref.clone(),
+                }],
+            )
+            .await
+            .map_err(internal_error)?;
         let container_ref = self
             .deployment
             .container()
@@ -624,26 +625,31 @@ impl ServerApplicationDomains {
         })
         .await
         .map_err(internal_error)??;
-        Workspace::update_branch_name(&self.pool, workspace.id, &payload.head_branch)
+        store
+            .update_workspace_branch_name(workspace.id, &payload.head_branch)
             .await
             .map_err(internal_error)?;
         workspace.branch = payload.head_branch.clone();
-        Merge::create_pr(
-            &self.pool,
-            workspace.id,
-            payload.repo_id,
-            &format!("{}/{}", remote.name, payload.base_branch),
-            payload.pr_number,
-            &payload.pr_url,
-        )
-        .await
-        .map_err(internal_error)?;
+        store
+            .create_pr_merge(
+                workspace.id,
+                payload.repo_id,
+                &format!("{}/{}", remote.name, payload.base_branch),
+                payload.pr_number,
+                &payload.pr_url,
+            )
+            .await
+            .map_err(internal_error)?;
         if payload.run_setup {
-            let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+            let repos = store
+                .find_repos_for_workspace(workspace.id)
                 .await
                 .map_err(internal_error)?;
             if let Some(setup_action) = container_actions::setup_actions_for_repos(&repos) {
-                let session = ensure_workspace_session(&self.pool, workspace.id).await?;
+                let session = store
+                    .ensure_workspace_session(workspace.id)
+                    .await
+                    .map_err(internal_error)?;
                 if let Err(error) = self
                     .deployment
                     .container()
@@ -659,7 +665,8 @@ impl ServerApplicationDomains {
                 }
             }
         }
-        let workspace = Workspace::find_by_id(&self.pool, workspace.id)
+        let workspace = store
+            .find_workspace_by_id(workspace.id)
             .await
             .map_err(internal_error)?
             .ok_or_else(|| ApplicationError::not_found("Workspace not found after creation"))?;
@@ -676,6 +683,7 @@ impl ServerApplicationDomains {
                 "At least one repository is required",
             ));
         }
+        let store = self.workspace_host_store();
         let workspace_repos: Vec<CreateWorkspaceRepo> = payload
             .repos
             .iter()
@@ -686,7 +694,8 @@ impl ServerApplicationDomains {
             .collect();
         let primary_repo = if payload.repos.len() == 1 {
             Some(
-                Repo::find_by_id(&self.pool, payload.repos[0].repo_id)
+                store
+                    .find_repo_by_id(payload.repos[0].repo_id)
                     .await
                     .map_err(internal_error)?
                     .ok_or(RepoError::NotFound)
@@ -698,29 +707,29 @@ impl ServerApplicationDomains {
         let reusable_workspace_id = if payload.use_worktree {
             None
         } else {
-            WorkspaceRepo::find_reusable_non_worktree_workspace_id(
-                &self.pool,
-                payload.task.project_id,
-                &workspace_repos,
-            )
-            .await
-            .map_err(internal_error)?
+            store
+                .find_reusable_non_worktree_workspace_id(payload.task.project_id, &workspace_repos)
+                .await
+                .map_err(internal_error)?
         };
         if !payload.use_worktree && reusable_workspace_id.is_none() && payload.repos.len() != 1 {
             return Err(ApplicationError::bad_request(
                 "Creating a non-worktree workspace currently requires a single repository unless an existing matching workspace can be reused",
             ));
         }
-        let task = Task::create(&self.pool, &payload.task, Uuid::new_v4())
+        let task = store
+            .create_task(&payload.task, Uuid::new_v4())
             .await
             .map_err(internal_error)?;
         if let Some(image_ids) = &payload.task.image_ids {
-            TaskImage::associate_many_dedup(&self.pool, task.id, image_ids)
+            store
+                .associate_task_images_dedup(task.id, image_ids)
                 .await
                 .map_err(internal_error)?;
         }
         let workspace = if let Some(workspace_id) = reusable_workspace_id {
-            Workspace::find_by_id(&self.pool, workspace_id)
+            store
+                .find_workspace_by_id(workspace_id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| {
@@ -782,34 +791,31 @@ impl ServerApplicationDomains {
                         .into_owned(),
                 )
             };
-            let workspace = Workspace::create(
-                &self.pool,
-                &CreateWorkspace {
-                    project_id: task.project_id,
-                    parent_workspace_id: task.parent_workspace_id,
-                    branch: git_branch_name,
-                    container_ref,
-                    use_worktree: payload.use_worktree,
-                    agent_working_dir,
-                },
-                attempt_id,
-                task.id,
-            )
-            .await
-            .map_err(internal_error)?;
-            WorkspaceRepo::create_many(&self.pool, workspace.id, &workspace_repos)
+            let workspace = store
+                .create_workspace(
+                    &CreateWorkspace {
+                        project_id: task.project_id,
+                        parent_workspace_id: task.parent_workspace_id,
+                        branch: git_branch_name,
+                        container_ref,
+                        use_worktree: payload.use_worktree,
+                        agent_working_dir,
+                    },
+                    attempt_id,
+                    task.id,
+                )
                 .await
                 .map_err(internal_error)?;
-            Workspace::update(
-                &self.pool,
-                workspace.id,
-                None,
-                None,
-                Some(task.title.as_str()),
-            )
-            .await
-            .map_err(internal_error)?;
-            Workspace::find_by_id(&self.pool, workspace.id)
+            store
+                .create_workspace_repos(workspace.id, &workspace_repos)
+                .await
+                .map_err(internal_error)?;
+            store
+                .update_workspace(workspace.id, None, None, Some(task.title.as_str()))
+                .await
+                .map_err(internal_error)?;
+            store
+                .find_workspace_by_id(workspace.id)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(|| {
@@ -817,22 +823,22 @@ impl ServerApplicationDomains {
                 })?
         };
         let parsed_agent_id = AgentId::parse(&payload.executor_profile_id.executor).ok();
-        let session = Session::create(
-            &self.pool,
-            &CreateSession {
-                executor: Some(payload.executor_profile_id.executor.to_string()),
-                agent_id: parsed_agent_id,
-                provider_instance_id: None,
-                task_id: Some(task.id),
-                name: Some(task.title.clone()),
-                initial_prompt: task.description.clone(),
-                status: Some(task_status_to_session_status(&task.status)),
-            },
-            Uuid::new_v4(),
-            workspace.id,
-        )
-        .await
-        .map_err(internal_error)?;
+        let session = store
+            .create_session(
+                &CreateSession {
+                    executor: Some(payload.executor_profile_id.executor.to_string()),
+                    agent_id: parsed_agent_id,
+                    provider_instance_id: None,
+                    task_id: Some(task.id),
+                    name: Some(task.title.clone()),
+                    initial_prompt: task.description.clone(),
+                    status: Some(task_status_to_session_status(&task.status)),
+                },
+                Uuid::new_v4(),
+                workspace.id,
+            )
+            .await
+            .map_err(internal_error)?;
         let started = self
             .start_task_attempt(&workspace, &session, &task, &payload.executor_profile_id)
             .await
@@ -840,7 +846,8 @@ impl ServerApplicationDomains {
                 tracing::error!("Failed to start ACP-native task attempt: {error}")
             })
             .is_ok();
-        let task = Task::find_by_id(&self.pool, task.id)
+        let task = store
+            .find_task_by_id(task.id)
             .await
             .map_err(internal_error)?
             .ok_or_else(|| ApplicationError::not_found("Task not found after creation"))?;
@@ -964,34 +971,6 @@ fn branch_status_for_repo(
     })
 }
 
-async fn ensure_workspace_session(
-    pool: &sqlx::SqlitePool,
-    workspace_id: Uuid,
-) -> Result<Session, ApplicationError> {
-    if let Some(session) = Session::find_latest_by_workspace_id(pool, workspace_id)
-        .await
-        .map_err(internal_error)?
-    {
-        return Ok(session);
-    }
-    Session::create(
-        pool,
-        &CreateSession {
-            executor: None,
-            agent_id: None,
-            provider_instance_id: None,
-            task_id: None,
-            name: None,
-            initial_prompt: None,
-            status: Some(SessionStatus::Todo),
-        },
-        Uuid::new_v4(),
-        workspace_id,
-    )
-    .await
-    .map_err(internal_error)
-}
-
 fn task_status_to_session_status(status: &TaskStatus) -> SessionStatus {
     match status {
         TaskStatus::Todo => SessionStatus::Todo,
@@ -1062,10 +1041,11 @@ async fn generate_pr_description_host(
         },
     )
     .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
+    let store = domains.workspace_host_store();
     let launch = domains
         .conversations
         .host
-        .launch_settings(&domains.pool, &agent_id)
+        .launch_settings(store.pool(), &agent_id)
         .await
         .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
     let runtime = &domains.conversations.agent_runtime;

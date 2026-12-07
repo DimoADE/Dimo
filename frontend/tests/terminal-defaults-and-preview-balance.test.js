@@ -17,12 +17,23 @@ function readRepoFile(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
+function readPanelActionsSource() {
+  const dir = path.join(frontendRoot, 'src/contexts/panel-actions');
+  const subfiles = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+    .sort()
+    .map((name) => readFrontendFile(`src/contexts/panel-actions/${name}`));
+  return [
+    readFrontendFile('src/contexts/PanelActionsContext.tsx'),
+    ...subfiles,
+  ].join('\n');
+}
+
 test('终端默认高度为 300px', () => {
   const terminalPrefsSource = readFrontendFile('src/lib/terminalPreferences.ts');
   const ideLayoutSource = readFrontendFile('src/components/layout/IDELayout.tsx');
-  const panelActionsSource = readFrontendFile(
-    'src/contexts/PanelActionsContext.tsx'
-  );
+  const panelActionsSource = readPanelActionsSource();
 
   assert.match(terminalPrefsSource, /DEFAULT_TERMINAL_PANEL_HEIGHT\s*=\s*300/);
   assert.match(ideLayoutSource, /DEFAULT_TERMINAL_PANEL_HEIGHT/);
@@ -37,7 +48,7 @@ test('通用设置页暴露默认终端设置项', () => {
 });
 
 test('文件预览打开逻辑采用有空占空、无空占少', () => {
-  const source = readFrontendFile('src/contexts/PanelActionsContext.tsx');
+  const source = readPanelActionsSource();
 
   assert.match(source, /openFilePreview/);
   assert.match(source, /api\.isVisible/);

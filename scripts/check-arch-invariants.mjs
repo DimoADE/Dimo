@@ -45,7 +45,7 @@ import {
 
 export const RULE_I5 = "I5";
 export const EXECUTORS_SUBDIR = "crates/executors/src/executors";
-export const EXECUTORS_ACTIONS_MOD = "crates/executors/src/actions/mod.rs";
+export const EXECUTORS_ACTIONS_MOD = "crates/api-types/src/executor.rs";
 export const NATIVE_ENGINE_PROFILE_FILES = [
   "crates/agents/src/profiles/built_ins.rs",
   "crates/agents/src/profiles/configs_a.rs",

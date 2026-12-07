@@ -17,13 +17,10 @@ use conversations::{
 };
 use db::models::{
     conversation::{ConversationAgentBindingRecord, DbConversationSummary},
-    conversation_event::ConversationEventRecord,
-    conversation_turn::ConversationTurnRecord,
-    conversation_usage::ConversationUsageSnapshotRecord,
+    workspace_host_store::WorkspaceHostStore,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::domains::{ServerApplicationDomains, internal_error, parse, serialize};
@@ -213,7 +210,8 @@ impl ServerApplicationDomains {
                     OPEN_TIMELINE_ROW_LIMIT
                 }
             });
-        let mut detail = load_conversation_detail(&self.pool, id, row_limit).await?;
+        let store = self.workspace_host_store();
+        let mut detail = load_conversation_detail(&store, id, row_limit).await?;
         if let Some(detail) = detail.as_mut() {
             {
                 let projectors = self.conversations.row_projectors.lock().await;
@@ -269,9 +267,10 @@ impl ServerApplicationDomains {
         let args: EventsSinceArgs = parse(args)?;
         let conversation_id = parse_uuid(&args.conversation_id)?;
         let _ = args.limit;
-        let _ = ensure_legacy_jsonl_migrated_on_pool(&self.pool, conversation_id).await;
+        let store = self.workspace_host_store();
+        let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), conversation_id).await;
         let (rows, last_sequence) =
-            ConversationProjector::rows_since(&self.pool, conversation_id, args.after_sequence)
+            ConversationProjector::rows_since(store.pool(), conversation_id, args.after_sequence)
                 .await
                 .map_err(internal_error)?;
         serialize(ConversationRowPage {
@@ -289,9 +288,10 @@ impl ServerApplicationDomains {
         let args: EventsSinceArgs = parse(args)?;
         let conversation_id = parse_uuid(&args.conversation_id)?;
         let limit = args.limit.and_then(|v| usize::try_from(v).ok());
-        let _ = ensure_legacy_jsonl_migrated_on_pool(&self.pool, conversation_id).await;
+        let store = self.workspace_host_store();
+        let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), conversation_id).await;
         let page = ConversationProjector::rows_since_with_tombstones(
-            &self.pool,
+            store.pool(),
             conversation_id,
             args.after_sequence,
             limit,
@@ -399,9 +399,10 @@ impl ServerApplicationDomains {
             .limit
             .unwrap_or(100)
             .clamp(1, conversations::turn_window::MAX_WINDOW_TURNS);
-        let _ = ensure_legacy_jsonl_migrated_on_pool(&self.pool, conversation_id).await;
+        let store = self.workspace_host_store();
+        let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), conversation_id).await;
         let page = ConversationProjector::project_timeline_page(
-            &self.pool,
+            store.pool(),
             conversation_id,
             args.cursor.as_deref(),
             args.before_sort_index,
@@ -484,7 +485,11 @@ impl ServerApplicationDomains {
             .workspace_id
             .as_deref()
             .and_then(|value| Uuid::parse_str(value).ok());
-        let mut conn = self.pool.acquire().await.map_err(internal_error)?;
+        let mut conn = self
+            .workspace_host_store()
+            .acquire()
+            .await
+            .map_err(internal_error)?;
         let hits = conversations::search_conversations_with_offset(
             &mut conn,
             &args.query,
@@ -504,7 +509,8 @@ impl ServerApplicationDomains {
     ) -> Result<Value, ApplicationError> {
         let args: ConversationIdArgs = parse(args)?;
         let id = parse_uuid(&args.conversation_id)?;
-        let (title, timeline) = export_title_and_timeline(&self.pool, id).await?;
+        let store = self.workspace_host_store();
+        let (title, timeline) = export_title_and_timeline(&store, id).await?;
         if html {
             serialize(render_html(&title, &timeline.rows))
         } else {
@@ -536,9 +542,10 @@ impl ServerApplicationDomains {
             ));
         }
         let id = parse_uuid(&args.conversation_id)?;
+        let store = self.workspace_host_store();
         serialize(
             export_conversation_bundle(
-                &self.pool,
+                store.pool(),
                 id,
                 args.destination_path.as_deref(),
                 env!("CARGO_PKG_VERSION"),
@@ -600,8 +607,9 @@ impl ServerApplicationDomains {
         }
         let args: ImportArgs = parse(args)?;
         let workspace_id = parse_uuid(&args.workspace_id)?;
+        let store = self.workspace_host_store();
         serialize(
-            import_conversation_bundle(&self.pool, args.bundle, workspace_id)
+            import_conversation_bundle(store.pool(), args.bundle, workspace_id)
                 .await
                 .map_err(bundle_error)?,
         )
@@ -647,11 +655,13 @@ impl ServerApplicationDomains {
         {
             return Ok(Some(uuid));
         }
-        let _ = ensure_legacy_jsonl_migrated_on_pool(self.writer_pool(), source_id).await;
-        let turns = ConversationProjector::project_turns_summary(self.writer_pool(), source_id)
+        let store = self.workspace_host_store();
+        let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), source_id).await;
+        let turns = ConversationProjector::project_turns_summary(store.pool(), source_id)
             .await
             .map_err(internal_error)?;
-        let db_turns = ConversationTurnRecord::list_for_conversation(self.writer_pool(), source_id)
+        let db_turns = store
+            .list_conversation_turns(source_id)
             .await
             .map_err(internal_error)?;
         let mut round_index: Option<usize> = None;
@@ -699,14 +709,17 @@ impl ServerApplicationDomains {
             None => None,
         };
 
-        let summary = DbConversationSummary::find_by_id(self.writer_pool(), source_id)
+        let store = self.workspace_host_store();
+        let summary = store
+            .find_conversation_summary(source_id)
             .await
             .map_err(internal_error)?
             .ok_or_else(|| {
                 ApplicationError::not_found(format!("conversation {source_id} not found"))
             })?;
 
-        let latest_turn = ConversationTurnRecord::latest_for_conversation(&self.pool, source_id)
+        let latest_turn = store
+            .latest_conversation_turn(source_id)
             .await
             .map_err(internal_error)?;
         let latest_in_flight = latest_turn.as_ref().is_some_and(|turn| {
@@ -730,10 +743,10 @@ impl ServerApplicationDomains {
 
         conversations::runtime_events::flush_conversation_persistence(source_id).await;
 
-        let source_binding =
-            ConversationAgentBindingRecord::active_for_conversation(&self.pool, source_id)
-                .await
-                .map_err(internal_error)?;
+        let source_binding = store
+            .active_conversation_binding(source_id)
+            .await
+            .map_err(internal_error)?;
         let source_agent_id = summary
             .agent_id
             .clone()
@@ -741,7 +754,7 @@ impl ServerApplicationDomains {
         let resolved_target_agent_id = parsed_target_agent_id.or_else(|| source_agent_id.clone());
 
         let (new_id, imported_event_count) = fork_visible_conversation(
-            &self.pool,
+            store.pool(),
             ForkVisibleConversation {
                 source_id,
                 until_turn_id,
@@ -770,7 +783,7 @@ impl ServerApplicationDomains {
         };
 
         ConversationRelationControl::with_publisher(
-            self.pool.clone(),
+            store.cloned_pool(),
             self.conversations.event_publisher.clone(),
         )
         .create(CreateConversationRelation {
@@ -788,7 +801,8 @@ impl ServerApplicationDomains {
         .await
         .map_err(internal_error)?;
 
-        let mut first_prompt = db::models::session::Session::find_by_id(&self.pool, source_id)
+        let mut first_prompt = store
+            .find_session_by_id(source_id)
             .await
             .ok()
             .flatten()
@@ -798,7 +812,8 @@ impl ServerApplicationDomains {
             .map(str::trim)
             .is_none_or(str::is_empty)
         {
-            first_prompt = ConversationTurnRecord::find_by_ordinal(&self.pool, source_id, 1)
+            first_prompt = store
+                .find_conversation_turn_by_ordinal(source_id, 1)
                 .await
                 .ok()
                 .flatten()
@@ -808,8 +823,7 @@ impl ServerApplicationDomains {
             summary.title.as_deref(),
             first_prompt.as_deref(),
         );
-        if let Err(error) = DbConversationSummary::set_title(&self.pool, new_id, &fork_title).await
-        {
+        if let Err(error) = store.set_conversation_title(new_id, &fork_title).await {
             tracing::warn!(%error, conversation_id = %new_id, "forked conversation title was not updated");
         }
 
@@ -867,35 +881,37 @@ fn bundle_error(error: ConversationBundleError) -> ApplicationError {
 }
 
 async fn export_title_and_timeline(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     conversation_id: Uuid,
 ) -> Result<(String, ConversationTimeline), ApplicationError> {
-    let title = DbConversationSummary::find_by_id(pool, conversation_id)
+    let title = store
+        .find_conversation_summary(conversation_id)
         .await
         .map_err(internal_error)?
         .and_then(|summary| summary.title)
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "会话".to_string());
-    let _ = ensure_legacy_jsonl_migrated_on_pool(pool, conversation_id).await;
-    let timeline = ConversationProjector::project(pool, conversation_id)
+    let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), conversation_id).await;
+    let timeline = ConversationProjector::project(store.pool(), conversation_id)
         .await
         .map_err(internal_error)?;
     Ok((title, timeline))
 }
 
 pub async fn load_conversation_detail(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     id: Uuid,
     row_limit: usize,
 ) -> Result<Option<HostConversationDetail>, ApplicationError> {
-    let Some(summary) = DbConversationSummary::find_by_id(pool, id)
+    let Some(summary) = store
+        .find_conversation_summary(id)
         .await
         .map_err(internal_error)?
     else {
         return Ok(None);
     };
-    let _ = ensure_legacy_jsonl_migrated_on_pool(pool, id).await;
-    let current_turn = current_turn_for_conversation(pool, id).await?;
+    let _ = ensure_legacy_jsonl_migrated_on_pool(store.pool(), id).await;
+    let current_turn = current_turn_for_conversation(store, id).await?;
     let in_flight_user_turn_id = current_turn.as_ref().and_then(|turn| {
         matches!(
             turn.status.as_str(),
@@ -906,22 +922,26 @@ pub async fn load_conversation_detail(
     if in_flight_user_turn_id.is_some() {
         conversations::runtime_events::flush_conversation_persistence(id).await;
     }
-    let open = ConversationProjector::project_open(pool, id, row_limit)
+    let open = ConversationProjector::project_open(store.pool(), id, row_limit)
         .await
         .map_err(internal_error)?;
-    let usage_snapshot = ConversationUsageSnapshotRecord::find(pool, id)
+    let usage_snapshot = store
+        .find_conversation_usage_snapshot(id)
         .await
         .map_err(internal_error)?;
     let session_stats =
         session_stats_with_usage_snapshot(open.session_stats, usage_snapshot.as_ref());
-    let active_binding_record = ConversationAgentBindingRecord::active_for_conversation(pool, id)
+    let active_binding_record = store
+        .active_conversation_binding(id)
         .await
         .map_err(internal_error)?;
-    let active_binding = active_binding_for_conversation(pool, id).await?;
-    let persona = conversations::collaboration::conversation_persona(pool, id)
+    let active_binding = active_binding_record
+        .as_ref()
+        .map(active_binding_from_record);
+    let persona = conversations::collaboration::conversation_persona(store.pool(), id)
         .await
         .map_err(internal_error)?;
-    let latest_handoff_seq = conversations::latest_agent_handoff_sequence(pool, id)
+    let latest_handoff_seq = conversations::latest_agent_handoff_sequence(store.pool(), id)
         .await
         .map_err(internal_error)?;
     let summary_instance = db::models::session::normalize_provider_instance_storage_id(
@@ -929,7 +949,7 @@ pub async fn load_conversation_detail(
     );
     let resolved_summary_instance = match summary.agent_id.as_ref() {
         Some(agent_id) => conversations::resolve_effective_provider_instance_id(
-            pool,
+            store.pool(),
             agent_id,
             summary_instance.as_deref(),
         )
@@ -939,7 +959,7 @@ pub async fn load_conversation_detail(
         None => None,
     };
     let (session_modes, session_config_options) = load_conversation_session_controls(
-        pool,
+        store,
         id,
         summary.agent_id.as_ref().map(|a| a.as_str()),
         summary_instance.as_deref(),
@@ -964,7 +984,7 @@ pub async fn load_conversation_detail(
     });
     let available_commands = if active_binding_matches_summary {
         latest_event_since(
-            pool,
+            store,
             id,
             "available_commands_updated",
             latest_handoff_seq,
@@ -994,7 +1014,7 @@ pub async fn load_conversation_detail(
         session_config_options,
         persona,
         available_commands,
-        session_goal: latest_event(pool, id, "session_goal_updated", |event| match event {
+        session_goal: latest_event(store, id, "session_goal_updated", |event| match event {
             ConversationEvent::SessionGoalUpdated { goal, .. } => Some(ConversationSessionGoal {
                 goal,
                 actions: None,
@@ -1022,7 +1042,7 @@ fn binding_matches_summary_instance(
 
 #[allow(clippy::too_many_arguments)]
 async fn load_conversation_session_controls(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     conversation_id: Uuid,
     summary_agent_id: Option<&str>,
     summary_instance_request: Option<&str>,
@@ -1047,15 +1067,16 @@ async fn load_conversation_session_controls(
     };
     let parsed_summary_agent = parse_lenient_agent_id(summary_agent_id);
     let mut parsed_binding_agent = parse_lenient_agent_id(binding_agent_id);
-    let active_binding =
-        ConversationAgentBindingRecord::active_for_conversation(pool, conversation_id)
-            .await
-            .ok()
-            .flatten();
+    let active_binding = store
+        .active_conversation_binding(conversation_id)
+        .await
+        .ok()
+        .flatten();
     let reference_binding = if let Some(active) = active_binding.as_ref() {
         Some(active.clone())
     } else {
-        ConversationAgentBindingRecord::latest_for_conversation(pool, conversation_id)
+        store
+            .latest_conversation_binding(conversation_id)
             .await
             .ok()
             .flatten()
@@ -1080,7 +1101,7 @@ async fn load_conversation_session_controls(
 
     let (live_modes, live_options) = if binding_matches_summary {
         let modes = latest_event_since(
-            pool,
+            store,
             conversation_id,
             "session_mode_updated",
             min_sequence_exclusive,
@@ -1093,7 +1114,7 @@ async fn load_conversation_session_controls(
         )
         .await?;
         let options = latest_event_since(
-            pool,
+            store,
             conversation_id,
             "session_config_options_updated",
             min_sequence_exclusive,
@@ -1121,7 +1142,7 @@ async fn load_conversation_session_controls(
 
     if let Some(agent_id) = resolved_agent_id.as_ref() {
         let catalog = conversations::resolve_instant_capability_catalog_for_provider_instance(
-            pool,
+            store.pool(),
             agent_id,
             summary_instance_request,
         )
@@ -1184,11 +1205,10 @@ async fn load_conversation_session_controls(
             }
         }
     } else if !binding_matches_summary && let Some(agent_id) = resolved_agent_id.as_ref() {
-        let saved_defaults =
-            db::models::agent_management::SessionDefaultRepository::new(pool.clone())
-                .list_for_agent(agent_id)
-                .await
-                .unwrap_or_default();
+        let saved_defaults = store
+            .list_session_defaults_for_agent(agent_id)
+            .await
+            .unwrap_or_default();
         for record in saved_defaults {
             let Ok(parsed_val) = serde_json::from_str::<Value>(&record.value_json) else {
                 continue;
@@ -1219,22 +1239,23 @@ async fn load_conversation_session_controls(
 }
 
 async fn latest_event<T>(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     conversation_id: Uuid,
     kind: &str,
     map: impl FnOnce(ConversationEvent) -> Option<T>,
 ) -> Result<Option<T>, ApplicationError> {
-    latest_event_since(pool, conversation_id, kind, 0, map).await
+    latest_event_since(store, conversation_id, kind, 0, map).await
 }
 
 async fn latest_event_since<T>(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     conversation_id: Uuid,
     kind: &str,
     min_sequence_exclusive: i64,
     map: impl FnOnce(ConversationEvent) -> Option<T>,
 ) -> Result<Option<T>, ApplicationError> {
-    let record = ConversationEventRecord::latest_of_kind(pool, conversation_id, kind)
+    let record = store
+        .latest_conversation_event_of_kind(conversation_id, kind)
         .await
         .map_err(internal_error)?;
     Ok(record
@@ -1246,17 +1267,9 @@ async fn latest_event_since<T>(
         }))
 }
 
-async fn active_binding_for_conversation(
-    pool: &SqlitePool,
-    conversation_id: Uuid,
-) -> Result<Option<HostConversationActiveBinding>, ApplicationError> {
-    let Some(binding) =
-        ConversationAgentBindingRecord::active_for_conversation(pool, conversation_id)
-            .await
-            .map_err(internal_error)?
-    else {
-        return Ok(None);
-    };
+fn active_binding_from_record(
+    binding: &ConversationAgentBindingRecord,
+) -> HostConversationActiveBinding {
     let mut capabilities =
         serde_json::from_str::<AcpCapabilitySnapshot>(&binding.session_capabilities_json)
             .unwrap_or_default();
@@ -1277,22 +1290,23 @@ async fn active_binding_for_conversation(
             agents::conversation::DeliveryChannel::None
         };
     }
-    Ok(Some(HostConversationActiveBinding {
+    HostConversationActiveBinding {
         id: binding.id,
-        agent_type: binding.agent_id.into_string(),
-        working_dir: binding.working_dir,
-        acp_session_id: binding.acp_session_id,
-        status: binding.status,
+        agent_type: binding.agent_id.as_str().to_string(),
+        working_dir: binding.working_dir.clone(),
+        acp_session_id: binding.acp_session_id.clone(),
+        status: binding.status.clone(),
         capabilities,
         delegation_mcp_delivered: plugins::binding_has_delegation_mcp(&binding.mcp_servers_json),
-    }))
+    }
 }
 
 async fn current_turn_for_conversation(
-    pool: &SqlitePool,
+    store: &WorkspaceHostStore,
     conversation_id: Uuid,
 ) -> Result<Option<HostConversationCurrentTurn>, ApplicationError> {
-    let Some(turn) = ConversationTurnRecord::find_active_for_session(pool, conversation_id)
+    let Some(turn) = store
+        .find_active_turn_for_session(conversation_id)
         .await
         .map_err(internal_error)?
     else {

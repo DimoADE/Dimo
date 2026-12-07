@@ -121,7 +121,7 @@ impl AgentConnectionRunner {
             config_overrides: json!({}),
             env: launch_env,
             scrubbed_env_keys,
-            additional_directories: self.snapshot.additional_directories.clone(),
+            additional_directories: self.current_additional_directories().await,
             mcp_servers: initial_mcp,
         };
         let custom_base_url = driver.uses_custom_base_url(&spec);
@@ -566,7 +566,7 @@ impl AgentConnectionRunner {
                     effort: requested_effort,
                     permission_mode: requested_permission_mode,
                     mcp_servers: Some(mcp_servers),
-                    additional_directories: self.snapshot.additional_directories.clone(),
+                    additional_directories: self.current_additional_directories().await,
                 },
             )
             .await

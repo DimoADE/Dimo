@@ -77,6 +77,7 @@ import {
   type SessionControlsPreset,
   type SessionCreationMode,
 } from '@/components/sessions/SessionCreationForm';
+import { useLinkedWorktreeSelection } from '@/components/sessions/useLinkedWorktreeSelection';
 import type { SessionCanvasApi } from './canvas/SessionCanvasView';
 import { consumeCanvasParentNodeId } from './canvas/canvasWorkspaceBridge';
 import { SessionHubMonitor } from './session-hub/SessionHubMonitor';
@@ -355,6 +356,20 @@ export function KanbanSessionHub({
   } = useRepoBranchSelection({
     repos: projectRepos,
     enabled: isCreatePopoverVisible,
+  });
+  const {
+    items: linkedWorktreeItems,
+    toggleItem: toggleLinkedWorktree,
+    toggleAll: toggleAllLinkedWorktrees,
+    setBaseBranch: setLinkedWorktreeBaseBranch,
+    preflightIssues: linkedWorktreeIssues,
+    clearPreflightIssues: clearLinkedWorktreePreflightIssues,
+    isPreflighting: isPreflightingLinkedWorktrees,
+    runPreflight: runLinkedWorktreePreflight,
+    reset: resetLinkedWorktreeSelection,
+  } = useLinkedWorktreeSelection({
+    projectId,
+    enabled: isCreatePopoverVisible && isGitProject && createMode === 'new_workspace',
   });
 
   const updateCreateWorkspaceValue = useCallback((value: string) => {
@@ -725,7 +740,8 @@ export function KanbanSessionHub({
 
   const canCreateSession = getCanCreateKanbanSession({
     executorProfile: selectedExecutorProfile,
-    isPending: createSessionMutation.isPending,
+    isPending:
+      createSessionMutation.isPending || isPreflightingLinkedWorktrees,
     mode: createMode,
     selectedWorkspaceOption,
     projectRepoCount: project?.is_git ? projectRepos.length : 0,
@@ -742,9 +758,11 @@ export function KanbanSessionHub({
       updateSelectedExecutorProfile(null);
       setUserCreateMode(null);
       resetRepoBranchSelection();
+      resetLinkedWorktreeSelection();
       setDeleteErrorMessage(null);
     } else {
       createSessionMutation.reset();
+      resetLinkedWorktreeSelection();
     }
   };
 
@@ -753,6 +771,7 @@ export function KanbanSessionHub({
       setIsCreatePopoverOpen(false);
       setCreatePopoverProjectId(null);
       createSessionMutation.reset();
+      resetLinkedWorktreeSelection();
     };
     window.addEventListener(
       DISMISS_CREATE_SESSION_OVERLAY_EVENT,
@@ -764,7 +783,7 @@ export function KanbanSessionHub({
         handleDismiss
       );
     };
-  }, [createSessionMutation]);
+  }, [createSessionMutation, resetLinkedWorktreeSelection]);
 
   const rememberCreatedCanvasSession = (session: Session) => {
     const workspace = workspaces.find(
@@ -808,6 +827,10 @@ export function KanbanSessionHub({
     }
   };
 
+  const effectiveProjectIdRef = useRef(projectId);
+  effectiveProjectIdRef.current = projectId;
+  const isSubmittingCreateRef = useRef(false);
+
   const handleSubmitCreateSession = async (
     input?: {
       includeUncommitted?: boolean;
@@ -818,43 +841,67 @@ export function KanbanSessionHub({
       mode: SessionCreationMode;
     }
   ) => {
-    const mode = overrides?.mode ?? createMode;
-    if (
-      mode === 'new_workspace' &&
-      projectId &&
-      !(await confirmWorktreeCreation(projectId, t))
-    ) {
-      return;
-    }
-    const parentNodeId =
-      pendingCreateParentNodeIdRef.current ?? consumeCanvasParentNodeId();
-    pendingCreateParentNodeIdRef.current = null;
-    if (overrides) setIsCreatePopoverOpen(false);
-    createSessionMutation.mutate(
-      {
-        workspaceValue:
-          overrides?.workspaceValue ?? createWorkspaceValueRef.current,
-        executorProfile:
-          overrides?.executorProfile ?? selectedExecutorProfileRef.current,
-        mode,
-        sessionControls: overrides ? null : sessionControlsPresetRef.current,
-        includeUncommitted: input?.includeUncommitted,
-      },
-      {
-        onError: () => {
-          if (overrides) setIsCreatePopoverOpen(true);
-        },
-        onSuccess: (session) => {
-          if (boardStyle === 'canvas') {
-            rememberCreatedCanvasSession(session);
-            canvasApiRef.current?.addSession(session.id, {
-              parentNodeId,
-              expanded: workspaceStage,
-            });
-          }
-        },
+    if (isSubmittingCreateRef.current || createSessionMutation.isPending) return;
+    isSubmittingCreateRef.current = true;
+    const originProjectId = effectiveProjectIdRef.current;
+    try {
+      const mode = overrides?.mode ?? createMode;
+      if (
+        mode === 'new_workspace' &&
+        originProjectId &&
+        (!(await confirmWorktreeCreation(originProjectId, t)) ||
+          effectiveProjectIdRef.current !== originProjectId)
+      ) {
+        return;
       }
-    );
+      let linkedWorktreeRepos = undefined;
+      if (mode === 'new_workspace' && isGitProject && !overrides) {
+        const preflight = await runLinkedWorktreePreflight({
+          includeUncommitted: Boolean(input?.includeUncommitted),
+          repos: getWorkspaceRepoInputs(),
+          fallbackErrorMessage: t('sessionHub.createFailed'),
+        });
+        if (!preflight.ok || effectiveProjectIdRef.current !== originProjectId) {
+          return;
+        }
+        if (preflight.linkedWorktreeRepos.length > 0) {
+          linkedWorktreeRepos = preflight.linkedWorktreeRepos;
+        }
+      }
+      if (effectiveProjectIdRef.current !== originProjectId) return;
+      const parentNodeId =
+        pendingCreateParentNodeIdRef.current ?? consumeCanvasParentNodeId();
+      pendingCreateParentNodeIdRef.current = null;
+      if (overrides) setIsCreatePopoverOpen(false);
+      createSessionMutation.mutate(
+        {
+          workspaceValue:
+            overrides?.workspaceValue ?? createWorkspaceValueRef.current,
+          executorProfile:
+            overrides?.executorProfile ?? selectedExecutorProfileRef.current,
+          mode,
+          sessionControls: overrides ? null : sessionControlsPresetRef.current,
+          includeUncommitted: input?.includeUncommitted,
+          linkedWorktreeRepos,
+        },
+        {
+          onError: () => {
+            if (overrides) setIsCreatePopoverOpen(true);
+          },
+          onSuccess: (session) => {
+            if (boardStyle === 'canvas') {
+              rememberCreatedCanvasSession(session);
+              canvasApiRef.current?.addSession(session.id, {
+                parentNodeId,
+                expanded: workspaceStage,
+              });
+            }
+          },
+        }
+      );
+    } finally {
+      isSubmittingCreateRef.current = false;
+    }
   };
 
   useEffect(() => {
@@ -862,11 +909,13 @@ export function KanbanSessionHub({
       setIsCreatePopoverOpen(false);
       setCreatePopoverProjectId(null);
       createSessionMutation.reset();
+      resetLinkedWorktreeSelection();
     }
   }, [
     canvasListVisible,
     createSessionMutation,
     isCreatePopoverOpen,
+    resetLinkedWorktreeSelection,
     workspaceStage,
   ]);
 
@@ -885,11 +934,13 @@ export function KanbanSessionHub({
     setIsCreatePopoverOpen(false);
     setCreatePopoverProjectId(null);
     createSessionMutation.reset();
+    resetLinkedWorktreeSelection();
   }, [
     createPopoverProjectId,
     createSessionMutation,
     isCreatePopoverOpen,
     projectId,
+    resetLinkedWorktreeSelection,
   ]);
 
   const handleResetViewState = () => {
@@ -1431,7 +1482,10 @@ export function KanbanSessionHub({
                       <LazyCanvasCreateSessionPanel
                         isGitProject={Boolean(project?.is_git)}
                         createMode={createMode}
-                        onCreateModeChange={setUserCreateMode}
+                        onCreateModeChange={(nextMode) => {
+                          setUserCreateMode(nextMode);
+                          clearLinkedWorktreePreflightIssues();
+                        }}
                         workspaceBranchOptions={workspaceBranchOptions}
                         createWorkspaceValue={createWorkspaceValue}
                         onCreateWorkspaceValueChange={
@@ -1443,10 +1497,23 @@ export function KanbanSessionHub({
                           updateSelectedExecutorProfile
                         }
                         repoBranchConfigs={repoBranchConfigs}
-                        onRepoBranchChange={setRepoBranch}
+                        onRepoBranchChange={(repoId, branch) => {
+                          setRepoBranch(repoId, branch);
+                          clearLinkedWorktreePreflightIssues();
+                        }}
                         isLoadingRepoBranches={isLoadingRepoBranches}
+                        linkedWorktreeItems={linkedWorktreeItems}
+                        onToggleLinkedWorktree={toggleLinkedWorktree}
+                        onToggleAllLinkedWorktrees={toggleAllLinkedWorktrees}
+                        onLinkedWorktreeBranchChange={
+                          setLinkedWorktreeBaseBranch
+                        }
+                        linkedWorktreeIssues={linkedWorktreeIssues}
                         canCreateSession={canCreateSession}
-                        isCreatePending={createSessionMutation.isPending}
+                        isCreatePending={
+                          createSessionMutation.isPending ||
+                          isPreflightingLinkedWorktrees
+                        }
                         createError={createSessionMutation.error}
                         onSubmit={(input) => {
                           void handleSubmitCreateSession(input);

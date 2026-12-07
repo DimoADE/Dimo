@@ -1,4 +1,4 @@
-//! JSON Schema definitions for all 18 unified Orchestration MCP tools.
+//! JSON Schema definitions for all 20 unified Orchestration MCP tools.
 
 use serde_json::{Value, json};
 
@@ -29,6 +29,15 @@ pub fn is_orchestration_tool(name: &str) -> bool {
     ORCHESTRATION_TOOL_NAMES.contains(&name)
 }
 
+fn annotations(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> Value {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world
+    })
+}
+
 pub fn orchestration_tool_schemas() -> Vec<Value> {
     vec![
         json!({
@@ -41,7 +50,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "refresh": { "type": "boolean", "description": "Optional flag requesting catalog refresh hints." },
                     "environment_id": { "type": "string", "description": "Optional paired remote Host id." }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "environment_links",
@@ -51,7 +61,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "query": { "type": "string", "description": "Optional substring filter across environment ids, names, and origins." }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "delegate_task",
@@ -90,7 +101,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "interaction_mode": { "type": "string", "enum": ["default", "plan"] },
                     "client_request_id": { "type": "string", "description": "Deterministic idempotency key to prevent duplicate delegations on retry." }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, true)
         }),
         json!({
             "name": "task_status",
@@ -102,7 +114,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "child_conversation_id": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "task_cancel",
@@ -115,7 +128,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "reason": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, true, true, false)
         }),
         json!({
             "name": "thread_launch",
@@ -154,7 +168,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "client_request_id": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, true)
         }),
         json!({
             "name": "create_threads",
@@ -167,11 +182,45 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 16,
-                        "items": { "type": "object" }
+                        "items": {
+                            "type": "object",
+                            "required": ["target"],
+                            "properties": {
+                                "project_id": { "type": "string" },
+                                "scratch": { "type": "boolean" },
+                                "title": { "type": "string" },
+                                "target": {
+                                    "type": "object",
+                                    "required": ["agent_id"],
+                                    "properties": {
+                                        "agent_id": { "type": "string" },
+                                        "provider_instance_id": { "type": "string" },
+                                        "model": { "type": "string" },
+                                        "options": { "type": "object", "additionalProperties": { "type": "string" } }
+                                    }
+                                },
+                                "workspace_strategy": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["root", "worktree", "existing_worktree"] },
+                                        "base_ref": { "type": "string" },
+                                        "branch": { "type": "string" },
+                                        "start_from_origin": { "type": "boolean" },
+                                        "worktree_path": { "type": "string" }
+                                    }
+                                },
+                                "runtime_mode": { "type": "string", "enum": ["approval_required", "full_access"] },
+                                "interaction_mode": { "type": "string", "enum": ["default", "plan"] },
+                                "message": { "type": "string" },
+                                "attachment_paths": { "type": "array", "items": { "type": "string" } },
+                                "client_request_id": { "type": "string" }
+                            }
+                        }
                     },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, true)
         }),
         json!({
             "name": "thread_list",
@@ -186,7 +235,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "thread_read",
@@ -199,7 +249,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "max_chars": { "type": "integer", "minimum": 256, "maximum": 65536 },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "thread_send",
@@ -214,7 +265,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "client_request_id": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, true)
         }),
         json!({
             "name": "thread_wait",
@@ -227,7 +279,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 60000, "default": 30000 },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "thread_interrupt",
@@ -240,7 +293,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "reason": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, true, true, false)
         }),
         json!({
             "name": "thread_transfer",
@@ -257,7 +311,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "summary": { "type": "string", "description": "Optional custom summary for merge_back; auto-extracted from latest assistant reply if omitted." },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, false)
         }),
         json!({
             "name": "project_list",
@@ -268,7 +323,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "query": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "project_read",
@@ -280,7 +336,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "project_id": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "project_create",
@@ -294,7 +351,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "default_main_branch": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, false)
         }),
         json!({
             "name": "project_clone",
@@ -309,7 +367,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "branch": { "type": "string" },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, true)
         }),
         json!({
             "name": "pending_request",
@@ -323,10 +382,11 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                     "request_id": { "type": "string", "description": "Permission id or question id to respond to." },
                     "decision": { "type": "string", "enum": ["allow_once", "allow_always", "reject_once", "reject_always", "escalate"] },
                     "option_id": { "type": "string", "description": "Optional explicit permission option_id." },
-                    "answers": { "type": "object", "description": "Answers object when responding to ask_user_question." },
+                    "answers": { "type": "object", "additionalProperties": true, "description": "Answers object when responding to ask_user_question." },
                     "environment_id": { "type": "string" }
                 }
-            }
+            },
+            "annotations": annotations(false, false, false, false)
         }),
         json!({
             "name": "worktree_status",
@@ -334,7 +394,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
-            }
+            },
+            "annotations": annotations(true, false, true, false)
         }),
         json!({
             "name": "worktree_switch",
@@ -383,7 +444,8 @@ pub fn orchestration_tool_schemas() -> Vec<Value> {
                         "description": "Optional prompt to enqueue and run automatically in the target workspace right after the switch commits."
                     }
                 }
-            }
+            },
+            "annotations": annotations(false, true, false, false)
         }),
     ]
 }

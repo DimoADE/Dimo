@@ -10,12 +10,13 @@ use application::{CommandRegistry, Principal, RegisteredCommand, SqliteConversat
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use delegation::{
-    AgentDelegationDefaults, DelegationListener, TokenEntry, TokenPermissions, TokenRegistry,
+    AgentDelegationDefaults, DelegationListener, SecretVault, TokenEntry, TokenPermissions,
+    TokenRegistry,
     mode_limit::OrchestrationModeLimit,
     orchestration::{McpInvocationContext, OrchestrationService, orchestration_tool_schemas},
 };
@@ -94,6 +95,7 @@ struct GatewayState {
     orchestration: Option<Arc<OrchestrationService>>,
     bot_tools: BotMcpToolsHost,
     bot_sessions: Arc<BotSessionTokenRegistry>,
+    secret_vault: Arc<SecretVault>,
 }
 
 pub async fn start_product_mcp_gateway(
@@ -122,7 +124,28 @@ pub async fn start_product_mcp_gateway_with_orchestration(
     command_host: ProductMcpCommandHost,
     orchestration: Option<Arc<OrchestrationService>>,
 ) -> Result<String, std::io::Error> {
-    start_product_mcp_gateway_with_bot_tools(
+    start_product_mcp_gateway_with_orchestration_and_secrets(
+        listener,
+        tokens,
+        gate,
+        sessions,
+        command_host,
+        orchestration,
+        Arc::new(SecretVault::new()),
+    )
+    .await
+}
+
+pub async fn start_product_mcp_gateway_with_orchestration_and_secrets(
+    listener: Arc<DelegationListener>,
+    tokens: Arc<TokenRegistry>,
+    gate: Arc<OfficialMcpRuntime>,
+    sessions: Arc<dyn ProductMcpSessionLookup>,
+    command_host: ProductMcpCommandHost,
+    orchestration: Option<Arc<OrchestrationService>>,
+    secret_vault: Arc<SecretVault>,
+) -> Result<String, std::io::Error> {
+    start_product_mcp_gateway_full(
         listener,
         tokens,
         gate,
@@ -131,10 +154,12 @@ pub async fn start_product_mcp_gateway_with_orchestration(
         orchestration,
         global_bot_mcp_tools_host(),
         global_bot_session_tokens(),
+        secret_vault,
     )
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_product_mcp_gateway_with_bot_tools(
     listener: Arc<DelegationListener>,
@@ -145,6 +170,32 @@ pub async fn start_product_mcp_gateway_with_bot_tools(
     orchestration: Option<Arc<OrchestrationService>>,
     bot_tools: BotMcpToolsHost,
     bot_sessions: Arc<BotSessionTokenRegistry>,
+) -> Result<String, std::io::Error> {
+    start_product_mcp_gateway_full(
+        listener,
+        tokens,
+        gate,
+        sessions,
+        command_host,
+        orchestration,
+        bot_tools,
+        bot_sessions,
+        Arc::new(SecretVault::new()),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_product_mcp_gateway_full(
+    listener: Arc<DelegationListener>,
+    tokens: Arc<TokenRegistry>,
+    gate: Arc<OfficialMcpRuntime>,
+    sessions: Arc<dyn ProductMcpSessionLookup>,
+    command_host: ProductMcpCommandHost,
+    orchestration: Option<Arc<OrchestrationService>>,
+    bot_tools: BotMcpToolsHost,
+    bot_sessions: Arc<BotSessionTokenRegistry>,
+    secret_vault: Arc<SecretVault>,
 ) -> Result<String, std::io::Error> {
     let listener_tcp = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener_tcp.local_addr()?;
@@ -159,10 +210,12 @@ pub async fn start_product_mcp_gateway_with_bot_tools(
         orchestration,
         bot_tools,
         bot_sessions,
+        secret_vault,
     };
     let app = Router::new()
         .route("/mcp", post(mcp_jsonrpc))
         .route("/internal/companion", post(companion))
+        .route("/internal/secrets/{secret_ref}", get(resolve_internal_secret))
         .route(
             "/api/v1/call/{command}",
             post(v1_call).layer(DefaultBodyLimit::max(
@@ -176,6 +229,55 @@ pub async fn start_product_mcp_gateway_with_bot_tools(
         }
     });
     Ok(base)
+}
+
+async fn resolve_internal_secret(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Path(secret_ref): Path<String>,
+) -> Response {
+    let Some(bearer) = extract_bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !state.gate.is_valid_product_token(bearer) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let conversation_id = match headers
+        .get("x-dimo-conversation-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                let mut resp = (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error_code": "secret_not_found" })),
+                )
+                    .into_response();
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return resp;
+            }
+        },
+        None => None,
+    };
+
+    let mut resp = match state
+        .secret_vault
+        .resolve_secret_ref(&secret_ref, conversation_id)
+    {
+        Some(plaintext) => (StatusCode::OK, Json(json!({ "value": plaintext }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error_code": "secret_not_found" })),
+        )
+            .into_response(),
+    };
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
@@ -489,6 +591,7 @@ fn rewrite_token(message: &mut BrokerMessage, token: &str, connection_id: &str) 
         BrokerMessage::Feedback(req) => req.token = token.to_string(),
         BrokerMessage::CommitFeedback(req) => req.token = token.to_string(),
         BrokerMessage::Ask(req) => req.token = token.to_string(),
+        BrokerMessage::RequestSecret(req) => req.token = token.to_string(),
         BrokerMessage::SessionInfo(req) => req.token = token.to_string(),
         BrokerMessage::SessionSend(req) => req.token = token.to_string(),
         BrokerMessage::SessionCancel(req) => req.token = token.to_string(),
@@ -826,9 +929,19 @@ async fn mcp_jsonrpc(
     }
 }
 
-/// Authenticated remote Streamable HTTP MCP handler mounted at `/api/v1/mcp`
-/// behind `require_token` for cross-machine `environment_id` forwarding.
-pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+/// Authenticated remote Streamable HTTP MCP handler mounted at `/mcp` and
+/// `/api/v1/mcp` for cross-machine `environment_id` forwarding and external
+/// OAuth 2.1 MCP clients.
+#[cfg(test)]
+pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, payload: Json<Value>) -> Response {
+    remote_mcp_jsonrpc_with_auth(headers, payload, None).await
+}
+
+pub(crate) async fn remote_mcp_jsonrpc_with_auth(
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+    oauth: Option<crate::mcp_oauth::VerifiedMcpOAuthToken>,
+) -> Response {
     let id = payload.get("id").cloned();
     let method = payload
         .get("method")
@@ -852,11 +965,30 @@ pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, Json(payload): Json<V
         "notifications/initialized" => {
             return StatusCode::ACCEPTED.into_response();
         }
+        "ping" => {
+            return jsonrpc_ok(id, json!({}));
+        }
         "tools/list" => {
+            let mut tools = orchestration_tool_schemas();
+            if let Some(verified) = oauth.as_ref() {
+                tools.retain(|tool| {
+                    let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    if crate::mcp_oauth::is_external_disallowed_tool(name) {
+                        return false;
+                    }
+                    if verified.scope == crate::mcp_oauth::McpOAuthScope::Read {
+                        verified.scope.allows_tool(name, &json!({})) || name == "pending_request"
+                    } else {
+                        true
+                    }
+                });
+            }
             return jsonrpc_ok(
                 id,
                 json!({
-                    "tools": orchestration_tool_schemas(),
+                    "tools": tools,
                 }),
             );
         }
@@ -865,14 +997,6 @@ pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, Json(payload): Json<V
             return jsonrpc_err(id, -32601, format!("method '{other}' not found"));
         }
     }
-
-    let Some(orchestration) = crate::delegation_runtime::active_orchestration_service() else {
-        return jsonrpc_err(
-            id,
-            -32000,
-            "orchestration service is not enabled on this host",
-        );
-    };
 
     let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
     let Some(tool_name) = params
@@ -888,12 +1012,43 @@ pub(crate) async fn remote_mcp_jsonrpc(headers: HeaderMap, Json(payload): Json<V
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    // Fail closed to approval_required if X-Dimo-Mode-Limit is absent or invalid.
-    let mode_limit = headers
-        .get("x-dimo-mode-limit")
-        .and_then(|v| v.to_str().ok())
-        .and_then(OrchestrationModeLimit::from_header_value)
-        .unwrap_or_else(OrchestrationModeLimit::approval_required);
+    if let Some(verified) = oauth.as_ref()
+        && let Err(err) = verified.check_tool_access(tool_name, &arguments)
+    {
+        let err_payload = err.to_json_error();
+        let text =
+            serde_json::to_string_pretty(&err_payload).unwrap_or_else(|_| err.to_string());
+        return jsonrpc_ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "structuredContent": err_payload,
+                "isError": true,
+            }),
+        );
+    }
+
+    let Some(orchestration) = crate::delegation_runtime::active_orchestration_service() else {
+        return jsonrpc_err(
+            id,
+            -32000,
+            "orchestration service is not enabled on this host",
+        );
+    };
+
+    // When authenticated via OAuth 2.1, pin mode_limit directly to the granted
+    // scope ceiling so X-Dimo-Mode-Limit can NEVER escalate privileges.
+    // Otherwise (paired host/device token), fail closed to approval_required if
+    // X-Dimo-Mode-Limit is absent or invalid.
+    let mode_limit = if let Some(verified) = oauth.as_ref() {
+        verified.mode_limit
+    } else {
+        headers
+            .get("x-dimo-mode-limit")
+            .and_then(|v| v.to_str().ok())
+            .and_then(OrchestrationModeLimit::from_header_value)
+            .unwrap_or_else(OrchestrationModeLimit::approval_required)
+    };
 
     let caller_conversation_id = headers
         .get("x-dimo-conversation-id")
@@ -1326,7 +1481,7 @@ mod mcp_http_tests {
             .unwrap();
         assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-        // 3. tools/list with valid product token returns all 18 tools.
+        // 3. tools/list with valid product token returns all 20 tools.
         let list: Value = client
             .post(format!("{base}/mcp"))
             .bearer_auth("test-product-token")
@@ -1343,7 +1498,7 @@ mod mcp_http_tests {
             .await
             .unwrap();
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 20);
         assert!(tools.iter().any(|t| t["name"] == "delegate_task"));
         assert!(tools.iter().any(|t| t["name"] == "thread_launch"));
         assert!(
@@ -1398,8 +1553,118 @@ mod mcp_http_tests {
                 .as_array()
                 .expect("tools array")
                 .len(),
-            18
+            20
         );
+    }
+
+    #[tokio::test]
+    async fn internal_secrets_resolver_enforces_product_token_and_conversation_scope() {
+        let tokens = Arc::new(TokenRegistry::new());
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(plugins::OfficialMcpBinding {
+            plugin_id: "dimo.delegation".into(),
+            binary_id: "dimo-mcp".into(),
+            product: "delegation".into(),
+            features: plugins::SESSION_FEAT_ALL,
+            token: "secret-gateway-token".into(),
+        });
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let vault = broker.secret_vault();
+        let conversation_id = Uuid::new_v4();
+        let (request_id, _rx) = vault.create_request(
+            conversation_id,
+            delegation_proto::SecretRequestSpec {
+                title: "API key".into(),
+                reason: None,
+                fields: vec![delegation_proto::SecretFieldSpec {
+                    id: "api_key".into(),
+                    label: "API Key".into(),
+                    description: None,
+                    required: true,
+                    placeholder: None,
+                    delivery: delegation_proto::SecretDeliveryMode::SecretRef,
+                }],
+            },
+        );
+        let summary = vault
+            .submit_request(
+                &request_id,
+                std::collections::HashMap::from([(
+                    "api_key".to_string(),
+                    "sk-internal-test-value".to_string(),
+                )]),
+            )
+            .expect("submit secret");
+        let secret_ref = match &summary.fields[0] {
+            delegation::DeliveredSecretField::SecretRef { secret_ref, .. } => secret_ref.clone(),
+            other => panic!("expected secret_ref, got {other:?}"),
+        };
+
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_orchestration_and_secrets(
+            listener,
+            tokens,
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            vault,
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Missing bearer token -> 401.
+        let unauth = client
+            .get(format!("{base}/internal/secrets/{secret_ref}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Wrong conversation scope -> 404.
+        let wrong_scope = client
+            .get(format!("{base}/internal/secrets/{secret_ref}"))
+            .bearer_auth("secret-gateway-token")
+            .header("X-Dimo-Conversation-Id", Uuid::new_v4().to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_scope.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Valid product token + matching conversation ID -> 200 with Cache-Control: no-store.
+        let ok = client
+            .get(format!("{base}/internal/secrets/{secret_ref}"))
+            .bearer_auth("secret-gateway-token")
+            .header("X-Dimo-Conversation-Id", conversation_id.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert!(
+            ok.headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("no-store")
+        );
+        let body: Value = ok.json().await.unwrap();
+        assert_eq!(body["value"], "sk-internal-test-value");
     }
 
     #[test]

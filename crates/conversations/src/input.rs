@@ -49,6 +49,10 @@ pub struct ConversationInputView {
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_editing: bool,
+    #[serde(default)]
+    pub blocked_by_edit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -601,6 +605,8 @@ impl ConversationInputControl {
                 created_at: now,
                 updated_at: now,
                 deliver_at: Some(deliver_at),
+                is_editing: false,
+                blocked_by_edit: false,
             });
         }
 
@@ -1016,6 +1022,8 @@ impl TryFrom<ConversationInputRecord> for ConversationInputView {
             created_at: record.created_at,
             updated_at: record.updated_at,
             deliver_at: None,
+            is_editing: false,
+            blocked_by_edit: false,
         })
     }
 }
@@ -1117,6 +1125,8 @@ fn delayed_row_to_view(
         created_at,
         updated_at: created_at,
         deliver_at: Some(deliver_at),
+        is_editing: false,
+        blocked_by_edit: false,
     })
 }
 

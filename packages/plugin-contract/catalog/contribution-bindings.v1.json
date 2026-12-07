@@ -83,35 +83,35 @@
       "consumer": "frontend/src/components/plugins/PluginTimelineCards.tsx",
       "example_plugin": "none",
       "status": "preview",
-      "notes": "Registered ready; no consumer traced in frontend/src and no official plugin declares it."
+      "notes": "Host consumer mounted in ConversationTimeline.tsx; no official plugin declares it yet."
     },
     {
       "kind": "app.settings.section",
       "consumer": "frontend/src/components/plugins/PluginSettingsSections.tsx",
       "example_plugin": "none",
       "status": "preview",
-      "notes": "Registered ready, but no official plugin declares it."
+      "notes": "Host consumer mounted in GeneralSettings.tsx; no official plugin declares it yet."
     },
     {
       "kind": "host.service",
       "consumer": "crates/plugins/src/package.rs",
       "example_plugin": "none",
-      "status": "ready",
-      "notes": "One Worker process serves every host.service handler of a plugin."
+      "status": "preview",
+      "notes": "One Worker process serves every host.service handler of a plugin; no official plugin declares it yet."
     },
     {
       "kind": "provider.model.importSource",
       "consumer": "frontend/src/pages/settings/AgentModelProviderManager.tsx",
       "example_plugin": "none",
       "status": "preview",
-      "notes": "Host registers the source; no frontend consumer traced and no official plugin declares it."
+      "notes": "Host consumer active in useProviderFormState.ts / ProviderList.tsx; no official plugin declares it yet."
     },
     {
       "kind": "provider.model.catalog",
       "consumer": "frontend/src/features/plugins/providers/hostProviderServices.ts",
       "example_plugin": "none",
-      "status": "ready",
-      "notes": "Host ships built-in presets; plugins may append more."
+      "status": "preview",
+      "notes": "Host ships built-in presets; plugins may append more; no official plugin declares it yet."
     },
     {
       "kind": "app.panel",
@@ -124,8 +124,8 @@
       "kind": "app.tab",
       "consumer": "frontend/src/components/layout/Toolbar.tsx",
       "example_plugin": "none",
-      "status": "ready",
-      "notes": ""
+      "status": "preview",
+      "notes": "Host consumer active in Toolbar.tsx / IDELayout.tsx; no official plugin declares it yet."
     },
     {
       "kind": "app.kanban.view",
@@ -139,7 +139,7 @@
       "consumer": "frontend/src/pages/settings/SettingsLayout.tsx",
       "example_plugin": "dimo.browser",
       "status": "ready",
-      "notes": "Catalog still marks it preview although two official plugins declare it."
+      "notes": "Declared by official plugins and rendered by SettingsLayout.tsx."
     },
     {
       "kind": "app.composer.action",
@@ -159,7 +159,7 @@
       "kind": "provider.remote.provisioner",
       "consumer": "frontend/src/pages/settings/RemoteClientSettings.tsx",
       "example_plugin": "none",
-      "status": "ready",
+      "status": "preview",
       "notes": "Built-in SSH provisioning lives in Host L0; this seam stays open for third-party remote provisioners."
     }
   ]

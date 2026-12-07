@@ -24,6 +24,7 @@ import { configuredBackendTransport } from '@/lib/backendTransport';
 const COLLABORATION_SPACE_CHANGED_EVENT = 'collaboration-space-changed';
 
 const EMPTY_QUEUE_STATUS: QueueStatus = { status: 'empty', messages: [] };
+const EDIT_LOCK_HEARTBEAT_MS = 30_000;
 
 export function useSessionComposerQueue({
   sessionId,
@@ -48,11 +49,16 @@ export function useSessionComposerQueue({
 }) {
   const queryClient = useQueryClient();
   const editingInputRef = useRef<QueuedMessage | null>(null);
+  const heldEditLockRef = useRef<{
+    conversationId: string;
+    inputId: string;
+  } | null>(null);
   const [editingInput, setEditingInput] = useState<QueuedMessage | null>(null);
   const operationIdRef = useRef<string | null>(null);
   const [pendingOperationId, setPendingOperationId] = useState<string | null>(
     null
   );
+  const prevAttemptRunningRef = useRef(isAttemptRunning);
   const queryKey = getQueueStatusQueryKey(sessionId);
   const {
     data: queueStatus = EMPTY_QUEUE_STATUS,
@@ -96,11 +102,26 @@ export function useSessionComposerQueue({
   }, [processCount, refetch, sessionId]);
 
   useEffect(() => {
+    const wasRunning = prevAttemptRunningRef.current;
+    prevAttemptRunningRef.current = isAttemptRunning;
+    if (wasRunning && !isAttemptRunning && sessionId) {
+      void refetch();
+    }
+  }, [isAttemptRunning, refetch, sessionId]);
+
+  useEffect(() => {
     const nextEditing = reconcileEditingQueueMessage(
       editingInputRef.current,
       sessionId,
       queueStatus
     );
+    if (
+      !nextEditing &&
+      heldEditLockRef.current &&
+      heldEditLockRef.current.conversationId === sessionId
+    ) {
+      heldEditLockRef.current = null;
+    }
     editingInputRef.current = nextEditing;
     setEditingInput((prev) => {
       const reconciled = reconcileEditingQueueMessage(
@@ -114,13 +135,32 @@ export function useSessionComposerQueue({
           reconciled &&
           prev.id === reconciled.id &&
           prev.revision === reconciled.revision &&
-          prev.status === reconciled.status)
+          prev.status === reconciled.status &&
+          prev.isEditing === reconciled.isEditing &&
+          prev.blockedByEdit === reconciled.blockedByEdit)
       ) {
         return prev;
       }
       return reconciled;
     });
   }, [queueStatus, sessionId]);
+
+  useEffect(() => {
+    return () => {
+      const held = heldEditLockRef.current;
+      if (!held) return;
+      heldEditLockRef.current = null;
+      if (typeof conversationApi.setInputEditing === 'function') {
+        void conversationApi
+          .setInputEditing({
+            conversationId: held.conversationId,
+            inputId: held.inputId,
+            editing: false,
+          })
+          .catch(() => {});
+      }
+    };
+  }, [sessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -241,6 +281,9 @@ export function useSessionComposerQueue({
           expectedRevision: Number(editing.revision),
           payload,
         });
+        if (heldEditLockRef.current?.inputId === editing.id) {
+          heldEditLockRef.current = null;
+        }
         editingInputRef.current = null;
         setEditingInput(null);
         operationIdRef.current = null;
@@ -360,6 +403,9 @@ export function useSessionComposerQueue({
         editingInputRef.current = null;
         setEditingInput(null);
       }
+      if (heldEditLockRef.current?.inputId === target.id) {
+        heldEditLockRef.current = null;
+      }
       await cancelMutation.mutateAsync(target);
     },
     [cancelMutation, queueStatus.messages]
@@ -371,11 +417,100 @@ export function useSessionComposerQueue({
     queueStatus
   );
 
-  const beginEditQueue = useCallback((message: QueuedMessage) => {
-    if (message.status !== 'queued' && message.status !== 'scheduled') return;
-    editingInputRef.current = message;
-    setEditingInput(message);
-  }, []);
+  const activeEditingId = activeEditingInput?.id;
+  const activeEditingSessionId = activeEditingInput?.session_id;
+
+  useEffect(() => {
+    if (
+      !activeEditingId ||
+      !activeEditingSessionId ||
+      typeof conversationApi.setInputEditing !== 'function'
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void conversationApi
+        .setInputEditing({
+          conversationId: activeEditingSessionId,
+          inputId: activeEditingId,
+          editing: true,
+        })
+        .catch(() => {
+          void refetch();
+        });
+    }, EDIT_LOCK_HEARTBEAT_MS);
+    return () => window.clearInterval(timer);
+  }, [activeEditingId, activeEditingSessionId, refetch]);
+
+  const beginEditQueue = useCallback(
+    async (message: QueuedMessage): Promise<boolean> => {
+      if (message.status !== 'queued' && message.status !== 'scheduled') {
+        return false;
+      }
+      const previousLock = heldEditLockRef.current;
+      if (typeof conversationApi.setInputEditing === 'function') {
+        try {
+          await conversationApi.setInputEditing({
+            conversationId: message.session_id,
+            inputId: message.id,
+            editing: true,
+          });
+        } catch {
+          void refetch();
+          return false;
+        }
+      }
+      heldEditLockRef.current = {
+        conversationId: message.session_id,
+        inputId: message.id,
+      };
+      if (
+        previousLock &&
+        (previousLock.conversationId !== message.session_id ||
+          previousLock.inputId !== message.id) &&
+        typeof conversationApi.setInputEditing === 'function'
+      ) {
+        void conversationApi
+          .setInputEditing({
+            conversationId: previousLock.conversationId,
+            inputId: previousLock.inputId,
+            editing: false,
+          })
+          .catch(() => {});
+      }
+      editingInputRef.current = message;
+      setEditingInput(message);
+      void refetch();
+      return true;
+    },
+    [refetch]
+  );
+
+  const cancelEditQueue = useCallback(async () => {
+    const held =
+      heldEditLockRef.current ??
+      (editingInputRef.current
+        ? {
+            conversationId: editingInputRef.current.session_id,
+            inputId: editingInputRef.current.id,
+          }
+        : null);
+    heldEditLockRef.current = null;
+    editingInputRef.current = null;
+    setEditingInput(null);
+    if (held && typeof conversationApi.setInputEditing === 'function') {
+      try {
+        await conversationApi.setInputEditing({
+          conversationId: held.conversationId,
+          inputId: held.inputId,
+          editing: false,
+        });
+      } catch {
+        // Ignore unlock error if item was already cancelled/dispatched.
+      }
+      await refresh();
+    }
+  }, [refresh]);
 
   const delayQueue = useCallback(
     async (message: QueuedMessage, delaySeconds: number) => {
@@ -429,6 +564,7 @@ export function useSessionComposerQueue({
     queueMessage,
     cancelQueue,
     beginEditQueue,
+    cancelEditQueue,
     editingInput: activeEditingInput,
     moveQueue,
     delayQueue,

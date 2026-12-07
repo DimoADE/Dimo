@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   updateInput: vi.fn(),
   cancelInput: vi.fn(),
   reorderInput: vi.fn(),
+  setInputEditing: vi.fn(),
 }));
 const listenToConversationEventsMock = vi.hoisted(() => vi.fn());
 
@@ -47,6 +48,8 @@ function input(
     claimToken: status === 'claimed' ? 'claim-1' : null,
     claimDeadline: null,
     turnId: null,
+    isEditing: false,
+    blockedByEdit: false,
     createdAt: '2026-08-13T00:00:00.000Z',
     updatedAt: '2026-08-13T00:00:00.000Z',
   };
@@ -84,6 +87,10 @@ describe('useSessionComposerQueue', () => {
       status: 'cancelled',
     }));
     api.reorderInput.mockImplementation(async () => input());
+    api.setInputEditing.mockImplementation(async (req) => ({
+      ...input(req.inputId),
+      isEditing: req.editing,
+    }));
   });
 
   it('reschedules an input without changing its accepted Agent, settings or history policy', async () => {
@@ -294,7 +301,14 @@ describe('useSessionComposerQueue', () => {
     );
     await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
 
-    act(() => result.current.beginEditQueue(result.current.queuedMessages[0]));
+    await act(async () => {
+      await result.current.beginEditQueue(result.current.queuedMessages[0]);
+    });
+    expect(api.setInputEditing).toHaveBeenCalledWith({
+      conversationId: 'session-1',
+      inputId: 'input-1',
+      editing: true,
+    });
     await act(async () => {
       await result.current.queueMessage('edited', profile);
     });
@@ -309,6 +323,50 @@ describe('useSessionComposerQueue', () => {
       }),
     });
     expect(api.submitInput).not.toHaveBeenCalled();
+  });
+
+  it('releases the backend edit lock on cancelEditQueue and on unmount, and aborts edit when lock fails', async () => {
+    api.listInputs.mockResolvedValue([input('input-1', 1024n)]);
+    const { result, unmount } = renderHook(
+      () =>
+        useSessionComposerQueue({
+          sessionId: 'session-1',
+          workspaceId: 'workspace-1',
+          isAttemptRunning: false,
+        }),
+      { wrapper: wrapperFor(client()) }
+    );
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+
+    let locked = false;
+    await act(async () => {
+      locked = await result.current.beginEditQueue(
+        result.current.queuedMessages[0]
+      );
+    });
+    expect(locked).toBe(true);
+    expect(result.current.editingInput?.id).toBe('input-1');
+
+    await act(async () => {
+      await result.current.cancelEditQueue();
+    });
+    expect(api.setInputEditing).toHaveBeenCalledWith({
+      conversationId: 'session-1',
+      inputId: 'input-1',
+      editing: false,
+    });
+    expect(result.current.editingInput).toBeNull();
+
+    // Re-lock then unmount to verify cleanup unlocks automatically.
+    await act(async () => {
+      await result.current.beginEditQueue(result.current.queuedMessages[0]);
+    });
+    unmount();
+    expect(api.setInputEditing).toHaveBeenLastCalledWith({
+      conversationId: 'session-1',
+      inputId: 'input-1',
+      editing: false,
+    });
   });
 
   it('refreshes the queue when conversation events arrive for the same session', async () => {

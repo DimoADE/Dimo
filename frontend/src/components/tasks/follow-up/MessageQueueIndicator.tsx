@@ -10,6 +10,7 @@ import {
   Loader2,
   Pencil,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { QueuedMessage } from './sessionComposerQueue';
 import type { ComposerSteerChannel } from './sessionComposerSteering';
@@ -38,12 +39,15 @@ interface MessageQueueIndicatorProps {
   isQueued?: boolean;
   queuedMessages?: QueuedMessage[];
   delayedMessages?: QueuedMessage[];
+  editingMessageId?: string | null;
+  isAttemptRunning?: boolean;
   canSteerQueued?: boolean;
   steerChannel?: ComposerSteerChannel | null;
   steeringQueued?: boolean;
   embedded?: boolean;
   onSteerQueuedMessage?: (message: QueuedMessage) => void;
   onEditQueuedMessage?: (message: QueuedMessage) => void;
+  onCancelEditQueuedMessage?: () => void;
   onDeleteQueuedMessage?: (message: QueuedMessage) => void;
   onMoveQueuedMessage?: (message: QueuedMessage, direction: -1 | 1) => void;
   onDelayQueuedMessage?: (message: QueuedMessage, delaySeconds: number) => void;
@@ -53,12 +57,15 @@ export function MessageQueueIndicator({
   isQueued,
   queuedMessages = [],
   delayedMessages = [],
+  editingMessageId = null,
+  isAttemptRunning,
   canSteerQueued = false,
   steerChannel = null,
   steeringQueued = false,
   embedded = false,
   onSteerQueuedMessage,
   onEditQueuedMessage,
+  onCancelEditQueuedMessage,
   onDeleteQueuedMessage,
   onMoveQueuedMessage,
   onDelayQueuedMessage,
@@ -95,10 +102,35 @@ export function MessageQueueIndicator({
     setDelayingMessageId(null);
   };
 
+  const firstQueuedIndex = queuedMessages.findIndex(
+    (item) => item.status === 'queued'
+  );
+  const headQueuedMessage =
+    firstQueuedIndex >= 0 ? queuedMessages[firstQueuedIndex] : null;
+  const isHeadEditing = Boolean(
+    headQueuedMessage &&
+      (headQueuedMessage.isEditing || editingMessageId === headQueuedMessage.id)
+  );
+  const isHeadBlockingQueue = Boolean(
+    headQueuedMessage &&
+      (headQueuedMessage.blockedByEdit ||
+        (isHeadEditing && isAttemptRunning === false))
+  );
+
   const renderNormalItems = (listClassName: string) => (
     <ol className={listClassName}>
       {queuedMessages.map((message, index) => {
         const claimed = message.status === 'claimed';
+        const isEditing = Boolean(
+          message.isEditing || editingMessageId === message.id
+        );
+        const isBlocked = Boolean(
+          message.blockedByEdit ||
+            (isHeadBlockingQueue &&
+              message.status === 'queued' &&
+              index >= firstQueuedIndex)
+        );
+        const isTrailingBlocked = isBlocked && !isEditing;
         const isDelayInputOpen = delayingMessageId === message.id;
         return (
           <li
@@ -122,25 +154,58 @@ export function MessageQueueIndicator({
             <span className="min-w-0 flex-1 truncate text-xs text-foreground">
               {message.data.message || t('messageQueue.attachmentOnly')}
             </span>
+            {isEditing && isBlocked ? (
+              <span
+                data-testid={`queued-edit-blocked-badge-${message.id}`}
+                className="inline-flex flex-none items-center rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+              >
+                {t('messageQueue.editBlocked')}
+              </span>
+            ) : isEditing ? (
+              <span
+                data-testid={`queued-editing-badge-${message.id}`}
+                className="inline-flex flex-none items-center rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+              >
+                {t('messageQueue.editing')}
+              </span>
+            ) : isTrailingBlocked ? (
+              <span
+                data-testid={`queued-blocked-badge-${message.id}`}
+                className="inline-flex flex-none items-center rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+              >
+                {t('messageQueue.blockedByEdit')}
+              </span>
+            ) : null}
             {message.data.images.length > 0 ? (
               <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
                 +{message.data.images.length}
               </span>
             ) : null}
             <div className="flex flex-none items-center gap-0.5">
-              <QueueAction
-                label={t('messageQueue.editMessage')}
-                disabled={claimed || !onEditQueuedMessage}
-                onClick={() => onEditQueuedMessage?.(message)}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </QueueAction>
+              {isEditing && onCancelEditQueuedMessage ? (
+                <QueueAction
+                  label={t('messageQueue.cancelEdit')}
+                  testId={`cancel-edit-queued-message-${message.id}`}
+                  disabled={claimed}
+                  onClick={onCancelEditQueuedMessage}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </QueueAction>
+              ) : (
+                <QueueAction
+                  label={t('messageQueue.editMessage')}
+                  disabled={claimed || !onEditQueuedMessage}
+                  onClick={() => onEditQueuedMessage?.(message)}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </QueueAction>
+              )}
               <QueueAction
                 label={t('messageQueue.delayMessage', {
                   defaultValue: '转为延时消息',
                 })}
                 testId={`delay-queued-message-${message.id}`}
-                disabled={claimed || !onDelayQueuedMessage}
+                disabled={claimed || isBlocked || isEditing || !onDelayQueuedMessage}
                 onClick={() => {
                   if (isDelayInputOpen) {
                     setDelayingMessageId(null);
@@ -200,7 +265,13 @@ export function MessageQueueIndicator({
                           defaultValue: 'Steer',
                         })
                   }
-                  disabled={claimed || steeringQueued || !onSteerQueuedMessage}
+                  disabled={
+                    claimed ||
+                    isBlocked ||
+                    isEditing ||
+                    steeringQueued ||
+                    !onSteerQueuedMessage
+                  }
                   onClick={() => onSteerQueuedMessage?.(message)}
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
@@ -208,7 +279,13 @@ export function MessageQueueIndicator({
               ) : null}
               <QueueAction
                 label={t('messageQueue.moveUp')}
-                disabled={claimed || index === 0 || !onMoveQueuedMessage}
+                disabled={
+                  claimed ||
+                  isBlocked ||
+                  isEditing ||
+                  index === 0 ||
+                  !onMoveQueuedMessage
+                }
                 onClick={() => onMoveQueuedMessage?.(message, -1)}
               >
                 <ChevronsUp className="h-3.5 w-3.5" />
@@ -217,6 +294,8 @@ export function MessageQueueIndicator({
                 label={t('messageQueue.moveDown')}
                 disabled={
                   claimed ||
+                  isBlocked ||
+                  isEditing ||
                   index === queuedMessages.length - 1 ||
                   !onMoveQueuedMessage
                 }

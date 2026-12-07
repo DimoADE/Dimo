@@ -61,6 +61,9 @@ impl ScopedConversationControl {
             interruptor: Some(Arc::new(ServiceTurnInterruptor {
                 context: self.context.clone(),
             })),
+            steerer: Some(Arc::new(ServiceTurnSteerer {
+                context: self.context.clone(),
+            })),
             space_changed: None,
         }
     }
@@ -298,5 +301,49 @@ impl crate::collaboration::TurnInterruptor for ServiceTurnInterruptor {
             .cancel_turn(conversation_id, reason)
             .await
             .map_err(|error| error.to_string())
+    }
+}
+
+struct ServiceTurnSteerer {
+    context: ConversationContext,
+}
+
+#[async_trait::async_trait]
+impl crate::collaboration::TurnSteerer for ServiceTurnSteerer {
+    async fn should_insert_user_messages(&self) -> bool {
+        let config = self.context.deployment.config().read().await;
+        config.effective_collaboration_message_send_mode()
+            == services::services::config::MessageSendMode::Insert
+    }
+
+    async fn steer_turn(
+        &self,
+        request: crate::collaboration::CollaborationSteerRequest,
+    ) -> Result<Option<Uuid>, String> {
+        let receipt = ConversationSessionService::new(self.context.clone())
+            .steer(crate::ConversationSteerInput {
+                conversation_id: request.conversation_id,
+                operation_id: request.operation_id,
+                expected_turn_id: request.expected_turn_id,
+                text: request.text,
+                display_text: request.display_text,
+                images: Vec::new(),
+                file_refs: Vec::new(),
+                mode_override: None,
+                config_overrides: Vec::new(),
+                principal: request.principal,
+                promoted_input_id: request.promoted_input_id,
+                promoted_input_expected_revision: request.promoted_input_expected_revision,
+                allow_interrupt_restart: true,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        if receipt.status == crate::ConversationSteeringStatus::Accepted {
+            Ok(receipt.restarted_turn_id.or(Some(receipt.expected_turn_id)))
+        } else {
+            Err(receipt
+                .message
+                .unwrap_or_else(|| "steering was not accepted".to_string()))
+        }
     }
 }

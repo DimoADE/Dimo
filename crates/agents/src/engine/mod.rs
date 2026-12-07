@@ -9,6 +9,7 @@ pub mod claude;
 pub mod claude_events;
 pub mod codex;
 pub mod codex_protocol;
+pub mod codex_sandbox;
 pub mod descriptor;
 pub mod muse;
 pub mod muse_events;
@@ -32,6 +33,10 @@ pub use claude::{ClaudeNativeDriver, ClaudeSidecarClient};
 pub use codex::{
     CodexAppServer, CodexAutoCompactionThreadState, CodexNativeDriver, CodexServerCacheKey,
     CodexTurnRecord,
+};
+pub use codex_sandbox::{
+    CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND, CrossDirectorySandboxBlocked,
+    cross_directory_sandbox_blocked_diagnostic, detect_codex_cross_directory_sandbox_blocked,
 };
 pub use descriptor::{
     CatalogRefreshPolicy, EngineRuntimePreference, NativeEngineDescriptor, NativeEngineKind,
@@ -835,6 +840,8 @@ pub enum EngineEvent {
         tool_name: String,
         input: serde_json::Value,
         decision_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_path: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<crate::permissions::AgentPermissionOption>,
     },

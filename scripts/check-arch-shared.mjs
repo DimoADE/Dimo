@@ -22,7 +22,8 @@ export const HOST_API = "packages/plugin-contract/catalog/host-api.v1.json";
 export const CONTRIBUTION_KINDS =
   "packages/plugin-contract/catalog/contribution-kinds.v1.json";
 // The capability seam that host.call reaches (ADR-0069 / ADR-0078).
-export const CAPABILITY_BROKER = "crates/plugins/src/host_capability_broker.rs";
+export const CAPABILITY_BROKER =
+  "crates/plugins/src/host_capability_broker/mod.rs";
 // Data-layer crate whose dependency direction I4 pins.
 export const DB_CARGO = "crates/db/Cargo.toml";
 // Official plugin packages ship a manifest under .dimo-plugin/plugin.json.

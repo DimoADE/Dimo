@@ -87,6 +87,7 @@ impl ConversationSessionService {
         }
 
         let mut smart_reminder = None;
+        let mut linked_projects_fingerprint = None;
         let result = async {
             let mut prepared = self.prepare_turn_prompt(&input, &origin).await?;
             smart_reminder = prepared.smart_reminder.take();
@@ -108,6 +109,14 @@ impl ConversationSessionService {
                     "Turn was cancelled before the Agent handshake".to_string(),
                 ));
             }
+            let linked_context = prepared.linked_projects_context.take();
+            linked_projects_fingerprint = prepared.linked_projects_fingerprint.take();
+            crate::linked_directories::maybe_inject_linked_projects_into_blocks(
+                input.conversation_id,
+                &mut prepared.agent_blocks,
+                linked_context.as_deref(),
+                linked_projects_fingerprint.as_deref(),
+            );
             self.send_turn_to_agent(
                 &input,
                 &prepared.working_dir,
@@ -164,6 +173,10 @@ impl ConversationSessionService {
         }
         match result {
             Ok(prompt) => {
+                crate::linked_directories::commit_linked_projects_fingerprint(
+                    input.conversation_id,
+                    linked_projects_fingerprint,
+                );
                 if smart_reminder.is_some() {
                     crate::commit_reminder::clear_pending_smart_reminder(
                         &self.ctx,
@@ -349,7 +362,7 @@ impl ConversationSessionService {
         &self,
         input: &ConversationStartTurnInput,
         _working_dir: &str,
-        _additional_directories: &[PathBuf],
+        additional_directories: &[PathBuf],
         blocks: Vec<AgentContentBlock>,
         display_blocks: Vec<AgentContentBlock>,
         turn_id: Uuid,
@@ -370,6 +383,21 @@ impl ConversationSessionService {
             .live_connection_id(runtime_session_id)
             .await
             .ok_or(agents::AgentError::AcpSessionNotBound)?;
+        if let Err(error) = self
+            .ctx
+            .agent_runtime
+            .update_session_additional_directories(
+                runtime_session_id,
+                additional_directories.to_vec(),
+            )
+            .await
+        {
+            tracing::debug!(
+                conversation_id = %input.conversation_id,
+                %error,
+                "skipping live additional_directories sync before prompt send"
+            );
+        }
         let latest_binding =
             ConversationAgentBindingRecord::active_for_conversation(pool, input.conversation_id)
                 .await?;

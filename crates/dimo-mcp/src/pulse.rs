@@ -36,7 +36,12 @@ pub fn is_pulse_tool(name: &str) -> bool {
 }
 
 pub fn pulse_tool_schemas() -> Vec<Value> {
-    serde_json::from_str(PULSE_TOOL_SCHEMA).expect("embedded pulse_tool_schema.json is valid")
+    let schemas: Vec<Value> =
+        serde_json::from_str(PULSE_TOOL_SCHEMA).expect("embedded pulse_tool_schema.json is valid");
+    schemas
+        .into_iter()
+        .map(crate::exposure::ensure_tool_annotations)
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

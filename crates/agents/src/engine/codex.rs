@@ -633,9 +633,44 @@ impl CodexAppServer {
         additional_directories: &[PathBuf],
         mode: PromptMode,
     ) -> Result<Value, EngineError> {
+        self.start_turn_inner(
+            thread_id,
+            prompt_id,
+            blocks,
+            model,
+            effort,
+            permission_mode,
+            working_dir,
+            additional_directories,
+            mode,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_turn_inner(
+        &self,
+        thread_id: &str,
+        prompt_id: Uuid,
+        blocks: &[ContentBlock],
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission_mode: Option<&str>,
+        working_dir: &Path,
+        additional_directories: &[PathBuf],
+        mode: PromptMode,
+        force_workspace_policy: bool,
+    ) -> Result<Value, EngineError> {
         let input = serialize_codex_input_items(blocks, mode);
-        let (approval_policy, sandbox_policy) =
+        let (approval_policy, mut sandbox_policy) =
             build_codex_turn_policy(permission_mode, working_dir, additional_directories);
+        if sandbox_policy.is_none() && force_workspace_policy {
+            sandbox_policy = Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": [working_dir.to_string_lossy().into_owned()],
+            }));
+        }
         let mut params = json!({
             "threadId": thread_id, "promptId": prompt_id.to_string(), "input": input, "model": model,
         });
@@ -1097,6 +1132,7 @@ struct CodexHandleContext {
     lease: ServerHandleLease<CodexAppServer>,
     active_prompt_id: RwLock<Option<Uuid>>,
     active_turn_id: RwLock<Option<String>>,
+    had_additional_directories: AtomicBool,
 }
 
 impl CodexHandleContext {
@@ -1171,11 +1207,13 @@ impl CodexNativeDriver {
             official,
             clean_initial,
         );
+        let had_additional_directories = AtomicBool::new(!spec.additional_directories.is_empty());
         let ctx = Arc::new(CodexHandleContext {
             spec,
             lease,
             active_prompt_id: RwLock::new(None),
             active_turn_id: RwLock::new(None),
+            had_additional_directories,
         });
         if let Ok(mut map) = self.handles.write() {
             map.insert(connection_id, ctx);
@@ -1205,11 +1243,13 @@ impl CodexNativeDriver {
         // active prompt/turn IDs and reach the new server.
         let preserved_prompt_id = ctx.active_prompt_id.read().ok().and_then(|g| *g);
         let preserved_turn_id = ctx.active_turn_id.read().ok().and_then(|g| g.clone());
+        let preserved_had_dirs = ctx.had_additional_directories.load(Ordering::Relaxed);
         let updated_ctx = Arc::new(CodexHandleContext {
             spec: ctx.spec.clone(),
             lease: reconnected,
             active_prompt_id: RwLock::new(preserved_prompt_id),
             active_turn_id: RwLock::new(preserved_turn_id),
+            had_additional_directories: AtomicBool::new(preserved_had_dirs),
         });
         let previous =
             self.handles
@@ -1360,11 +1400,12 @@ impl NativeEngineDriver for CodexNativeDriver {
             .or_else(|| handle.external_session_id());
         let effective_model = request.model.as_deref().or(ctx.spec.model.as_deref());
         let effective_mcp = request.mcp_servers.as_ref().or(Some(&ctx.spec.mcp_servers));
-        let effective_dirs = if request.additional_directories.is_empty() {
-            &ctx.spec.additional_directories
-        } else {
-            &request.additional_directories
-        };
+        let effective_dirs = &request.additional_directories;
+        if !effective_dirs.is_empty() {
+            ctx.had_additional_directories.store(true, Ordering::Relaxed);
+        }
+        let force_workspace_policy =
+            effective_dirs.is_empty() && ctx.had_additional_directories.load(Ordering::Relaxed);
 
         let (thread_id, session_init_event) = server
             .ensure_thread(
@@ -1392,7 +1433,7 @@ impl NativeEngineDriver for CodexNativeDriver {
             *pid_guard = Some(request.prompt_id);
         }
         let start_res = server
-            .start_turn(
+            .start_turn_inner(
                 &thread_id,
                 request.prompt_id,
                 &request.blocks,
@@ -1402,6 +1443,7 @@ impl NativeEngineDriver for CodexNativeDriver {
                 &ctx.spec.working_dir,
                 effective_dirs,
                 request.mode,
+                force_workspace_policy,
             )
             .await?;
         if let Ok(mut guard) = ctx.active_turn_id.write() {

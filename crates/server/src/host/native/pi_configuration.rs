@@ -57,7 +57,7 @@ const CUSTOM_PROTOCOLS: &[&str] = &[
     "google-generative-ai",
 ];
 
-pub async fn load(pool: &sqlx::SqlitePool, home: &Path) -> Result<PiConfigurationView, String> {
+pub async fn load(pool: &db::DbPool, home: &Path) -> Result<PiConfigurationView, String> {
     let env = read_pi_env(pool).await?;
     let agent_dir = pi_agent_dir(home, &env);
     let settings = read_json_object_or_empty(&agent_dir.join("settings.json")).await?;
@@ -139,7 +139,7 @@ pub async fn load(pool: &sqlx::SqlitePool, home: &Path) -> Result<PiConfiguratio
 }
 
 pub async fn save_credentials(
-    pool: &sqlx::SqlitePool,
+    pool: &db::DbPool,
     home: &Path,
     request: PiCredentialsSaveRequest,
 ) -> Result<PiConfigurationView, String> {
@@ -265,10 +265,7 @@ pub async fn save_credentials(
     load(pool, home).await
 }
 
-pub async fn save_runtime(
-    pool: &sqlx::SqlitePool,
-    request: PiRuntimeSaveRequest,
-) -> Result<(), String> {
+pub async fn save_runtime(pool: &db::DbPool, request: PiRuntimeSaveRequest) -> Result<(), String> {
     if !matches!(request.mode.as_str(), "default" | "custom") {
         return Err("Pi Runtime 模式无效".to_string());
     }
@@ -292,17 +289,11 @@ pub async fn save_runtime(
     env.remove(PI_TRUST_WORKSPACE_ENV);
     let env_json = serde_json::to_string(&env)
         .map_err(|error| format!("序列化 Pi Runtime 设置失败：{error}"))?;
-    db::models::agent_setting::AgentSetting::ensure_row(pool, "pi")
-        .await
-        .map_err(|error| format!("保存 Pi Runtime 设置失败：{error}"))?;
-    let result = sqlx::query(
-        "UPDATE agent_setting SET env_json = ?, updated_at = CURRENT_TIMESTAMP WHERE agent_type = 'pi'",
-    )
-    .bind(env_json)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("保存 Pi Runtime 设置失败：{error}"))?;
-    if result.rows_affected() == 0 {
+    let rows_affected =
+        db::models::agent_host_store::update_agent_env_json_with_timestamp(pool, "pi", &env_json)
+            .await
+            .map_err(|error| format!("保存 Pi Runtime 设置失败：{error}"))?;
+    if rows_affected == 0 {
         return Err("Pi Agent 设置不存在".to_string());
     }
     Ok(())
@@ -369,14 +360,10 @@ pub fn resolve_command(command: &str) -> Option<PathBuf> {
     std::fs::canonicalize(&resolved).ok().or(Some(resolved))
 }
 
-pub async fn read_pi_env(pool: &sqlx::SqlitePool) -> Result<HashMap<String, String>, String> {
-    let raw = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT env_json FROM agent_setting WHERE agent_type = 'pi'",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("读取 Pi Runtime 设置失败：{error}"))?
-    .flatten();
+pub async fn read_pi_env(pool: &db::DbPool) -> Result<HashMap<String, String>, String> {
+    let raw = db::models::agent_host_store::find_agent_env_json(pool, "pi")
+        .await
+        .map_err(|error| format!("读取 Pi Runtime 设置失败：{error}"))?;
     raw.as_deref()
         .filter(|value| !value.trim().is_empty())
         .map(serde_json::from_str)
@@ -515,26 +502,10 @@ fn object_entry<'a>(
 mod tests {
     use super::*;
 
-    async fn test_pool(env: &str) -> sqlx::SqlitePool {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    async fn test_pool(env: &str) -> db::DbPool {
+        db::models::agent_host_store::create_test_agent_setting_pool("pi", env)
             .await
-            .expect("pool");
-        sqlx::query(
-            r#"CREATE TABLE agent_setting (
-                agent_type TEXT PRIMARY KEY,
-                env_json TEXT,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("schema");
-        sqlx::query("INSERT INTO agent_setting (agent_type, env_json) VALUES ('pi', ?)")
-            .bind(env)
-            .execute(&pool)
-            .await
-            .expect("pi setting");
-        pool
+            .expect("pi setting pool")
     }
 
     #[tokio::test]
@@ -652,12 +623,10 @@ mod tests {
         .await
         .expect("save runtime");
 
-        let raw = sqlx::query_scalar::<_, String>(
-            "SELECT env_json FROM agent_setting WHERE agent_type = 'pi'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read env");
+        let raw = db::models::agent_host_store::find_agent_env_json(&pool, "pi")
+            .await
+            .expect("read env")
+            .expect("pi env json");
         let env: HashMap<String, String> = serde_json::from_str(&raw).expect("valid env");
         assert_eq!(env.get("UNRELATED").map(String::as_str), Some("keep"));
         assert!(!env.contains_key(PI_COMMAND_ENV));

@@ -116,6 +116,12 @@
     "openPlugins": "Open plugins",
     "startService": "Start service",
     "starting": "Starting…",
+    "exposureMode": {
+      "label": "Tool exposure",
+      "auto": "Auto",
+      "compact": "Compact",
+      "full": "Full"
+    },
     "tools": {
       "orchestrator_capabilities": "Inspect agent capabilities",
       "delegate_task": "Delegate to another agent",
@@ -139,6 +145,7 @@
       "cancel_delegation": "Cancel a delegation",
       "check_user_feedback": "Read live feedback",
       "ask_user_question": "Ask the user a question",
+      "request_secret": "Request secret securely",
       "get_session_info": "Look up a session",
       "send_session_input": "Send session input",
       "cancel_session_turn": "Cancel a session turn",

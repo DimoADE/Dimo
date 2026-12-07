@@ -193,8 +193,9 @@ pub use end_turn_usage::{
     usage_from_session_update,
 };
 pub use engine::{
-    CatalogRefreshPolicy, build_native_controls_snapshot, bundled_controls_snapshot,
-    catalog_refresh_policy_for_agent,
+    CROSS_DIRECTORY_SANDBOX_BLOCKED_KIND, CatalogRefreshPolicy, CrossDirectorySandboxBlocked,
+    build_native_controls_snapshot, bundled_controls_snapshot, catalog_refresh_policy_for_agent,
+    cross_directory_sandbox_blocked_diagnostic, detect_codex_cross_directory_sandbox_blocked,
 };
 pub use error::{AgentError, AgentResult};
 pub use events::{

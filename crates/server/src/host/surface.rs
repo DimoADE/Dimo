@@ -25,16 +25,11 @@ use application::{ApplicationError, DomainCommand};
 use chrono::Utc;
 use conversations::ConversationEventAppender;
 use db::models::{
-    agent_management::{
-        AgentMembershipRepository, InstallationOperationRepository, NewInstallationOperation,
-        RegistrySnapshotRepository, SessionDefaultRecord, SessionDefaultRepository,
-    },
-    conversation::DbConversationSummary,
+    agent_management::{NewInstallationOperation, SessionDefaultRecord},
     conversation_event::AppendConversationEvent,
-    conversation_turn::{ConversationTurnRecord, CreateConversationTurn},
-    session::{CreateSession, Session, SessionStatus},
-    workspace::Workspace,
-    workspace_repo::WorkspaceRepo,
+    conversation_turn::CreateConversationTurn,
+    session::{CreateSession, SessionStatus},
+    surface_host_store::SurfaceHostStore,
 };
 use deployment::Deployment;
 use serde::{Deserialize, Serialize};
@@ -164,6 +159,8 @@ struct AgentResetCheckpointArgs {
     ordinal: i64,
     perform_git_reset: Option<bool>,
     force_when_dirty: Option<bool>,
+    #[serde(default, alias = "repo_ids")]
+    repo_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -361,9 +358,12 @@ impl Drop for ActiveOperationGuard {
     }
 }
 
-pub(crate) async fn recover_interrupted_agent_operations(pool: &sqlx::SqlitePool) {
-    let repository = InstallationOperationRepository::new(pool.clone());
-    let recovered = match repository.recover_interrupted(host_instance_id()).await {
+pub(crate) async fn recover_interrupted_agent_operations(pool: &db::DbPool) {
+    let store = SurfaceHostStore::from_pool(pool);
+    let recovered = match store
+        .recover_interrupted_operations(host_instance_id())
+        .await
+    {
         Ok(recovered) => recovered,
         Err(error) => {
             tracing::error!(%error, "failed to recover interrupted Agent operations");
@@ -376,7 +376,7 @@ pub(crate) async fn recover_interrupted_agent_operations(pool: &sqlx::SqlitePool
     let managed_artifacts_dir =
         utils::path::managed_artifacts_directory(&home, &utils::assets::host_data_dir());
     for operation_id in recovered {
-        let Ok(Some(operation)) = repository.find(operation_id).await else {
+        let Ok(Some(operation)) = store.find_installation_operation(operation_id).await else {
             continue;
         };
         let Some(staging_path) = operation.staging_path.map(PathBuf::from) else {
@@ -394,18 +394,12 @@ pub(crate) async fn recover_interrupted_agent_operations(pool: &sqlx::SqlitePool
         if !(staging_path.is_absolute() && staging_path.starts_with(&root) && is_staging) {
             continue;
         }
-        let lock_references = sqlx::query_scalar::<_, String>(
-            r#"SELECT absolute_path FROM agent_install_component
-               WHERE lock_id IN (
-                 SELECT id FROM agent_install_lock WHERE agent_id = ?
-               )"#,
-        )
-        .bind(operation.agent_id.as_str())
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .any(|path| PathBuf::from(path).starts_with(&staging_path));
+        let lock_references = store
+            .list_install_component_paths(operation.agent_id.as_str())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .any(|path| PathBuf::from(path).starts_with(&staging_path));
         if lock_references {
             continue;
         }
@@ -439,11 +433,16 @@ fn text_blocks(text: String) -> Vec<AgentContentBlock> {
 }
 
 impl ServerApplicationDomains {
+    pub(crate) fn surface_host_store(&self) -> SurfaceHostStore {
+        SurfaceHostStore::new(self.db_service())
+    }
+
     pub(crate) async fn surface_command(
         &self,
         command: DomainCommand,
         args: Value,
     ) -> Result<Value, ApplicationError> {
+        let store = self.surface_host_store();
         match command {
             DomainCommand::AgentConnect => self.agent_connect(args).await,
             DomainCommand::AgentPrepareSession => self.agent_prepare_session(args).await,
@@ -498,7 +497,7 @@ impl ServerApplicationDomains {
             DomainCommand::AgentResetToCheckpoint => self.agent_reset_to_checkpoint(args).await,
             DomainCommand::AgentListLocalHistory => self.agent_list_local_history(args).await,
             DomainCommand::AgentDiscoverLocalHistorySources => serialize(
-                crate::host::local_history::discover_local_history_sources(&self.pool).await?,
+                crate::host::local_history::discover_local_history_sources(store.pool()).await?,
             ),
             DomainCommand::AgentScanLocalHistory => self.agent_scan_local_history(args).await,
             DomainCommand::AgentImportLocalHistory => self.agent_import_local_history(args).await,
@@ -552,14 +551,14 @@ impl ServerApplicationDomains {
                 self.agent_management_cancel_operation(args).await
             }
             DomainCommand::AgentManagementPreflight => {
-                super::management::dispatch_preflight(&self.pool, args).await
+                super::management::dispatch_preflight(store.pool(), args).await
             }
             DomainCommand::AgentManagementActions => {
-                super::management::dispatch_actions(&self.pool, args).await
+                super::management::dispatch_actions(store.pool(), args).await
             }
             DomainCommand::AgentManagementRunAction => {
                 super::management::dispatch_run_action(
-                    &self.pool,
+                    store.pool(),
                     Some(&self.conversations.agent_runtime),
                     args,
                 )
@@ -567,7 +566,7 @@ impl ServerApplicationDomains {
             }
             DomainCommand::AgentManagementAccountFlow => {
                 super::management::dispatch_account_flow(
-                    &self.pool,
+                    store.pool(),
                     Some(&self.conversations.agent_runtime),
                     args,
                 )
@@ -577,45 +576,46 @@ impl ServerApplicationDomains {
                 super::management::dispatch_discovery_progress(&self.agent_management_runtime).await
             }
             DomainCommand::AgentManagementDiagnostics => {
-                super::management::dispatch_diagnostics(&self.pool, args).await
+                super::management::dispatch_diagnostics(store.pool(), args).await
             }
             DomainCommand::AgentManagementEnvironmentDiagnostics => {
-                super::management::dispatch_environment_diagnostics(&self.pool, args).await
+                super::management::dispatch_environment_diagnostics(store.pool(), args).await
             }
             DomainCommand::AgentManagementClearDiagnostics => {
-                super::management::dispatch_clear_diagnostics(&self.pool, args).await
+                super::management::dispatch_clear_diagnostics(store.pool(), args).await
             }
             DomainCommand::AgentManagementMarkDiagnosticsRead => {
-                super::management::dispatch_mark_diagnostics_read(&self.pool, args).await
+                super::management::dispatch_mark_diagnostics_read(store.pool(), args).await
             }
             DomainCommand::AgentManagementEnvironment => self.agent_environment(args).await,
             DomainCommand::AgentManagementEnvironmentWrite => {
                 self.agent_environment_write(args).await
             }
             DomainCommand::AgentManagementConfigRead => {
-                super::native_commands::dispatch_native_config_read(&self.pool, args).await
+                super::native_commands::dispatch_native_config_read(store.pool(), args).await
             }
             DomainCommand::AgentManagementConfigWrite => {
-                super::native_commands::dispatch_native_config_write(&self.pool, args).await
+                super::native_commands::dispatch_native_config_write(store.pool(), args).await
             }
             DomainCommand::AgentManagementConfigFileWrite => {
-                super::native_commands::dispatch_native_config_file_write(&self.pool, args).await
+                super::native_commands::dispatch_native_config_file_write(store.pool(), args).await
             }
             DomainCommand::AgentAuthMode => self.agent_auth_mode(args).await,
             DomainCommand::AgentAuthModeSet => self.agent_auth_mode_set(args).await,
             DomainCommand::AgentModelProviders => {
-                super::native_commands::dispatch_model_providers(&self.pool, args).await
+                super::native_commands::dispatch_model_providers(store.pool(), args).await
             }
             DomainCommand::AgentModelProviderSave => {
                 self.agent_model_provider_mutated(
-                    super::native_commands::dispatch_model_provider_save(&self.pool, args).await?,
+                    super::native_commands::dispatch_model_provider_save(store.pool(), args)
+                        .await?,
                     "Model Provider 已更改",
                 )
                 .await
             }
             DomainCommand::AgentModelProviderDelete => {
                 self.agent_model_provider_mutated(
-                    super::native_commands::dispatch_model_provider_delete(&self.pool, args)
+                    super::native_commands::dispatch_model_provider_delete(store.pool(), args)
                         .await?,
                     "Model Provider 已删除",
                 )
@@ -623,25 +623,26 @@ impl ServerApplicationDomains {
             }
             DomainCommand::AgentModelProviderBind => {
                 self.agent_model_provider_mutated(
-                    super::native_commands::dispatch_model_provider_bind(&self.pool, args).await?,
+                    super::native_commands::dispatch_model_provider_bind(store.pool(), args)
+                        .await?,
                     "Model Provider 绑定已更改",
                 )
                 .await
             }
             DomainCommand::AgentModelProviderCatalog => {
                 super::native_commands::dispatch_model_catalog(
-                    &self.pool,
+                    store.pool(),
                     "agent_model_provider_catalog",
                     args,
                 )
                 .await
             }
             DomainCommand::AgentModelProviderProbe => {
-                super::native_commands::dispatch_model_provider_probe(&self.pool, args).await
+                super::native_commands::dispatch_model_provider_probe(store.pool(), args).await
             }
             DomainCommand::CodexModelCatalog => {
                 super::native_commands::dispatch_model_catalog(
-                    &self.pool,
+                    store.pool(),
                     "codex_model_catalog",
                     args,
                 )
@@ -649,7 +650,7 @@ impl ServerApplicationDomains {
             }
             DomainCommand::CursorModelCatalog => {
                 super::native_commands::dispatch_model_catalog(
-                    &self.pool,
+                    store.pool(),
                     "cursor_model_catalog",
                     args,
                 )
@@ -657,30 +658,30 @@ impl ServerApplicationDomains {
             }
             DomainCommand::KimiModelCatalog => {
                 super::native_commands::dispatch_model_catalog(
-                    &self.pool,
+                    store.pool(),
                     "kimi_model_catalog",
                     args,
                 )
                 .await
             }
             DomainCommand::AgentModelProviderImportPreview => {
-                super::native_commands::dispatch_model_provider_import_preview(&self.pool, args)
+                super::native_commands::dispatch_model_provider_import_preview(store.pool(), args)
                     .await
             }
             DomainCommand::AgentModelProviderImport => {
                 self.agent_model_provider_mutated(
-                    super::native_commands::dispatch_model_provider_import(&self.pool, args)
+                    super::native_commands::dispatch_model_provider_import(store.pool(), args)
                         .await?,
                     "Model Provider 已导入",
                 )
                 .await
             }
             DomainCommand::CodexModelCatalogConfig => {
-                super::native_commands::dispatch_codex_catalog_config(&self.pool).await
+                super::native_commands::dispatch_codex_catalog_config(store.pool()).await
             }
             DomainCommand::CodexModelCatalogApply => {
-                let view =
-                    super::native_commands::dispatch_codex_catalog_apply(&self.pool, args).await?;
+                let view = super::native_commands::dispatch_codex_catalog_apply(store.pool(), args)
+                    .await?;
                 let agent_id = AgentId::parse("codex").map_err(internal_error)?;
                 self.after_agent_native_model_change(&agent_id, None, "Codex 模型清单已更改")
                     .await;
@@ -690,7 +691,7 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_codex_request_device_code().await
             }
             DomainCommand::CodexPollDeviceCode => {
-                super::native_commands::dispatch_codex_poll_device_code(&self.pool, args).await
+                super::native_commands::dispatch_codex_poll_device_code(store.pool(), args).await
             }
             DomainCommand::CreateWorkflowDebugWorkspace => {
                 self.create_workflow_debug_workspace(args).await
@@ -743,7 +744,7 @@ impl ServerApplicationDomains {
             DomainCommand::PluginControlConfigureAgents => self.plugin_configure_agents(args).await,
             DomainCommand::PluginControlConfigureMcp => self.plugin_configure_mcp(args).await,
             DomainCommand::DshPlugins => {
-                super::native_commands::dispatch_dsh_plugins(&self.pool).await
+                super::native_commands::dispatch_dsh_plugins(store.pool()).await
             }
             DomainCommand::GrokPlugins
             | DomainCommand::GrokPluginAdd
@@ -753,71 +754,75 @@ impl ServerApplicationDomains {
             | DomainCommand::MusePluginApprove
             | DomainCommand::MusePluginSetEnabled
             | DomainCommand::MusePluginRemove => {
-                super::native_commands::dispatch_cli_plugin_command(&self.pool, command, args).await
+                super::native_commands::dispatch_cli_plugin_command(store.pool(), command, args)
+                    .await
             }
             DomainCommand::PiPlugins => {
-                super::native_commands::dispatch_pi_plugins(&self.pool).await
+                super::native_commands::dispatch_pi_plugins(store.pool()).await
             }
             DomainCommand::OpenCodePluginList => {
-                super::native_commands::dispatch_opencode_plugin_list(&self.pool, args).await
+                super::native_commands::dispatch_opencode_plugin_list(store.pool(), args).await
             }
             DomainCommand::DshPluginAdd => {
-                super::native_commands::dispatch_dsh_plugin_add(&self.pool, args).await
+                super::native_commands::dispatch_dsh_plugin_add(store.pool(), args).await
             }
             DomainCommand::DshPluginRemove => {
-                super::native_commands::dispatch_dsh_plugin_remove(&self.pool, args).await
+                super::native_commands::dispatch_dsh_plugin_remove(store.pool(), args).await
             }
             DomainCommand::PiPluginAdd => {
-                super::native_commands::dispatch_pi_plugin_add(&self.pool, args).await
+                super::native_commands::dispatch_pi_plugin_add(store.pool(), args).await
             }
             DomainCommand::PiPluginRemove => {
-                super::native_commands::dispatch_pi_plugin_remove(&self.pool, args).await
+                super::native_commands::dispatch_pi_plugin_remove(store.pool(), args).await
             }
             DomainCommand::OpenCodePluginAdd => {
-                super::native_commands::dispatch_opencode_plugin_add(&self.pool, args).await
+                super::native_commands::dispatch_opencode_plugin_add(store.pool(), args).await
             }
             DomainCommand::OpenCodePluginInstall => {
-                super::native_commands::dispatch_opencode_plugin_install(&self.pool, args).await
+                super::native_commands::dispatch_opencode_plugin_install(store.pool(), args).await
             }
             DomainCommand::OpenCodePluginUninstall => {
-                super::native_commands::dispatch_opencode_plugin_uninstall(&self.pool, args).await
+                super::native_commands::dispatch_opencode_plugin_uninstall(store.pool(), args).await
             }
             DomainCommand::DshProviders => {
-                super::native_commands::dispatch_dsh_providers(&self.pool).await
+                super::native_commands::dispatch_dsh_providers(store.pool()).await
             }
             DomainCommand::DshProviderSave => {
-                super::native_commands::dispatch_dsh_provider_save(&self.pool, args).await
+                super::native_commands::dispatch_dsh_provider_save(store.pool(), args).await
             }
             DomainCommand::DshProviderDelete => {
-                super::native_commands::dispatch_dsh_provider_delete(&self.pool, args).await
+                super::native_commands::dispatch_dsh_provider_delete(store.pool(), args).await
             }
             DomainCommand::DshProviderDiscoverModels => {
-                super::native_commands::dispatch_dsh_provider_discover(&self.pool, args).await
+                super::native_commands::dispatch_dsh_provider_discover(store.pool(), args).await
             }
             DomainCommand::OpenCodeProviderCatalog => {
                 super::native_commands::dispatch_opencode_provider_catalog(args).await
             }
             DomainCommand::OpenCodeProviderConnections => {
-                super::native_commands::dispatch_opencode_provider_connections(&self.pool, args)
+                super::native_commands::dispatch_opencode_provider_connections(store.pool(), args)
                     .await
             }
             DomainCommand::OpenCodeProviderConnect => {
                 self.dispatch_opencode_provider_mutation(
-                    super::native_commands::dispatch_opencode_provider_connect(&self.pool, args)
+                    super::native_commands::dispatch_opencode_provider_connect(store.pool(), args)
                         .await?,
                 )
                 .await
             }
             DomainCommand::OpenCodeProviderDisconnect => {
                 self.dispatch_opencode_provider_mutation(
-                    super::native_commands::dispatch_opencode_provider_disconnect(&self.pool, args)
-                        .await?,
+                    super::native_commands::dispatch_opencode_provider_disconnect(
+                        store.pool(),
+                        args,
+                    )
+                    .await?,
                 )
                 .await
             }
             DomainCommand::OpenCodeProviderImport => {
                 self.dispatch_opencode_provider_mutation(
-                    super::native_commands::dispatch_opencode_provider_import(&self.pool, args)
+                    super::native_commands::dispatch_opencode_provider_import(store.pool(), args)
                         .await?,
                 )
                 .await
@@ -825,36 +830,37 @@ impl ServerApplicationDomains {
             DomainCommand::OpenCodeProviderSetEnabled => {
                 self.dispatch_opencode_provider_mutation(
                     super::native_commands::dispatch_opencode_provider_set_enabled(
-                        &self.pool, args,
+                        store.pool(),
+                        args,
                     )
                     .await?,
                 )
                 .await
             }
             DomainCommand::PiConfiguration => {
-                super::native_commands::dispatch_pi_configuration(&self.pool).await
+                super::native_commands::dispatch_pi_configuration(store.pool()).await
             }
             DomainCommand::PiCredentialsSave => {
-                super::native_commands::dispatch_pi_credentials_save(&self.pool, args).await
+                super::native_commands::dispatch_pi_credentials_save(store.pool(), args).await
             }
             DomainCommand::PiRuntimeSave => {
-                super::native_commands::dispatch_pi_runtime_save(&self.pool, args).await
+                super::native_commands::dispatch_pi_runtime_save(store.pool(), args).await
             }
             DomainCommand::PiCommandValidate => {
                 super::native_commands::dispatch_pi_command_validate(args).await
             }
             DomainCommand::PiProjectTrustState => {
-                super::native_commands::dispatch_pi_project_trust_state(&self.pool, args).await
+                super::native_commands::dispatch_pi_project_trust_state(store.pool(), args).await
             }
             DomainCommand::PiProjectTrustSet => {
-                super::native_commands::dispatch_pi_project_trust_set(&self.pool, args).await
+                super::native_commands::dispatch_pi_project_trust_set(store.pool(), args).await
             }
             DomainCommand::PiProjectTrustAcknowledge => {
-                super::native_commands::dispatch_pi_project_trust_acknowledge(&self.pool, args)
+                super::native_commands::dispatch_pi_project_trust_acknowledge(store.pool(), args)
                     .await
             }
             DomainCommand::PiTrustEntries => {
-                super::native_commands::dispatch_pi_trust_entries(&self.pool).await
+                super::native_commands::dispatch_pi_trust_entries(store.pool()).await
             }
             other => Err(ApplicationError::not_found(format!(
                 "command `{}` is not registered",
@@ -875,12 +881,13 @@ impl ServerApplicationDomains {
             .map_err(internal_error)?;
         let working_dir = PathBuf::from(&args.working_dir);
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, None)
             .await?;
+        let store = self.surface_host_store();
         let launch = self
             .conversations
             .host
-            .launch_settings(&self.pool, &args.agent_id)
+            .launch_settings(store.pool(), &args.agent_id)
             .await
             .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
         serialize(
@@ -907,16 +914,17 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, Some(session_id.0))
             .await?;
+        let store = self.surface_host_store();
         let launch = self
             .conversations
             .host
-            .launch_settings(&self.pool, &args.agent_id)
+            .launch_settings(store.pool(), &args.agent_id)
             .await
             .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
-        let saved_defaults = SessionDefaultRepository::new(self.pool.clone())
-            .list_for_agent(&args.agent_id)
+        let saved_defaults = store
+            .list_session_defaults(&args.agent_id)
             .await
             .unwrap_or_default();
         let mut mode = None;
@@ -988,12 +996,13 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, Some(session_id.0))
             .await?;
+        let store = self.surface_host_store();
         let launch = self
             .conversations
             .host
-            .launch_settings(&self.pool, &args.agent_id)
+            .launch_settings(store.pool(), &args.agent_id)
             .await
             .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
         serialize(
@@ -1159,12 +1168,13 @@ impl ServerApplicationDomains {
         let workspace = self.require_workspace(workspace_id).await?;
         let working_dir = self.workspace_working_dir(&workspace).await?;
         let additional_directories = self
-            .workspace_additional_directories(&workspace, &working_dir)
+            .workspace_additional_directories(&workspace, &working_dir, None)
             .await?;
+        let store = self.surface_host_store();
         let launch = self
             .conversations
             .host
-            .launch_settings(&self.pool, agent_id)
+            .launch_settings(store.pool(), agent_id)
             .await
             .map_err(|error| ApplicationError::bad_request(error.to_string()))?;
         let connection = self
@@ -1240,40 +1250,38 @@ impl ServerApplicationDomains {
         let args: ImportArgs = parse(args)?;
         let workspace_id = parse_uuid("workspace_id", &args.workspace_id)?;
         let workspace = self.require_workspace(workspace_id).await?;
-        if let Some(existing) = DbConversationSummary::find_by_external_id(
-            &self.pool,
-            &args.acp_session_id,
-            &args.agent_id,
-        )
-        .await
-        .map_err(internal_error)?
+        let store = self.surface_host_store();
+        if let Some(existing) = store
+            .find_conversation_by_external_id(&args.acp_session_id, &args.agent_id)
+            .await
+            .map_err(internal_error)?
         {
             return serialize(self.require_session(existing.id).await?);
         }
-        let session = Session::create(
-            &self.pool,
-            &CreateSession {
-                executor: Some(args.agent_id.to_string()),
-                agent_id: Some(args.agent_id.clone()),
-                provider_instance_id: None,
-                task_id: Some(workspace.task_id),
-                name: args.title,
-                initial_prompt: None,
-                status: Some(SessionStatus::Todo),
-            },
-            Uuid::new_v4(),
-            workspace_id,
-        )
-        .await
-        .map_err(internal_error)?;
-        Session::update_agent_metadata(
-            &self.pool,
-            session.id,
-            Some(&args.acp_session_id),
-            Some(&args.agent_id),
-        )
-        .await
-        .map_err(internal_error)?;
+        let session = store
+            .create_session(
+                &CreateSession {
+                    executor: Some(args.agent_id.to_string()),
+                    agent_id: Some(args.agent_id.clone()),
+                    provider_instance_id: None,
+                    task_id: Some(workspace.task_id),
+                    name: args.title,
+                    initial_prompt: None,
+                    status: Some(SessionStatus::Todo),
+                },
+                Uuid::new_v4(),
+                workspace_id,
+            )
+            .await
+            .map_err(internal_error)?;
+        store
+            .update_session_agent_metadata(
+                session.id,
+                Some(&args.acp_session_id),
+                Some(&args.agent_id),
+            )
+            .await
+            .map_err(internal_error)?;
         serialize(self.require_session(session.id).await?)
     }
 
@@ -1282,11 +1290,12 @@ impl ServerApplicationDomains {
         let session_id = parse_uuid("session_id", &args.session_id)?;
         self.deployment
             .container()
-            .reset_agent_session_to_checkpoint(
+            .reset_agent_session_to_checkpoint_repos(
                 session_id,
                 args.ordinal,
                 args.perform_git_reset.unwrap_or(true),
                 args.force_when_dirty.unwrap_or(false),
+                args.repo_ids.as_deref(),
             )
             .await
             .map_err(internal_error)?;
@@ -1301,16 +1310,11 @@ impl ServerApplicationDomains {
                 args.agent_id
             ))
         })?;
-        let configured_env = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT env_json FROM agent_setting WHERE agent_type = ?",
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(internal_error)?
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
-        .unwrap_or_default();
+        let store = self.surface_host_store();
+        let configured_env = store
+            .load_agent_configured_env(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         let bus = crate::host::events::current_host_events();
         let entries = tokio::task::spawn_blocking(move || {
             scan_configured_history_with_progress(kind, &configured_env, |progress| {
@@ -1321,7 +1325,7 @@ impl ServerApplicationDomains {
         .map_err(internal_error)?
         .map_err(|error| ApplicationError::internal(error.to_string()))?;
         serialize(
-            crate::host::local_history::assemble_local_history_scan_page(&self.pool, entries)
+            crate::host::local_history::assemble_local_history_scan_page(store.pool(), entries)
                 .await
                 .map_err(internal_error)?,
         )
@@ -1371,16 +1375,11 @@ impl ServerApplicationDomains {
                 args.agent_id
             ))
         })?;
-        let configured_env = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT env_json FROM agent_setting WHERE agent_type = ?",
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(internal_error)?
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
-        .unwrap_or_default();
+        let store = self.surface_host_store();
+        let configured_env = store
+            .load_agent_configured_env(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         let external_session_id = args.acp_session_id.clone();
         let imported = tokio::task::spawn_blocking(move || {
             load_configured_history_session(kind, &configured_env, &external_session_id)
@@ -1392,35 +1391,31 @@ impl ServerApplicationDomains {
             .title
             .or_else(|| imported.title.clone())
             .or_else(|| Some(args.acp_session_id.clone()));
-        let session = Session::create(
-            &self.pool,
-            &CreateSession {
-                executor: Some(args.agent_id.to_string()),
-                agent_id: Some(args.agent_id.clone()),
-                provider_instance_id: None,
-                task_id: Some(workspace.task_id),
-                name: title,
-                initial_prompt: imported.messages.iter().find_map(|message| {
-                    matches!(message.role, ImportedAgentMessageRole::User)
-                        .then(|| message.content.trim().to_string())
-                        .filter(|value| !value.is_empty())
-                }),
-                status: Some(SessionStatus::Done),
-            },
-            Uuid::new_v4(),
-            workspace.id,
-        )
-        .await
-        .map_err(internal_error)?;
-        DbConversationSummary::bind_external_id(
-            &self.pool,
-            session.id,
-            &args.acp_session_id,
-            &args.agent_id,
-        )
-        .await
-        .map_err(internal_error)?;
-        append_imported_history_events(&self.pool, session.id, &imported).await?;
+        let session = store
+            .create_session(
+                &CreateSession {
+                    executor: Some(args.agent_id.to_string()),
+                    agent_id: Some(args.agent_id.clone()),
+                    provider_instance_id: None,
+                    task_id: Some(workspace.task_id),
+                    name: title,
+                    initial_prompt: imported.messages.iter().find_map(|message| {
+                        matches!(message.role, ImportedAgentMessageRole::User)
+                            .then(|| message.content.trim().to_string())
+                            .filter(|value| !value.is_empty())
+                    }),
+                    status: Some(SessionStatus::Done),
+                },
+                Uuid::new_v4(),
+                workspace.id,
+            )
+            .await
+            .map_err(internal_error)?;
+        store
+            .bind_conversation_external_id(session.id, &args.acp_session_id, &args.agent_id)
+            .await
+            .map_err(internal_error)?;
+        append_imported_history_events(&store, session.id, &imported).await?;
         serialize(session)
     }
 
@@ -1454,7 +1449,7 @@ impl ServerApplicationDomains {
         };
         let mut guard = HistoryImportJobGuard::new(self.events.clone());
         let events = self.events.clone();
-        let pool = self.pool.clone();
+        let store = self.surface_host_store();
         let selections = args.selections;
         tokio::spawn(crate::host::events::bind_host_events(events, async move {
             let total = selections.len() as u32;
@@ -1475,7 +1470,7 @@ impl ServerApplicationDomains {
                     &result,
                 );
                 apply_history_progress(progress);
-                match import_one_history_selection(&pool, selection).await {
+                match import_one_history_selection(&store, selection).await {
                     Ok(HistorySelectionOutcome::Created(conversation_id)) => {
                         result.imported += 1;
                         result.conversation_ids.push(conversation_id);
@@ -1562,8 +1557,9 @@ impl ServerApplicationDomains {
 
     async fn agent_session_defaults(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: AgentIdArgs = parse(args)?;
-        let rows = SessionDefaultRepository::new(self.pool.clone())
-            .list_for_agent(&args.agent_id)
+        let rows = self
+            .surface_host_store()
+            .list_session_defaults(&args.agent_id)
             .await
             .map_err(internal_error)?;
         let mut requested = BTreeMap::new();
@@ -1594,6 +1590,7 @@ impl ServerApplicationDomains {
 
     async fn agent_set_session_defaults(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: SessionDefaultsArgs = parse_payload(args)?;
+        let store = self.surface_host_store();
         let requested = args
             .defaults
             .unwrap_or_default()
@@ -1603,7 +1600,7 @@ impl ServerApplicationDomains {
             BTreeMap::new()
         } else {
             let instant = conversations::resolve_instant_capability_catalog_for_provider_instance(
-                &self.pool,
+                store.pool(),
                 &args.agent_id,
                 args.provider_instance_id.as_deref(),
             )
@@ -1613,7 +1610,7 @@ impl ServerApplicationDomains {
                 Some(snapshot) => snapshot,
                 None => {
                     conversations::load_capability_catalog_for_session_defaults_for_provider_instance(
-                        &self.pool,
+                        store.pool(),
                         &self.conversations.agent_runtime,
                         &args.agent_id,
                         args.provider_instance_id.as_deref(),
@@ -1643,8 +1640,8 @@ impl ServerApplicationDomains {
                 })
             })
             .collect::<Result<Vec<_>, ApplicationError>>()?;
-        SessionDefaultRepository::new(self.pool.clone())
-            .replace_for_agent(&args.agent_id, &defaults)
+        store
+            .replace_session_defaults(&args.agent_id, &defaults)
             .await
             .map_err(internal_error)?;
         Ok(Value::Null)
@@ -1654,6 +1651,7 @@ impl ServerApplicationDomains {
         &self,
         workspace: &db::models::workspace::Workspace,
         working_dir: &Path,
+        session_id: Option<Uuid>,
     ) -> Result<Vec<PathBuf>, ApplicationError> {
         let container = self
             .deployment
@@ -1661,15 +1659,35 @@ impl ServerApplicationDomains {
             .ensure_container_exists(workspace)
             .await
             .map_err(internal_error)?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+        let members = self
+            .surface_host_store()
+            .find_repos_with_target_branch_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
-        Ok(self.conversations.host.resolve_additional_directories(
-            workspace,
-            &container,
-            &repos,
-            &working_dir.to_string_lossy(),
-        ))
+        let working_dir_str = working_dir.to_string_lossy();
+        if let Some(conversation_id) = session_id {
+            let (sandbox_roots, _) = self
+                .conversations
+                .resolve_session_linked_directories_for_members(
+                    Some(workspace),
+                    Some(&container),
+                    &members,
+                    &working_dir_str,
+                    conversation_id,
+                )
+                .await;
+            Ok(sandbox_roots)
+        } else {
+            Ok(self
+                .conversations
+                .host
+                .resolve_additional_directories_for_members(
+                    workspace,
+                    &container,
+                    &members,
+                    &working_dir_str,
+                ))
+        }
     }
 
     async fn workspace_working_dir(
@@ -1682,18 +1700,23 @@ impl ServerApplicationDomains {
             .ensure_container_exists(workspace)
             .await
             .map_err(internal_error)?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.pool, workspace.id)
+        let members = self
+            .surface_host_store()
+            .find_repos_with_target_branch_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
-        Ok(
-            conversations::resolve_workspace_agent_working_dir(workspace, &container, &repos)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(&container)),
-        )
+        let resolved = conversations::resolve_absolute_workspace_agent_working_dir_for_members(
+            workspace, &container, &members,
+        );
+        if resolved.trim().is_empty() {
+            Ok(PathBuf::from(&container))
+        } else {
+            Ok(PathBuf::from(resolved))
+        }
     }
 
     fn management(&self) -> AgentManagementApplicationService {
-        AgentManagementApplicationService::new(self.pool.clone())
+        AgentManagementApplicationService::new(self.surface_host_store().cloned_pool())
     }
 
     async fn agent_registry_view(&self) -> Result<Value, ApplicationError> {
@@ -1710,7 +1733,8 @@ impl ServerApplicationDomains {
         let (freshness, _) = self
             .refresh_registry_snapshot(args.force.unwrap_or(false))
             .await?;
-        serialize(super::management::check_update(&self.pool, args, freshness).await?)
+        let store = self.surface_host_store();
+        serialize(super::management::check_update(store.pool(), args, freshness).await?)
     }
 
     async fn agent_registry_refresh(&self) -> Result<Value, ApplicationError> {
@@ -1727,8 +1751,9 @@ impl ServerApplicationDomains {
         &self,
         force: bool,
     ) -> Result<(RegistryCacheFreshness, Option<String>), ApplicationError> {
-        let store =
-            AgentRegistrySnapshotStore::new(RegistrySnapshotRepository::new(self.pool.clone()));
+        let store = AgentRegistrySnapshotStore::new(
+            self.surface_host_store().registry_snapshot_repository(),
+        );
         let mut cache = store
             .load()
             .await
@@ -1830,8 +1855,8 @@ impl ServerApplicationDomains {
 
     async fn agent_management_reorder(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: AgentReorderArgs = parse(args)?;
-        AgentMembershipRepository::new(self.pool.clone())
-            .reorder(&args.agent_ids)
+        self.surface_host_store()
+            .reorder_agent_memberships(&args.agent_ids)
             .await
             .map_err(internal_error)?;
         self.events
@@ -1854,7 +1879,8 @@ impl ServerApplicationDomains {
         kind: AgentOperationKind,
     ) -> Result<Value, ApplicationError> {
         let agent_id = args.agent_id;
-        let mut plan = match plan_host_agent_install(&self.pool, agent_id.as_str()).await {
+        let store = self.surface_host_store();
+        let mut plan = match plan_host_agent_install(store.pool(), agent_id.as_str()).await {
             Ok(plan) => plan,
             Err(error) => {
                 if agent_id.as_str() == "kiro"
@@ -1884,8 +1910,8 @@ impl ServerApplicationDomains {
                 .map_err(ApplicationError::bad_request)?;
         }
         let frozen_plan_json = serde_json::to_string(&plan).map_err(internal_error)?;
-        let operation = InstallationOperationRepository::new(self.pool.clone())
-            .enqueue(NewInstallationOperation {
+        let operation = store
+            .enqueue_installation_operation(NewInstallationOperation {
                 agent_id: agent_id.clone(),
                 kind: operation_kind_key(kind).to_string(),
                 frozen_plan_json,
@@ -1921,7 +1947,6 @@ impl ServerApplicationDomains {
                 agent_id.as_str()
             )),
         );
-        let pool = self.pool.clone();
         let data_dir = utils::assets::host_data_dir();
         let events = self.events.clone();
         let plan_for_install = plan.clone();
@@ -1929,15 +1954,14 @@ impl ServerApplicationDomains {
         let task_handle = tokio::spawn(async move {
             let _guard = ActiveOperationGuard(operation_uuid);
             crate::host::events::bind_host_events(events.clone(), async move {
-                let repository = InstallationOperationRepository::new(pool.clone());
-                let _ = repository
-                    .mark_running(operation_uuid, host_instance_id())
+                let _ = store
+                    .mark_installation_operation_running(operation_uuid, host_instance_id())
                     .await;
                 let progress_events = events.clone();
                 let progress_agent_id = agent_id.clone();
                 let progress_operation_id = operation_id.clone();
                 let result = crate::agent_install::install_resolved_plan_with_progress(
-                    &pool,
+                    store.pool(),
                     &data_dir,
                     &plan_for_install,
                     |percent, message| {
@@ -1954,7 +1978,7 @@ impl ServerApplicationDomains {
                 )
                 .await;
                 let still_active = matches!(
-                    repository.find(operation_uuid).await,
+                    store.find_installation_operation(operation_uuid).await,
                     Ok(Some(current)) if matches!(current.status.as_str(), "queued" | "running")
                 );
                 if !still_active {
@@ -1962,26 +1986,20 @@ impl ServerApplicationDomains {
                 }
                 match result {
                     Ok(()) => {
-                        let _ =
-                            super::management::persist_observed_authentication(&pool, &agent_id)
-                                .await;
-                        let _ = repository.finish(operation_uuid, "succeeded").await;
-                        let _ = sqlx::query(
-                            r#"UPDATE agent_installation
-                               SET lifecycle = CASE
-                                     WHEN lifecycle IN ('queued', 'installing', 'updating', 'repairing')
-                                       THEN CASE WHEN current_lock_id IS NULL THEN 'uninstalled' ELSE 'ready' END
-                                     ELSE lifecycle
-                                   END,
-                                   active_operation = NULL,
-                                   active_operation_id = NULL,
-                                   updated_at = CURRENT_TIMESTAMP
-                               WHERE agent_id = ? AND active_operation_id = ?"#,
+                        let _ = super::management::persist_observed_authentication(
+                            store.pool(),
+                            &agent_id,
                         )
-                        .bind(agent_id.as_str())
-                        .bind(&operation_id)
-                        .execute(&pool)
                         .await;
+                        let _ = store
+                            .finish_installation_operation(operation_uuid, "succeeded")
+                            .await;
+                        let _ = store
+                            .complete_installation_operation_succeeded(
+                                agent_id.as_str(),
+                                &operation_id,
+                            )
+                            .await;
                         emit_host_agent_operation(
                             &events,
                             &agent_id,
@@ -1999,19 +2017,15 @@ impl ServerApplicationDomains {
                             %error,
                             "Host ACP install failed"
                         );
-                        let _ = repository.finish(operation_uuid, "failed").await;
-                        let _ = sqlx::query(
-                            r#"UPDATE agent_installation
-                               SET lifecycle = 'needs_repair',
-                                   active_operation = NULL,
-                                   active_operation_id = NULL,
-                                   updated_at = CURRENT_TIMESTAMP
-                               WHERE agent_id = ? AND active_operation_id = ?"#,
-                        )
-                        .bind(agent_id.as_str())
-                        .bind(&operation_id)
-                        .execute(&pool)
-                        .await;
+                        let _ = store
+                            .finish_installation_operation(operation_uuid, "failed")
+                            .await;
+                        let _ = store
+                            .complete_installation_operation_failed(
+                                agent_id.as_str(),
+                                &operation_id,
+                            )
+                            .await;
                         emit_host_agent_operation(
                             &events,
                             &agent_id,
@@ -2044,31 +2058,21 @@ impl ServerApplicationDomains {
             clear_data: bool,
         }
         let args: AgentUninstallArgs = parse(args)?;
-        let active_operation = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT active_operation FROM agent_installation WHERE agent_id = ?",
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(internal_error)?
-        .flatten();
+        let store = self.surface_host_store();
+        let active_operation = store
+            .find_active_installation_operation_kind(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         if active_operation.is_some() {
             return Err(ApplicationError::conflict("Agent 已有正在执行的管理操作"));
         }
 
         // Only remove ACP adapter executables/shims; never delete the user's
         // local CLI runtime (`agent_runtime` / `combined_runtime`).
-        let acp_paths = sqlx::query_scalar::<_, String>(
-            r#"SELECT component.absolute_path
-               FROM agent_install_component component
-               JOIN agent_install_lock lock ON lock.id = component.lock_id
-               WHERE lock.agent_id = ?
-                 AND component.component_kind = 'acp_adapter'"#,
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal_error)?;
+        let acp_paths = store
+            .list_acp_adapter_component_paths(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         for raw_path in acp_paths {
             let path = PathBuf::from(&raw_path);
             let _ = tokio::fs::remove_file(&path).await;
@@ -2084,114 +2088,10 @@ impl ServerApplicationDomains {
             }
         }
 
-        let mut tx = self.pool.begin().await.map_err(internal_error)?;
-        sqlx::query(
-            "UPDATE agent_membership SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?",
-        )
-        .bind(args.agent_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(internal_error)?;
-        sqlx::query(
-            r#"UPDATE agent_installation
-               SET current_lock_id = NULL,
-                   rollback_lock_id = NULL,
-                   lifecycle = 'uninstalled',
-                   active_operation = NULL,
-                   active_operation_id = NULL,
-                   updated_at = CURRENT_TIMESTAMP
-               WHERE agent_id = ?"#,
-        )
-        .bind(args.agent_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(internal_error)?;
-        sqlx::query(
-            r#"DELETE FROM agent_install_component
-               WHERE lock_id IN (SELECT id FROM agent_install_lock WHERE agent_id = ?)"#,
-        )
-        .bind(args.agent_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(internal_error)?;
-        sqlx::query("DELETE FROM agent_install_lock WHERE agent_id = ?")
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
+        store
+            .clear_uninstalled_agent_state(args.agent_id.as_str(), args.clear_data)
             .await
             .map_err(internal_error)?;
-        sqlx::query("DELETE FROM agent_installation WHERE agent_id = ?")
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_error)?;
-        sqlx::query("DELETE FROM agent_probe WHERE agent_id = ?")
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_error)?;
-        sqlx::query("DELETE FROM agent_capability_catalog WHERE agent_type = ?")
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_error)?;
-        if args.clear_data {
-            sqlx::query("DELETE FROM agent_session_default WHERE agent_id = ?")
-                .bind(args.agent_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_error)?;
-            sqlx::query("DELETE FROM agent_diagnostic WHERE agent_id = ?")
-                .bind(args.agent_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_error)?;
-            sqlx::query("DELETE FROM agent_config_binding WHERE agent_id = ?")
-                .bind(args.agent_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_error)?;
-            sqlx::query("DELETE FROM agent_install_operation WHERE agent_id = ?")
-                .bind(args.agent_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_error)?;
-            sqlx::query(
-                r#"UPDATE agent_setting
-                   SET enabled = 0,
-                       installed_version = NULL,
-                       env_json = NULL,
-                       config_json = NULL,
-                       auto_approve_mode = 'off',
-                       runtime_cli_path = NULL,
-                       runtime_cli_version = NULL,
-                       runtime_cli_revision = NULL,
-                       runtime_acp_path = NULL,
-                       runtime_acp_version = NULL,
-                       runtime_acp_revision = NULL,
-                       updated_at = datetime('now')
-                   WHERE agent_type = ?"#,
-            )
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_error)?;
-        } else {
-            sqlx::query(
-                r#"UPDATE agent_setting
-                   SET enabled = 0,
-                       installed_version = NULL,
-                       runtime_acp_path = NULL,
-                       runtime_acp_version = NULL,
-                       runtime_acp_revision = NULL,
-                       updated_at = datetime('now')
-                   WHERE agent_type = ?"#,
-            )
-            .bind(args.agent_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_error)?;
-        }
-        tx.commit().await.map_err(internal_error)?;
 
         if args.clear_data {
             let agent_data_dir = utils::assets::host_data_dir()
@@ -2209,9 +2109,8 @@ impl ServerApplicationDomains {
 
     async fn agent_management_remove(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: AgentIdArgs = parse(args)?;
-        sqlx::query("DELETE FROM agent_membership WHERE agent_id = ? AND built_in = 0")
-            .bind(args.agent_id.as_str())
-            .execute(&self.pool)
+        self.surface_host_store()
+            .delete_non_builtin_agent_membership(args.agent_id.as_str())
             .await
             .map_err(internal_error)?;
         self.events.emit(
@@ -2223,35 +2122,22 @@ impl ServerApplicationDomains {
 
     async fn agent_management_rollback(&self, args: Value) -> Result<Value, ApplicationError> {
         let args: AgentIdArgs = parse(args)?;
-        let installation = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
-            r#"SELECT active_operation, current_lock_id, rollback_lock_id
-               FROM agent_installation
-               WHERE agent_id = ?"#,
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| ApplicationError::not_found(format!("agent {}", args.agent_id)))?;
-        if installation.0.is_some() {
+        let store = self.surface_host_store();
+        let installation = store
+            .find_installation_rollback_state(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| ApplicationError::not_found(format!("agent {}", args.agent_id)))?;
+        if installation.active_operation.is_some() {
             return Err(ApplicationError::conflict("Agent 已有正在执行的管理操作"));
         }
-        if installation.2.is_none() {
+        if installation.rollback_lock_id.is_none() {
             return Err(ApplicationError::bad_request("Agent 没有可回滚的上一版本"));
         }
-        let changed = sqlx::query(
-            r#"UPDATE agent_installation
-               SET current_lock_id = rollback_lock_id,
-                   rollback_lock_id = current_lock_id,
-                   lifecycle = 'ready',
-                   updated_at = CURRENT_TIMESTAMP
-               WHERE agent_id = ? AND rollback_lock_id IS NOT NULL"#,
-        )
-        .bind(args.agent_id.as_str())
-        .execute(&self.pool)
-        .await
-        .map_err(internal_error)?
-        .rows_affected();
+        let changed = store
+            .swap_installation_rollback_lock(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         if changed == 0 {
             return Err(ApplicationError::conflict("回滚未能应用到安装记录"));
         }
@@ -2267,7 +2153,8 @@ impl ServerApplicationDomains {
         &self,
         args: Value,
     ) -> Result<Value, ApplicationError> {
-        cancel_host_agent_operation(&self.pool, &self.events, args).await
+        let store = self.surface_host_store();
+        cancel_host_agent_operation(&store, &self.events, args).await
     }
 
     async fn agent_management_detail_value(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -2303,8 +2190,9 @@ impl ServerApplicationDomains {
             .agent_runtime
             .mark_agent_sessions_config_stale(agent_id, message)
             .await;
+        let store = self.surface_host_store();
         if let Err(error) = conversations::invalidate_open_capability_catalog_for_provider_instance(
-            &self.pool,
+            store.pool(),
             agent_id,
             instance_id,
         )
@@ -2315,14 +2203,13 @@ impl ServerApplicationDomains {
         if agents::catalog_refresh_policy_for_agent(agent_id.as_str())
             == agents::CatalogRefreshPolicy::BackgroundNativeProbe
         {
-            let pool = self.pool.clone();
             let runtime = self.conversations.agent_runtime.clone();
             let agent_id = agent_id.clone();
             let instance_id = instance_id.map(str::to_string);
             tokio::spawn(async move {
                 if let Err(error) =
                     conversations::refresh_open_capability_catalog_for_provider_instance(
-                        &pool,
+                        store.pool(),
                         &runtime,
                         &agent_id,
                         instance_id.as_deref(),
@@ -2336,12 +2223,14 @@ impl ServerApplicationDomains {
     }
 
     async fn agent_environment(&self, args: Value) -> Result<Value, ApplicationError> {
-        super::management::dispatch_environment(&self.pool, args).await
+        let store = self.surface_host_store();
+        super::management::dispatch_environment(store.pool(), args).await
     }
 
     async fn agent_environment_write(&self, args: Value) -> Result<Value, ApplicationError> {
+        let store = self.surface_host_store();
         let (agent_id, view) =
-            super::management::dispatch_environment_write(&self.pool, args).await?;
+            super::management::dispatch_environment_write(store.pool(), args).await?;
         self.conversations
             .agent_runtime
             .mark_agent_sessions_config_stale(&agent_id, "Agent 环境变量已更改")
@@ -2350,7 +2239,8 @@ impl ServerApplicationDomains {
     }
 
     async fn agent_auth_mode(&self, args: Value) -> Result<Value, ApplicationError> {
-        super::management::dispatch_auth_mode(&self.pool, args).await
+        let store = self.surface_host_store();
+        super::management::dispatch_auth_mode(store.pool(), args).await
     }
 
     async fn agent_auth_mode_set(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -2361,9 +2251,10 @@ impl ServerApplicationDomains {
         }
         let instance_id = super::management::instance_scope::extract_provider_instance_id(&args);
         let preview: AuthModeSetArgs = parse(args.clone())?;
-        let view = super::management::dispatch_auth_mode_set(&self.pool, args).await?;
+        let store = self.surface_host_store();
+        let view = super::management::dispatch_auth_mode_set(store.pool(), args).await?;
         if let Err(error) = conversations::invalidate_open_capability_catalog_for_provider_instance(
-            &self.pool,
+            store.pool(),
             &preview.agent_id,
             instance_id.as_deref(),
         )
@@ -2383,7 +2274,8 @@ impl ServerApplicationDomains {
         view: Value,
     ) -> Result<Value, ApplicationError> {
         let agent_id = AgentId::parse("opencode").map_err(internal_error)?;
-        let _ = super::management::persist_observed_authentication(&self.pool, &agent_id).await;
+        let store = self.surface_host_store();
+        let _ = super::management::persist_observed_authentication(store.pool(), &agent_id).await;
         self.conversations
             .agent_runtime
             .mark_agent_sessions_config_stale(&agent_id, "OpenCode Provider 已更改")
@@ -2842,7 +2734,7 @@ async fn download_surface_marketplace_archive(url: &str) -> Result<PathBuf, Appl
 }
 
 async fn append_imported_history_events(
-    pool: &sqlx::SqlitePool,
+    store: &SurfaceHostStore,
     conversation_id: Uuid,
     session: &agents::ImportedAgentSession,
 ) -> Result<(), ApplicationError> {
@@ -2853,21 +2745,21 @@ async fn append_imported_history_events(
                 let blocks = vec![ConversationInputBlock::Text {
                     text: message.content.clone(),
                 }];
-                let turn = ConversationTurnRecord::create_pending(
-                    pool,
-                    Uuid::new_v4(),
-                    CreateConversationTurn {
-                        conversation_id,
-                        prompt_id: None,
-                        text_preview: Some(message.content.as_str()),
-                        input_blocks_json: &serde_json::to_string(&blocks)
-                            .map_err(internal_error)?,
-                    },
-                )
-                .await
-                .map_err(internal_error)?;
+                let turn = store
+                    .create_pending_conversation_turn(
+                        Uuid::new_v4(),
+                        CreateConversationTurn {
+                            conversation_id,
+                            prompt_id: None,
+                            text_preview: Some(message.content.as_str()),
+                            input_blocks_json: &serde_json::to_string(&blocks)
+                                .map_err(internal_error)?,
+                        },
+                    )
+                    .await
+                    .map_err(internal_error)?;
                 append_history_event(
-                    pool,
+                    store,
                     conversation_id,
                     Some(turn.id),
                     ConversationEvent::UserTurnCreated {
@@ -2885,7 +2777,7 @@ async fn append_imported_history_events(
                     None => continue,
                 };
                 append_history_event(
-                    pool,
+                    store,
                     conversation_id,
                     Some(turn_id),
                     ConversationEvent::AssistantTextDelta {
@@ -2903,7 +2795,7 @@ async fn append_imported_history_events(
 }
 
 async fn append_history_event(
-    pool: &sqlx::SqlitePool,
+    store: &SurfaceHostStore,
     conversation_id: Uuid,
     turn_id: Option<Uuid>,
     event: ConversationEvent,
@@ -2917,7 +2809,7 @@ async fn append_history_event(
         .to_string();
     let normalized_json = serde_json::to_string(&event).map_err(internal_error)?;
     ConversationEventAppender::append(
-        pool,
+        store.pool(),
         AppendConversationEvent {
             id: Uuid::new_v4(),
             conversation_id,
@@ -3013,17 +2905,14 @@ enum HistorySelectionOutcome {
 }
 
 async fn import_one_history_selection(
-    pool: &sqlx::SqlitePool,
+    store: &SurfaceHostStore,
     selection: &agents::LocalHistoryImportSelection,
 ) -> Result<HistorySelectionOutcome, ApplicationError> {
-    if DbConversationSummary::find_by_external_id(
-        pool,
-        &selection.external_session_id,
-        &selection.agent_id,
-    )
-    .await
-    .map_err(internal_error)?
-    .is_some()
+    if store
+        .find_conversation_by_external_id(&selection.external_session_id, &selection.agent_id)
+        .await
+        .map_err(internal_error)?
+        .is_some()
     {
         return Ok(HistorySelectionOutcome::AlreadyPresent);
     }
@@ -3033,16 +2922,10 @@ async fn import_one_history_selection(
             selection.agent_id
         ))
     })?;
-    let configured_env = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT env_json FROM agent_setting WHERE agent_type = ?",
-    )
-    .bind(selection.agent_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .map_err(internal_error)?
-    .flatten()
-    .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
-    .unwrap_or_default();
+    let configured_env = store
+        .load_agent_configured_env(selection.agent_id.as_str())
+        .await
+        .map_err(internal_error)?;
     let external_session_id = selection.external_session_id.clone();
     let imported = tokio::task::spawn_blocking(move || {
         load_configured_history_session(kind, &configured_env, &external_session_id)
@@ -3050,35 +2933,36 @@ async fn import_one_history_selection(
     .await
     .map_err(internal_error)?
     .map_err(|error| ApplicationError::internal(error.to_string()))?;
-    let workspace = Workspace::find_by_id(pool, selection.workspace_id)
+    let workspace = store
+        .find_workspace_by_id(selection.workspace_id)
         .await
         .map_err(internal_error)?
         .ok_or_else(|| ApplicationError::not_found("workspace not found"))?;
-    let session = Session::create(
-        pool,
-        &CreateSession {
-            executor: Some(selection.agent_id.to_string()),
-            agent_id: Some(selection.agent_id.clone()),
-            provider_instance_id: None,
-            task_id: Some(workspace.task_id),
-            name: imported.title.clone(),
-            initial_prompt: None,
-            status: Some(SessionStatus::Done),
-        },
-        Uuid::new_v4(),
-        workspace.id,
-    )
-    .await
-    .map_err(internal_error)?;
-    DbConversationSummary::bind_external_id(
-        pool,
-        session.id,
-        &selection.external_session_id,
-        &selection.agent_id,
-    )
-    .await
-    .map_err(internal_error)?;
-    append_imported_history_events(pool, session.id, &imported).await?;
+    let session = store
+        .create_session(
+            &CreateSession {
+                executor: Some(selection.agent_id.to_string()),
+                agent_id: Some(selection.agent_id.clone()),
+                provider_instance_id: None,
+                task_id: Some(workspace.task_id),
+                name: imported.title.clone(),
+                initial_prompt: None,
+                status: Some(SessionStatus::Done),
+            },
+            Uuid::new_v4(),
+            workspace.id,
+        )
+        .await
+        .map_err(internal_error)?;
+    store
+        .bind_conversation_external_id(
+            session.id,
+            &selection.external_session_id,
+            &selection.agent_id,
+        )
+        .await
+        .map_err(internal_error)?;
+    append_imported_history_events(store, session.id, &imported).await?;
     Ok(HistorySelectionOutcome::Created(session.id))
 }
 
@@ -3118,7 +3002,7 @@ fn parse_operation_kind(value: &str) -> Option<AgentOperationKind> {
 }
 
 async fn cancel_host_agent_operation(
-    pool: &sqlx::SqlitePool,
+    store: &SurfaceHostStore,
     events: &crate::host::events::HostEventBus,
     args: Value,
 ) -> Result<Value, ApplicationError> {
@@ -3131,16 +3015,18 @@ async fn cancel_host_agent_operation(
         operation_id: String,
     }
     let args: CancelArgs = parse(args)?;
-    let repository = InstallationOperationRepository::new(pool.clone());
     let operation = if let Ok(id) = Uuid::parse_str(&args.operation_id) {
-        repository.find(id).await.map_err(internal_error)?
+        store
+            .find_installation_operation(id)
+            .await
+            .map_err(internal_error)?
     } else {
         None
     };
     let operation = match operation {
         Some(operation) if operation.agent_id == args.agent_id => Some(operation),
-        _ => repository
-            .active_for_agent(&args.agent_id)
+        _ => store
+            .find_active_installation_operation(&args.agent_id)
             .await
             .map_err(internal_error)?,
     };
@@ -3149,8 +3035,8 @@ async fn cancel_host_agent_operation(
             .ok_or_else(|| ApplicationError::conflict("持久化管理操作类型无效"))?;
         let status = if matches!(operation.status.as_str(), "queued" | "running") {
             abort_active_operation_handle(operation.id);
-            repository
-                .finish(operation.id, "cancelled")
+            store
+                .finish_installation_operation(operation.id, "cancelled")
                 .await
                 .map_err(internal_error)?;
             AgentOperationStatus::Canceled
@@ -3163,61 +3049,43 @@ async fn cancel_host_agent_operation(
                 _ => AgentOperationStatus::Failed,
             }
         };
-        sqlx::query(
-            r#"UPDATE agent_installation
-               SET lifecycle = CASE
-                     WHEN current_lock_id IS NULL THEN 'uninstalled'
-                     ELSE 'ready'
-                   END,
-                   active_operation = NULL,
-                   active_operation_id = NULL,
-                   updated_at = CURRENT_TIMESTAMP
-               WHERE agent_id = ? AND active_operation_id = ?"#,
-        )
-        .bind(args.agent_id.as_str())
-        .bind(operation.id.to_string())
-        .execute(pool)
-        .await
-        .map_err(internal_error)?;
+        store
+            .clear_cancelled_installation_operation(
+                args.agent_id.as_str(),
+                &operation.id.to_string(),
+            )
+            .await
+            .map_err(internal_error)?;
         (operation.id.to_string(), kind, status)
     } else {
-        let stale = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-            r#"SELECT active_operation, active_operation_id
-               FROM agent_installation
-               WHERE agent_id = ?"#,
-        )
-        .bind(args.agent_id.as_str())
-        .fetch_optional(pool)
-        .await
-        .map_err(internal_error)?;
-        let Some((Some(active_kind), active_operation_id)) = stale else {
+        let stale = store
+            .find_installation_active_operation(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
+        let Some(stale) = stale else {
             return Err(ApplicationError::not_found(format!(
                 "Agent `{}` 没有可取消的管理操作",
                 args.agent_id
             )));
         };
+        let Some(active_kind) = stale.active_operation else {
+            return Err(ApplicationError::not_found(format!(
+                "Agent `{}` 没有可取消的管理操作",
+                args.agent_id
+            )));
+        };
+        let active_operation_id = stale.active_operation_id;
         if let Some(id) = active_operation_id
             .as_deref()
             .and_then(|raw| Uuid::parse_str(raw).ok())
         {
             abort_active_operation_handle(id);
-            let _ = repository.finish(id, "cancelled").await;
+            let _ = store.finish_installation_operation(id, "cancelled").await;
         }
-        sqlx::query(
-            r#"UPDATE agent_installation
-               SET lifecycle = CASE
-                     WHEN current_lock_id IS NULL THEN 'uninstalled'
-                     ELSE 'ready'
-                   END,
-                   active_operation = NULL,
-                   active_operation_id = NULL,
-                   updated_at = CURRENT_TIMESTAMP
-               WHERE agent_id = ?"#,
-        )
-        .bind(args.agent_id.as_str())
-        .execute(pool)
-        .await
-        .map_err(internal_error)?;
+        store
+            .clear_stale_installation_operation(args.agent_id.as_str())
+            .await
+            .map_err(internal_error)?;
         let kind = parse_operation_kind(&active_kind).unwrap_or(AgentOperationKind::Update);
         (
             active_operation_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -3251,49 +3119,17 @@ async fn cancel_host_agent_operation(
 mod tests {
     use super::*;
 
-    async fn migrated_agent_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
+    async fn migrated_agent_store() -> SurfaceHostStore {
+        SurfaceHostStore::in_memory_migrated_for_tests()
             .await
-            .expect("in-memory sqlite");
-        sqlx::migrate!("../db/migrations")
-            .run(&pool)
-            .await
-            .expect("migrations");
-        pool
+            .expect("in-memory sqlite")
     }
 
-    async fn seed_installed_codex(pool: &sqlx::SqlitePool, lock_id: &str) {
-        sqlx::query(
-            r#"INSERT OR IGNORE INTO agent_membership
-               (agent_id, source, built_in, retired, enabled, position)
-               VALUES ('codex', 'built_in_profile', 1, 0, 1, 0)"#,
-        )
-        .execute(pool)
-        .await
-        .expect("insert membership");
-        sqlx::query(
-            r#"INSERT INTO agent_install_lock
-               (id, agent_id, registry_version, platform, distribution_kind, resolved_json, created_at)
-               VALUES (?, 'codex', '1.0.0', 'windows-x86_64', 'npx', '{}', CURRENT_TIMESTAMP)"#,
-        )
-        .bind(lock_id)
-        .execute(pool)
-        .await
-        .expect("insert lock");
-        sqlx::query(
-            r#"INSERT INTO agent_installation
-               (agent_id, ownership, lifecycle, current_lock_id, rollback_lock_id, updated_at)
-               VALUES ('codex', 'external', 'ready', ?, NULL, CURRENT_TIMESTAMP)
-               ON CONFLICT(agent_id) DO UPDATE SET
-                 lifecycle = 'ready',
-                 current_lock_id = excluded.current_lock_id"#,
-        )
-        .bind(lock_id)
-        .execute(pool)
-        .await
-        .expect("insert installation");
+    async fn seed_installed_codex(store: &SurfaceHostStore, lock_id: &str) {
+        store
+            .seed_installed_codex_for_tests(lock_id)
+            .await
+            .expect("seed installed codex");
     }
 
     #[test]
@@ -3337,12 +3173,11 @@ mod tests {
 
     #[tokio::test]
     async fn recover_interrupted_agent_operations_clears_legacy_host_update_row() {
-        let pool = migrated_agent_pool().await;
+        let store = migrated_agent_store().await;
         let lock_id = Uuid::new_v4().to_string();
-        seed_installed_codex(&pool, &lock_id).await;
-        let repository = InstallationOperationRepository::new(pool.clone());
-        let op = repository
-            .enqueue(NewInstallationOperation {
+        seed_installed_codex(&store, &lock_id).await;
+        let op = store
+            .enqueue_installation_operation(NewInstallationOperation {
                 agent_id: AgentId::parse("codex").unwrap(),
                 kind: "update".to_string(),
                 frozen_plan_json: "{}".to_string(),
@@ -3352,36 +3187,37 @@ mod tests {
             })
             .await
             .expect("enqueue");
-        repository
-            .mark_running(op.id, "host")
+        store
+            .mark_installation_operation_running(op.id, "host")
             .await
             .expect("running");
 
         assert_ne!(host_instance_id(), "host");
-        recover_interrupted_agent_operations(&pool).await;
+        recover_interrupted_agent_operations(store.pool()).await;
 
-        let persisted_op = repository.find(op.id).await.expect("find").expect("exists");
-        assert_eq!(persisted_op.status, "interrupted");
-        let (lifecycle, active_op, active_op_id): (String, Option<String>, Option<String>) =
-            sqlx::query_as(
-                "SELECT lifecycle, active_operation, active_operation_id FROM agent_installation WHERE agent_id = 'codex'",
-            )
-            .fetch_one(&pool)
+        let persisted_op = store
+            .find_installation_operation(op.id)
             .await
-            .expect("installation row");
-        assert_eq!(lifecycle, "ready");
-        assert_eq!(active_op, None);
-        assert_eq!(active_op_id, None);
+            .expect("find")
+            .expect("exists");
+        assert_eq!(persisted_op.status, "interrupted");
+        let status = store
+            .find_installation_status_snapshot("codex")
+            .await
+            .expect("installation row")
+            .expect("codex installation exists");
+        assert_eq!(status.lifecycle, "ready");
+        assert_eq!(status.active_operation, None);
+        assert_eq!(status.active_operation_id, None);
     }
 
     #[tokio::test]
     async fn cancel_host_agent_operation_restores_ready_lifecycle_and_emits_typed_event() {
-        let pool = migrated_agent_pool().await;
+        let store = migrated_agent_store().await;
         let lock_id = Uuid::new_v4().to_string();
-        seed_installed_codex(&pool, &lock_id).await;
-        let repository = InstallationOperationRepository::new(pool.clone());
-        let op = repository
-            .enqueue(NewInstallationOperation {
+        seed_installed_codex(&store, &lock_id).await;
+        let op = store
+            .enqueue_installation_operation(NewInstallationOperation {
                 agent_id: AgentId::parse("codex").unwrap(),
                 kind: "update".to_string(),
                 frozen_plan_json: "{}".to_string(),
@@ -3391,8 +3227,8 @@ mod tests {
             })
             .await
             .expect("enqueue");
-        repository
-            .mark_running(op.id, host_instance_id())
+        store
+            .mark_installation_operation_running(op.id, host_instance_id())
             .await
             .expect("running");
 
@@ -3400,7 +3236,7 @@ mod tests {
         let mut rx = events.subscribe();
 
         let receipt_value = cancel_host_agent_operation(
-            &pool,
+            &store,
             &events,
             json!({
                 "agentId": "codex",
@@ -3415,16 +3251,14 @@ mod tests {
         assert_eq!(receipt.operation_id, op.id.to_string());
         assert_eq!(receipt.status, AgentOperationStatus::Canceled);
 
-        let (lifecycle, active_op, active_op_id): (String, Option<String>, Option<String>) =
-            sqlx::query_as(
-                "SELECT lifecycle, active_operation, active_operation_id FROM agent_installation WHERE agent_id = 'codex'",
-            )
-            .fetch_one(&pool)
+        let status = store
+            .find_installation_status_snapshot("codex")
             .await
-            .expect("installation row");
-        assert_eq!(lifecycle, "ready");
-        assert_eq!(active_op, None);
-        assert_eq!(active_op_id, None);
+            .expect("installation row")
+            .expect("codex installation exists");
+        assert_eq!(status.lifecycle, "ready");
+        assert_eq!(status.active_operation, None);
+        assert_eq!(status.active_operation_id, None);
 
         let first = rx.try_recv().expect("agent-management-event");
         assert_eq!(first.channel, "agent-management-event");

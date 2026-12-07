@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
@@ -9,6 +9,7 @@ import {
   Copy,
   FileText,
   Globe2,
+  Link2,
   SquareTerminal,
   Wrench,
   type LucideIcon,
@@ -17,6 +18,7 @@ import type {
   AgentPermissionOption,
   AgentPermissionResponse,
   ConversationPermissionView,
+  Project,
 } from 'shared/types';
 import type { StatusNoticeActor } from '@/contexts/ConversationStatusContext';
 import { StatusNoticeActorChip } from '@/components/tasks/follow-up/StatusNoticeActorChip';
@@ -27,12 +29,26 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { toast } from '@/components/ui/toast';
+import { getErrorMessage } from '@/lib/modals';
 import { cn } from '@/lib/utils';
 import {
   resolveCommandPrefixOptions,
   resolvePermissionAllowOption,
   type PermissionAllowScope,
 } from './permissionRequestPresentation';
+
+export interface OutsideWorkspaceLinkTarget {
+  targetPath: string;
+  matchedProject: Project | null;
+  linkPath: string;
+  displayName: string;
+}
+
+export interface PermissionLinkAndAllowParams {
+  target: OutsideWorkspaceLinkTarget;
+  persistToProject: boolean;
+}
 
 export type PermissionStackControl = {
   index: number;
@@ -56,8 +72,16 @@ export type PermissionStackItem = {
  */
 export function PermissionRequestStack({
   items,
+  workingDir,
+  projects,
+  canLinkPermanently = false,
+  onLinkAndAllow,
 }: {
   items: PermissionStackItem[];
+  workingDir?: string | null;
+  projects?: ReadonlyArray<Project>;
+  canLinkPermanently?: boolean;
+  onLinkAndAllow?: (params: PermissionLinkAndAllowParams) => Promise<void>;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -101,6 +125,10 @@ export function PermissionRequestStack({
         actor={current.actor}
         responding={current.responding}
         onRespond={current.onRespond}
+        workingDir={workingDir}
+        projects={projects}
+        canLinkPermanently={canLinkPermanently}
+        onLinkAndAllow={onLinkAndAllow}
       />
     );
   }
@@ -126,6 +154,10 @@ export function PermissionRequestStack({
         actor={current.actor}
         responding={current.responding}
         onRespond={current.onRespond}
+        workingDir={workingDir}
+        projects={projects}
+        canLinkPermanently={canLinkPermanently}
+        onLinkAndAllow={onLinkAndAllow}
         stack={{
           index: activeIndex,
           total: count,
@@ -148,19 +180,43 @@ export function PermissionRequestCard({
   onRespond,
   responding = false,
   stack,
+  workingDir,
+  projects,
+  canLinkPermanently = false,
+  onLinkAndAllow,
 }: {
   request: ConversationPermissionView;
   actor?: StatusNoticeActor | null;
   onRespond: (permissionId: string, response: AgentPermissionResponse) => void;
   responding?: boolean;
   stack?: PermissionStackControl;
+  workingDir?: string | null;
+  projects?: ReadonlyArray<Project>;
+  canLinkPermanently?: boolean;
+  onLinkAndAllow?: (params: PermissionLinkAndAllowParams) => Promise<void>;
 }) {
   const { t } = useTranslation(['conversation', 'common']);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [linkingMode, setLinkingMode] = useState<'session' | 'project' | null>(
+    null
+  );
+  const mountedRef = useRef(true);
+  const activePermissionIdRef = useRef(request.permission_id);
+  activePermissionIdRef.current = request.permission_id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     setDetailsOpen(false);
+    setLinkingMode(null);
   }, [request.permission_id]);
   const pending = request.status === 'pending';
+  const isBusy = responding || linkingMode !== null;
   const options = request.options ?? [];
   const detail = useMemo(
     () => parseToolDetail(request.details, request.title),
@@ -194,6 +250,24 @@ export function PermissionRequestCard({
   });
   const hasDetails = Boolean(detail.body);
 
+  const outsideTarget = useMemo(() => {
+    if (!pending) return null;
+    const candidates = extractPermissionTargetCandidates(
+      request.details,
+      detail.primaryPath
+    );
+    for (const candidate of candidates) {
+      const detected = detectOutsideWorkspaceLinkTarget({
+        targetPath: candidate.path,
+        isDirectoryHint: candidate.isDirectoryHint,
+        workingDir,
+        projects,
+      });
+      if (detected) return detected;
+    }
+    return null;
+  }, [detail.primaryPath, pending, projects, request.details, workingDir]);
+
   const respondWithOption = (
     option: AgentPermissionOption,
     scope: PermissionAllowScope = 'once'
@@ -212,6 +286,36 @@ export function PermissionRequestCard({
     if (option) respondWithOption(option, scope);
   };
 
+  const handleLinkAndAllow = async (persistToProject: boolean) => {
+    if (!outsideTarget || !onLinkAndAllow || !primaryAllow) return;
+    const targetPermissionId = request.permission_id;
+    setLinkingMode(persistToProject ? 'project' : 'session');
+    try {
+      await onLinkAndAllow({
+        target: outsideTarget,
+        persistToProject,
+      });
+      if (
+        !mountedRef.current ||
+        activePermissionIdRef.current !== targetPermissionId
+      ) {
+        return;
+      }
+      respondWithOption(primaryAllow, 'once');
+    } catch (error) {
+      if (mountedRef.current) {
+        toast.error(getErrorMessage(error));
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        activePermissionIdRef.current === targetPermissionId
+      ) {
+        setLinkingMode(null);
+      }
+    }
+  };
+
   return (
     <section className="permission-request-card conv-entry-item text-sm">
       {hasDetails && detailsOpen ? (
@@ -220,6 +324,51 @@ export function PermissionRequestCard({
           data-testid="permission-capsule-drawer"
         >
           {detail.body}
+        </div>
+      ) : null}
+
+      {pending && outsideTarget && onLinkAndAllow && primaryAllow ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[hsl(var(--warning)/0.08)] px-3 py-2 text-xs"
+          data-testid="permission-outside-workspace-bar"
+        >
+          <span
+            className="flex min-w-0 items-center gap-1.5 text-[var(--status-warning-text)]"
+            title={outsideTarget.linkPath}
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              {outsideTarget.matchedProject
+                ? t('permissionRequestCard.outsideWorkspaceProject', {
+                    name: outsideTarget.matchedProject.name,
+                  })
+                : t('permissionRequestCard.outsideWorkspacePath', {
+                    path: outsideTarget.displayName,
+                  })}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleLinkAndAllow(false)}
+              className="raised-control inline-flex h-7 items-center rounded-md px-2.5 text-xs text-foreground transition-colors disabled:opacity-50 motion-reduce:transition-none"
+              data-testid="permission-link-for-session"
+            >
+              {t('permissionRequestCard.linkForSession')}
+            </button>
+            {canLinkPermanently ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleLinkAndAllow(true)}
+                className="raised-control inline-flex h-7 items-center rounded-md px-2.5 text-xs text-foreground transition-colors disabled:opacity-50 motion-reduce:transition-none"
+                data-testid="permission-link-permanently"
+              >
+                {t('permissionRequestCard.linkPermanently')}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -304,7 +453,7 @@ export function PermissionRequestCard({
                 size="sm"
                 variant="outline"
                 className="h-7 px-2.5 text-xs"
-                disabled={responding}
+                disabled={isBusy}
                 onClick={() =>
                   rejectOption
                     ? respondWithOption(rejectOption)
@@ -322,7 +471,7 @@ export function PermissionRequestCard({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={responding}
+                    disabled={isBusy}
                     className="h-7 rounded-r-none px-2.5 text-xs"
                     onClick={() => respondWithScope('once')}
                   >
@@ -333,7 +482,7 @@ export function PermissionRequestCard({
                       <Button
                         type="button"
                         size="sm"
-                        disabled={responding}
+                        disabled={isBusy}
                         className="h-7 w-7 rounded-l-none border-l border-l-primary-foreground/20 px-0"
                         aria-label={t('permissionRequestCard.expandAllow')}
                       >
@@ -353,7 +502,7 @@ export function PermissionRequestCard({
                         const scopeItem = (
                           <DropdownMenuItem
                             key={scope}
-                            disabled={responding || !option}
+                            disabled={isBusy || !option}
                             className="px-2.5 py-2"
                             onSelect={() => respondWithScope(scope)}
                           >
@@ -371,7 +520,7 @@ export function PermissionRequestCard({
                           ...commandPrefixOptions.map((prefixOption) => (
                             <DropdownMenuItem
                               key={prefixOption.id}
-                              disabled={responding}
+                              disabled={isBusy}
                               className="px-2.5 py-2"
                               onSelect={() => respondWithOption(prefixOption)}
                             >
@@ -1082,3 +1231,374 @@ function DiffPane({
     </div>
   );
 }
+
+export interface PermissionTargetCandidate {
+  path: string;
+  isDirectoryHint: boolean;
+}
+
+type NormalizedAbsolutePath = {
+  kind: 'posix' | 'drive' | 'unc';
+  prefix: string;
+  segments: string[];
+  minSegments: number;
+  normalized: string;
+  comparable: string;
+  isWindows: boolean;
+  preferBackslash: boolean;
+};
+
+function parseAbsolutePath(rawPath: string): NormalizedAbsolutePath | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const preferBackslash = trimmed.includes('\\') && !trimmed.includes('/');
+  let forward = trimmed.replace(/\\/g, '/');
+  if (/^\/\/\?\/unc\//i.test(forward)) {
+    forward = `//${forward.slice(8)}`;
+  } else if (forward.startsWith('//?/')) {
+    forward = forward.slice(4);
+  }
+
+  let kind: NormalizedAbsolutePath['kind'];
+  let prefix = '';
+  let rest = '';
+  let isWindows = false;
+  let minSegments = 0;
+
+  if (/^[a-zA-Z]:(\/|$)/.test(forward)) {
+    kind = 'drive';
+    prefix = `${forward.slice(0, 2)}/`;
+    rest = forward.slice(2);
+    isWindows = true;
+  } else if (forward.startsWith('//')) {
+    kind = 'unc';
+    prefix = '//';
+    rest = forward.slice(2);
+    isWindows = true;
+    minSegments = 2; // Preserve //server/share
+  } else if (forward.startsWith('/')) {
+    kind = 'posix';
+    prefix = '/';
+    rest = forward.slice(1);
+  } else {
+    return null;
+  }
+
+  const segments: string[] = [];
+  for (const part of rest.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (segments.length > minSegments) {
+        segments.pop();
+      }
+      continue;
+    }
+    segments.push(part);
+  }
+
+  if (kind === 'unc' && segments.length < minSegments) {
+    return null;
+  }
+
+  const normalized =
+    segments.length > 0 ? `${prefix}${segments.join('/')}` : prefix;
+  const comparable = isWindows ? normalized.toLowerCase() : normalized;
+
+  return {
+    kind,
+    prefix,
+    segments,
+    minSegments,
+    normalized,
+    comparable,
+    isWindows,
+    preferBackslash,
+  };
+}
+
+function isComparableInsideRoot(
+  targetComparable: string,
+  rootComparable: string
+): boolean {
+  if (targetComparable === rootComparable) return true;
+  if (rootComparable.endsWith('/')) {
+    return targetComparable.startsWith(rootComparable);
+  }
+  return targetComparable.startsWith(`${rootComparable}/`);
+}
+
+export function isPathWithinRoot(
+  targetPath: string | null | undefined,
+  rootPath: string | null | undefined
+): boolean {
+  if (!targetPath || !rootPath) return false;
+  const parsedTarget = parseAbsolutePath(targetPath);
+  const parsedRoot = parseAbsolutePath(rootPath);
+  if (!parsedTarget || !parsedRoot) return false;
+  return isComparableInsideRoot(parsedTarget.comparable, parsedRoot.comparable);
+}
+
+function formatParsedDirectory(
+  parsed: NormalizedAbsolutePath,
+  targetSegments: string[]
+): { linkPath: string; displayName: string } | null {
+  if (parsed.kind === 'unc') {
+    if (targetSegments.length < parsed.minSegments) {
+      return null;
+    }
+  } else if (targetSegments.length === 0) {
+    // Never propose linking a bare filesystem or drive root (`/` or `C:\`).
+    return null;
+  }
+  const rawDir = `${parsed.prefix}${targetSegments.join('/')}`;
+  const linkPath = parsed.preferBackslash
+    ? rawDir.replace(/\//g, '\\')
+    : rawDir;
+  const displayName = targetSegments[targetSegments.length - 1] ?? linkPath;
+  return { linkPath, displayName };
+}
+
+function parentDirectoryForParsed(
+  parsed: NormalizedAbsolutePath
+): { linkPath: string; displayName: string } | null {
+  if (parsed.kind === 'unc') {
+    if (parsed.segments.length < parsed.minSegments) {
+      return null;
+    }
+    const parentSegments =
+      parsed.segments.length > parsed.minSegments
+        ? parsed.segments.slice(0, -1)
+        : parsed.segments;
+    return formatParsedDirectory(parsed, parentSegments);
+  }
+  const parentSegments =
+    parsed.segments.length > 1 ? parsed.segments.slice(0, -1) : [];
+  return formatParsedDirectory(parsed, parentSegments);
+}
+
+export function resolveCrossDirectoryLinkTarget({
+  targetPath,
+  projects,
+  isDirectoryHint = false,
+}: {
+  targetPath: string | null | undefined;
+  projects?: ReadonlyArray<Project> | null;
+  isDirectoryHint?: boolean;
+}): OutsideWorkspaceLinkTarget | null {
+  if (!targetPath) return null;
+  const parsedTarget = parseAbsolutePath(targetPath);
+  if (!parsedTarget) return null;
+
+  let matchedProject: Project | null = null;
+  let longestPrefixLen = -1;
+
+  for (const project of projects ?? []) {
+    if (project.hidden || !project.root_path) continue;
+    const parsedProjectRoot = parseAbsolutePath(project.root_path);
+    if (!parsedProjectRoot) continue;
+    if (
+      isComparableInsideRoot(
+        parsedTarget.comparable,
+        parsedProjectRoot.comparable
+      ) &&
+      parsedProjectRoot.comparable.length > longestPrefixLen
+    ) {
+      matchedProject = project;
+      longestPrefixLen = parsedProjectRoot.comparable.length;
+    }
+  }
+
+  if (matchedProject) {
+    return {
+      targetPath,
+      matchedProject,
+      linkPath: matchedProject.root_path,
+      displayName: matchedProject.name,
+    };
+  }
+
+  const treatAsDirectory =
+    isDirectoryHint || /[\\/]+$/.test(targetPath.trim());
+  const resolvedDir = treatAsDirectory
+    ? formatParsedDirectory(parsedTarget, parsedTarget.segments)
+    : parentDirectoryForParsed(parsedTarget);
+  if (!resolvedDir) return null;
+
+  return {
+    targetPath,
+    matchedProject: null,
+    linkPath: resolvedDir.linkPath,
+    displayName: resolvedDir.displayName,
+  };
+}
+
+export function detectOutsideWorkspaceLinkTarget({
+  targetPath,
+  workingDir,
+  projects,
+  isDirectoryHint = false,
+}: {
+  targetPath: string | null | undefined;
+  workingDir: string | null | undefined;
+  projects?: ReadonlyArray<Project> | null;
+  isDirectoryHint?: boolean;
+}): OutsideWorkspaceLinkTarget | null {
+  if (!targetPath || !workingDir) return null;
+  const parsedTarget = parseAbsolutePath(targetPath);
+  const parsedWorkingDir = parseAbsolutePath(workingDir);
+  if (!parsedTarget || !parsedWorkingDir) return null;
+  if (
+    isComparableInsideRoot(
+      parsedTarget.comparable,
+      parsedWorkingDir.comparable
+    )
+  ) {
+    return null;
+  }
+  return resolveCrossDirectoryLinkTarget({
+    targetPath,
+    projects,
+    isDirectoryHint,
+  });
+}
+
+function pushStringListCandidates(
+  value: unknown,
+  isDirectoryHint: boolean,
+  addCandidate: (path: string | null, isDirectoryHint: boolean) => void
+) {
+  if (!Array.isArray(value)) return;
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) {
+        addCandidate(trimmed, isDirectoryHint);
+      }
+    }
+  }
+}
+
+function collectAdditionalPermissionPaths(
+  rawPermissions: unknown,
+  addCandidate: (path: string | null, isDirectoryHint: boolean) => void
+) {
+  const perms = asObject(rawPermissions);
+  if (!perms) return;
+  const containers = [
+    perms,
+    asObject(perms.fileSystem),
+    asObject(perms.file_system),
+  ];
+  for (const container of containers) {
+    if (!container) continue;
+    pushStringListCandidates(container.writableRoots, true, addCandidate);
+    pushStringListCandidates(container.writable_roots, true, addCandidate);
+    pushStringListCandidates(container.write, true, addCandidate);
+    pushStringListCandidates(container.readableRoots, true, addCandidate);
+    pushStringListCandidates(container.readable_roots, true, addCandidate);
+    pushStringListCandidates(container.read, true, addCandidate);
+    pushStringListCandidates(container.paths, false, addCandidate);
+  }
+}
+
+export function extractPermissionTargetCandidates(
+  details: unknown,
+  primaryPath: string | null
+): PermissionTargetCandidate[] {
+  const record = asObject(details);
+  const fields = asObject(record?.fields);
+  const candidateObjects = [
+    record,
+    fields,
+    asObject(fields?.rawInput),
+    asObject(fields?.input),
+    asObject(record?.rawInput),
+    asObject(record?.input),
+  ];
+
+  const results: PermissionTargetCandidate[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (path: string | null, isDirectoryHint: boolean) => {
+    if (!path) return;
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    const key = `${trimmed}\0${isDirectoryHint ? '1' : '0'}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ path: trimmed, isDirectoryHint });
+  };
+
+  // 1) Explicit Claude blocked paths take highest priority.
+  for (const obj of candidateObjects) {
+    addCandidate(
+      pickNonEmptyString(obj, 'blockedPath') ??
+        pickNonEmptyString(obj, 'blocked_path'),
+      false
+    );
+  }
+
+  // 2) Codex item/fileChange/requestApproval grantRoot is explicitly a directory.
+  for (const obj of candidateObjects) {
+    addCandidate(
+      pickNonEmptyString(obj, 'grantRoot') ??
+        pickNonEmptyString(obj, 'grant_root'),
+      true
+    );
+  }
+
+  // 3) Primary path surfaced from diffs or locations.
+  if (primaryPath && primaryPath.trim().length > 0) {
+    addCandidate(primaryPath, false);
+  }
+
+  // 4) Codex item/fileChange/requestApproval changes[].path even without inline diff fields.
+  for (const obj of candidateObjects) {
+    if (!Array.isArray(obj?.changes)) continue;
+    for (const item of obj.changes) {
+      const change = asObject(item);
+      if (!change) continue;
+      addCandidate(
+        pickNonEmptyString(change, 'path') ??
+          pickNonEmptyString(change, 'file_path') ??
+          pickNonEmptyString(change, 'filePath'),
+        false
+      );
+    }
+  }
+
+  // 5) Direct file/target path fields on tool inputs.
+  for (const obj of candidateObjects) {
+    addCandidate(
+      pickNonEmptyString(obj, 'file_path') ??
+        pickNonEmptyString(obj, 'filePath') ??
+        pickNonEmptyString(obj, 'path') ??
+        pickNonEmptyString(obj, 'target_file') ??
+        pickNonEmptyString(obj, 'targetPath') ??
+        pickNonEmptyString(obj, 'target_path'),
+      false
+    );
+  }
+
+  // 6) Codex item/commandExecution/requestApproval additionalPermissions paths.
+  for (const obj of candidateObjects) {
+    if (!obj) continue;
+    collectAdditionalPermissionPaths(obj.additionalPermissions, addCandidate);
+    collectAdditionalPermissionPaths(obj.additional_permissions, addCandidate);
+  }
+
+  // 7) Codex item/commandExecution/requestApproval cwd (directory).
+  for (const obj of candidateObjects) {
+    addCandidate(pickNonEmptyString(obj, 'cwd'), true);
+  }
+
+  return results;
+}
+
+export function extractPermissionTargetPath(
+  details: unknown,
+  primaryPath: string | null
+): PermissionTargetCandidate | null {
+  return extractPermissionTargetCandidates(details, primaryPath)[0] ?? null;
+}
+
+

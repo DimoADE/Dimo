@@ -1,4 +1,4 @@
-import type { ExecutorProfileId } from 'shared/types';
+import type { ExecutorProfileId, MessageSendMode } from 'shared/types';
 import { buildAgentPrompt } from '@/utils/promptMessage';
 import {
   clearComposerImageAttachments,
@@ -10,7 +10,7 @@ import {
   type SessionComposerPluginActionInvocation,
 } from './sessionComposerStructuredTokens';
 
-export type SubmitShortcutAction = 'send' | 'queue' | 'none';
+export type SubmitShortcutAction = 'send' | 'queue' | 'steer' | 'none';
 
 export function isComposerExecutionActive({
   isAttemptRunning,
@@ -167,11 +167,19 @@ export function canCompactContext({
 export function getSubmitShortcutAction({
   isAttemptRunning,
   isQueued,
+  isEditingQueued = false,
+  messageSendMode = 'queue',
 }: {
   isAttemptRunning: boolean;
   isQueued: boolean;
+  isEditingQueued?: boolean;
+  messageSendMode?: MessageSendMode;
 }): SubmitShortcutAction {
-  if (isAttemptRunning || isQueued) return 'queue';
+  if (isEditingQueued) return 'queue';
+  if (isAttemptRunning) {
+    return messageSendMode === 'insert' ? 'steer' : 'queue';
+  }
+  if (isQueued) return 'queue';
   return 'send';
 }
 

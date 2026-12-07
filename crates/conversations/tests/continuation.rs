@@ -144,6 +144,7 @@ impl Fixture {
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             runtime_states: Default::default(),
             row_projectors: Default::default(),
+            input_edit_locks: Default::default(),
             host: Arc::new(FixtureHost),
             event_publisher: Arc::new(conversations::NoopConversationEventPublisher),
         };

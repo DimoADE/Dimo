@@ -31,6 +31,8 @@ pub enum BrokerMessage {
     CommitFeedback(BrokerCommitFeedbackRequest),
     /// `ask_user_question` — block until the user answers.
     Ask(BrokerAskRequest),
+    /// `request_secret` — request masked secret entry from the user without exposing plaintext to the model.
+    RequestSecret(BrokerSecretRequest),
     /// `get_session_info` — read a referenced Conversation.
     SessionInfo(BrokerSessionRequest),
     /// `send_session_input` — append one idempotent input to a scoped Conversation.
@@ -104,6 +106,13 @@ pub struct BrokerAskRequest {
     /// Validated question specs. Shape is owned by the companion (parse) and
     /// listener (register) in the steering milestone; carried opaquely here.
     pub questions: Value,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct BrokerSecretRequest {
+    pub token: String,
+    /// Validated `request_secret` specification (`SecretRequestSpec` JSON).
+    pub request: Value,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -427,5 +436,24 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[tokio::test]
+    async fn broker_secret_request_round_trips_over_frames() {
+        let (mut tx, mut rx) = tokio::io::duplex(4096);
+        let sent = BrokerSecretRequest {
+            token: "tok-secret".to_string(),
+            request: serde_json::json!({
+                "title": "API Token",
+                "fields": [{ "id": "api_key", "label": "API Key" }]
+            }),
+        };
+
+        write_frame(&mut tx, &sent).await.expect("write secret request");
+        let got: BrokerSecretRequest = read_frame(&mut rx).await.expect("read secret request");
+
+        assert_eq!(got.token, "tok-secret");
+        assert_eq!(got.request["title"], "API Token");
+        assert_eq!(got.request["fields"][0]["id"], "api_key");
     }
 }

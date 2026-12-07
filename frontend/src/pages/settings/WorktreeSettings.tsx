@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FolderGit2, GitFork } from 'lucide-react';
+import { AlertTriangle, FolderGit2, GitFork, Layers } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Project } from 'shared/types';
+import type { MultiRepoWorktreeSettings, Project } from 'shared/types';
 
 import { useUserSystem } from '@/components/ConfigProvider';
 import { FolderPickerDialog } from '@/components/dialogs/shared/FolderPickerDialog';
@@ -10,6 +10,13 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -31,6 +38,34 @@ const EMPTY_SETTINGS: ProjectWorktreeSettings = {
   cleanup_prompt_enabled: false,
   cleanup_prompt_threshold: 5,
 };
+
+const DEFAULT_MULTI_REPO_SETTINGS: MultiRepoWorktreeSettings = {
+  auto_select_linked_repo_limit: 8,
+  allow_primary_checkout_access: false,
+  keep_unmerged_branches_on_cleanup: true,
+};
+
+const STANDARD_AUTO_SELECT_LIMITS = new Set([4, 8, 16]);
+
+function resolveMultiRepoSettings(
+  settings?: MultiRepoWorktreeSettings | null
+): MultiRepoWorktreeSettings {
+  if (!settings) {
+    return { ...DEFAULT_MULTI_REPO_SETTINGS };
+  }
+  return {
+    auto_select_linked_repo_limit:
+      settings.auto_select_linked_repo_limit === undefined
+        ? DEFAULT_MULTI_REPO_SETTINGS.auto_select_linked_repo_limit
+        : settings.auto_select_linked_repo_limit,
+    allow_primary_checkout_access:
+      settings.allow_primary_checkout_access ??
+      DEFAULT_MULTI_REPO_SETTINGS.allow_primary_checkout_access,
+    keep_unmerged_branches_on_cleanup:
+      settings.keep_unmerged_branches_on_cleanup ??
+      DEFAULT_MULTI_REPO_SETTINGS.keep_unmerged_branches_on_cleanup,
+  };
+}
 
 function cloneSettings(settings: ProjectWorktreeSettings) {
   return { ...settings };
@@ -173,6 +208,51 @@ export function WorktreeSettings() {
     }
   });
 
+  const [multiRepoDraft, setMultiRepoDraft] =
+    useState<MultiRepoWorktreeSettings>(() =>
+      resolveMultiRepoSettings(config?.worktree_settings)
+    );
+  const multiRepoDraftRef = useRef(multiRepoDraft);
+  multiRepoDraftRef.current = multiRepoDraft;
+  const multiRepoLastSavedRef = useRef(multiRepoDraft);
+
+  const { writeNow: writeMultiRepoNow, holdingRef: multiRepoHoldingRef } =
+    useLiveSettingsCommit(async (next: MultiRepoWorktreeSettings) => {
+      try {
+        const savedConfig = await updateAndSaveConfig({
+          worktree_settings: next,
+        });
+        if (!savedConfig) {
+          if (
+            JSON.stringify(multiRepoDraftRef.current) === JSON.stringify(next)
+          ) {
+            const fallback = multiRepoLastSavedRef.current;
+            multiRepoDraftRef.current = fallback;
+            setMultiRepoDraft(fallback);
+          }
+          toast.error(t('worktrees.saveFailed'), {
+            description: t('versionControl.saveFailedDesc'),
+          });
+          return;
+        }
+        multiRepoLastSavedRef.current = next;
+      } catch (error) {
+        if (
+          JSON.stringify(multiRepoDraftRef.current) === JSON.stringify(next)
+        ) {
+          const fallback = multiRepoLastSavedRef.current;
+          multiRepoDraftRef.current = fallback;
+          setMultiRepoDraft(fallback);
+        }
+        toast.error(t('worktrees.saveFailed'), {
+          description:
+            error instanceof Error
+              ? error.message
+              : t('versionControl.saveFailedDesc'),
+        });
+      }
+    });
+
   // config 就绪前不渲染编辑值；就绪后同步一次，之后只在用户未编辑时跟随
   // 外部 config 变化，避免把加载前的空 draft 覆盖回全局配置。
   useEffect(() => {
@@ -190,6 +270,39 @@ export function WorktreeSettings() {
     worktreeDraftRef.current = next;
     setWorktreeDraft(next);
   }, [config, worktreeHoldingRef]);
+
+  useEffect(() => {
+    if (config === null || multiRepoHoldingRef.current) {
+      return;
+    }
+    const next = resolveMultiRepoSettings(config.worktree_settings);
+    multiRepoLastSavedRef.current = next;
+    multiRepoDraftRef.current = next;
+    setMultiRepoDraft(next);
+  }, [config, multiRepoHoldingRef]);
+
+  const updateMultiRepoDraft = useCallback(
+    (patch: Partial<MultiRepoWorktreeSettings>) => {
+      const next: MultiRepoWorktreeSettings = {
+        ...multiRepoDraftRef.current,
+        ...patch,
+      };
+      multiRepoDraftRef.current = next;
+      setMultiRepoDraft(next);
+      writeMultiRepoNow(next);
+    },
+    [writeMultiRepoNow]
+  );
+
+  const autoSelectLimitValue =
+    multiRepoDraft.auto_select_linked_repo_limit === null
+      ? 'none'
+      : String(multiRepoDraft.auto_select_linked_repo_limit);
+  const isCustomAutoSelectLimit =
+    multiRepoDraft.auto_select_linked_repo_limit !== null &&
+    !STANDARD_AUTO_SELECT_LIMITS.has(
+      multiRepoDraft.auto_select_linked_repo_limit
+    );
 
   const updateWorktreeDraft = useCallback(
     (patch: Partial<typeof worktreeDraft>) => {
@@ -397,6 +510,100 @@ export function WorktreeSettings() {
                   {t('worktrees.retry')}
                 </Button>
               )}
+            </div>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={Layers}
+          title={t('worktrees.multiRepoSection')}
+          description={t('worktrees.multiRepoSectionDescription')}
+        >
+          <div className="space-y-4">
+            <div className="settings-row">
+              <div className="min-w-0">
+                <Label htmlFor="worktree-auto-select-limit">
+                  {t('worktrees.autoSelectLimit')}
+                </Label>
+                <p className="settings-row__description">
+                  {t('worktrees.autoSelectLimitDescription')}
+                </p>
+              </div>
+              <Select
+                value={autoSelectLimitValue}
+                onValueChange={(value) =>
+                  updateMultiRepoDraft({
+                    auto_select_linked_repo_limit:
+                      value === 'none' ? null : Number.parseInt(value, 10),
+                  })
+                }
+                disabled={config === null}
+              >
+                <SelectTrigger
+                  id="worktree-auto-select-limit"
+                  className="h-8 !w-36 shrink-0"
+                  aria-label={t('worktrees.autoSelectLimit')}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="4">4</SelectItem>
+                  <SelectItem value="8">
+                    {t('worktrees.autoSelectLimitDefault')}
+                  </SelectItem>
+                  <SelectItem value="16">16</SelectItem>
+                  {isCustomAutoSelectLimit ? (
+                    <SelectItem value={autoSelectLimitValue}>
+                      {autoSelectLimitValue}
+                    </SelectItem>
+                  ) : null}
+                  <SelectItem value="none">
+                    {t('worktrees.autoSelectLimitNone')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="settings-row">
+              <div className="min-w-0">
+                <Label htmlFor="worktree-allow-primary-checkout">
+                  {t('worktrees.allowPrimaryCheckout')}
+                </Label>
+                <p className="settings-row__description">
+                  {t('worktrees.allowPrimaryCheckoutDescription')}
+                </p>
+              </div>
+              <Switch
+                id="worktree-allow-primary-checkout"
+                checked={multiRepoDraft.allow_primary_checkout_access}
+                onCheckedChange={(checked) =>
+                  updateMultiRepoDraft({
+                    allow_primary_checkout_access: checked,
+                  })
+                }
+                disabled={config === null}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div className="min-w-0">
+                <Label htmlFor="worktree-keep-unmerged-branch">
+                  {t('worktrees.keepUnmergedBranch')}
+                </Label>
+                <p className="settings-row__description">
+                  {t('worktrees.keepUnmergedBranchDescription')}
+                </p>
+              </div>
+              <Switch
+                id="worktree-keep-unmerged-branch"
+                checked={multiRepoDraft.keep_unmerged_branches_on_cleanup}
+                onCheckedChange={(checked) =>
+                  updateMultiRepoDraft({
+                    keep_unmerged_branches_on_cleanup: checked,
+                  })
+                }
+                disabled={config === null}
+              />
             </div>
           </div>
         </SettingsSection>

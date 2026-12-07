@@ -5,6 +5,7 @@ import type {
   AgentSessionConfigOption,
   AgentSessionControlsSnapshot,
   AsyncTaskRecord,
+  ConversationActiveBinding,
   ConversationRowOp,
   ConversationSessionGoal,
   DeliveryChannel,
@@ -363,6 +364,13 @@ export function getConversationSessionGoal(
 ): ConversationSessionGoal | null {
   if (!conversationId) return null;
   return state.byConversationId[conversationId]?.sessionGoal ?? null;
+}
+
+export function getConversationActiveBinding(
+  conversationId: string | null
+): ConversationActiveBinding | null {
+  if (!conversationId) return null;
+  return state.byConversationId[conversationId]?.detail?.active_binding ?? null;
 }
 
 export function getConversationAsyncTasks(

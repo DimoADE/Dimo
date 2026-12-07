@@ -936,12 +936,24 @@ fn acp_fork_wire_uses_camel_case_session_id() {
     let request = AcpForkSessionRequest {
         session_id: "sess-1".to_string(),
         cwd: PathBuf::from("/workspace"),
+        additional_directories: Vec::new(),
         meta: None,
     };
     let value = serde_json::to_value(&request).expect("serialize fork");
     assert_eq!(value["sessionId"], "sess-1");
     assert_eq!(value["cwd"], "/workspace");
     assert!(value.get("session_id").is_none());
+    assert!(value.get("additionalDirectories").is_none());
+
+    let with_dirs = AcpForkSessionRequest {
+        additional_directories: vec![PathBuf::from("/linked/repo")],
+        ..request
+    };
+    let value_with_dirs = serde_json::to_value(&with_dirs).expect("serialize fork with dirs");
+    assert_eq!(
+        value_with_dirs["additionalDirectories"],
+        serde_json::json!(["/linked/repo"])
+    );
 }
 
 #[test]
@@ -1445,6 +1457,7 @@ async fn native_tool_results_preserve_structured_metadata_and_permission_correla
                 "command": ["rm", "x"]
             }),
             decision_reason: Some("Confirm delete".into()),
+            blocked_path: None,
             options: Vec::new(),
         },
     ] {
@@ -1541,6 +1554,7 @@ async fn native_auto_approve_emits_permission_responded_without_permission_reque
                 tool_name: "commandExecution".into(),
                 input: serde_json::json!({ "command": ["echo", "hi"] }),
                 decision_reason: None,
+                blocked_path: None,
                 options: Vec::new(),
             },
             &mut char_acc,
@@ -1581,6 +1595,7 @@ async fn native_auto_approve_emits_permission_responded_without_permission_reque
                 tool_name: "ExitPlanMode".into(),
                 input: serde_json::json!({}),
                 decision_reason: None,
+                blocked_path: None,
                 options: Vec::new(),
             },
             &mut char_acc,

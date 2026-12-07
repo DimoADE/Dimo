@@ -12,8 +12,9 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use remote_protocol::{
     EventDurability, SubscriptionBootstrap, SubscriptionId, SubscriptionSnapshot,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{sync::broadcast, task::JoinHandle};
+use ts_rs::TS;
 use uuid::Uuid;
 
 pub(crate) const BUS_CAPACITY: usize = 2_048;
@@ -60,6 +61,29 @@ pub const COLLABORATION_RECEIPTS_CHANGED_EVENT: &str = "dimo://collaboration-rec
 pub const LOCAL_APP_DATA_CLEARED_EVENT: &str = "dimo://local-app-data-cleared";
 /// Unified `HostEventBus` channel for Bot v2 and Group v2 incremental push updates.
 pub const BOT_V2_HOST_EVENT: &str = "bot-v2-host-event";
+pub const PROJECT_LINKS_CHANGED_EVENT: &str = "project-links-changed";
+pub const SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT: &str = "session-extra-directories-changed";
+pub const WORKSPACE_REPOS_CHANGED_EVENT: &str = "workspace-repos-changed";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectLinksChanged {
+    pub project_id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionExtraDirectoriesChanged {
+    pub session_id: Uuid,
+    pub effective_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspaceReposChanged {
+    pub workspace_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<Uuid>,
+}
 
 /// Catalog of Host push channels. Prefix match is longest-first.
 pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
@@ -85,6 +109,21 @@ pub const HOST_EVENT_CHANNELS: &[HostEventChannel] = &[
     },
     HostEventChannel {
         prefix: "session-workspace-switched",
+        durability: EventDurability::Invalidation,
+        required_scope: "conversation.read",
+    },
+    HostEventChannel {
+        prefix: PROJECT_LINKS_CHANGED_EVENT,
+        durability: EventDurability::Invalidation,
+        required_scope: "application.call",
+    },
+    HostEventChannel {
+        prefix: SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
+        durability: EventDurability::Invalidation,
+        required_scope: "conversation.read",
+    },
+    HostEventChannel {
+        prefix: WORKSPACE_REPOS_CHANGED_EVENT,
         durability: EventDurability::Invalidation,
         required_scope: "conversation.read",
     },

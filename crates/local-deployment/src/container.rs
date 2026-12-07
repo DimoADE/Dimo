@@ -17,12 +17,12 @@ use db::{
         repo::Repo,
         task::{Task, TaskStatus},
         workspace::Workspace,
-        workspace_repo::WorkspaceRepo,
+        workspace_repo::{RepoWithTargetBranch, WorkspaceRepo},
     },
 };
 use deployment::DeploymentError;
 use executors::{
-    actions::ExecutorAction,
+    actions::{ExecutorAction, ExecutorActionExt},
     env::{ExecutionEnv, RepoContext},
     executors::{CancellationToken, ExecutorExitSignal, SpawnedChild},
 };
@@ -34,6 +34,7 @@ use services::services::{
     diff_stream::{self, DiffStreamHandle},
     image::ImageService,
     notification::NotificationService,
+    workspace_bundle::WorkspaceBundleOrchestrator,
     workspace_manager::WorkspaceManager,
     workspace_paths,
     worktree_settings::run_project_workspace_delete_command,
@@ -109,77 +110,6 @@ impl LocalContainerService {
             workspace.use_worktree,
             repo,
         )
-    }
-
-    fn is_direct_external_worktree(
-        workspace: &Workspace,
-        workspace_root: &Path,
-        repositories: &[Repo],
-    ) -> bool {
-        if !workspace.use_worktree || WorkspaceManager::is_app_owned_workspace_dir(workspace_root) {
-            return false;
-        }
-
-        let [repo] = repositories else {
-            return false;
-        };
-
-        Self::workspace_with_container_ref(workspace, workspace_root)
-            .repo_path(repo)
-            .is_some_and(|repo_path| repo_path == workspace_root)
-    }
-
-    async fn discover_workspace_dir_from_existing_worktree(
-        &self,
-        repositories: &[Repo],
-        branch_name: &str,
-    ) -> Option<PathBuf> {
-        let git = self.git().clone();
-        let repos = repositories.to_vec();
-        let branch_name = branch_name.to_string();
-        tokio::task::spawn_blocking(move || {
-            for repo in &repos {
-                let worktree_path =
-                    match git.find_worktree_path_for_branch(&repo.path, &branch_name) {
-                        Ok(path) => path,
-                        Err(err) => {
-                            tracing::debug!(
-                                "Failed to discover worktree for branch '{}' in repo '{}': {}",
-                                branch_name,
-                                repo.name,
-                                err
-                            );
-                            continue;
-                        }
-                    };
-
-                let Some(found_worktree_path) = worktree_path else {
-                    continue;
-                };
-
-                let workspace_root = if found_worktree_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name == repo.name)
-                {
-                    found_worktree_path
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or(found_worktree_path.clone())
-                } else {
-                    found_worktree_path
-                };
-
-                if workspace_root.exists() {
-                    return Some(workspace_root);
-                }
-            }
-
-            None
-        })
-        .await
-        .ok()
-        .flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -422,19 +352,26 @@ impl LocalContainerService {
             return Ok(());
         }
 
-        let repositories = WorkspaceRepo::find_repos_for_workspace(&db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&db.pool, workspace.id)
+                .await?;
         if workspace_dir.exists() {
-            run_project_workspace_delete_command(
-                settings_path,
-                workspace.project_id,
-                workspace.id,
-                &workspace_dir,
-                &repositories,
-            )
-            .await?;
+            for member in &members {
+                let mut repo_for_hook = member.repo.clone();
+                repo_for_hook.name = member.effective_dir_name().to_string();
+                let source_project_id = member.source_project_id.unwrap_or(workspace.project_id);
+                run_project_workspace_delete_command(
+                    settings_path,
+                    source_project_id,
+                    workspace.id,
+                    &workspace_dir,
+                    std::slice::from_ref(&repo_for_hook),
+                )
+                .await?;
+            }
         }
 
-        if repositories.is_empty() {
+        if members.is_empty() {
             if !WorkspaceManager::is_app_owned_workspace_dir(&workspace_dir) {
                 return Err(
                     services::services::workspace_manager::WorkspaceError::UnsafeWorkspacePath(
@@ -447,7 +384,7 @@ impl LocalContainerService {
                 tokio::fs::remove_dir_all(&workspace_dir).await?;
             }
         } else {
-            WorkspaceManager::cleanup_workspace(&workspace_dir, &repositories).await?;
+            WorkspaceManager::cleanup_workspace_members(&workspace_dir, &members).await?;
         }
         Workspace::clear_container_ref(&db.pool, workspace.id).await?;
         Ok(())
@@ -503,9 +440,37 @@ impl LocalContainerService {
 
     pub fn spawn_workspace_cleanup(&self) {
         let db = self.db.clone();
+        let git = self.git.clone();
         let settings_path = self.settings_path.clone();
         let pty = self.pty.clone();
         tokio::spawn(async move {
+            match WorkspaceBundleOrchestrator::recover_in_progress_intents(&db.pool, &git).await {
+                Ok(report)
+                    if report.rolled_back_creates
+                        + report.rolled_back_adds
+                        + report.completed_adds
+                        + report.completed_deletes
+                        + report.failed_recoveries
+                        > 0 =>
+                {
+                    tracing::info!(
+                        rolled_back_creates = report.rolled_back_creates,
+                        rolled_back_adds = report.rolled_back_adds,
+                        completed_adds = report.completed_adds,
+                        completed_deletes = report.completed_deletes,
+                        failed_recoveries = report.failed_recoveries,
+                        "Completed startup recovery for in-progress workspace bundle intents"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "Failed to recover in-progress workspace bundle intents at startup"
+                    );
+                }
+            }
+
             WorkspaceManager::cleanup_orphan_workspaces(&db.pool).await;
 
             let mut cleanup_interval =
@@ -549,25 +514,25 @@ impl LocalContainerService {
         &self,
         workspace: &Workspace,
         workspace_root: &Path,
-        repos: &[Repo],
+        members: &[RepoWithTargetBranch],
     ) -> Result<Vec<(Repo, PathBuf)>, ContainerError> {
         let git = GitService::new();
         let mut repos_with_changes = Vec::new();
 
-        for repo in repos {
-            let worktree_path = Self::workspace_repo_path(workspace, workspace_root, &repo.name);
+        for member in members {
+            let worktree_path = Self::workspace_member_path(workspace, workspace_root, member);
 
             match git.get_worktree_status(&worktree_path) {
                 Ok(ws) if !ws.entries.is_empty() => {
-                    repos_with_changes.push((repo.clone(), worktree_path));
+                    repos_with_changes.push((member.repo.clone(), worktree_path));
                 }
                 Ok(_) => {
-                    tracing::debug!("No changes in repo '{}'", repo.name);
+                    tracing::debug!("No changes in repo '{}'", member.effective_dir_name());
                 }
                 Err(e) => {
                     return Err(ContainerError::Other(anyhow!(
                         "Pre-flight check failed for repo '{}': {}",
-                        repo.name,
+                        member.effective_dir_name(),
                         e
                     )));
                 }
@@ -582,6 +547,11 @@ impl LocalContainerService {
         ctx: &ExecutionContext,
     ) -> Result<bool, ContainerError> {
         let workspace_root = self.workspace_to_current_dir(&ctx.workspace, &ctx.repos);
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.db.pool,
+            ctx.workspace.id,
+        )
+        .await?;
 
         let repo_states = ExecutionProcessRepoState::find_by_execution_process_id(
             &self.db.pool,
@@ -589,8 +559,8 @@ impl LocalContainerService {
         )
         .await?;
 
-        for repo in &ctx.repos {
-            let repo_path = Self::workspace_repo_path(&ctx.workspace, &workspace_root, &repo.name);
+        for member in &members {
+            let repo_path = Self::workspace_member_path(&ctx.workspace, &workspace_root, member);
             let git = self.git().clone();
             let current_head = tokio::task::spawn_blocking(move || {
                 git.get_head_info(&repo_path).ok().map(|h| h.oid)
@@ -601,7 +571,7 @@ impl LocalContainerService {
 
             let before_head = repo_states
                 .iter()
-                .find(|s| s.repo_id == repo.id)
+                .find(|s| s.repo_id == member.repo.id)
                 .and_then(|s| s.before_head_commit.clone());
 
             if current_head != before_head {
@@ -866,19 +836,21 @@ impl LocalContainerService {
         workspace_dir: &Path,
         workspace: &Workspace,
     ) -> Result<(), ContainerError> {
-        let repos = WorkspaceRepo::find_repos_with_copy_files(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
 
         let mut errors = Vec::new();
-        for repo in &repos {
-            if let Some(copy_files) = &repo.copy_files
+        for member in &members {
+            if let Some(copy_files) = &member.repo.copy_files
                 && !copy_files.trim().is_empty()
             {
-                let worktree_path = Self::workspace_repo_path(workspace, workspace_dir, &repo.name);
+                let worktree_path = Self::workspace_member_path(workspace, workspace_dir, member);
                 if let Err(error) = self
-                    .copy_project_files(&repo.path, &worktree_path, copy_files)
+                    .copy_project_files(&member.repo.path, &worktree_path, copy_files)
                     .await
                 {
-                    errors.push(format!("{}: {error}", repo.name));
+                    errors.push(format!("{}: {error}", member.effective_dir_name()));
                 }
             }
         }
@@ -905,7 +877,7 @@ impl LocalContainerService {
     /// Skips creating files if they already exist or if no repos have the source file.
     async fn create_workspace_config_files(
         workspace_dir: &Path,
-        repos: &[Repo],
+        members: &[RepoWithTargetBranch],
         use_worktree: bool,
     ) -> Result<(), ContainerError> {
         if !use_worktree {
@@ -925,10 +897,11 @@ impl LocalContainerService {
             }
 
             let mut import_lines = Vec::new();
-            for repo in repos {
-                let repo_config_path = workspace_dir.join(&repo.name).join(config_file);
+            for member in members {
+                let member_dir = member.effective_dir_name();
+                let repo_config_path = workspace_dir.join(member_dir).join(config_file);
                 if repo_config_path.exists() {
-                    import_lines.push(format!("@{}/{}", repo.name, config_file));
+                    import_lines.push(format!("@{}/{}", member_dir, config_file));
                 }
             }
 
@@ -965,9 +938,12 @@ impl LocalContainerService {
         workspace: &Workspace,
         execution_process: &ExecutionProcess,
         current_dir: PathBuf,
-        repos: &[Repo],
+        members: &[RepoWithTargetBranch],
     ) -> Result<ExecutionEnv, ContainerError> {
-        let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
+        let repo_names: Vec<String> = members
+            .iter()
+            .map(|m| m.effective_dir_name().to_string())
+            .collect();
         let repo_context = RepoContext::new(current_dir, repo_names);
 
         let mut env = ExecutionEnv::new(repo_context);
@@ -1097,17 +1073,19 @@ impl ContainerService for LocalContainerService {
         let Some(container_ref) = &workspace.container_ref else {
             return Ok(true);
         };
-        let repositories =
-            WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
+        let repositories: Vec<Repo> = members.iter().map(|m| m.repo.clone()).collect();
         let workspace_dir = Self::normalized_workspace_base_dir(workspace, &repositories);
         if workspace_dir.as_os_str().is_empty() {
             return Ok(true);
         }
 
         let container_ref_path = PathBuf::from(container_ref);
-        let worktree_paths: Vec<PathBuf> = repositories
+        let worktree_paths: Vec<PathBuf> = members
             .iter()
-            .map(|repo| Self::workspace_repo_path(workspace, &workspace_dir, &repo.name))
+            .map(|member| Self::workspace_member_path(workspace, &workspace_dir, member))
             .collect();
         let git = self.git().clone();
         tokio::task::spawn_blocking(move || {
@@ -1137,11 +1115,14 @@ impl ContainerService for LocalContainerService {
             .ok_or(ContainerError::Other(anyhow!(
                 "Container ref not found for workspace"
             )))?;
-        let repos = WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
+        let repos: Vec<Repo> = members.iter().map(|m| m.repo.clone()).collect();
         let current_dir = Self::normalized_workspace_base_dir(workspace, &repos);
 
         let env = self
-            .build_execution_env(workspace, execution_process, current_dir.clone(), &repos)
+            .build_execution_env(workspace, execution_process, current_dir.clone(), &members)
             .await?;
 
         // Create the child and stream, add to execution tracker with timeout
@@ -1258,15 +1239,10 @@ impl ContainerService for LocalContainerService {
         stats_only: bool,
     ) -> Result<futures::stream::BoxStream<'static, Result<LogMsg, std::io::Error>>, ContainerError>
     {
-        let workspace_repos =
-            WorkspaceRepo::find_by_workspace_id(&self.db.pool, workspace.id).await?;
-        let target_branches: HashMap<_, _> = workspace_repos
-            .iter()
-            .map(|wr| (wr.repo_id, wr.target_branch.clone()))
-            .collect();
-
-        let repositories =
-            WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
+        let members =
+            WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.db.pool, workspace.id)
+                .await?;
+        let repositories: Vec<Repo> = members.iter().map(|m| m.repo.clone()).collect();
 
         let mut streams = Vec::new();
 
@@ -1276,18 +1252,21 @@ impl ContainerService for LocalContainerService {
         let workspace_root =
             Self::normalized_workspace_base_dir(&resolved_workspace, &repositories);
 
-        for repo in repositories {
+        for member in members {
+            let member_dir_name = member.effective_dir_name().to_string();
             let worktree_path =
-                Self::workspace_repo_path(&resolved_workspace, &workspace_root, &repo.name);
+                Self::workspace_member_path(&resolved_workspace, &workspace_root, &member);
             let branch = &workspace.branch;
+            let repo = member.repo;
+            let target_branch = member.target_branch;
 
-            let Some(target_branch) = target_branches.get(&repo.id) else {
+            if target_branch.trim().is_empty() {
                 tracing::warn!(
                     "Skipping diff stream for repo {}: no target branch configured",
-                    repo.name
+                    member_dir_name
                 );
                 continue;
-            };
+            }
 
             let git = self.git().clone();
             let repo_path_for_base = repo.path.clone();
@@ -1306,7 +1285,7 @@ impl ContainerService for LocalContainerService {
                 Ok(Err(e)) => {
                     tracing::warn!(
                         "Skipping diff stream for repo {}: failed to get base commit: {}",
-                        repo.name,
+                        member_dir_name,
                         e
                     );
                     continue;
@@ -1314,7 +1293,7 @@ impl ContainerService for LocalContainerService {
                 Err(e) => {
                     tracing::warn!(
                         "Skipping diff stream for repo {}: base commit task failed: {}",
-                        repo.name,
+                        member_dir_name,
                         e
                     );
                     continue;
@@ -1330,10 +1309,10 @@ impl ContainerService for LocalContainerService {
                     repo_path: repo.path.clone(),
                     worktree_path: worktree_path.clone(),
                     branch: branch.to_string(),
-                    target_branch: target_branch.clone(),
+                    target_branch,
                     base_commit: base_commit.clone(),
                     stats_only,
-                    path_prefix: Some(repo.name.clone()),
+                    path_prefix: Some(member_dir_name),
                 })
                 .await?;
 
@@ -1355,14 +1334,18 @@ impl ContainerService for LocalContainerService {
 
         let message = self.get_commit_message(ctx).await;
 
+        let members = WorkspaceRepo::find_repos_with_target_branch_for_workspace(
+            &self.db.pool,
+            ctx.workspace.id,
+        )
+        .await?;
         let workspace_root = Self::normalized_workspace_base_dir(&ctx.workspace, &ctx.repos);
         let container = self.clone();
         let workspace = ctx.workspace.clone();
-        let repos = ctx.repos.clone();
 
         tokio::task::spawn_blocking(move || {
             let repos_with_changes =
-                container.check_repos_for_changes(&workspace, &workspace_root, &repos)?;
+                container.check_repos_for_changes(&workspace, &workspace_root, &members)?;
             if repos_with_changes.is_empty() {
                 tracing::debug!("No changes to commit in any repository");
                 return Ok(false);

@@ -10,7 +10,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:create",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.list",
@@ -20,7 +20,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:list",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.read.get",
@@ -30,7 +30,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:get",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.append.enqueueInput",
@@ -40,7 +40,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:enqueue",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.steer",
@@ -50,7 +50,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:steer",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.cancel",
@@ -60,7 +60,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:cancel",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.cancelInput",
@@ -70,7 +70,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:cancel_input",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.listInputs",
@@ -80,7 +80,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:list_inputs",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.respondPermission",
@@ -90,7 +90,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:respond_permission",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.respondQuestion",
@@ -100,7 +100,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:respond_question",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.setMode",
@@ -110,7 +110,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:set_mode",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.setConfigOption",
@@ -120,7 +120,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:set_config_option",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.catalog",
@@ -130,7 +130,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:catalog",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.archive",
@@ -140,7 +140,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:archive",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.events.since",
@@ -150,7 +150,7 @@
       "implementation": "crates/server/src/host/plugin_conversation.rs:events_since",
       "reaches_core": true,
       "status": "ready",
-      "notes": "Dispatch crates/plugins/src/host_capability_broker.rs:call_conversation; impl imports application::{ApplicationCore,...}."
+      "notes": "Dispatch crates/plugins/src/host_capability_broker/conversation.rs:call_conversation; impl imports application::{ApplicationCore,...}."
     },
     {
       "name": "conversation.draft.insert",
@@ -347,7 +347,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "execute",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "preview",
       "notes": "Declared in host-api.v1.json, but call_plugin_data has no database arm: the call falls through to capability_unimplemented."
@@ -357,7 +357,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "query",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "preview",
       "notes": "Declared in host-api.v1.json, but call_plugin_data has no database arm: the call falls through to capability_unimplemented."
@@ -367,7 +367,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "get",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": "Plugin-scoped secret store under the plugin data root."
@@ -377,7 +377,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "put",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": "Plugin-scoped secret store under the plugin data root."
@@ -387,7 +387,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "delete",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": "Plugin-scoped secret store under the plugin data root."
@@ -397,7 +397,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "read",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "Root-scoped file access; denies files_root_denied / files_escape."
@@ -407,7 +407,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "write",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "Root-scoped file access; denies files_root_denied / files_escape."
@@ -417,7 +417,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "stat",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "Root-scoped file access; denies files_root_denied / files_escape."
@@ -427,7 +427,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "list",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "Root-scoped file access; denies files_root_denied / files_escape."
@@ -437,7 +437,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "fetch",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_network_fetch",
+      "implementation": "crates/plugins/src/host_capability_broker/network.rs:call_network_fetch",
       "reaches_core": false,
       "status": "ready",
       "notes": "reqwest client owned by the broker; 32 MiB response cap."
@@ -447,7 +447,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "debug",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call",
+      "implementation": "crates/plugins/src/host_capability_broker/mod.rs:call",
       "reaches_core": false,
       "status": "preview",
       "notes": "The log capability arm returns Ok({}): accepted and discarded, nothing is persisted."
@@ -457,7 +457,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "info",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call",
+      "implementation": "crates/plugins/src/host_capability_broker/mod.rs:call",
       "reaches_core": false,
       "status": "preview",
       "notes": "The log capability arm returns Ok({}): accepted and discarded, nothing is persisted."
@@ -467,7 +467,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "warn",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call",
+      "implementation": "crates/plugins/src/host_capability_broker/mod.rs:call",
       "reaches_core": false,
       "status": "preview",
       "notes": "The log capability arm returns Ok({}): accepted and discarded, nothing is persisted."
@@ -477,7 +477,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "error",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call",
+      "implementation": "crates/plugins/src/host_capability_broker/mod.rs:call",
       "reaches_core": false,
       "status": "preview",
       "notes": "The log capability arm returns Ok({}): accepted and discarded, nothing is persisted."
@@ -487,7 +487,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "subscribe",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_events",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_events",
       "reaches_core": false,
       "status": "ready",
       "notes": "Backed by PluginControlPlane::publish_event / subscription cursors."
@@ -497,7 +497,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "ack",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_events",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_events",
       "reaches_core": false,
       "status": "ready",
       "notes": "Backed by PluginControlPlane::publish_event / subscription cursors."
@@ -505,9 +505,9 @@
     {
       "name": "agent.invoke",
       "kind": "op",
-      "port_trait": "crates/plugins/src/host_capability_broker.rs:AgentInvocationHandler",
+      "port_trait": "crates/plugins/src/host_capability_broker/agent.rs:AgentInvocationHandler",
       "port_method": "invoke",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_agent_invoke",
+      "implementation": "crates/plugins/src/host_capability_broker/agent.rs:call_agent_invoke",
       "reaches_core": false,
       "status": "ready",
       "notes": "Handlers registered by the host; visibility scoped with allowed_plugins."
@@ -517,7 +517,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "—",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_runtime",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:execute_runtime",
       "reaches_core": false,
       "status": "ready",
       "notes": "Resolves the locked runtime via PluginControlPlane::runtime_for_generation, then spawns it with a 120 s timeout."
@@ -527,7 +527,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "—",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": "Emits PluginToastNotification on a broadcast channel consumed by the desktop toast window."
@@ -537,7 +537,7 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "doctor",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_self",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:call_plugin_self",
       "reaches_core": false,
       "status": "ready",
       "notes": "Also implements plugin.self.status and plugin.self.quarantine, neither of which is in host-api.v1.json."
@@ -547,7 +547,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "—",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_runtime",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:execute_runtime",
       "reaches_core": false,
       "status": "ready",
       "notes": "op run = runtime.execute.run."
@@ -557,7 +557,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "get",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:get_runtime_lock",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:get_runtime_lock",
       "reaches_core": false,
       "status": "ready",
       "notes": "Operation get resolves a locked managed runtime via runtime.lock.get. J7: registered in host-api.v1.json; status raised to ready."
@@ -567,7 +567,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "run",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_exec",
+      "implementation": "crates/plugins/src/host_capability_broker/exec.rs:call_exec",
       "reaches_core": false,
       "status": "preview",
       "notes": "Spawns a host process on the plugin behalf; no official plugin calls it and it is not in host-api.v1.json. J7: documented in host-api.v1.json as preview; risk (arbitrary Host process spawn) recorded; not deleted under the zero-behaviour-change rule."
@@ -597,7 +597,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "kv|settings|database",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": "kv.* and settings.* are live; database.execute / database.query are declared but unimplemented."
@@ -607,7 +607,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "get|set|delete|list",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for storage kv operations."
@@ -617,7 +617,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "get|put|delete",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": ""
@@ -627,7 +627,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "get|put|delete",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 capability alias for secrets."
@@ -637,7 +637,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "get|put|delete",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_secrets",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_secrets",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for secrets."
@@ -647,7 +647,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "read|write|stat|list",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": ""
@@ -657,7 +657,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "read|write|stat|list",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 capability alias for files."
@@ -667,7 +667,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "read|stat|list",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for read-only file operations."
@@ -677,7 +677,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "write",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_files",
+      "implementation": "crates/plugins/src/host_capability_broker/files.rs:call_files",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for write file operations."
@@ -687,7 +687,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "fetch",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_network_fetch",
+      "implementation": "crates/plugins/src/host_capability_broker/network.rs:call_network_fetch",
       "reaches_core": false,
       "status": "ready",
       "notes": ""
@@ -697,7 +697,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "fetch",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_network_fetch",
+      "implementation": "crates/plugins/src/host_capability_broker/network.rs:call_network_fetch",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 capability alias for network."
@@ -707,7 +707,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "fetch",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:execute_network_fetch",
+      "implementation": "crates/plugins/src/host_capability_broker/network.rs:call_network_fetch",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for network fetch."
@@ -717,7 +717,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "websocket",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "preview",
       "notes": "v4 granular capability alias accepted by HostCapabilityBroker::supports()."
@@ -727,7 +727,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "read",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 environment variable capability routed via call_plugin_data."
@@ -737,7 +737,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "read",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": "v4 granular capability alias for environment variable reads."
@@ -747,7 +747,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "debug|info|warn|error",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call",
+      "implementation": "crates/plugins/src/host_capability_broker/mod.rs:call",
       "reaches_core": false,
       "status": "preview",
       "notes": "All four levels are accepted and discarded."
@@ -757,7 +757,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "subscribe|ack",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_events",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_events",
       "reaches_core": false,
       "status": "ready",
       "notes": "Also accepts events.publish, which is not in host-api.v1.json."
@@ -765,9 +765,9 @@
     {
       "name": "agent",
       "kind": "capability",
-      "port_trait": "crates/plugins/src/host_capability_broker.rs:AgentInvocationHandler",
+      "port_trait": "crates/plugins/src/host_capability_broker/agent.rs:AgentInvocationHandler",
       "port_method": "invoke",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_agent_invoke",
+      "implementation": "crates/plugins/src/host_capability_broker/agent.rs:call_agent_invoke",
       "reaches_core": false,
       "status": "ready",
       "notes": ""
@@ -827,7 +827,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "notify.toast",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_data",
+      "implementation": "crates/plugins/src/host_capability_broker/data.rs:call_plugin_data",
       "reaches_core": false,
       "status": "ready",
       "notes": ""
@@ -837,7 +837,7 @@
       "kind": "capability",
       "port_trait": "—",
       "port_method": "doctor|status|quarantine",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_plugin_self",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:call_plugin_self",
       "reaches_core": false,
       "status": "ready",
       "notes": "Only doctor is registered in host-api.v1.json; status and quarantine are not."
@@ -1877,20 +1877,20 @@
       "kind": "op",
       "port_trait": "—",
       "port_method": "get",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:get_runtime_lock",
+      "implementation": "crates/plugins/src/host_capability_broker/runtime.rs:get_runtime_lock",
       "reaches_core": false,
       "status": "ready",
-      "notes": "Handler: crates/plugins/src/host_capability_broker.rs:get_runtime_lock. Registered by J7."
+      "notes": "Handler: crates/plugins/src/host_capability_broker/runtime.rs:get_runtime_lock. Registered by J7."
     },
     {
       "name": "exec.run",
       "kind": "op",
       "port_trait": "—",
       "port_method": "run",
-      "implementation": "crates/plugins/src/host_capability_broker.rs:call_exec",
+      "implementation": "crates/plugins/src/host_capability_broker/exec.rs:call_exec",
       "reaches_core": false,
       "status": "preview",
-      "notes": "Handler: crates/plugins/src/host_capability_broker.rs:call_exec. preview: spawns an arbitrary Host process; no official plugin calls it; removal candidate pending a user ruling. Registered by J7 as preview."
+      "notes": "Handler: crates/plugins/src/host_capability_broker/exec.rs:call_exec. preview: spawns an arbitrary Host process; no official plugin calls it; removal candidate pending a user ruling. Registered by J7 as preview."
     }
   ]
 }

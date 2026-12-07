@@ -262,10 +262,16 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
         // Listing is a read. Dispatching from here retried ensure_session_controls
         // on every queue poll / conversation event, which re-emitted
         // AgentBindingLoadFailed and desktop toasts for an expired ACP session.
-        self.inputs
+        let mut views = self
+            .inputs
             .list(conversation_id)
             .await
-            .map_err(map_input_error)
+            .map_err(map_input_error)?;
+        self.service
+            .annotate_inputs_with_edit_state(conversation_id, &mut views)
+            .await
+            .map_err(map_service_error)?;
+        Ok(views)
     }
 
     async fn list_relations(
@@ -283,8 +289,18 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
         request: UpdateConversationInput,
     ) -> Result<ConversationInputView, ApplicationError> {
         let conversation_id = request.conversation_id;
+        let input_id = request.input_id;
         let updated = self.inputs.update(request).await.map_err(map_input_error)?;
+        self.service.unlock_input_edit(conversation_id, input_id);
         if updated.status == conversations::ConversationInputStatus::Scheduled {
+            if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
+                tracing::warn!(
+                    %conversation_id,
+                    input_id = %updated.id,
+                    %error,
+                    "failed to dispatch next queued input after delaying edited item"
+                );
+            }
             return Ok(updated);
         }
         if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
@@ -295,10 +311,16 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
                 "updated conversation input remains queued; dispatch will retry later"
             );
         }
-        self.inputs
+        let mut view = self
+            .inputs
             .find(conversation_id, updated.id)
             .await
-            .map_err(map_input_error)
+            .map_err(map_input_error)?;
+        self.service
+            .annotate_inputs_with_edit_state(conversation_id, std::slice::from_mut(&mut view))
+            .await
+            .map_err(map_service_error)?;
+        Ok(view)
     }
 
     async fn reorder_input(
@@ -312,7 +334,34 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
         &self,
         request: CancelConversationInput,
     ) -> Result<ConversationInputView, ApplicationError> {
-        self.inputs.cancel(request).await.map_err(map_input_error)
+        let conversation_id = request.conversation_id;
+        let input_id = request.input_id;
+        let cancelled = self.inputs.cancel(request).await.map_err(map_input_error)?;
+        self.service.unlock_input_edit(conversation_id, input_id);
+        if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
+            tracing::warn!(
+                %conversation_id,
+                input_id = %cancelled.id,
+                %error,
+                "failed to dispatch next queued input after cancellation"
+            );
+        }
+        Ok(cancelled)
+    }
+
+    async fn set_input_editing(
+        &self,
+        request: crate::SetConversationInputEditingRequest,
+    ) -> Result<ConversationInputView, ApplicationError> {
+        self.service
+            .set_input_editing(
+                request.conversation_id,
+                request.input_id,
+                request.editing,
+                request.lease_ms,
+            )
+            .await
+            .map_err(map_service_error)
     }
 
     async fn set_session_mode(

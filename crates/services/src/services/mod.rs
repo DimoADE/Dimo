@@ -22,12 +22,14 @@ pub mod notification;
 pub mod pr_description;
 pub mod pr_monitor;
 pub mod project;
+pub mod project_link;
 pub mod prompt_enhancement;
 #[cfg(feature = "qa-mode")]
 pub mod qa_repos;
 pub mod repo;
 pub mod settings_store;
 pub mod usage;
+pub mod workspace_bundle;
 pub mod workspace_lifecycle;
 pub mod workspace_manager;
 pub mod workspace_paths;
