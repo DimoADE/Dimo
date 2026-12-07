@@ -5341,14 +5341,30 @@ async fn user_insert_native_steer_bypasses_in_flight_cap_and_write_lease_without
     .execute(&pool)
     .await
     .unwrap();
-    set_member_write_access(&pool, &space, bot_a, MemberWriteAccess::WriteSerialized)
+    // Also attach a busy sibling session for BotA's member holding the WriteSerialized lease.
+    let member_a = identity::member_id_for_conversation(bot_a);
+    let bot_a_sibling = Uuid::new_v4();
+    create_session(&pool, bot_a_sibling, workspace, Some("BotA-Sibling")).await;
+    sqlx::query(
+        r#"INSERT INTO collaboration_thread_members (thread_id, member_id, conversation_id, joined_at)
+           VALUES (?, ?, ?, datetime('now'))"#,
+    )
+    .bind(format!("sibling:{bot_a_sibling}"))
+    .bind(&member_a)
+    .bind(bot_a_sibling.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_member_write_access(&pool, &member_a, MemberWriteAccess::WriteSerialized)
         .await
         .unwrap();
-    set_member_write_access(&pool, &space, bot_b, MemberWriteAccess::WriteSerialized)
-        .await
-        .unwrap();
-    assert!(try_acquire_member_write(&pool, bot_b).await.unwrap());
-    // BotA is busy with an active turn while BotB holds the workspace write lease.
+    assert!(try_acquire_member_write(&pool, bot_a_sibling).await.unwrap());
+    // BotA is busy with an active turn while its sibling session holds the workspace write lease.
+    mark_running(&pool, bot_a_sibling).await;
+    assert!(
+        !try_acquire_member_write(&pool, bot_a).await.unwrap(),
+        "BotA must be blocked by write_serialized_busy for normal deliveries"
+    );
     mark_running(&pool, bot_a).await;
     mark_running(&pool, bot_b).await;
 
@@ -5475,9 +5491,9 @@ async fn multi_member_broadcast_steer_runs_concurrently_across_members() {
         PostToSpace {
             caller_id: None,
             space_id: space,
-            content: "broadcast steer to both busy members".to_string(),
+            content: "@all broadcast steer to both busy members".to_string(),
             summary: None,
-            to: vec!["BotA".to_string(), "BotB".to_string()],
+            to: vec!["@all".to_string()],
             in_reply_to: None,
             operation_id: Uuid::new_v4(),
         },
@@ -5507,7 +5523,7 @@ async fn delayed_input_promoter_skips_edit_locked_scheduled_input_until_unlocked
 
     let delayed_id = Uuid::new_v4();
     let operation_id = Uuid::new_v4();
-    let past = (Utc::now() - Duration::seconds(10)).to_rfc3339();
+    let past = (Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
     sqlx::query(
         r#"INSERT INTO conversation_delayed_inputs
            (id, conversation_id, operation_id, payload_json, payload_digest, principal_json,

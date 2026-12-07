@@ -85,13 +85,10 @@ fn create_project_accepts_optional_linked_projects_and_paths() {
             "linked_external_paths": ["/tmp/shared-lib"]
         }
     }))
-    .expect("snake_case linked create payload");
+    .expect("legacy root_path still parses while new linked fields require camelCase");
     assert_eq!(snake.payload.root_path.as_deref(), Some("/tmp/frontend"));
-    assert_eq!(snake.payload.linked_project_ids, Some(vec![peer_id]));
-    assert_eq!(
-        snake.payload.linked_external_paths,
-        Some(vec!["/tmp/shared-lib".to_string()])
-    );
+    assert_eq!(snake.payload.linked_project_ids, None);
+    assert_eq!(snake.payload.linked_external_paths, None);
 }
 
 #[test]

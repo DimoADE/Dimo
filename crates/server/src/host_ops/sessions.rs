@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    PayloadArgs, WorkspaceIdArgs, workspace_bundle,
+    PayloadArgs, WorkspaceIdArgs,
     workspaces::{map_workspace_git_error, workspace_container_overlaps_repo},
 };
 use crate::domains::{ServerApplicationDomains, internal_error, parse, serialize};
@@ -690,8 +690,9 @@ pub(super) struct CreateProjectSessionPayload {
     pub(super) include_uncommitted: Option<bool>,
     #[serde(default)]
     pub(super) repos: Option<Vec<ProjectSessionRepoInput>>,
-    #[serde(default, alias = "linked_worktree_repos")]
-    pub(super) linked_worktree_repos: Option<Vec<workspace_bundle::LinkedWorktreeRepoArg>>,
+    #[serde(default)]
+    pub(super) linked_worktree_repos:
+        Option<Vec<services::services::workspace_bundle::LinkedWorktreeRepoInput>>,
     #[serde(default, alias = "mode_override")]
     pub(super) mode_override: Option<String>,
     #[serde(default, alias = "config_overrides")]

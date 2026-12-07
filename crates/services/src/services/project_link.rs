@@ -239,6 +239,28 @@ impl ProjectLinkService {
         let owner = Project::find_by_id(pool, project_id)
             .await?
             .ok_or(ProjectLinkServiceError::ProjectNotFound(project_id))?;
+        Self::validate_batch_for_owner(pool, Some(owner.id), &owner.root_path, items).await
+    }
+
+    /// Pre-validate a batch of initial project links against a prospective
+    /// `owner_root_path` before the project row or folder is created.
+    pub async fn validate_batch_for_root_path(
+        pool: &SqlitePool,
+        owner_root_path: &str,
+        items: &[ProjectLinkInput],
+    ) -> Result<Vec<ProjectLinkInput>, ProjectLinkServiceError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        Self::validate_batch_for_owner(pool, None, owner_root_path, items).await
+    }
+
+    async fn validate_batch_for_owner(
+        pool: &SqlitePool,
+        owner_project_id: Option<Uuid>,
+        owner_root_path: &str,
+        items: &[ProjectLinkInput],
+    ) -> Result<Vec<ProjectLinkInput>, ProjectLinkServiceError> {
         let index = ProjectIndex::load(pool).await?;
 
         let mut violations = Vec::new();
@@ -254,12 +276,12 @@ impl ProjectLinkService {
             ));
         }
 
-        let owner_path_key = canonical_path_dedup_key(&owner.root_path);
+        let owner_path_key = canonical_path_dedup_key(owner_root_path);
         let (mut seen_ids, mut seen_keys) = (HashSet::new(), HashSet::new());
         let mut normalized = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             if let Some(valid) = validate_single_item(
-                owner.id,
+                owner_project_id,
                 &owner_path_key,
                 &index,
                 item,
@@ -322,7 +344,7 @@ impl ProjectLinkService {
 
         let owner_path_key = canonical_path_dedup_key(&owner.root_path);
         let validated = validate_single_item(
-            owner.id,
+            Some(owner.id),
             &owner_path_key,
             &index,
             &input,
@@ -652,7 +674,7 @@ pub async fn resolve_effective_session_extra_directories(
 
 #[allow(clippy::too_many_arguments)]
 fn validate_single_item(
-    owner_project_id: Uuid,
+    owner_project_id: Option<Uuid>,
     owner_path_key: &str,
     index: &ProjectIndex,
     item: &ProjectLinkInput,
@@ -662,7 +684,7 @@ fn validate_single_item(
     violations: &mut Vec<ProjectLinkValidationViolation>,
 ) -> Option<ProjectLinkInput> {
     let target = resolve_validated_target(
-        Some(owner_project_id),
+        owner_project_id,
         Some(owner_path_key),
         index,
         item.target_project_id,

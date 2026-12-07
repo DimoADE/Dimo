@@ -707,6 +707,15 @@ mod tests {
         )
         .await
         .unwrap();
+        std::fs::write(wt_dir.path().join(".git"), "gitdir: ../.git/worktrees/wt\n").unwrap();
+        let repo = db::models::project_repo::ProjectRepo::add_repo_to_project(
+            &pool,
+            project.id,
+            &root_path,
+            "ws-switch",
+        )
+        .await
+        .unwrap();
         let root_task = Task::create(
             &pool,
             &CreateTask::from_title_description(project.id, "root".into(), None),
@@ -726,6 +735,15 @@ mod tests {
             },
             Uuid::new_v4(),
             root_task.id,
+        )
+        .await
+        .unwrap();
+        WorkspaceRepo::create_many_members(
+            &pool,
+            root_workspace.id,
+            &[db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
+                repo.id, "main", true,
+            )],
         )
         .await
         .unwrap();
@@ -749,6 +767,15 @@ mod tests {
             },
             Uuid::new_v4(),
             wt_task.id,
+        )
+        .await
+        .unwrap();
+        WorkspaceRepo::create_many_members(
+            &pool,
+            wt_workspace.id,
+            &[db::models::workspace_repo::CreateWorkspaceRepoMember::simple(
+                repo.id, "main", true,
+            )],
         )
         .await
         .unwrap();
@@ -992,11 +1019,33 @@ mod tests {
             .expect("top-level session allowed");
 
         // Workflow-owned session is blocked.
-        sqlx::query("UPDATE sessions SET execution_owner = 'workflow_step' WHERE id = ?")
-            .bind(fx.conversation_id)
-            .execute(&fx.pool)
-            .await
-            .unwrap();
+        let parent_conv_id = Uuid::new_v4();
+        ConversationRecord::create(
+            &fx.pool,
+            parent_conv_id,
+            CreateConversationRecord {
+                workspace_id: fx.root_workspace.id,
+                task_id: None,
+                title: Some("Workflow parent"),
+                initial_prompt: None,
+                status: None,
+                executor: Some("codex"),
+            },
+        )
+        .await
+        .unwrap();
+        let relation_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO conversation_relations (
+                   id, parent_conversation_id, child_conversation_id, kind, visibility, metadata_json
+               ) VALUES (?, ?, ?, 'workflow_step', 'visible', '{}')"#,
+        )
+        .bind(relation_id)
+        .bind(parent_conv_id)
+        .bind(fx.conversation_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
         let err = fx
             .service
             .validate_self_workspace_switch_allowed(fx.conversation_id)
@@ -1004,9 +1053,9 @@ mod tests {
             .expect_err("workflow session must be blocked");
         assert!(err.to_string().contains("workflow"));
 
-        // Reset to user, then test delegation child.
-        sqlx::query("UPDATE sessions SET execution_owner = 'user' WHERE id = ?")
-            .bind(fx.conversation_id)
+        // Remove workflow relation, then test delegation child.
+        sqlx::query("DELETE FROM conversation_relations WHERE id = ?")
+            .bind(relation_id)
             .execute(&fx.pool)
             .await
             .unwrap();

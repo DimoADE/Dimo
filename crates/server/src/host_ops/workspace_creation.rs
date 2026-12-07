@@ -1,8 +1,8 @@
 use services::services::{
     workspace_bundle::{
         BundleMemberSpec, BundlePreflightIssue, BundlePreflightIssueCode, BundlePreflightRepoSpec,
-        BundlePreflightSeverity, WorkspaceBundleError, WorkspaceBundleOrchestrator,
-        compute_bundle_container_dir, disambiguate_member_dir_names,
+        BundlePreflightSeverity, LinkedWorktreeRepoInput, WorkspaceBundleError,
+        WorkspaceBundleOrchestrator, compute_bundle_container_dir, disambiguate_member_dir_names,
     },
     worktree_manager::WorktreeManager,
     worktree_settings::run_project_workspace_create_command,
@@ -10,7 +10,7 @@ use services::services::{
 
 use super::{
     workspace_bundle::{
-        LinkedWorktreeRepoArg, map_workspace_bundle_error, record_initialized_bundle_members,
+        map_workspace_bundle_error, record_initialized_bundle_members,
         resolve_repo_base_branch_sync,
     },
     *,
@@ -32,7 +32,7 @@ impl ServerApplicationDomains {
         initial_prompt: Option<&str>,
         repos: &[ProjectSessionRepoInput],
         include_uncommitted: bool,
-        linked_worktree_repos: &[LinkedWorktreeRepoArg],
+        linked_worktree_repos: &[LinkedWorktreeRepoInput],
     ) -> Result<Workspace, ApplicationError> {
         if !linked_worktree_repos.is_empty() {
             return self
@@ -52,7 +52,7 @@ impl ServerApplicationDomains {
                 "At least one repository is required",
             ));
         }
-        let mut validated_repos = Vec::new();
+        let mut loaded_repos: Vec<(Repo, String, bool)> = Vec::new();
         let mut validation_errors = Vec::new();
         let mut seen = HashSet::new();
         for (idx, input) in repos.iter().enumerate() {
@@ -74,13 +74,7 @@ impl ServerApplicationDomains {
                     .await
                     .map_err(internal_error)?
                     {
-                        Ok(target_branch) => validated_repos.push(CreateWorkspaceRepoMember {
-                            repo_id: repo.id,
-                            target_branch,
-                            member_dir_name: None,
-                            source_project_id: Some(project_id),
-                            is_primary: idx == 0,
-                        }),
+                        Ok(target_branch) => loaded_repos.push((repo, target_branch, idx == 0)),
                         Err(error) => validation_errors.push(format!("{}: {error}", repo.name)),
                     }
                 }
@@ -90,6 +84,21 @@ impl ServerApplicationDomains {
         if !validation_errors.is_empty() {
             return Err(ApplicationError::bad_request(validation_errors.join("; ")));
         }
+        let disambiguation_inputs: Vec<(Uuid, PathBuf, String)> = loaded_repos
+            .iter()
+            .map(|(repo, _, _)| (repo.id, repo.path.clone(), repo.name.clone()))
+            .collect();
+        let dir_names = disambiguate_member_dir_names(&disambiguation_inputs);
+        let validated_repos: Vec<CreateWorkspaceRepoMember> = loaded_repos
+            .iter()
+            .map(|(repo, target_branch, is_primary)| CreateWorkspaceRepoMember {
+                repo_id: repo.id,
+                target_branch: target_branch.clone(),
+                member_dir_name: dir_names.get(&repo.id).cloned(),
+                source_project_id: Some(project_id),
+                is_primary: *is_primary,
+            })
+            .collect();
         let workspace_title = derive_workspace_seed_title(name, initial_prompt);
         let task = Task::create(
             &self.pool,
@@ -107,17 +116,17 @@ impl ServerApplicationDomains {
         .map_err(internal_error)?;
         let workspace_id = Uuid::new_v4();
         let result = async {
-            let agent_working_dir = if repos.len() == 1 {
-                let repo = Repo::find_by_id(&self.pool, repos[0].repo_id)
-                    .await
-                    .map_err(internal_error)?
-                    .ok_or_else(|| ApplicationError::not_found("repository not found"))?;
-                Some(match repo.default_working_dir {
-                    Some(subdir) => PathBuf::from(&repo.name)
+            let agent_working_dir = if let [(repo, _, _)] = loaded_repos.as_slice() {
+                let dir_name = dir_names
+                    .get(&repo.id)
+                    .cloned()
+                    .unwrap_or_else(|| repo.name.clone());
+                Some(match repo.default_working_dir.as_deref() {
+                    Some(subdir) if !subdir.trim().is_empty() => PathBuf::from(&dir_name)
                         .join(subdir)
                         .to_string_lossy()
                         .into_owned(),
-                    None => repo.name,
+                    _ => dir_name,
                 })
             } else {
                 None
@@ -186,9 +195,7 @@ impl ServerApplicationDomains {
                     .await
                     .map_err(internal_error)?;
             }
-            return Err(ApplicationError::internal(format!(
-                "Workspace {workspace_id}: {error}"
-            )));
+            return Err(error);
         }
         result
     }
@@ -200,7 +207,7 @@ impl ServerApplicationDomains {
         initial_prompt: Option<&str>,
         repos: &[ProjectSessionRepoInput],
         include_uncommitted: bool,
-        linked_worktree_repos: &[LinkedWorktreeRepoArg],
+        linked_worktree_repos: &[LinkedWorktreeRepoInput],
     ) -> Result<Workspace, ApplicationError> {
         let primary_project = Project::find_by_id(&self.pool, project_id)
             .await
@@ -328,34 +335,32 @@ impl ServerApplicationDomains {
             .git_branch_from_workspace(&workspace_id, &workspace_title)
             .await;
 
-        let preflight_specs: Vec<BundlePreflightRepoSpec> = resolved_members
-            .iter()
-            .map(|member| BundlePreflightRepoSpec {
-                project_id: member.source_project_id,
-                repo_id: Some(member.repo.id),
-                display_name: member.repo.display_name.clone(),
-                repo_path: member.repo.path.clone(),
-                base_branch: member.base_branch.clone(),
-                include_uncommitted: member.include_uncommitted,
-                is_primary: member.is_primary,
-            })
-            .collect();
-        let mut preflight = WorkspaceBundleOrchestrator::preflight_bundle(
-            self.deployment.git(),
-            &branch,
-            &preflight_specs,
-        )
-        .await
-        .map_err(map_workspace_bundle_error)?;
+        // When pre-resolution already collected errors (missing projects/repos), run
+        // preflight once here so all issues are aggregated without fail-fast. When
+        // pre_issues is empty, defer preflight to `create_bundle` so it runs only once.
         if !pre_issues.is_empty() {
+            let preflight_specs: Vec<BundlePreflightRepoSpec> = resolved_members
+                .iter()
+                .map(|member| BundlePreflightRepoSpec {
+                    project_id: member.source_project_id,
+                    repo_id: Some(member.repo.id),
+                    display_name: member.repo.display_name.clone(),
+                    repo_path: member.repo.path.clone(),
+                    base_branch: member.base_branch.clone(),
+                    include_uncommitted: member.include_uncommitted,
+                    is_primary: member.is_primary,
+                })
+                .collect();
+            let mut preflight = WorkspaceBundleOrchestrator::preflight_bundle(
+                self.deployment.git(),
+                &branch,
+                &preflight_specs,
+            )
+            .await
+            .map_err(map_workspace_bundle_error)?;
             pre_issues.extend(preflight.issues);
             preflight.issues = pre_issues;
-            preflight.ok = !preflight
-                .issues
-                .iter()
-                .any(|issue| issue.severity == BundlePreflightSeverity::Error);
-        }
-        if !preflight.ok {
+            preflight.ok = false;
             return Err(map_workspace_bundle_error(
                 WorkspaceBundleError::PreflightFailed(preflight),
             ));

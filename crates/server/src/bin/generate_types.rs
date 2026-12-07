@@ -603,6 +603,7 @@ fn removed_declarations() -> &'static std::collections::BTreeSet<&'static str> {
             "EventSagaPresetConfig",
             "WindowAggregatorPresetConfig",
             "PresetOrchestratorSpec",
+            "CreateWorkspaceRepo",
         ])
     })
 }

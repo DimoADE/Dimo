@@ -1175,3 +1175,160 @@ async fn cancelling_edit_or_deleting_blocked_head_resumes_queue_dispatch() {
         .expect("cleanup msg3 turn");
 }
 
+#[tokio::test]
+async fn steering_edit_locked_queued_input_unlocks_and_dispatches_without_deadlock() {
+    // 1. Interrupt-restart path: promoting an edit-locked queued input unlocks it
+    //    before promote_to_front so dispatch_next_queued_input does not deadlock.
+    let fx = SteeringFixture::new(Some("off")).await;
+    let (first_turn, _) = fx
+        .service
+        .start_turn(fx.start_input("long running turn"))
+        .await
+        .expect("start long running turn");
+    let msg1 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("msg 1"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 1");
+    let msg2 = fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: fx.queue_payload("msg 2"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit msg 2");
+
+    // Lock msg2 for editing before steering/promoting it via interrupt-restart.
+    fx.service
+        .set_input_editing(fx.conversation, msg2.id, true, None)
+        .await
+        .expect("lock msg 2");
+
+    let receipt = fx
+        .service
+        .steer(ConversationSteerInput {
+            conversation_id: fx.conversation,
+            operation_id: Uuid::new_v4(),
+            expected_turn_id: first_turn.turn_id,
+            text: "msg 2".into(),
+            display_text: None,
+            images: Vec::new(),
+            file_refs: Vec::new(),
+            mode_override: None,
+            config_overrides: Vec::new(),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+            promoted_input_id: Some(msg2.id),
+            promoted_input_expected_revision: Some(msg2.revision),
+            allow_interrupt_restart: true,
+        })
+        .await
+        .expect("interrupt-restart steer on edit-locked input");
+    assert_eq!(receipt.status, ConversationSteeringStatus::Accepted);
+    assert_eq!(
+        receipt.delivery_mode,
+        Some(ConversationSteeringDeliveryMode::InterruptRestart)
+    );
+    let restarted_turn_id = receipt
+        .restarted_turn_id
+        .expect("interrupt-restart must start a new turn for unlocked msg2");
+    assert_ne!(restarted_turn_id, first_turn.turn_id);
+    let msg2_after = fx
+        .inputs
+        .find(fx.conversation, msg2.id)
+        .await
+        .expect("find msg2");
+    assert_eq!(msg2_after.status, ConversationInputStatus::Dispatched);
+    assert_eq!(msg2_after.turn_id, Some(restarted_turn_id));
+    let mut views = fx.inputs.list(fx.conversation).await.expect("list inputs");
+    fx.service
+        .annotate_inputs_with_edit_state(fx.conversation, &mut views)
+        .await
+        .expect("annotate edit state");
+    assert!(
+        views.iter().all(|view| !view.is_editing && !view.blocked_by_edit),
+        "edit lock on promoted msg2 must be cleared"
+    );
+    fx.service
+        .cancel_turn(fx.conversation, None)
+        .await
+        .expect("cleanup restarted turn");
+    // Cancel msg1 if dispatched or queued.
+    let _ = fx.service.cancel_turn(fx.conversation, None).await;
+    let _ = msg1;
+
+    // 2. Native-steer path: consuming an edit-locked queued input clears its edit lock.
+    let native_fx = SteeringFixture::new(Some("1")).await;
+    let (running, _) = native_fx
+        .service
+        .start_turn(native_fx.start_input("native running turn"))
+        .await
+        .expect("start native running turn");
+    let queued = native_fx
+        .inputs
+        .submit(SubmitConversationInput {
+            conversation_id: native_fx.conversation,
+            operation_id: Uuid::new_v4(),
+            payload: native_fx.queue_payload("native steer msg"),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+        })
+        .await
+        .expect("submit queued");
+    native_fx
+        .service
+        .set_input_editing(native_fx.conversation, queued.id, true, None)
+        .await
+        .expect("lock queued");
+    let native_receipt = native_fx
+        .service
+        .steer(ConversationSteerInput {
+            conversation_id: native_fx.conversation,
+            operation_id: Uuid::new_v4(),
+            expected_turn_id: running.turn_id,
+            text: "native steer msg".into(),
+            display_text: None,
+            images: Vec::new(),
+            file_refs: Vec::new(),
+            mode_override: None,
+            config_overrides: Vec::new(),
+            principal: serde_json::json!({ "kind": "local_desktop" }),
+            promoted_input_id: Some(queued.id),
+            promoted_input_expected_revision: Some(queued.revision),
+            allow_interrupt_restart: true,
+        })
+        .await
+        .expect("native steer on edit-locked input");
+    assert_eq!(native_receipt.status, ConversationSteeringStatus::Accepted);
+    assert_eq!(
+        native_receipt.delivery_mode,
+        Some(ConversationSteeringDeliveryMode::Native)
+    );
+    let mut native_views = native_fx
+        .inputs
+        .list(native_fx.conversation)
+        .await
+        .expect("list native inputs");
+    native_fx
+        .service
+        .annotate_inputs_with_edit_state(native_fx.conversation, &mut native_views)
+        .await
+        .expect("annotate native inputs");
+    assert!(
+        native_views.iter().all(|view| !view.is_editing),
+        "native steer must release edit lock on consumed input"
+    );
+    native_fx
+        .service
+        .cancel_turn(native_fx.conversation, None)
+        .await
+        .expect("cleanup native turn");
+}
+
+
