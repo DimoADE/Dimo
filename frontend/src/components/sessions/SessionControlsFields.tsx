@@ -129,6 +129,10 @@ export function SessionControlsFields({
       ) : null}
       {dedupedOptions.map((option) => {
         if (typeof option.value === 'boolean') {
+          const checked =
+            pendingConfigValues[option.key] !== undefined
+              ? pendingConfigValues[option.key] === 'true'
+              : option.value;
           return (
             <div
               key={option.key}
@@ -138,9 +142,9 @@ export function SessionControlsFields({
                 {option.label || t('sessionConfigSelector.fallbackLabel')}
               </span>
               <Switch
-                checked={option.value}
-                onCheckedChange={(checked) =>
-                  onSelectConfigValue(option.key, String(checked))
+                checked={checked}
+                onCheckedChange={(nextChecked) =>
+                  onSelectConfigValue(option.key, String(nextChecked))
                 }
                 disabled={disabled}
                 aria-label={

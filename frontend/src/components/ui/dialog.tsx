@@ -47,8 +47,21 @@ const Dialog = React.forwardRef<
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     uncloseable?: boolean;
+    portalContainer?: HTMLElement | null;
   }
->(({ className, open, onOpenChange, children, uncloseable, ...props }, ref) => {
+>(
+  (
+    {
+      className,
+      open,
+      onOpenChange,
+      children,
+      uncloseable,
+      portalContainer,
+      ...props
+    },
+    ref
+  ) => {
   const { enableScope, disableScope } = useHotkeysContext();
   const internalRef = React.useRef<HTMLDivElement | null>(null);
   const [titleId, setTitleId] = React.useState<string | undefined>(undefined);
@@ -180,18 +193,36 @@ const Dialog = React.forwardRef<
 
   if (!open) return null;
 
+  const isScopedContainer = Boolean(portalContainer);
+
   const dialogLayer = (
     <DialogContext.Provider value={contextValue}>
       <div
         data-floating-layer="modal"
-        className="fixed inset-0 z-[9999] flex items-start justify-center p-4 overflow-y-auto"
+        data-dialog-scope={isScopedContainer ? 'container' : 'viewport'}
+        className={
+          isScopedContainer
+            ? 'collaboration-thread-overlay pointer-events-auto absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-background/70 p-6 backdrop-blur-md'
+            : 'fixed inset-0 z-[9999] flex items-start justify-center p-4 overflow-y-auto'
+        }
+        onMouseDown={
+          isScopedContainer
+            ? (event) => {
+                if (!uncloseable && event.target === event.currentTarget) {
+                  onOpenChange?.(false);
+                }
+              }
+            : undefined
+        }
       >
         <NativeSurfaceOcclusionHold />
-        <div
-          className="dialog-backdrop fixed inset-0"
-          aria-hidden="true"
-          onClick={() => (uncloseable ? {} : onOpenChange?.(false))}
-        />
+        {!isScopedContainer ? (
+          <div
+            className="dialog-backdrop fixed inset-0"
+            aria-hidden="true"
+            onClick={() => (uncloseable ? {} : onOpenChange?.(false))}
+          />
+        ) : null}
         <div
           ref={setDialogRef}
           role="dialog"
@@ -199,7 +230,9 @@ const Dialog = React.forwardRef<
           aria-labelledby={props['aria-labelledby'] ?? titleId}
           className={twMerge(
             cn(
-              'dialog-surface relative z-[9999] my-8 flex max-h-[calc(100dvh-2rem)] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg border p-5',
+              isScopedContainer
+                ? 'dialog-surface relative z-10 flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-xl border p-5'
+                : 'dialog-surface relative z-[9999] my-8 flex max-h-[calc(100dvh-2rem)] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg border p-5',
               childContentClasses,
               className
             )
@@ -223,11 +256,15 @@ const Dialog = React.forwardRef<
     </DialogContext.Provider>
   );
 
+  if (portalContainer) {
+    return createPortal(dialogLayer, portalContainer);
+  }
   if (typeof document !== 'undefined' && document.body) {
     return createPortal(dialogLayer, document.body);
   }
   return dialogLayer;
-});
+  }
+);
 Dialog.displayName = 'Dialog';
 
 const DialogHeader = ({

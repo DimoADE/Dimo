@@ -1,4 +1,5 @@
 import {
+  LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -32,7 +33,10 @@ import { usePortalContainer } from '@/contexts/PortalContainerContext';
 import { useManagedAgentOptions } from '@/features/agent-management';
 import { agentManagementApi } from '@/features/agent-management/api';
 import { agentsApi } from '@/features/agents/api';
-import { loadAgentSessionControlsCatalog } from '@/features/agents/sessionControlsQuery';
+import {
+  loadAgentSessionControlsCatalog,
+  normalizeAgentType,
+} from '@/features/agents/sessionControlsQuery';
 
 import { collaborationCall } from './collaborationApi';
 import './collaboration.css';
@@ -81,56 +85,80 @@ export function CustomRoleSessionControls({
   onCatalogChange?: (catalog: AgentSessionControlsSnapshot | null) => void;
   reloadToken?: number;
 }) {
+  const normalizedAgentId = normalizeAgentType(agentId);
   const [catalog, setCatalog] = useState<AgentSessionControlsSnapshot | null>(
     null
   );
+  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const prevReloadTokenRef = useRef(reloadToken);
+  const onCatalogChangeRef = useRef(onCatalogChange);
+  onCatalogChangeRef.current = onCatalogChange;
 
   useEffect(() => {
     const trimmed = agentId.trim();
     const isManualRefresh = prevReloadTokenRef.current !== reloadToken;
     prevReloadTokenRef.current = reloadToken;
-    if (!trimmed) {
+    if (!trimmed || !normalizedAgentId) {
       setCatalog(null);
+      setLoading(false);
       setLoadError(null);
-      onCatalogChange?.(null);
+      onCatalogChangeRef.current?.(null);
       return;
     }
     let active = true;
     setCatalog(null);
+    setLoading(true);
     setLoadError(null);
-    onCatalogChange?.(null);
-    const loadPromise = isManualRefresh
-      ? agentsApi
-          .refreshCapabilityCatalog(trimmed.toLowerCase())
-          .then((refreshed) => {
-            if (refreshed === false) {
-              throw new Error('Agent session controls discovery failed');
-            }
-            return loadAgentSessionControlsCatalog(trimmed);
-          })
-      : loadAgentSessionControlsCatalog(trimmed);
+    onCatalogChangeRef.current?.(null);
 
-    void loadPromise
+    const loadCatalog = async (): Promise<AgentSessionControlsSnapshot | null> => {
+      if (isManualRefresh) {
+        const refreshed =
+          await agentsApi.refreshCapabilityCatalog(normalizedAgentId);
+        if (refreshed === false) {
+          throw new Error('Agent session controls discovery failed');
+        }
+        return loadAgentSessionControlsCatalog(trimmed);
+      }
+
+      const cached = await loadAgentSessionControlsCatalog(trimmed);
+      if (cached !== null) {
+        return cached;
+      }
+
+      // Uncached agent: probe once in the background so switching to an
+      // enabled Agent without prior sessions still renders its controls.
+      const refreshed = await agentsApi
+        .refreshCapabilityCatalog(normalizedAgentId)
+        .catch(() => false);
+      if (!refreshed) {
+        return null;
+      }
+      return loadAgentSessionControlsCatalog(trimmed);
+    };
+
+    void loadCatalog()
       .then((next) => {
         if (active) {
           setCatalog(next ?? null);
+          setLoading(false);
           setLoadError(null);
-          onCatalogChange?.(next ?? null);
+          onCatalogChangeRef.current?.(next ?? null);
         }
       })
       .catch((error: unknown) => {
         if (active) {
           setCatalog(null);
+          setLoading(false);
           setLoadError(error);
-          onCatalogChange?.(null);
+          onCatalogChangeRef.current?.(null);
         }
       });
     return () => {
       active = false;
     };
-  }, [agentId, onCatalogChange, reloadToken]);
+  }, [agentId, normalizedAgentId, reloadToken]);
 
   if (!agentId.trim()) {
     return (
@@ -146,6 +174,15 @@ export function CustomRoleSessionControls({
         agentId={agentId.trim()}
         error={loadError}
       />
+    );
+  }
+
+  if (loading && !catalog) {
+    return (
+      <div className="custom-role-session-fallback flex h-8 items-center gap-2 rounded-[var(--radius)] border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-2.5 text-xs text-muted-foreground">
+        <LoaderCircle className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+        <span>{i18n.t('common:loading', { defaultValue: 'Loading...' })}</span>
+      </div>
     );
   }
 
@@ -169,6 +206,7 @@ export function CustomRoleSessionControls({
 
   return (
     <SessionControlsFields
+      key={normalizedAgentId}
       modes={catalog.modes ?? []}
       currentModeId={catalog.current_mode ?? null}
       configOptions={catalog.config_options ?? []}

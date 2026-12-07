@@ -13,8 +13,13 @@ import { MemoryRouter } from 'react-router-dom';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { registerWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import { setSupervisorBotId } from '@/features/bots/api/botAvatarStore';
 import i18n from '@/i18n';
+import {
+  DISMISS_CREATE_SESSION_OVERLAY_EVENT,
+  dismissCollaborationCreateOverlays,
+} from '@/lib/requestCreateSession';
 import {
   BackendTransportProvider,
   type BackendTransport,
@@ -359,6 +364,82 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
     const dialog = await screen.findByRole('dialog');
     expect(container.contains(dialog)).toBe(false);
     expect(document.body.contains(dialog)).toBe(true);
+  });
+
+  it('scopes CreateBotDialog and CreateGroupDialog overlays to Zone B workspace stage host when mounted', async () => {
+    const user = userEvent.setup();
+    const stageHost = document.createElement('div');
+    stageHost.setAttribute('data-testid', 'workspace-stage-creation-overlay');
+    document.body.appendChild(stageHost);
+    const unregisterStageHost = registerWorkspaceStageCreationHost(stageHost);
+    const dismissSessionSpy = vi.fn();
+    window.addEventListener(
+      DISMISS_CREATE_SESSION_OVERLAY_EVENT,
+      dismissSessionSpy
+    );
+
+    try {
+      const { transport } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+      const { container } = renderWithProviders(
+        <WorkspaceBotsDockPanel />,
+        transport
+      );
+
+      await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+
+      // Open CreateBotDialog from the sidebar "+" menu
+      await user.click(screen.getByRole('button', { name: 'Create' }));
+      await user.click(await screen.findByText(/New Bot/i));
+
+      const botDialog = await within(stageHost).findByRole('dialog');
+      expect(stageHost.contains(botDialog)).toBe(true);
+      expect(container.contains(botDialog)).toBe(false);
+      const botOverlay = stageHost.querySelector('[data-dialog-scope="container"]');
+      expect(botOverlay).not.toBeNull();
+      expect(botOverlay?.className).toContain('collaboration-thread-overlay');
+      expect(botOverlay?.className).toContain('absolute');
+      expect(botOverlay?.className).not.toContain('fixed');
+      expect(document.querySelector('.dialog-backdrop')).toBeNull();
+      expect(dismissSessionSpy).toHaveBeenCalledTimes(1);
+
+      // Switching to CreateGroupDialog replaces CreateBotDialog inside Zone B
+      await user.click(screen.getByRole('button', { name: 'Create' }));
+      await user.click(await screen.findByText(/New Group/i));
+
+      await waitFor(() => {
+        expect(within(stageHost).getAllByRole('dialog')).toHaveLength(1);
+        expect(
+          within(stageHost).getByTestId('collaboration-create-bot-list')
+        ).toBeInTheDocument();
+      });
+      expect(document.querySelector('.dialog-backdrop')).toBeNull();
+      expect(dismissSessionSpy).toHaveBeenCalledTimes(2);
+
+      // Global collaboration-create dismiss event closes the Zone B overlay
+      act(() => {
+        dismissCollaborationCreateOverlays();
+      });
+      await waitFor(() => {
+        expect(within(stageHost).queryByRole('dialog')).toBeNull();
+      });
+
+      // Selecting a bot in Zone A dismisses an open CreateBotDialog
+      await user.click(screen.getByRole('button', { name: 'Create' }));
+      await user.click(await screen.findByText(/New Bot/i));
+      await within(stageHost).findByRole('dialog');
+
+      await user.click(screen.getByTestId(`dock-bot-row-${MOCK_BOT.id}`));
+      await waitFor(() => {
+        expect(within(stageHost).queryByRole('dialog')).toBeNull();
+      });
+    } finally {
+      window.removeEventListener(
+        DISMISS_CREATE_SESSION_OVERLAY_EVENT,
+        dismissSessionSpy
+      );
+      unregisterStageHost();
+      stageHost.remove();
+    }
   });
 
   it('opens the selected bot or group in the wide collaboration stage panel', async () => {

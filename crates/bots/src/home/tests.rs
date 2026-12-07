@@ -1332,6 +1332,7 @@ async fn skill_projection_dirs_are_hidden_from_listing_watcher_and_bundle_export
             avatar_json: None,
             is_supervisor: None,
             skip_bootstrap_greeting: false,
+            ..Default::default()
         })
         .await
         .expect("create bot");

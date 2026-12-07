@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type { BotRecord, GroupGovernanceMode } from 'shared/types';
+import { useWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -23,6 +24,7 @@ import {
   useSupervisorBotId,
 } from '@/features/bots/api/botAvatarStore';
 import { BotOptionSelect } from '@/features/bots/shell/BotOptionSelect';
+import { DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT } from '@/lib/requestCreateSession';
 import { cn } from '@/lib/utils';
 import {
   GOVERNANCE_MODE_OPTIONS,
@@ -36,6 +38,7 @@ export interface CreateGroupDialogProps {
   onOpenChange: (open: boolean) => void;
   availableBots: BotRecord[];
   onCreated?: (detail: GroupSpaceV2Detail) => void;
+  portalContainer?: HTMLElement | null;
 }
 
 export function CreateGroupDialog({
@@ -43,9 +46,13 @@ export function CreateGroupDialog({
   onOpenChange,
   availableBots,
   onCreated,
+  portalContainer,
 }: CreateGroupDialogProps) {
   const { t } = useTranslation('bots');
   const createGroup = useCreateGlobalGroup();
+  const stageCreationHost = useWorkspaceStageCreationHost();
+  const resolvedPortalContainer =
+    portalContainer !== undefined ? portalContainer : stageCreationHost;
   useBotAvatarVersion();
   const supervisorBotId = useSupervisorBotId();
 
@@ -70,6 +77,22 @@ export function CreateGroupDialog({
     setDesignatedLeadBotId(null);
     setError(null);
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !resolvedPortalContainer || typeof window === 'undefined') {
+      return;
+    }
+    const handleDismiss = () => onOpenChange(false);
+    window.addEventListener(
+      DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT,
+      handleDismiss
+    );
+    return () =>
+      window.removeEventListener(
+        DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT,
+        handleDismiss
+      );
+  }, [onOpenChange, open, resolvedPortalContainer]);
 
   const activeAvailableBots = useMemo(
     () => availableBots.filter((bot) => bot.status !== 'archived'),
@@ -166,7 +189,12 @@ export function CreateGroupDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} className="max-w-[440px]">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      portalContainer={resolvedPortalContainer}
+      className="max-w-[440px]"
+    >
       <DialogHeader>
         <DialogTitle className="text-[14px] font-semibold">
           {t('groups.createDialog.title')}

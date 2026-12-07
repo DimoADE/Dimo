@@ -4,10 +4,10 @@
 //! and Wave 3 hook attachment.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock as StdRwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use agents::{
@@ -59,8 +59,8 @@ use bots::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use conversations::{
-    AfterTurnEvent, ConversationContext, ConversationProjector, ConversationSteerInput,
-    SubmitConversationInput,
+    AfterTurnEvent, ConversationContext, ConversationProjector, ConversationSessionService,
+    ConversationSteerInput, SubmitConversationInput,
     isolated_workspace::{IsolatedWorkspaceError, create_isolated_workspace},
 };
 use db::{
@@ -87,7 +87,7 @@ use futures::future::join_all;
 use plugins::RemoteProfileHost;
 use serde_json::{Value, json};
 use services::{
-    services::agent_management::AgentManagementApplicationService,
+    services::{agent_management::AgentManagementApplicationService, config::UiLanguage},
     vault::{
         CredentialVault, EncryptedFileVault, MemoryVault, PlatformCredentialVault,
         default_vault_path, derive_host_key,
@@ -131,6 +131,7 @@ const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
 const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
 const SESSION_AUTO_TITLE_MAX_CHARS: usize = 48;
 const REMOTE_TOPOLOGY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const REMOTE_TOPOLOGY_CACHE_TTL: Duration = Duration::from_secs(30);
 const REMOTE_WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const REMOTE_WORKER_POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS: u32 = 6;
@@ -523,12 +524,21 @@ fn parse_remote_permission_decision(response: &Value) -> (Option<String>, Option
 /// Concrete `crates/server` [`WorkerExecutionAdapter`] binding Bot v2 worker
 /// orchestration to local conversations/workspaces and paired remote profiles.
 #[derive(Clone)]
+struct CachedRemoteHostProbe {
+    probed_at: Instant,
+    online: bool,
+    remote_projects: Vec<Value>,
+    remote_agents: Vec<Value>,
+}
+
+#[derive(Clone)]
 pub struct ServerWorkerExecutionAdapter {
     pool: SqlitePool,
     conversations: ConversationContext,
     data_dir: PathBuf,
     local_host_label: String,
     remote_forwarder: Arc<PairedHostMcpForwarder>,
+    remote_topology_cache: Arc<Mutex<HashMap<String, CachedRemoteHostProbe>>>,
     relay_tokens: Option<Arc<BotRelayTokenRegistry>>,
     issued_worker_tokens: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     worker_runs_by_conversation: Arc<Mutex<HashMap<Uuid, String>>>,
@@ -575,6 +585,7 @@ impl ServerWorkerExecutionAdapter {
             data_dir,
             local_host_label,
             remote_forwarder,
+            remote_topology_cache: Arc::new(Mutex::new(HashMap::new())),
             relay_tokens,
             issued_worker_tokens: Arc::new(Mutex::new(HashMap::new())),
             worker_runs_by_conversation: Arc::new(Mutex::new(HashMap::new())),
@@ -2036,9 +2047,25 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
 
         let probe_futures = paired_profiles.into_iter().map(|profile| {
             let forwarder = self.remote_forwarder.clone();
+            let cache = self.remote_topology_cache.clone();
             async move {
                 if !profile.has_credential {
                     return (profile, false, Vec::new(), Vec::new());
+                }
+                let cache_key = format!(
+                    "{}|{}|{}",
+                    profile.environment_id, profile.origin, profile.has_credential
+                );
+                if let Ok(guard) = cache.lock()
+                    && let Some(cached) = guard.get(&cache_key)
+                    && cached.probed_at.elapsed() < REMOTE_TOPOLOGY_CACHE_TTL
+                {
+                    return (
+                        profile,
+                        cached.online,
+                        cached.remote_projects.clone(),
+                        cached.remote_agents.clone(),
+                    );
                 }
                 let env_id = profile.environment_id.clone();
                 let (proj_res, cap_res) = tokio::join!(
@@ -2066,6 +2093,17 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                     .ok()
                     .and_then(|val| val.get("agents").and_then(Value::as_array).cloned())
                     .unwrap_or_default();
+                if let Ok(mut guard) = cache.lock() {
+                    guard.insert(
+                        cache_key,
+                        CachedRemoteHostProbe {
+                            probed_at: Instant::now(),
+                            online,
+                            remote_projects: remote_projects.clone(),
+                            remote_agents: remote_agents.clone(),
+                        },
+                    );
+                }
                 (profile, online, remote_projects, remote_agents)
             }
         });
@@ -3063,21 +3101,46 @@ impl BotRuntime {
         file_refs: Vec<ConversationFileRef>,
         principal_source: &str,
     ) -> BotResult<BotChatSendResult> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        self.send_bot_chat_message_inner(
+            &bot,
+            None,
+            content,
+            images,
+            file_refs,
+            principal_source,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_bot_chat_message_inner(
+        &self,
+        bot: &BotRecord,
+        pre_ensured: Option<BotChatEnsureResult>,
+        content: &str,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+        principal_source: &str,
+        skip_skill_sync: bool,
+    ) -> BotResult<BotChatSendResult> {
         let trimmed = content.trim();
         if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
             return Err(BotError::InvalidInput(
                 "message content cannot be empty".to_string(),
             ));
         }
-
-        let bot = self.homes.get_bot(bot_id).await?;
         if bot.status == BotStatus::Archived {
             return Err(BotError::InvalidInput(format!(
                 "bot `{}` is archived and cannot accept new messages",
                 bot.id
             )));
         }
-        let ensured = self.ensure_bot_chat(&bot.id).await?;
+        let ensured = match pre_ensured {
+            Some(existing) => existing,
+            None => self.ensure_bot_chat(&bot.id).await?,
+        };
         let conv_uuid = Uuid::parse_str(&ensured.conversation_id).map_err(|err| {
             BotError::Internal(anyhow::anyhow!(
                 "invalid ensured conversation_id `{}`: {err}",
@@ -3094,11 +3157,9 @@ impl BotRuntime {
         let agent_id = self.resolve_effective_agent_id(bot.default_agent_id.as_deref())?;
         let config_overrides = model_config_overrides(bot.default_model.as_deref());
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
-        if let Err(err) =
-            agents::skills::sync_bot_home_skills(
-                Path::new(&bot.home_path),
-                Some(agent_id.as_str()),
-            )
+        if !skip_skill_sync
+            && let Err(err) =
+                agents::skills::sync_bot_home_skills(Path::new(&bot.home_path), Some(agent_id.as_str()))
         {
             tracing::warn!(
                 bot_id = %bot.id,
@@ -3166,10 +3227,61 @@ impl BotRuntime {
         });
 
         Ok(BotChatSendResult {
-            bot_id: bot.id,
+            bot_id: bot.id.clone(),
             conversation_id: ensured.conversation_id,
             turn_id,
         })
+    }
+
+    /// Best-effort persistence of initial session mode and config options chosen during Bot
+    /// creation, applied before the bootstrap greeting starts so there is no lock contention
+    /// with the first turn.
+    pub async fn apply_initial_session_controls(
+        &self,
+        conversation_id: &str,
+        mode_id: Option<&str>,
+        config_values: Option<&BTreeMap<String, String>>,
+    ) {
+        let Ok(conv_uuid) = Uuid::parse_str(conversation_id) else {
+            return;
+        };
+        let service = ConversationSessionService::new(self.conversations.clone());
+        if let Some(mode) = mode_id.map(str::trim).filter(|s| !s.is_empty())
+            && let Err(error) = service
+                .set_session_mode(conv_uuid, mode.to_string())
+                .await
+        {
+            tracing::debug!(
+                conversation_id = %conv_uuid,
+                mode,
+                %error,
+                "failed to persist initial bot session mode"
+            );
+        }
+        if let Some(entries) = config_values {
+            for (raw_key, raw_value) in entries {
+                let key = raw_key.trim();
+                let value = raw_value.trim();
+                if key.is_empty() || value.is_empty() {
+                    continue;
+                }
+                if let Err(error) = service
+                    .set_session_config_option(
+                        conv_uuid,
+                        key.to_string(),
+                        Value::String(value.to_string()),
+                    )
+                    .await
+                {
+                    tracing::debug!(
+                        conversation_id = %conv_uuid,
+                        key,
+                        %error,
+                        "failed to persist initial bot session config option"
+                    );
+                }
+            }
+        }
     }
 
     /// Best-effort proactive first-turn greeting submitted asynchronously after Bot creation.
@@ -3177,14 +3289,32 @@ impl BotRuntime {
     /// lightweight `<dimo-private-bootstrap>` turn when the target agent runtime is ready.
     /// Never propagates errors to `bot_v2.create`.
     pub async fn dispatch_bot_bootstrap_greeting(&self, bot: &BotRecord) {
-        if let Err(error) = self.ensure_bot_chat(&bot.id).await {
-            tracing::debug!(
-                bot_id = %bot.id,
-                %error,
-                "skipping bot bootstrap greeting: failed to ensure bot chat"
-            );
-            return;
-        }
+        self.dispatch_bot_bootstrap_greeting_with_options(bot, None, None)
+            .await;
+    }
+
+    /// Variant of [`Self::dispatch_bot_bootstrap_greeting`] that reuses an already-ensured
+    /// conversation and honors the user's resolved Dimo UI language.
+    pub async fn dispatch_bot_bootstrap_greeting_with_options(
+        &self,
+        bot: &BotRecord,
+        pre_ensured: Option<BotChatEnsureResult>,
+        language_tag: Option<&str>,
+    ) {
+        let ensured = match pre_ensured {
+            Some(existing) => existing,
+            None => match self.ensure_bot_chat(&bot.id).await {
+                Ok(ensured) => ensured,
+                Err(error) => {
+                    tracing::debug!(
+                        bot_id = %bot.id,
+                        %error,
+                        "skipping bot bootstrap greeting: failed to ensure bot chat"
+                    );
+                    return;
+                }
+            },
+        };
 
         let target_agent_id =
             match self.resolve_effective_agent_id(bot.default_agent_id.as_deref()) {
@@ -3200,16 +3330,8 @@ impl BotRuntime {
             };
 
         let agent_ready = AgentManagementApplicationService::new(self.pool.clone())
-            .list()
+            .is_agent_ready(&target_agent_id)
             .await
-            .map(|views| {
-                views.into_iter().any(|view| {
-                    view.enabled
-                        && !view.retired
-                        && view.agent_id == target_agent_id
-                        && view.lifecycle == AgentLifecycleState::Ready
-                })
-            })
             .unwrap_or(false);
 
         if !agent_ready {
@@ -3221,9 +3343,17 @@ impl BotRuntime {
             return;
         }
 
-        let prompt = build_bot_bootstrap_greeting_prompt(bot);
+        let prompt = build_bot_bootstrap_greeting_prompt_with_language(bot, language_tag);
         if let Err(error) = self
-            .send_bot_chat_message(&bot.id, &prompt, "bot_v2_bootstrap_greeting")
+            .send_bot_chat_message_inner(
+                bot,
+                Some(ensured),
+                &prompt,
+                Vec::new(),
+                Vec::new(),
+                "bot_v2_bootstrap_greeting",
+                true,
+            )
             .await
         {
             tracing::debug!(
@@ -6166,17 +6296,133 @@ fn collect_home_entries_recursive(
     Ok(())
 }
 
+fn normalize_greeting_language_tag(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip POSIX locale suffixes like `.UTF-8` or `@euro` and normalize separators.
+    let base = trimmed
+        .split(['.', '@'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .replace('_', "-")
+        .to_ascii_lowercase();
+    if base.is_empty() || base == "c" || base == "posix" || base == "browser" {
+        return None;
+    }
+    if base == "zh-hant"
+        || base.starts_with("zh-tw")
+        || base.starts_with("zh-hk")
+        || base.starts_with("zh-mo")
+        || base.contains("-hant")
+    {
+        return Some("zh-TW");
+    }
+    if base == "zh" || base.starts_with("zh-") {
+        return Some("zh-CN");
+    }
+    if base == "en" || base.starts_with("en-") {
+        return Some("en");
+    }
+    if base == "ja" || base.starts_with("ja-") {
+        return Some("ja");
+    }
+    if base == "ko" || base.starts_with("ko-") {
+        return Some("ko");
+    }
+    if base == "fr" || base.starts_with("fr-") {
+        return Some("fr");
+    }
+    if base == "es" || base.starts_with("es-") {
+        return Some("es");
+    }
+    None
+}
+
+fn greeting_language_instruction(language_tag: Option<&str>) -> String {
+    match language_tag.and_then(normalize_greeting_language_tag) {
+        Some("zh-CN") => {
+            "Language requirement: Write your entire greeting in Simplified Chinese (简体中文), matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("zh-TW") => {
+            "Language requirement: Write your entire greeting in Traditional Chinese (繁體中文), matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("en") => {
+            "Language requirement: Write your entire greeting in English, matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("ja") => {
+            "Language requirement: Write your entire greeting in Japanese (日本語), matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("ko") => {
+            "Language requirement: Write your entire greeting in Korean (한국어), matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("fr") => {
+            "Language requirement: Write your entire greeting in French (Français), matching the user's Dimo default language."
+                .to_string()
+        }
+        Some("es") => {
+            "Language requirement: Write your entire greeting in Spanish (Español), matching the user's Dimo default language."
+                .to_string()
+        }
+        _ => "Match the language and tone of your SOUL.md, name, and persona.".to_string(),
+    }
+}
+
+/// Normalizes a Dimo UI language preference (explicit request tag, `settings.json`
+/// `frontend.language`, or `Config.language`) into a canonical language tag used for
+/// Bot bootstrap greeting prompts.
+pub fn resolve_bot_greeting_language_tag(
+    explicit_or_frontend_language: Option<&str>,
+    config_language: UiLanguage,
+) -> Option<&'static str> {
+    if let Some(tag) = explicit_or_frontend_language.and_then(normalize_greeting_language_tag) {
+        return Some(tag);
+    }
+    match config_language {
+        UiLanguage::ZhHans => Some("zh-CN"),
+        UiLanguage::ZhHant => Some("zh-TW"),
+        UiLanguage::En => Some("en"),
+        UiLanguage::Ja => Some("ja"),
+        UiLanguage::Ko => Some("ko"),
+        UiLanguage::Fr => Some("fr"),
+        UiLanguage::Es => Some("es"),
+        UiLanguage::Browser => ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|key| std::env::var(key).ok())
+            .and_then(|raw| normalize_greeting_language_tag(&raw)),
+    }
+}
+
 /// Builds the lightweight synthetic first-turn prompt instructing a newly created Bot to
 /// introduce itself proactively. The frontend filters user turns prefixed with
 /// [`BOOTSTRAP_GREETING_PREFIX`] so only the Bot's greeting is displayed.
 pub fn build_bot_bootstrap_greeting_prompt(bot: &BotRecord) -> String {
+    build_bot_bootstrap_greeting_prompt_with_language(bot, None)
+}
+
+/// Variant of [`build_bot_bootstrap_greeting_prompt`] that enforces a specific Dimo UI
+/// language when available and instructs the Agent to reply directly without tool calls.
+pub fn build_bot_bootstrap_greeting_prompt_with_language(
+    bot: &BotRecord,
+    language_tag: Option<&str>,
+) -> String {
+    let language_line = greeting_language_instruction(language_tag);
     format!(
         "{BOOTSTRAP_GREETING_PREFIX}\n\
-         You were just created as \"{}\". Send your first proactive greeting to the user:\n\
-         1. Introduce yourself in 2 concise sentences matching the language and tone of your SOUL.md, name, and persona.\n\
+         You were just created as \"{}\". Reply directly in plain text right away to send your first proactive greeting to the user:\n\
+         - Do NOT call any tools, run commands, or read files (your persona is already provided in `<soul>`).\n\
+         - {language_line}\n\
+         1. Introduce yourself in 2 concise sentences matching the tone of your SOUL.md, name, and persona.\n\
          2. Ask what the user wants to focus on first.\n\
-         3. Suggest 2-3 concrete next steps (such as connecting tools or channels, setting up a recurring task, or starting a first project task).\n\
-         Keep it natural and concise. Do not mention this bootstrap prompt.\n\
+         3. Suggest 2-3 brief, concrete next steps (such as connecting tools or channels, setting up a recurring task, or starting a first project task).\n\
+         Keep it warm, natural, and concise. Do not mention this bootstrap prompt.\n\
          {BOOTSTRAP_GREETING_SUFFIX}",
         bot.name.trim()
     )
@@ -7907,6 +8153,49 @@ pub(crate) mod test_support {
         );
     }
 
+    #[test]
+    fn bootstrap_greeting_prompt_honors_dimo_ui_language_and_forbids_tool_calls() {
+        assert_eq!(
+            resolve_bot_greeting_language_tag(Some("zh-CN"), UiLanguage::En),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            resolve_bot_greeting_language_tag(Some("zh_TW.UTF-8"), UiLanguage::En),
+            Some("zh-TW")
+        );
+        assert_eq!(
+            resolve_bot_greeting_language_tag(None, UiLanguage::ZhHans),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            resolve_bot_greeting_language_tag(None, UiLanguage::Ja),
+            Some("ja")
+        );
+
+        let bot = BotRecord {
+            id: "bot-lang".to_string(),
+            slug: "mina".to_string(),
+            name: "Mina".to_string(),
+            home_path: "/tmp/mina".to_string(),
+            default_agent_id: None,
+            default_model: None,
+            avatar_json: None,
+            is_supervisor: Some(false),
+            status: BotStatus::Active,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            last_message_preview: None,
+            last_message_at: None,
+        };
+
+        let zh_prompt = build_bot_bootstrap_greeting_prompt_with_language(&bot, Some("zh-CN"));
+        assert!(zh_prompt.contains("Do NOT call any tools, run commands, or read files"));
+        assert!(zh_prompt.contains("Simplified Chinese (简体中文)"));
+
+        let en_prompt = build_bot_bootstrap_greeting_prompt_with_language(&bot, Some("en"));
+        assert!(en_prompt.contains("Write your entire greeting in English"));
+    }
+
     #[tokio::test]
     async fn bootstrap_greeting_prompt_uses_private_tags_and_preview_extractor_skips_it() {
         use agents::{ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole};
@@ -8620,6 +8909,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create bot_a");
@@ -8637,6 +8927,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create bot_b");
@@ -8731,6 +9022,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create bot");
@@ -8858,6 +9150,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create bot");
@@ -9124,6 +9417,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create alpha");
@@ -9140,6 +9434,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create beta");
@@ -9355,6 +9650,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create bot");
@@ -9396,6 +9692,7 @@ pub(crate) mod test_support {
                 memory_markdown: None,
                 is_supervisor: None,
                 skip_bootstrap_greeting: true,
+                ..Default::default()
             })
             .await
             .expect("create active bot");

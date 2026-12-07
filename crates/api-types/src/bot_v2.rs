@@ -104,6 +104,15 @@ pub struct CreateBotRequest {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub skip_bootstrap_greeting: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub initial_session_mode: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub initial_session_config: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub preferred_language: Option<String>,
 }
 
 /// Request to update mutable Bot metadata.

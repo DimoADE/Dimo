@@ -556,7 +556,7 @@ impl CodexAppServer {
     ) -> Result<(String, Option<EngineEvent>), EngineError> {
         let (approval_policy, _) = build_codex_turn_policy(permission_mode, working_dir, &[]);
         let config_obj = mcp_servers
-            .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+            .and_then(serialize_codex_session_mcp)
             .map(|mcp| json!({ "mcp_servers": mcp }));
         let extra_roots = working_dir_skill_roots(working_dir);
         let build_params = |thread_id: Option<&str>| {
@@ -1625,6 +1625,115 @@ impl NativeEngineDriver for CodexNativeDriver {
         }
         Ok(())
     }
+}
+
+/// Converts Dimo's canonical session MCP server map (`build_native_session_mcp_json`)
+/// into the Codex `app-server` `config.mcp_servers` schema:
+/// - Streamable HTTP/SSE servers use `url` + `http_headers` (NOT `headers`), with no `type`.
+/// - Stdio servers use `command` + optional `args`/`env`/`cwd`, with no `type`.
+/// Passing `headers` or foreign `type` fields raw causes Codex to omit `Authorization`
+/// on Bot loopback HTTP MCP relays (401 + OAuth discovery/startup stall).
+pub(crate) fn serialize_codex_session_mcp(mcp_servers: &Value) -> Option<Value> {
+    let obj = mcp_servers.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+
+    let mut mapped = serde_json::Map::new();
+    for (name, spec) in obj {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            continue;
+        }
+        let Some(entry) = spec.as_object() else {
+            continue;
+        };
+        if entry.get("disabled").and_then(Value::as_bool) == Some(true)
+            || entry.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
+
+        let mut server = serde_json::Map::new();
+        if let Some(url) = entry
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            server.insert("url".into(), Value::String(url.to_string()));
+            if let Some(headers) = entry
+                .get("http_headers")
+                .or_else(|| entry.get("headers"))
+                .and_then(Value::as_object)
+            {
+                let mut clean_headers = serde_json::Map::new();
+                for (hk, hv) in headers {
+                    let Some(val) = hv.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    clean_headers.insert(hk.clone(), Value::String(val.to_string()));
+                }
+                if !clean_headers.is_empty() {
+                    server.insert("http_headers".into(), Value::Object(clean_headers));
+                }
+            }
+        } else if let Some(command) = entry
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            server.insert("command".into(), Value::String(command.to_string()));
+            if let Some(args) = entry.get("args").and_then(Value::as_array) {
+                let clean_args: Vec<Value> = args
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| Value::String(s.to_string()))
+                    .collect();
+                if !clean_args.is_empty() {
+                    server.insert("args".into(), Value::Array(clean_args));
+                }
+            }
+            if let Some(env) = entry.get("env").and_then(Value::as_object) {
+                let mut clean_env = serde_json::Map::new();
+                for (ek, ev) in env {
+                    let Some(val) = ev.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    clean_env.insert(ek.clone(), Value::String(val.to_string()));
+                }
+                if !clean_env.is_empty() {
+                    server.insert("env".into(), Value::Object(clean_env));
+                }
+            }
+            if let Some(cwd) = entry
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                server.insert("cwd".into(), Value::String(cwd.to_string()));
+            }
+        } else {
+            continue;
+        }
+
+        for key in ["enabled", "required"] {
+            if let Some(flag) = entry.get(key).and_then(Value::as_bool) {
+                server.insert(key.into(), Value::Bool(flag));
+            }
+        }
+        for key in ["startup_timeout_sec", "tool_timeout_sec"] {
+            if let Some(val) = entry.get(key).filter(|v| v.is_number()) {
+                server.insert(key.into(), val.clone());
+            }
+        }
+
+        mapped.insert(trimmed_name.to_string(), Value::Object(server));
+    }
+
+    (!mapped.is_empty()).then_some(Value::Object(mapped))
 }
 
 #[cfg(test)]

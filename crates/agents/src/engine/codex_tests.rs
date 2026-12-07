@@ -1193,3 +1193,66 @@ async fn codex_driver_shutdown_evicts_and_stops_server_despite_transient_arc_clo
         "evicted server must be removed from global_codex_servers"
     );
 }
+
+#[test]
+fn serialize_codex_session_mcp_maps_http_headers_and_strips_type_field() {
+    let input = json!({
+        "dimo_bot_relay_bot-1": {
+            "type": "http",
+            "url": "http://127.0.0.1:54321/mcp/bot/bot-1",
+            "headers": {
+                "Authorization": "Bearer secret-token",
+                "Empty": "   "
+            }
+        },
+        "Dimo-bot-mcp": {
+            "type": "stdio",
+            "command": "/usr/local/bin/dimo-mcp",
+            "args": ["--token", "abc"],
+            "env": {}
+        },
+        "disabled-srv": {
+            "type": "http",
+            "url": "http://127.0.0.1:9999/mcp",
+            "disabled": true
+        }
+    });
+
+    let serialized = serialize_codex_session_mcp(&input).expect("non-empty codex mcp map");
+    let map = serialized.as_object().expect("json object");
+    assert_eq!(map.len(), 2);
+    assert!(!map.contains_key("disabled-srv"));
+
+    let relay = map["dimo_bot_relay_bot-1"]
+        .as_object()
+        .expect("relay object");
+    assert_eq!(relay.get("type"), None);
+    assert_eq!(relay.get("headers"), None);
+    assert_eq!(
+        relay.get("url").and_then(Value::as_str),
+        Some("http://127.0.0.1:54321/mcp/bot/bot-1")
+    );
+    assert_eq!(
+        relay
+            .get("http_headers")
+            .and_then(|v| v.get("Authorization"))
+            .and_then(Value::as_str),
+        Some("Bearer secret-token")
+    );
+    assert!(
+        relay
+            .get("http_headers")
+            .and_then(|v| v.get("Empty"))
+            .is_none()
+    );
+
+    let stdio = map["Dimo-bot-mcp"].as_object().expect("stdio object");
+    assert_eq!(stdio.get("type"), None);
+    assert_eq!(
+        stdio.get("command").and_then(Value::as_str),
+        Some("/usr/local/bin/dimo-mcp")
+    );
+    assert_eq!(stdio.get("args"), Some(&json!(["--token", "abc"])));
+    assert_eq!(stdio.get("env"), None);
+}
+

@@ -1697,23 +1697,59 @@ const BOT_PREAMBLE_MAX_ACTIVE_ITEMS: usize = 10;
 ///   `<bot_context_delta>` ONLY when `SOUL.md`, `MEMORY.md`, `connectors.json`,
 ///   `skills/`, or topology actually changed since the previous turn (0 blocks / 0
 ///   tokens when unchanged).
+const PREAMBLE_TOPOLOGY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+
 pub async fn build_bot_coordinator_turn_blocks(
     deps: &BotPreambleDeps,
     bot_id: &str,
     home_path: &Path,
     turn_number: i64,
 ) -> Vec<InternalPromptBlock> {
-    let topology_summary = match deps.workers.workspace_topology().await {
-        Ok(snapshot) => format_topology_summary(&snapshot),
-        Err(error) => {
-            tracing::warn!(bot_id, %error, "failed to load workspace topology for bot preamble");
-            String::new()
+    build_bot_coordinator_turn_blocks_with_options(deps, bot_id, home_path, turn_number, false)
+        .await
+}
+
+async fn build_bot_coordinator_turn_blocks_with_options(
+    deps: &BotPreambleDeps,
+    bot_id: &str,
+    home_path: &Path,
+    turn_number: i64,
+    is_bootstrap_greeting: bool,
+) -> Vec<InternalPromptBlock> {
+    let skip_heavy_turn_one_lookups = is_bootstrap_greeting && turn_number <= 1;
+    let topology_summary = if skip_heavy_turn_one_lookups {
+        // Brand-new Bot greeting does not need cross-host topology discovery; recording an empty
+        // baseline ensures Turn 2 (the user's first real message) automatically injects the live
+        // topology via `<bot_context_delta>`.
+        String::new()
+    } else {
+        match tokio::time::timeout(
+            PREAMBLE_TOPOLOGY_TIMEOUT,
+            deps.workers.workspace_topology(),
+        )
+        .await
+        {
+            Ok(Ok(snapshot)) => format_topology_summary(&snapshot),
+            Ok(Err(error)) => {
+                tracing::warn!(bot_id, %error, "failed to load workspace topology for bot preamble");
+                String::new()
+            }
+            Err(_) => {
+                tracing::debug!(
+                    bot_id,
+                    timeout_ms = PREAMBLE_TOPOLOGY_TIMEOUT.as_millis() as u64,
+                    "timed out loading workspace topology for bot preamble; continuing without blocking turn"
+                );
+                String::new()
+            }
         }
     };
     let tracker = LiveTurnContextTracker::new(home_path);
 
     if turn_number <= 1 {
-        if let Err(error) = agents::skills::sync_bot_home_skills(home_path, None) {
+        if !skip_heavy_turn_one_lookups
+            && let Err(error) = agents::skills::sync_bot_home_skills(home_path, None)
+        {
             tracing::warn!(bot_id, %error, "failed to sync bot home workspace skills");
         }
 
@@ -1727,31 +1763,39 @@ pub async fn build_bot_coordinator_turn_blocks(
         let custom_skills = bots::home::discover_bot_home_skills(home_path);
 
         // Secret-free bound connector summary (names/capabilities only, ZERO secrets).
-        let connectors_summary = match deps
-            .connectors
-            .list_bindings(ConnectorOwnerKind::Bot, bot_id)
-            .await
-        {
-            Ok(bindings) => format_connectors_summary(&bindings),
-            Err(error) => {
-                tracing::warn!(bot_id, %error, "failed to list bot connectors for preamble");
-                String::new()
+        let connectors_summary = if skip_heavy_turn_one_lookups {
+            String::new()
+        } else {
+            match deps
+                .connectors
+                .list_bindings(ConnectorOwnerKind::Bot, bot_id)
+                .await
+            {
+                Ok(bindings) => format_connectors_summary(&bindings),
+                Err(error) => {
+                    tracing::warn!(bot_id, %error, "failed to list bot connectors for preamble");
+                    String::new()
+                }
             }
         };
 
-        let active_items_summary = match deps
-            .items
-            .list_items(bots::items::BotItemListQuery {
-                bot_id: bot_id.to_string(),
-                status: None,
-                limit: Some(BOT_PREAMBLE_MAX_ACTIVE_ITEMS),
-            })
-            .await
-        {
-            Ok(items) => format_active_items_summary(&items),
-            Err(error) => {
-                tracing::warn!(bot_id, %error, "failed to list active bot items for preamble");
-                String::new()
+        let active_items_summary = if skip_heavy_turn_one_lookups {
+            String::new()
+        } else {
+            match deps
+                .items
+                .list_items(bots::items::BotItemListQuery {
+                    bot_id: bot_id.to_string(),
+                    status: None,
+                    limit: Some(BOT_PREAMBLE_MAX_ACTIVE_ITEMS),
+                })
+                .await
+            {
+                Ok(items) => format_active_items_summary(&items),
+                Err(error) => {
+                    tracing::warn!(bot_id, %error, "failed to list active bot items for preamble");
+                    String::new()
+                }
             }
         };
 
@@ -2004,7 +2048,18 @@ pub async fn build_bot_v2_before_turn_blocks(
             .fetch_one(pool)
             .await
             .unwrap_or(0);
-    build_bot_coordinator_turn_blocks(&deps, &identity.bot_id, &home_path, turn_count).await
+    let is_bootstrap_greeting = ctx
+        .text
+        .trim_start()
+        .starts_with(crate::bot_runtime::BOOTSTRAP_GREETING_PREFIX);
+    build_bot_coordinator_turn_blocks_with_options(
+        &deps,
+        &identity.bot_id,
+        &home_path,
+        turn_count,
+        is_bootstrap_greeting,
+    )
+    .await
 }
 
 fn format_topology_summary(snapshot: &WorkspaceTopologySnapshot) -> String {

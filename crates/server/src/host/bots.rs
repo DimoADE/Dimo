@@ -147,22 +147,77 @@ pub async fn dispatch(
         DomainCommand::BotV2Create => {
             let request: CreateBotRequest = parse_wrapped_or_flat(args, "request")?;
             let skip_bootstrap_greeting = request.skip_bootstrap_greeting;
+            let initial_session_mode = request.initial_session_mode.clone();
+            let initial_session_config = request.initial_session_config.clone();
+            let explicit_preferred_language = request.preferred_language.clone();
             let created = bots
                 .homes
                 .create_bot(request)
                 .await
                 .map_err(map_bot_error)?;
-            sync_builtin_automations_for_bot(domains, &created.id).await;
             bots.watch_bot_home(&created.id, Path::new(&created.home_path));
-            if !skip_bootstrap_greeting {
-                let bots_clone = bots.clone();
-                let created_clone = created.clone();
-                tokio::spawn(async move {
-                    bots_clone
-                        .dispatch_bot_bootstrap_greeting(&created_clone)
+
+            let has_initial_controls = initial_session_mode
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                || initial_session_config
+                    .as_ref()
+                    .is_some_and(|m| !m.is_empty());
+
+            // Pre-create the Bot's primary conversation once and apply any requested initial
+            // session controls before spawning the background greeting turn so CreateBotDialog,
+            // BotChatTab, and the greeting turn do not contend on chat_ensure_lock or
+            // preparation_lock.
+            let ensured = if !skip_bootstrap_greeting || has_initial_controls {
+                match bots.ensure_bot_chat(&created.id).await {
+                    Ok(ensured) => {
+                        if has_initial_controls {
+                            bots.apply_initial_session_controls(
+                                &ensured.conversation_id,
+                                initial_session_mode.as_deref(),
+                                initial_session_config.as_ref(),
+                            )
+                            .await;
+                        }
+                        Some(ensured)
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            bot_id = %created.id,
+                            %error,
+                            "failed to pre-ensure bot chat during bot_v2.create"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let domains_clone = domains.clone();
+            let created_clone = created.clone();
+            tokio::spawn(async move {
+                let greeting_fut = async {
+                    if !skip_bootstrap_greeting {
+                        let greeting_language = resolve_user_dimo_greeting_language(
+                            &domains_clone,
+                            explicit_preferred_language.as_deref(),
+                        )
                         .await;
-                });
-            }
+                        domains_clone
+                            .bots
+                            .dispatch_bot_bootstrap_greeting_with_options(
+                                &created_clone,
+                                ensured,
+                                greeting_language,
+                            )
+                            .await;
+                    }
+                };
+                let automations_fut =
+                    sync_builtin_automations_for_bot(&domains_clone, &created_clone.id);
+                tokio::join!(greeting_fut, automations_fut);
+            });
             to_json(created)
         }
         DomainCommand::BotV2Update => {
@@ -950,6 +1005,39 @@ pub async fn dispatch(
             other.as_str()
         ))),
     }
+}
+
+async fn resolve_user_dimo_greeting_language(
+    domains: &ServerApplicationDomains,
+    explicit_preferred_language: Option<&str>,
+) -> Option<&'static str> {
+    let config_language = domains.deployment.config().read().await.language;
+    if explicit_preferred_language
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        && let Some(tag) = crate::bot_runtime::resolve_bot_greeting_language_tag(
+            explicit_preferred_language,
+            config_language,
+        )
+    {
+        return Some(tag);
+    }
+    let frontend_language = services::services::settings_store::read_section::<
+        serde_json::Map<String, Value>,
+    >(domains.deployment.settings_path(), "frontend")
+    .await
+    .ok()
+    .flatten()
+    .and_then(|prefs| {
+        prefs
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    crate::bot_runtime::resolve_bot_greeting_language_tag(
+        frontend_language.as_deref(),
+        config_language,
+    )
 }
 
 async fn sync_builtin_automations_for_bot(domains: &ServerApplicationDomains, bot_id: &str) {

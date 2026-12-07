@@ -2635,7 +2635,7 @@ export type ConnectorOwnerKind = "bot" | "group";
 
 export type CreateBotItemRequest = { botId: string, groupId: string | null, parentItemId: string | null, title: string, summary: string, status: BotItemStatus, priority: BotItemPriority, sourceKind: BotItemSourceKind, sourceRef: string | null, needsYouReason: string | null, needsYouPayload: JsonValue | null, waitingUntil: string | null, waitingEventTopic: string | null, };
 
-export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, soulMarkdown: string | null, memoryMarkdown: string | null, skipBootstrapGreeting?: boolean, };
+export type CreateBotRequest = { name: string, slug: string | null, defaultAgentId: string | null, defaultModel: string | null, avatarJson?: string | null, isSupervisor?: boolean, soulMarkdown: string | null, memoryMarkdown: string | null, skipBootstrapGreeting?: boolean, initialSessionMode?: string | null, initialSessionConfig?: { [key in string]?: string } | null, preferredLanguage?: string | null, };
 
 export type DispatchWorkerRequest = { botId: string, itemId: string, prompt: string, roleLabel: string | null, targetEnvironmentId: string | null, targetProjectId: string | null, worktreeStrategy: BotWorktreeStrategy, worktreePath: string | null, gitBranch: string | null, agentId: string | null, modelId: string | null, completionWake: BotWorkerCompletionWake, connectorGrants: Array<string>, };
 

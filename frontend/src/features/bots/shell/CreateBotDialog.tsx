@@ -1,8 +1,18 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { BotRecord } from 'shared/types';
+import type { AgentSessionControlsSnapshot, BotRecord } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { useOptionalUserSystem } from '@/components/ConfigProvider';
+import { useWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
+import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -15,12 +25,19 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { agentsApi } from '@/features/agents/api';
+import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
+import { normalizeAgentType } from '@/features/agents/sessionControlsQuery';
+import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
 import {
   MemberBotAvatarPicker,
   type MemberBotAvatarConfig,
 } from '@/features/collaboration/MemberBotAvatar';
+import { CustomRoleSessionControls } from '@/features/collaboration/MultiAgentSettings';
 import '@/features/collaboration/collaboration.css';
-import { useBotTopologyQuery, useCreateBotMutation } from '../api';
+import { DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT } from '@/lib/requestCreateSession';
+import { getUiLanguage } from '@/lib/uiLanguage';
+import { useCreateBotMutation } from '../api';
 import {
   randomMemberBotAvatar,
   saveBotAvatar,
@@ -28,86 +45,221 @@ import {
 } from '../api/botAvatarStore';
 import { BotOptionSelect, type BotSelectOption } from './BotOptionSelect';
 
-function normalizeAgentKey(value: string): string {
-  return value.trim().toLowerCase().replaceAll('_', '-');
+function parseSessionDefaults(raw: Record<string, unknown> | undefined): {
+  modeId: string | null;
+  values: Record<string, string>;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { modeId: null, values: {} };
+  }
+  let modeId: string | null = null;
+  const values: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const trimmedKey = key.trim();
+    if (!trimmedKey || value === null || value === undefined) continue;
+    const serialized =
+      typeof value === 'string'
+        ? value.trim()
+        : typeof value === 'boolean' || typeof value === 'number'
+          ? String(value)
+          : '';
+    if (!serialized) continue;
+    if (trimmedKey === 'mode') {
+      modeId = serialized;
+    } else {
+      values[trimmedKey] = serialized;
+    }
+  }
+  return { modeId, values };
 }
 
 export interface CreateBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (bot: BotRecord) => void;
+  portalContainer?: HTMLElement | null;
 }
 
 export function CreateBotDialog({
   open,
   onOpenChange,
   onCreated,
+  portalContainer,
 }: CreateBotDialogProps) {
-  const { t } = useTranslation('bots');
+  const { t, i18n } = useTranslation('bots');
   const optionalUserSystem = useOptionalUserSystem();
+  const stageCreationHost = useWorkspaceStageCreationHost();
+  const resolvedPortalContainer =
+    portalContainer !== undefined ? portalContainer : stageCreationHost;
+
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<MemberBotAvatarConfig>(() =>
     randomMemberBotAvatar()
   );
-  const [defaultAgentId, setDefaultAgentId] = useState('');
+  const [selectedAgentId, setSelectedAgentId] = useState('');
+  const [sessionModeId, setSessionModeId] = useState('');
+  const [sessionConfigValues, setSessionConfigValues] = useState<
+    Record<string, string>
+  >({});
+  const [sessionCatalog, setSessionCatalog] =
+    useState<AgentSessionControlsSnapshot | null>(null);
+  const [sessionCatalogReloadToken, setSessionCatalogReloadToken] = useState(0);
   const [soulMarkdown, setSoulMarkdown] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const topologyQuery = useBotTopologyQuery(open);
+  const hasManualAgentSelectionRef = useRef(false);
+  const userEditedModeRef = useRef(false);
+  const userEditedConfigKeysRef = useRef<Set<string>>(new Set());
+
+  const selectableAgents = useSelectableAgents(open);
   const createMutation = useCreateBotMutation();
 
-  const availableAgents = useMemo(
-    () => topologyQuery.data?.agents ?? [],
-    [topologyQuery.data?.agents]
+  const enabledAgents = useMemo(
+    () => selectableAgents.filter(isEnabledInstalledAgent),
+    [selectableAgents]
   );
 
-  const resolvedGlobalDefaultAgentName = useMemo(() => {
+  const resolvedDefaultAgentId = useMemo(() => {
     const rawExecutor =
       optionalUserSystem?.config?.executor_profile?.executor?.trim() ?? '';
-    if (!rawExecutor) return null;
-    const normalized = normalizeAgentKey(rawExecutor);
-    const matched = availableAgents.find(
-      (agent) =>
-        agent.agentId === rawExecutor ||
-        normalizeAgentKey(agent.agentId) === normalized
-    );
-    return matched?.displayName ?? rawExecutor;
+    if (rawExecutor) {
+      const normalized = normalizeAgentType(rawExecutor);
+      const matched = enabledAgents.find(
+        (agent) =>
+          agent.agentId === rawExecutor ||
+          normalizeAgentType(agent.agentId) === normalized
+      );
+      if (matched) return matched.agentId;
+    }
+    const runnable = enabledAgents.find((agent) => agent.runnable);
+    if (runnable) return runnable.agentId;
+    if (enabledAgents[0]) return enabledAgents[0].agentId;
+    return rawExecutor ? normalizeAgentType(rawExecutor) : '';
   }, [
-    availableAgents,
+    enabledAgents,
     optionalUserSystem?.config?.executor_profile?.executor,
   ]);
 
-  const hostDefaultLabel = resolvedGlobalDefaultAgentName
-    ? t('createDialog.hostDefaultWithAgent', {
-        agent: resolvedGlobalDefaultAgentName,
-      })
-    : t('createDialog.hostDefault');
-
   const agentSelectOptions = useMemo<BotSelectOption[]>(
-    () => [
-      { value: '', label: hostDefaultLabel },
-      ...availableAgents.map((agent) => ({
+    () =>
+      enabledAgents.map((agent) => ({
         value: agent.agentId,
         label: agent.displayName,
         icon: (
           <AgentIcon
             agent={agent.agentId}
+            iconLight={agent.iconLight}
+            iconDark={agent.iconDark}
+            iconSvg={agent.iconSvg}
             className="h-3.5 w-3.5 shrink-0"
           />
         ),
       })),
-    ],
-    [availableAgents, hostDefaultLabel]
+    [enabledAgents]
   );
 
   useEffect(() => {
     if (!open) return;
+    hasManualAgentSelectionRef.current = false;
+    userEditedModeRef.current = false;
+    userEditedConfigKeysRef.current = new Set();
     setName('');
     setAvatar(randomMemberBotAvatar());
-    setDefaultAgentId('');
+    setSelectedAgentId('');
+    setSessionModeId('');
+    setSessionConfigValues({});
+    setSessionCatalog(null);
     setSoulMarkdown('');
     setErrorText(null);
   }, [open]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      hasManualAgentSelectionRef.current ||
+      !resolvedDefaultAgentId ||
+      selectedAgentId === resolvedDefaultAgentId
+    ) {
+      return;
+    }
+    const sameNormalizedAgent =
+      Boolean(selectedAgentId) &&
+      normalizeAgentType(selectedAgentId) ===
+        normalizeAgentType(resolvedDefaultAgentId);
+    setSelectedAgentId(resolvedDefaultAgentId);
+    if (!sameNormalizedAgent) {
+      userEditedModeRef.current = false;
+      userEditedConfigKeysRef.current = new Set();
+      setSessionModeId('');
+      setSessionConfigValues({});
+      setSessionCatalog(null);
+    }
+  }, [open, resolvedDefaultAgentId, selectedAgentId]);
+
+  const normalizedSelectedAgentId = normalizeAgentType(selectedAgentId);
+
+  useEffect(() => {
+    if (!open || !normalizedSelectedAgentId) {
+      return;
+    }
+    let active = true;
+    void agentsApi
+      .sessionDefaults(normalizedSelectedAgentId)
+      .then((defaults) => {
+        if (!active) return;
+        const parsed = parseSessionDefaults(defaults?.values);
+        if (parsed.modeId && !userEditedModeRef.current) {
+          setSessionModeId((prev) => (prev ? prev : parsed.modeId!));
+        }
+        const entries = Object.entries(parsed.values);
+        if (entries.length > 0) {
+          setSessionConfigValues((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const [key, value] of entries) {
+              if (userEditedConfigKeysRef.current.has(key)) continue;
+              if (next[key] !== value) {
+                next[key] = value;
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal: catalog defaults remain active when saved defaults are unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [normalizedSelectedAgentId, open]);
+
+  useEffect(() => {
+    if (!open || !resolvedPortalContainer || typeof window === 'undefined') {
+      return;
+    }
+    const handleDismiss = () => onOpenChange(false);
+    window.addEventListener(
+      DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT,
+      handleDismiss
+    );
+    return () =>
+      window.removeEventListener(
+        DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT,
+        handleDismiss
+      );
+  }, [onOpenChange, open, resolvedPortalContainer]);
+
+  const handleAgentChange = useCallback((nextAgentId: string) => {
+    hasManualAgentSelectionRef.current = true;
+    userEditedModeRef.current = false;
+    userEditedConfigKeysRef.current = new Set();
+    setSelectedAgentId(nextAgentId);
+    setSessionModeId('');
+    setSessionConfigValues({});
+    setSessionCatalog(null);
+  }, []);
 
   const handleOpenChange = (nextOpen: boolean) => {
     onOpenChange(nextOpen);
@@ -121,16 +273,43 @@ export function CreateBotDialog({
       return;
     }
 
+    const trimmedAgent = selectedAgentId.trim();
+    const effectiveSession = trimmedAgent
+      ? resolveEffectiveSessionConfig(
+          sessionCatalog,
+          sessionModeId || null,
+          sessionConfigValues
+        )
+      : { modeId: null, configValues: {} };
+    const effectiveModel = trimmedAgent
+      ? effectiveSession.configValues.model?.trim() || null
+      : null;
+    const nonEmptySessionConfig = trimmedAgent
+      ? Object.fromEntries(
+          Object.entries(effectiveSession.configValues)
+            .map(([key, value]) => [key.trim(), value.trim()] as const)
+            .filter(([key, value]) => key !== '' && value !== '')
+        )
+      : {};
+    const preferredLanguage =
+      i18n.resolvedLanguage ?? i18n.language ?? getUiLanguage();
+
     setErrorText(null);
     try {
       const created = await createMutation.mutateAsync({
         name: trimmedName,
         slug: null,
-        defaultAgentId: defaultAgentId.trim() || null,
-        defaultModel: null,
+        defaultAgentId: trimmedAgent || null,
+        defaultModel: effectiveModel,
         avatarJson: serializeBotAvatarJson(avatar),
         soulMarkdown: soulMarkdown.trim() || null,
         memoryMarkdown: null,
+        initialSessionMode: effectiveSession.modeId?.trim() || null,
+        initialSessionConfig:
+          Object.keys(nonEmptySessionConfig).length > 0
+            ? nonEmptySessionConfig
+            : null,
+        preferredLanguage,
       });
       saveBotAvatar(created.id, avatar);
       onCreated?.(created);
@@ -143,7 +322,12 @@ export function CreateBotDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange} className="max-w-[440px]">
+    <Dialog
+      open={open}
+      onOpenChange={handleOpenChange}
+      portalContainer={resolvedPortalContainer}
+      className="max-w-[480px]"
+    >
       <DialogHeader>
         <DialogTitle className="text-[14px] font-semibold">
           {t('createDialog.title')}
@@ -174,35 +358,73 @@ export function CreateBotDialog({
             <Label htmlFor="bot-create-agent">
               {t('createDialog.agentLabel')}
             </Label>
-            {availableAgents.length > 0 ? (
+            {agentSelectOptions.length > 0 ? (
               <BotOptionSelect
                 id="bot-create-agent"
                 ariaLabel={t('createDialog.agentLabel')}
-                value={defaultAgentId}
-                placeholder={hostDefaultLabel}
+                value={selectedAgentId}
+                placeholder={t('createDialog.agentPlaceholder')}
                 options={agentSelectOptions}
-                onChange={setDefaultAgentId}
+                onChange={handleAgentChange}
               />
             ) : (
               <Input
                 id="bot-create-agent"
-                value={defaultAgentId}
-                onChange={(event) => setDefaultAgentId(event.target.value)}
+                value={selectedAgentId}
+                onChange={(event) => handleAgentChange(event.target.value)}
                 placeholder={t('createDialog.agentPlaceholder')}
                 className="h-8 px-2.5 text-[13px]"
               />
             )}
-            {!defaultAgentId.trim() && resolvedGlobalDefaultAgentName ? (
-              <p
-                className="text-[11px] leading-snug text-muted-foreground"
-                data-testid="create-bot-global-default-hint"
-              >
-                {t('createDialog.hostDefaultHint', {
-                  agent: resolvedGlobalDefaultAgentName,
-                })}
-              </p>
-            ) : null}
           </div>
+
+          {selectedAgentId.trim() ? (
+            <div
+              className="space-y-1.5"
+              data-testid="create-bot-session-config"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Label>{t('capsule.customizeSessionConfig')}</Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  aria-label={t('capsule.customizeRefreshSessionConfig')}
+                  onClick={() =>
+                    setSessionCatalogReloadToken((count) => count + 1)
+                  }
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              </div>
+              <CustomRoleSessionControls
+                key={normalizedSelectedAgentId}
+                agentId={selectedAgentId}
+                modeId={sessionModeId}
+                values={sessionConfigValues}
+                onModeId={(nextMode) => {
+                  userEditedModeRef.current = true;
+                  setSessionModeId(nextMode);
+                }}
+                onValues={(nextValues) => {
+                  for (const key of Object.keys(nextValues)) {
+                    if (nextValues[key] !== sessionConfigValues[key]) {
+                      userEditedConfigKeysRef.current.add(key);
+                    }
+                  }
+                  for (const key of Object.keys(sessionConfigValues)) {
+                    if (!(key in nextValues)) {
+                      userEditedConfigKeysRef.current.add(key);
+                    }
+                  }
+                  setSessionConfigValues(nextValues);
+                }}
+                onCatalogChange={setSessionCatalog}
+                reloadToken={sessionCatalogReloadToken}
+              />
+            </div>
+          ) : null}
 
           <div className="space-y-1.5">
             <Label htmlFor="bot-create-soul">{t('createDialog.soulLabel')}</Label>

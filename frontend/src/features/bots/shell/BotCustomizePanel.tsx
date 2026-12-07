@@ -28,6 +28,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
+import { normalizeAgentType } from '@/features/agents/sessionControlsQuery';
+import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
 import {
   MemberBotAvatarPicker,
   type MemberBotAvatarConfig,
@@ -284,10 +287,59 @@ export function BotCustomizePanel({
     [bot]
   );
 
-  const agents = useMemo(
-    () => topologyQuery.data?.agents ?? [],
-    [topologyQuery.data?.agents]
+  const selectableAgents = useSelectableAgents(bot.id);
+  const enabledSelectableAgents = useMemo(
+    () => selectableAgents.filter(isEnabledInstalledAgent),
+    [selectableAgents]
   );
+
+  const agents = useMemo(() => {
+    const base =
+      enabledSelectableAgents.length > 0
+        ? enabledSelectableAgents.map((agent) => ({
+            agentId: agent.agentId,
+            displayName: agent.displayName,
+            iconLight: agent.iconLight,
+            iconDark: agent.iconDark,
+            iconSvg: agent.iconSvg,
+          }))
+        : (topologyQuery.data?.agents ?? []).map((agent) => ({
+            agentId: agent.agentId,
+            displayName: agent.displayName,
+            iconLight: null as string | null,
+            iconDark: null as string | null,
+            iconSvg: null as string | null,
+          }));
+
+    const savedAgentId = bot.defaultAgentId?.trim() ?? '';
+    if (
+      savedAgentId &&
+      !base.some(
+        (agent) =>
+          agent.agentId === savedAgentId ||
+          normalizeAgentKey(agent.agentId) === normalizeAgentKey(savedAgentId)
+      )
+    ) {
+      const fromSelectable = selectableAgents.find(
+        (agent) =>
+          agent.agentId === savedAgentId ||
+          normalizeAgentKey(agent.agentId) === normalizeAgentKey(savedAgentId)
+      );
+      base.push({
+        agentId: savedAgentId,
+        displayName: fromSelectable?.displayName ?? savedAgentId,
+        iconLight: fromSelectable?.iconLight ?? null,
+        iconDark: fromSelectable?.iconDark ?? null,
+        iconSvg: fromSelectable?.iconSvg ?? null,
+      });
+    }
+    return base;
+  }, [
+    bot.defaultAgentId,
+    enabledSelectableAgents,
+    selectableAgents,
+    topologyQuery.data?.agents,
+  ]);
 
   const resolvedGlobalDefaultAgentName = useMemo(() => {
     const rawExecutor =
@@ -315,7 +367,13 @@ export function BotCustomizePanel({
         value: agent.agentId,
         label: agent.displayName,
         icon: (
-          <AgentIcon agent={agent.agentId} className="h-3.5 w-3.5 shrink-0" />
+          <AgentIcon
+            agent={agent.agentId}
+            iconLight={agent.iconLight}
+            iconDark={agent.iconDark}
+            iconSvg={agent.iconSvg}
+            className="h-3.5 w-3.5 shrink-0"
+          />
         ),
       })),
     ],
@@ -616,6 +674,7 @@ export function BotCustomizePanel({
                     </Button>
                   </div>
                   <CustomRoleSessionControls
+                    key={normalizeAgentType(defaultAgentId)}
                     agentId={defaultAgentId}
                     modeId={sessionModeId}
                     values={sessionConfigValues}

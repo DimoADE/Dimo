@@ -167,6 +167,7 @@ import {
   useUpdateGlobalGroup,
   type GroupSpaceV2Detail,
 } from '@/features/groups/useGlobalGroups';
+import { dismissCreateSessionOverlays } from '@/lib/requestCreateSession';
 import { canonicalSessionAgentId } from '@/lib/sessionQueryCache';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
@@ -501,6 +502,18 @@ export default function WorkspaceBotsDockPanel() {
     });
   }, []);
 
+  const openCreateBot = useCallback(() => {
+    dismissCreateSessionOverlays();
+    setCreateGroupOpen(false);
+    setCreateBotOpen(true);
+  }, []);
+
+  const openCreateGroup = useCallback(() => {
+    dismissCreateSessionOverlays();
+    setCreateBotOpen(false);
+    setCreateGroupOpen(true);
+  }, []);
+
   const openBot = useCallback(
     (
       bot: BotRecord,
@@ -511,6 +524,8 @@ export default function WorkspaceBotsDockPanel() {
         conversationId?: string | null;
       }
     ) => {
+      setCreateBotOpen(false);
+      setCreateGroupOpen(false);
       markThreadRead(`bot:${bot.id}`);
       setActiveTarget({
         type: 'bot',
@@ -549,6 +564,8 @@ export default function WorkspaceBotsDockPanel() {
         forceSection?: boolean;
       }
     ) => {
+      setCreateBotOpen(false);
+      setCreateGroupOpen(false);
       markThreadRead(`group:${group.id}`);
       setActiveTarget({
         type: 'group',
@@ -2441,16 +2458,14 @@ export default function WorkspaceBotsDockPanel() {
                     align="end"
                     onCloseAutoFocus={(event) => event.preventDefault()}
                   >
-                    <DropdownMenuItem
-                      onSelect={() => setCreateGroupOpen(true)}
-                    >
+                    <DropdownMenuItem onSelect={openCreateGroup}>
                       <MessageSquare
                         className="size-3.5 shrink-0"
                         aria-hidden="true"
                       />
                       <span>{t('groups.newGroup')}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => setCreateBotOpen(true)}>
+                    <DropdownMenuItem onSelect={openCreateBot}>
                       <Bot className="size-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('sidebar.newBot')}</span>
                     </DropdownMenuItem>
@@ -2591,7 +2606,7 @@ export default function WorkspaceBotsDockPanel() {
                   variant="primary"
                   size="xs"
                   className="mt-1"
-                  onClick={() => setCreateBotOpen(true)}
+                  onClick={openCreateBot}
                 >
                   <Plus className="h-3 w-3" aria-hidden="true" />
                   {t('sidebar.createFirst')}

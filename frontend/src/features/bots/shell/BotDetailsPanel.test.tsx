@@ -483,4 +483,46 @@ describe('BotDetailsPanel', () => {
       /No tokens reported yet|还没有上报 Token/
     );
   });
+
+  it('omits top-right status and active agent from header and renders each session Agent icon on the left', async () => {
+    const codexSession: BotChatSessionSummary = {
+      ...PREVIOUS_SESSION,
+      agentId: 'codex',
+    };
+    const { transport } = createTestTransport({
+      sessions: [ACTIVE_SESSION, codexSession],
+      items: [],
+      workers: [],
+    });
+
+    renderPanel(transport);
+
+    const header = await screen.findByTestId('bot-details-header');
+    expect(within(header).queryByText(/Claude Code/i)).not.toBeInTheDocument();
+    expect(
+      within(header).queryByText(/claude-sonnet-4-5/i)
+    ).not.toBeInTheDocument();
+    expect(
+      within(header).queryByText(/Active|Running|运行中/i)
+    ).not.toBeInTheDocument();
+    expect(within(header).queryByRole('img')).not.toBeInTheDocument();
+
+    const activeRow = await screen.findByTestId(
+      `bot-session-row-${ACTIVE_SESSION.conversationId}`
+    );
+    const activeIcon = within(activeRow).getByTestId(
+      `bot-session-agent-icon-${ACTIVE_SESSION.conversationId}`
+    );
+    expect(activeIcon).toHaveAttribute('data-agent-id', 'claude_code');
+    expect(within(activeIcon).getByAltText('Claude Code')).toBeInTheDocument();
+
+    const prevRow = screen.getByTestId(
+      `bot-session-row-${codexSession.conversationId}`
+    );
+    const prevIcon = within(prevRow).getByTestId(
+      `bot-session-agent-icon-${codexSession.conversationId}`
+    );
+    expect(prevIcon).toHaveAttribute('data-agent-id', 'codex');
+    expect(within(prevIcon).getByAltText('Codex')).toBeInTheDocument();
+  });
 });

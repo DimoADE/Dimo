@@ -34,7 +34,6 @@ import {
 import { cn } from '@/lib/utils';
 import {
   formatLocaleDateTime,
-  translateBotStatus,
   translateWorkerStatus,
   useBotChatEnsureQuery,
   useBotChatSessionsQuery,
@@ -43,7 +42,7 @@ import {
   useSwitchBotChatSessionMutation,
   type BotItemWithWorkers,
 } from '../api';
-import { BOT_STATUS_META, WORKER_STATUS_META } from '../items-workers/statusMeta';
+import { WORKER_STATUS_META } from '../items-workers/statusMeta';
 
 export interface BotDetailsPanelProps {
   bot: BotRecord;
@@ -327,8 +326,9 @@ export function BotDetailsPanel({
     }
   };
 
-  const statusMeta = BOT_STATUS_META[bot.status];
-  const agentName = effectiveAgentId ? getAgentName(effectiveAgentId) : null;
+  const anySessionHasWorkers = sessionGroups.some(
+    (group) => group.workers.length > 0
+  );
   const readyModel = detailsModel.kind === 'ready' ? detailsModel : null;
   const hasUsage = readyModel
     ? hasReportedUsage(readyModel.usage) || readyModel.usage.byModel.length > 0
@@ -340,33 +340,13 @@ export function BotDetailsPanel({
       data-testid="bot-details-panel"
     >
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2"
+          data-testid="bot-details-header"
+        >
           <h2 className="text-base font-semibold text-foreground">
             {t('capsule.details')}
           </h2>
-          <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClass)}
-              />
-              {translateBotStatus(t, bot.status)}
-            </span>
-            {agentName || bot.defaultModel ? (
-              <span className="inline-flex items-center gap-1.5">
-                {effectiveAgentId ? (
-                  <AgentIcon
-                    agent={effectiveAgentId}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                ) : null}
-                <span>
-                  {agentName && bot.defaultModel
-                    ? `${agentName} · ${bot.defaultModel}`
-                    : agentName || bot.defaultModel}
-                </span>
-              </span>
-            ) : null}
-          </div>
         </div>
 
         <section
@@ -424,6 +404,12 @@ export function BotDetailsPanel({
                 const hasWorkers = workers.length > 0;
                 const isExpanded =
                   hasWorkers && expandedSessionIds.has(session.conversationId);
+                const sessionAgentId =
+                  (isActive ? liveAgentId?.trim() : null) ||
+                  session.agentId?.trim() ||
+                  (isActive ? effectiveAgentId?.trim() : null) ||
+                  bot.defaultAgentId?.trim() ||
+                  null;
 
                 return (
                   <div
@@ -438,45 +424,47 @@ export function BotDetailsPanel({
                           : 'text-foreground hover:bg-[var(--surface-control-hover)]'
                       )}
                     >
-                      <div className="flex shrink-0 items-center pl-2">
-                        {hasWorkers ? (
-                          <button
-                            type="button"
-                            data-testid={`bot-session-toggle-${session.conversationId}`}
-                            aria-expanded={isExpanded}
-                            aria-label={
-                              isExpanded
-                                ? t('capsule.detailsSessionWorkersCollapse', {
-                                    count: workers.length,
-                                  })
-                                : t('capsule.detailsSessionWorkersExpand', {
-                                    count: workers.length,
-                                  })
-                            }
-                            onClick={() =>
-                              toggleSessionExpanded(session.conversationId)
-                            }
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            {isExpanded ? (
-                              <ChevronDown
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <ChevronRight
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </button>
-                        ) : (
-                          <span
-                            className="h-6 w-6 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </div>
+                      {anySessionHasWorkers ? (
+                        <div className="flex shrink-0 items-center pl-2">
+                          {hasWorkers ? (
+                            <button
+                              type="button"
+                              data-testid={`bot-session-toggle-${session.conversationId}`}
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? t('capsule.detailsSessionWorkersCollapse', {
+                                      count: workers.length,
+                                    })
+                                  : t('capsule.detailsSessionWorkersExpand', {
+                                      count: workers.length,
+                                    })
+                              }
+                              onClick={() =>
+                                toggleSessionExpanded(session.conversationId)
+                              }
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronRight
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          ) : (
+                            <span
+                              className="h-6 w-6 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                      ) : null}
 
                       <button
                         type="button"
@@ -485,37 +473,64 @@ export function BotDetailsPanel({
                         onClick={() =>
                           void handleSwitchSession(session.conversationId)
                         }
-                        className="flex min-w-0 flex-1 items-center justify-between gap-2 py-2.5 pl-1.5 pr-3.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        className={cn(
+                          'flex min-w-0 flex-1 items-center justify-between gap-2 py-2.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                          anySessionHasWorkers ? 'pl-1.5 pr-3.5' : 'px-3.5'
+                        )}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-medium">
-                              {session.name?.trim() ||
-                                t('capsule.detailsSessionFallbackName')}
-                            </span>
-                            {isActive ? (
-                              <span className="rounded-full bg-[hsl(var(--primary)/0.14)] px-1.5 py-0.5 text-2xs font-medium text-[hsl(var(--primary))]">
-                                {t('capsule.detailsActiveSession')}
-                              </span>
-                            ) : null}
-                            {hasWorkers ? (
-                              <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground">
-                                {t('capsule.detailsSessionWorkersCount', {
-                                  count: workers.length,
-                                })}
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground">
-                            {t('capsule.detailsSessionMessages', {
-                              count: session.messageCount,
-                            })}{' '}
-                            ·{' '}
-                            {formatLocaleDateTime(
-                              session.updatedAt,
-                              i18n.language
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <span
+                            data-testid={`bot-session-agent-icon-${session.conversationId}`}
+                            data-agent-id={sessionAgentId ?? ''}
+                            title={
+                              sessionAgentId
+                                ? getAgentName(sessionAgentId)
+                                : undefined
+                            }
+                            className="flex shrink-0 items-center justify-center"
+                          >
+                            {sessionAgentId ? (
+                              <AgentIcon
+                                agent={sessionAgentId}
+                                className="h-4 w-4 shrink-0"
+                              />
+                            ) : (
+                              <Bot
+                                className="h-4 w-4 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
                             )}
-                          </p>
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-medium">
+                                {session.name?.trim() ||
+                                  t('capsule.detailsSessionFallbackName')}
+                              </span>
+                              {isActive ? (
+                                <span className="rounded-full bg-[hsl(var(--primary)/0.14)] px-1.5 py-0.5 text-2xs font-medium text-[hsl(var(--primary))]">
+                                  {t('capsule.detailsActiveSession')}
+                                </span>
+                              ) : null}
+                              {hasWorkers ? (
+                                <span className="rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground">
+                                  {t('capsule.detailsSessionWorkersCount', {
+                                    count: workers.length,
+                                  })}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground">
+                              {t('capsule.detailsSessionMessages', {
+                                count: session.messageCount,
+                              })}{' '}
+                              ·{' '}
+                              {formatLocaleDateTime(
+                                session.updatedAt,
+                                i18n.language
+                              )}
+                            </p>
+                          </div>
                         </div>
                         <ArrowUpRight
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"

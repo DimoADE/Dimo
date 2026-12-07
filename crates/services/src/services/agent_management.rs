@@ -305,6 +305,110 @@ impl AgentManagementApplicationService {
         Ok(views)
     }
 
+    /// Lightweight readiness check for a single `agent_id` without scanning all agents or
+    /// deserializing the full official registry snapshot.
+    pub async fn is_agent_ready(&self, agent_id: &AgentId) -> Result<bool> {
+        let Some(membership) = AgentMembershipRepository::new(self.pool.clone())
+            .find(agent_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if !membership.enabled || membership.retired {
+            return Ok(false);
+        }
+
+        let installation = sqlx::query_as::<_, InstallationProjection>(
+            "SELECT agent_id, lifecycle, active_operation, current_lock_id, rollback_lock_id \
+             FROM agent_installation WHERE agent_id = ?1",
+        )
+        .bind(agent_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let probe = sqlx::query_as::<_, ProbeProjection>(
+            "SELECT agent_id, authentication, authentication_required \
+             FROM agent_probe WHERE agent_id = ?1",
+        )
+        .bind(agent_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let component_rows = if let Some(lock_id) = installation
+            .as_ref()
+            .and_then(|row| row.current_lock_id.as_deref())
+        {
+            sqlx::query_as::<_, ComponentProjection>(
+                r#"SELECT ?1 AS agent_id, component_kind, absolute_path, sha256
+                   FROM agent_install_component
+                   WHERE lock_id = ?2"#,
+            )
+            .bind(agent_id.as_str())
+            .bind(lock_id)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        let profiles = BuiltInProfileCatalog::management();
+        let profile = profiles.profile(&membership.agent_id);
+        let platform_supported = if let Some(profile) = profile {
+            profile
+                .supported_platforms
+                .contains(&current_platform().as_str())
+        } else if let Some(user_definition) = UserAgentDefinitionRepository::new(self.pool.clone())
+            .find(&membership.agent_id)
+            .await?
+        {
+            user_definition_supports_current_platform(&user_definition)
+        } else {
+            true
+        };
+
+        let authentication = probe
+            .as_ref()
+            .map(|row| parse_authentication(&row.authentication))
+            .unwrap_or(AgentAuthenticationStatus::NotLoggedIn);
+        let components_verified = !component_rows.is_empty()
+            && installation
+                .as_ref()
+                .is_some_and(|row| row.lifecycle != "needs_repair");
+        let required_components = component_rows
+            .iter()
+            .map(|component| RequiredComponentProbe {
+                component_id: component.component_kind.clone(),
+                state: if components_verified {
+                    ComponentProbeState::Verified
+                } else {
+                    ComponentProbeState::Damaged
+                },
+            })
+            .collect::<Vec<_>>();
+        let operation = installation
+            .as_ref()
+            .and_then(|row| parse_management_operation(&row.lifecycle));
+        let authentication_required = probe.is_some_and(|row| row.authentication_required);
+
+        let snapshot = reduce_management_snapshot(ManagementFacts {
+            agent_id: membership.agent_id,
+            enabled: membership.enabled,
+            retired: membership.retired,
+            platform_supported,
+            operation,
+            installation_present: installation
+                .and_then(|row| row.current_lock_id)
+                .is_some(),
+            required_components,
+            authentication,
+            authentication_required,
+            configuration_required: false,
+            configuration_present: true,
+        });
+
+        Ok(snapshot.lifecycle == AgentLifecycleState::Ready)
+    }
+
     /// Revalidate leftover non-user-environment component bytes outside
     /// latency-sensitive snapshot reads. Current user-environment installs are
     /// `external` and skipped; a failed check can only demote the installation.
