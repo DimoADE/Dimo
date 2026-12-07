@@ -29,10 +29,10 @@ use db::models::{
     conversation_side_effects::{ConversationPermissionRecord, UpsertConversationPermission},
     conversation_turn::{ConversationTurnRecord, CreateConversationTurn},
     project::{CreateProject, Project},
-    repo::Repo,
     session::{Session, SessionStatus},
     task::{CreateTask, Task},
     workspace::{CreateWorkspace, Workspace},
+    workspace_repo::RepoWithTargetBranch,
 };
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
@@ -44,7 +44,12 @@ struct RestartFixtureHost;
 
 #[async_trait::async_trait]
 impl ConversationHost for RestartFixtureHost {
-    fn resolve_working_dir(&self, _: &Workspace, container: &str, _: &[Repo]) -> Option<String> {
+    fn resolve_working_dir(
+        &self,
+        _: &Workspace,
+        container: &str,
+        _: &[RepoWithTargetBranch],
+    ) -> Option<String> {
         Some(container.into())
     }
 
@@ -52,7 +57,7 @@ impl ConversationHost for RestartFixtureHost {
         &self,
         _: &Workspace,
         _: &str,
-        _: &[Repo],
+        _: &[RepoWithTargetBranch],
         _: &str,
     ) -> Vec<PathBuf> {
         Vec::new()

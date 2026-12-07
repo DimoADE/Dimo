@@ -58,6 +58,35 @@ impl ConversationSessionExecutionPort {
             .await
             .map_err(map_service_error)
     }
+
+    async fn find_annotated_input(
+        &self,
+        conversation_id: uuid::Uuid,
+        input_id: uuid::Uuid,
+    ) -> Result<ConversationInputView, ApplicationError> {
+        let mut views = self
+            .inputs
+            .list(conversation_id)
+            .await
+            .map_err(map_input_error)?;
+        self.service
+            .annotate_inputs_with_edit_state(conversation_id, &mut views)
+            .await
+            .map_err(map_service_error)?;
+        if let Some(view) = views.into_iter().find(|item| item.id == input_id) {
+            return Ok(view);
+        }
+        let mut view = self
+            .inputs
+            .find(conversation_id, input_id)
+            .await
+            .map_err(map_input_error)?;
+        self.service
+            .annotate_inputs_with_edit_state(conversation_id, std::slice::from_mut(&mut view))
+            .await
+            .map_err(map_service_error)?;
+        Ok(view)
+    }
 }
 
 #[async_trait]
@@ -301,7 +330,7 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
                     "failed to dispatch next queued input after delaying edited item"
                 );
             }
-            return Ok(updated);
+            return self.find_annotated_input(conversation_id, updated.id).await;
         }
         if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
             tracing::warn!(
@@ -311,23 +340,25 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
                 "updated conversation input remains queued; dispatch will retry later"
             );
         }
-        let mut view = self
-            .inputs
-            .find(conversation_id, updated.id)
-            .await
-            .map_err(map_input_error)?;
-        self.service
-            .annotate_inputs_with_edit_state(conversation_id, std::slice::from_mut(&mut view))
-            .await
-            .map_err(map_service_error)?;
-        Ok(view)
+        self.find_annotated_input(conversation_id, updated.id).await
     }
 
     async fn reorder_input(
         &self,
         request: ReorderConversationInput,
     ) -> Result<ConversationInputView, ApplicationError> {
-        self.inputs.reorder(request).await.map_err(map_input_error)
+        let conversation_id = request.conversation_id;
+        let input_id = request.input_id;
+        let reordered = self.inputs.reorder(request).await.map_err(map_input_error)?;
+        if let Err(error) = self.dispatch_next_queued_input(conversation_id).await {
+            tracing::warn!(
+                %conversation_id,
+                input_id = %reordered.id,
+                %error,
+                "reordered conversation input remains queued; dispatch will retry later"
+            );
+        }
+        self.find_annotated_input(conversation_id, input_id).await
     }
 
     async fn cancel_input(
