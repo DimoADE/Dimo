@@ -288,10 +288,10 @@ pub async fn create_thread_session(
 ) -> Result<CreatedThreadSession, CollaborationError> {
     let root = family_root_thread_id(pool, parent_thread_id).await?;
     let (kind, title, thread_workspace) = load_thread_kind_title(pool, &root).await?;
-    if let Some(thread_workspace) = thread_workspace.as_deref() {
-        if thread_workspace != workspace_id.to_string() {
-            return Err(CollaborationError::new("not_found", "thread was not found"));
-        }
+    if let Some(thread_workspace) = thread_workspace.as_deref()
+        && thread_workspace != workspace_id.to_string()
+    {
+        return Err(CollaborationError::new("not_found", "thread was not found"));
     }
     if kind == "direct" {
         let member_id = identity::parse_direct_member_id(&root).ok_or_else(|| {
@@ -341,7 +341,7 @@ pub async fn create_thread_session(
         if let Some(lead) = child_lead.as_deref() {
             let _ = set_space_lead(pool, &record.space_id, Some(lead)).await;
         }
-        let reps = representative_sessions(pool, &[record.space_id.clone()]).await?;
+        let reps = representative_sessions(pool, std::slice::from_ref(&record.space_id)).await?;
         let conversation_id = reps
             .get(&record.space_id)
             .map(|row| row.1.clone())
@@ -363,10 +363,10 @@ pub async fn list_thread_sessions(
 ) -> Result<Vec<SidebarSession>, CollaborationError> {
     let root = family_root_thread_id(pool, thread_id).await?;
     let (kind, title, thread_workspace) = load_thread_kind_title(pool, &root).await?;
-    if let Some(thread_workspace) = thread_workspace.as_deref() {
-        if thread_workspace != workspace_id.to_string() {
-            return Err(CollaborationError::new("not_found", "thread was not found"));
-        }
+    if let Some(thread_workspace) = thread_workspace.as_deref()
+        && thread_workspace != workspace_id.to_string()
+    {
+        return Err(CollaborationError::new("not_found", "thread was not found"));
     }
     let created_at: String = sqlx::query_scalar(
         "SELECT created_at FROM collaboration_threads WHERE id = ?",
@@ -375,9 +375,6 @@ pub async fn list_thread_sessions(
     .fetch_optional(pool)
     .await
     .map_err(db_err)?
-    .or_else(|| {
-        None
-    })
     .unwrap_or_default();
     let space_created: Option<String> = if created_at.is_empty() {
         sqlx::query_scalar("SELECT created_at FROM collaboration_spaces WHERE id = ?")

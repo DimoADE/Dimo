@@ -348,9 +348,11 @@ pub async fn prepare_project_workspace_with_options(
                 find_existing_workspace_for_path(pool, project_id, &project_repos, &verified)
                     .await?
             {
-                let branch = (!existing.branch.trim().is_empty())
-                    .then_some(existing.branch)
-                    .unwrap_or(detected_branch);
+                let branch = if !existing.branch.trim().is_empty() {
+                    existing.branch
+                } else {
+                    detected_branch
+                };
                 return Ok(PreparedProjectWorkspace {
                     project_id,
                     workspace_id: existing.id,

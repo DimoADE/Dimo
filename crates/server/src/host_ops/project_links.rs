@@ -19,97 +19,64 @@ use crate::{
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectLinksListArgs {
-    #[serde(alias = "project_id")]
     project_id: Uuid,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectLinkItemArg {
-    #[serde(default, alias = "target_project_id")]
-    target_project_id: Option<Uuid>,
-    #[serde(default, alias = "external_path")]
-    external_path: Option<String>,
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default, alias = "access_mode")]
-    access_mode: Option<LinkedDirectoryAccessMode>,
-}
-
-impl From<ProjectLinkItemArg> for ProjectLinkInput {
-    fn from(arg: ProjectLinkItemArg) -> Self {
-        Self {
-            target_project_id: arg.target_project_id,
-            external_path: arg.external_path,
-            label: arg.label,
-            access_mode: arg.access_mode,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectLinkAddArgs {
-    #[serde(alias = "project_id")]
     project_id: Uuid,
-    #[serde(default, alias = "target_project_id")]
+    #[serde(default)]
     target_project_id: Option<Uuid>,
-    #[serde(default, alias = "external_path")]
+    #[serde(default)]
     external_path: Option<String>,
     #[serde(default)]
     label: Option<String>,
-    #[serde(default, alias = "access_mode")]
+    #[serde(default)]
     access_mode: Option<LinkedDirectoryAccessMode>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectLinkRemoveArgs {
-    #[serde(alias = "project_id")]
     project_id: Uuid,
-    #[serde(alias = "link_id")]
     link_id: Uuid,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectLinksBatchSetArgs {
-    #[serde(alias = "project_id")]
     project_id: Uuid,
     #[serde(default)]
-    items: Vec<ProjectLinkItemArg>,
+    items: Vec<ProjectLinkInput>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionExtraDirectoriesListArgs {
-    #[serde(alias = "session_id")]
     session_id: Uuid,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionExtraDirectoryAddArgs {
-    #[serde(alias = "session_id")]
     session_id: Uuid,
-    #[serde(default, alias = "target_project_id")]
+    #[serde(default)]
     target_project_id: Option<Uuid>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     label: Option<String>,
-    #[serde(default, alias = "access_mode")]
+    #[serde(default)]
     access_mode: Option<LinkedDirectoryAccessMode>,
-    #[serde(default, alias = "persist_to_project")]
+    #[serde(default)]
     persist_to_project: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionExtraDirectoryRemoveArgs {
-    #[serde(alias = "session_id")]
     session_id: Uuid,
-    #[serde(alias = "entry_id")]
     entry_id: Uuid,
 }
 
@@ -129,12 +96,12 @@ pub(super) fn map_project_link_error(error: ProjectLinkServiceError) -> Applicat
 }
 
 pub(super) fn build_initial_project_link_inputs(
-    linked_project_ids: Option<Vec<Uuid>>,
-    linked_external_paths: Option<Vec<String>>,
+    linked_project_ids: Option<&[Uuid]>,
+    linked_external_paths: Option<&[String]>,
 ) -> Vec<ProjectLinkInput> {
     let mut items = Vec::new();
     if let Some(ids) = linked_project_ids {
-        for target_project_id in ids {
+        for &target_project_id in ids {
             items.push(ProjectLinkInput {
                 target_project_id: Some(target_project_id),
                 external_path: None,
@@ -158,6 +125,21 @@ pub(super) fn build_initial_project_link_inputs(
         }
     }
     items
+}
+
+pub(super) async fn validate_initial_project_links_inner(
+    pool: &SqlitePool,
+    owner_root_path: &str,
+    linked_project_ids: Option<&[Uuid]>,
+    linked_external_paths: Option<&[String]>,
+) -> Result<Vec<ProjectLinkInput>, ApplicationError> {
+    let items = build_initial_project_link_inputs(linked_project_ids, linked_external_paths);
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    ProjectLinkService::validate_batch_for_root_path(pool, owner_root_path, &items)
+        .await
+        .map_err(map_project_link_error)
 }
 
 pub(super) fn emit_project_links_changed(events: &HostEventBus, project_id: Uuid) {
@@ -188,7 +170,10 @@ async fn apply_initial_project_links_inner(
     linked_project_ids: Option<Vec<Uuid>>,
     linked_external_paths: Option<Vec<String>>,
 ) -> Result<Vec<ProjectLinkView>, ApplicationError> {
-    let items = build_initial_project_link_inputs(linked_project_ids, linked_external_paths);
+    let items = build_initial_project_link_inputs(
+        linked_project_ids.as_deref(),
+        linked_external_paths.as_deref(),
+    );
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -234,8 +219,7 @@ async fn set_project_links_inner(
     events: &HostEventBus,
     args: ProjectLinksBatchSetArgs,
 ) -> Result<(Uuid, Vec<ProjectLinkView>), ApplicationError> {
-    let items = args.items.into_iter().map(ProjectLinkInput::from).collect();
-    let views = ProjectLinkService::set_links_batch(pool, args.project_id, items)
+    let views = ProjectLinkService::set_links_batch(pool, args.project_id, args.items)
         .await
         .map_err(map_project_link_error)?;
     emit_project_links_changed(events, args.project_id);
@@ -288,6 +272,22 @@ async fn remove_session_extra_directory_inner(
 }
 
 impl ServerApplicationDomains {
+    pub(super) async fn validate_initial_project_links(
+        &self,
+        owner_root_path: &str,
+        linked_project_ids: Option<&[Uuid]>,
+        linked_external_paths: Option<&[String]>,
+    ) -> Result<(), ApplicationError> {
+        validate_initial_project_links_inner(
+            self.reader_pool(),
+            owner_root_path,
+            linked_project_ids,
+            linked_external_paths,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn apply_initial_project_links(
         &self,
         project_id: Uuid,
@@ -360,9 +360,10 @@ impl ServerApplicationDomains {
         if let Some(project_id) = persisted_project_id {
             self.refresh_project_sessions_additional_directories_best_effort(project_id)
                 .await;
+        } else {
+            self.refresh_session_additional_directories_best_effort(session_id)
+                .await;
         }
-        self.refresh_session_additional_directories_best_effort(session_id)
-            .await;
         serialize(views)
     }
 
@@ -487,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn command_args_accept_both_camel_and_snake_case() {
+    fn command_args_decode_canonical_camel_case_and_nested_project_link_input() {
         let project_id = Uuid::new_v4();
         let target_id = Uuid::new_v4();
         let session_id = Uuid::new_v4();
@@ -506,23 +507,28 @@ mod tests {
             Some(LinkedDirectoryAccessMode::ReadOnly)
         );
 
-        let add_snake: ProjectLinkAddArgs = parse(json!({
-            "project_id": project_id,
-            "external_path": "/tmp/shared",
-            "label": "Shared"
+        let batch: ProjectLinksBatchSetArgs = parse(json!({
+            "projectId": project_id,
+            "items": [
+                { "target_project_id": target_id, "access_mode": "read_write" },
+                { "external_path": "/tmp/shared", "label": "Shared" }
+            ]
         }))
-        .expect("snake_case add_project_link");
-        assert_eq!(add_snake.project_id, project_id);
-        assert_eq!(add_snake.external_path.as_deref(), Some("/tmp/shared"));
-        assert_eq!(add_snake.label.as_deref(), Some("Shared"));
+        .expect("camelCase outer + snake_case ProjectLinkInput items");
+        assert_eq!(batch.project_id, project_id);
+        assert_eq!(batch.items.len(), 2);
+        assert_eq!(batch.items[0].target_project_id, Some(target_id));
+        assert_eq!(batch.items[1].external_path.as_deref(), Some("/tmp/shared"));
 
         let session_add: SessionExtraDirectoryAddArgs = parse(json!({
-            "session_id": session_id,
-            "target_project_id": target_id
+            "sessionId": session_id,
+            "targetProjectId": target_id,
+            "persistToProject": true
         }))
-        .expect("snake_case add_session_extra_directory");
+        .expect("camelCase add_session_extra_directory");
         assert_eq!(session_add.session_id, session_id);
-        assert!(!session_add.persist_to_project);
+        assert_eq!(session_add.target_project_id, Some(target_id));
+        assert!(session_add.persist_to_project);
 
         let session_remove: SessionExtraDirectoryRemoveArgs = parse(json!({
             "sessionId": session_id,
@@ -531,6 +537,54 @@ mod tests {
         .expect("camelCase remove_session_extra_directory");
         assert_eq!(session_remove.session_id, session_id);
         assert_eq!(session_remove.entry_id, entry_id);
+
+        assert!(
+            parse::<ProjectLinkAddArgs>(json!({ "project_id": project_id })).is_err(),
+            "snake_case outer command field must be rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_validate_initial_project_links_rejects_invalid_targets_without_existing_project() {
+        let pool = setup_test_pool().await;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let prospective_root = temp.path().join("new-app");
+        let peer_dir = temp.path().join("peer");
+        std::fs::create_dir_all(&peer_dir).expect("mkdir peer");
+        let peer_id = insert_project(&pool, "peer", &peer_dir.to_string_lossy()).await;
+        let missing_project_id = Uuid::new_v4();
+
+        // Valid target project succeeds before the new project exists in DB.
+        let valid = validate_initial_project_links_inner(
+            &pool,
+            &prospective_root.to_string_lossy(),
+            Some(&[peer_id]),
+            None,
+        )
+        .await
+        .expect("valid initial link");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].target_project_id, Some(peer_id));
+
+        // Invalid links (missing project + relative path) are aggregated before creation.
+        let err = validate_initial_project_links_inner(
+            &pool,
+            &prospective_root.to_string_lossy(),
+            Some(&[missing_project_id]),
+            Some(&["relative/bad-path".to_string()]),
+        )
+        .await
+        .expect_err("invalid initial links must fail pre-validation");
+        assert_eq!(err.envelope().code, ErrorCode::BadRequest);
+        let violations = err
+            .envelope()
+            .details
+            .as_ref()
+            .and_then(|d| d.get("violations"))
+            .and_then(Value::as_array)
+            .expect("structured violations");
+        assert_eq!(violations.len(), 2);
+        assert!(!prospective_root.exists());
     }
 
     #[tokio::test]
@@ -576,13 +630,13 @@ mod tests {
             ProjectLinksBatchSetArgs {
                 project_id: main_id,
                 items: vec![
-                    ProjectLinkItemArg {
+                    ProjectLinkInput {
                         target_project_id: Some(peer_id),
                         external_path: None,
                         label: None,
                         access_mode: None,
                     },
-                    ProjectLinkItemArg {
+                    ProjectLinkInput {
                         target_project_id: None,
                         external_path: Some(extra_dir.to_string_lossy().into_owned()),
                         label: Some("Docs".into()),
@@ -623,13 +677,13 @@ mod tests {
             ProjectLinksBatchSetArgs {
                 project_id: main_id,
                 items: vec![
-                    ProjectLinkItemArg {
+                    ProjectLinkInput {
                         target_project_id: Some(main_id),
                         external_path: None,
                         label: None,
                         access_mode: None,
                     },
-                    ProjectLinkItemArg {
+                    ProjectLinkInput {
                         target_project_id: None,
                         external_path: Some("relative/not-allowed".into()),
                         label: None,

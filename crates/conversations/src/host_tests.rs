@@ -1,3 +1,5 @@
+use db::models::repo::Repo;
+
 use super::*;
 
 #[cfg(unix)]

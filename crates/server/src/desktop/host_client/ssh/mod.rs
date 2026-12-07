@@ -597,7 +597,7 @@ impl SshHostRuntime {
     }
 
     pub async fn start_provision(
-        self: &'static Self,
+        &'static self,
         pool: SqlitePool,
         host_client: &'static HostClientRuntime,
         registry: Arc<RemoteDesktopRegistry>,

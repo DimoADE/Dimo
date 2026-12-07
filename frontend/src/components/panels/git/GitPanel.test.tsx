@@ -254,6 +254,7 @@ vi.mock('@astryxdesign/core/Selector', () => ({
     'data-testid'?: string;
   }) => (
     <select
+      className="raised-control"
       data-testid={dataTestId ?? 'git-mode-select'}
       value={value}
       onChange={(e) => onChange(e.target.value)}

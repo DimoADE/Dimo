@@ -101,6 +101,13 @@ impl ServerApplicationDomains {
         let linked_project_ids = args.payload.linked_project_ids;
         let linked_external_paths = args.payload.linked_external_paths;
         if let Some(init) = args.payload.init {
+            let prospective_root = PathBuf::from(&init.parent_path).join(&init.folder_name);
+            self.validate_initial_project_links(
+                &prospective_root.to_string_lossy(),
+                linked_project_ids.as_deref(),
+                linked_external_paths.as_deref(),
+            )
+            .await?;
             return self
                 .create_project_from_new_folder(
                     args.payload.name,
@@ -117,6 +124,25 @@ impl ServerApplicationDomains {
                 "root_path or repositories are required unless init is provided",
             ));
         }
+        let prospective_root = args
+            .payload
+            .root_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .or_else(|| {
+                args.payload
+                    .repositories
+                    .first()
+                    .map(|repo| repo.git_repo_path.as_str())
+            })
+            .unwrap_or("");
+        self.validate_initial_project_links(
+            prospective_root,
+            linked_project_ids.as_deref(),
+            linked_external_paths.as_deref(),
+        )
+        .await?;
         let project = self
             .deployment
             .project()
@@ -386,9 +412,9 @@ pub(super) struct HostCreateProject {
     pub(super) parent_project_id: Option<Uuid>,
     #[serde(default)]
     pub(super) init: Option<HostCreateProjectInit>,
-    #[serde(default, alias = "linked_project_ids")]
+    #[serde(default)]
     pub(super) linked_project_ids: Option<Vec<Uuid>>,
-    #[serde(default, alias = "linked_external_paths")]
+    #[serde(default)]
     pub(super) linked_external_paths: Option<Vec<String>>,
 }
 

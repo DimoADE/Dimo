@@ -256,7 +256,8 @@ pub(crate) async fn post_to_space_inner_with_extra(
     // Broadcast stays parallel: it is not a named handoff list.
     let is_round = is_real_group_space
         && agent_target_count >= 2
-        && (sender.is_none() || (open_round.is_none() && !is_broadcast));
+        && !is_broadcast
+        && (sender.is_none() || open_round.is_none());
     let splice_into_open =
         is_real_group_space && !hop_exceeded && open_round.is_some() && !is_round;
     if is_round {

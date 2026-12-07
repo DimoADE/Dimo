@@ -37,76 +37,50 @@ use crate::{
     host::events::{HostEventBus, WORKSPACE_REPOS_CHANGED_EVENT, WorkspaceReposChanged},
 };
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LinkedWorktreeRepoArg {
-    #[serde(alias = "project_id")]
-    pub(super) project_id: Uuid,
-    #[serde(default, alias = "base_branch")]
-    pub(super) base_branch: Option<String>,
-    #[serde(default, alias = "include_uncommitted")]
-    pub(super) include_uncommitted: bool,
-}
-
-impl From<LinkedWorktreeRepoArg> for LinkedWorktreeRepoInput {
-    fn from(arg: LinkedWorktreeRepoArg) -> Self {
-        Self {
-            project_id: arg.project_id,
-            base_branch: arg.base_branch,
-            include_uncommitted: arg.include_uncommitted,
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PreflightWorkspaceBundleArgs {
-    #[serde(alias = "project_id")]
     project_id: Uuid,
     #[serde(default)]
     branch: Option<String>,
-    #[serde(default, alias = "base_branch")]
+    #[serde(default)]
     base_branch: Option<String>,
-    #[serde(default, alias = "include_uncommitted")]
+    #[serde(default)]
     include_uncommitted: bool,
     #[serde(default)]
     repos: Option<Vec<ProjectSessionRepoInput>>,
-    #[serde(default, alias = "linked_worktree_repos")]
-    linked_worktree_repos: Option<Vec<LinkedWorktreeRepoArg>>,
+    #[serde(default)]
+    linked_worktree_repos: Option<Vec<LinkedWorktreeRepoInput>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AddWorkspaceLinkedRepoArgs {
-    #[serde(alias = "workspace_id")]
     workspace_id: Uuid,
-    #[serde(alias = "project_id")]
     project_id: Uuid,
-    #[serde(default, alias = "base_branch")]
+    #[serde(default)]
     base_branch: Option<String>,
-    #[serde(default, alias = "session_id")]
+    #[serde(default)]
     session_id: Option<Uuid>,
-    #[serde(default, alias = "include_uncommitted")]
+    #[serde(default)]
     include_uncommitted: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GetWorkspaceRepoStatusesArgs {
-    #[serde(alias = "workspace_id")]
     workspace_id: Uuid,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeleteWorkspaceBundleArgs {
-    #[serde(alias = "workspace_id")]
     workspace_id: Uuid,
     #[serde(default)]
     force: bool,
-    #[serde(default, alias = "keep_unmerged_branches")]
+    #[serde(default)]
     keep_unmerged_branches: Option<bool>,
-    #[serde(default, alias = "delete_branches")]
+    #[serde(default)]
     delete_branches: Option<bool>,
 }
 
@@ -430,10 +404,38 @@ struct AddedLinkedRepoOutcome {
     container_dir: Option<PathBuf>,
 }
 
+async fn ensure_workspace_not_actively_running(
+    pool: &SqlitePool,
+    pty: &local_deployment::pty::PtyService,
+    workspace: &Workspace,
+    members: &[RepoWithTargetBranch],
+) -> Result<(), ApplicationError> {
+    if !ConversationTurnRecord::in_flight_conversation_ids_for_workspace(pool, workspace.id)
+        .await
+        .map_err(internal_error)?
+        .is_empty()
+        || ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, workspace.id)
+            .await
+            .map_err(internal_error)?
+        || workspace_has_active_terminals(pty, workspace, members).await?
+    {
+        return Err(ApplicationError::conflict(
+            "Cannot delete workspace while turns, processes, or terminals are running. Stop them first.",
+        ));
+    }
+    Ok(())
+}
+
+const fn resolve_bundle_delete_branches(delete_branches: Option<bool>) -> bool {
+    match delete_branches {
+        Some(value) => value,
+        None => false,
+    }
+}
+
 async fn add_workspace_linked_repo_inner(
     pool: &SqlitePool,
     git: &GitService,
-    events: &HostEventBus,
     workspace: &Workspace,
     args: &AddWorkspaceLinkedRepoArgs,
 ) -> Result<AddedLinkedRepoOutcome, ApplicationError> {
@@ -481,8 +483,6 @@ async fn add_workspace_linked_repo_inner(
             "failed to update workspace initialization journal after adding linked repo"
         );
     }
-
-    emit_workspace_repos_changed(events, workspace.id, Some(project.id), Some(repo.id));
 
     let mut member_repo = repo.clone();
     member_repo.path = added.worktree_path.clone();
@@ -618,7 +618,6 @@ impl ServerApplicationDomains {
             let outcome = add_workspace_linked_repo_inner(
                 self.writer_pool(),
                 self.deployment.git(),
-                &self.events,
                 &workspace,
                 &args,
             )
@@ -665,6 +664,13 @@ impl ServerApplicationDomains {
                     );
                 }
             }
+
+            emit_workspace_repos_changed(
+                &self.events,
+                workspace.id,
+                Some(args.project_id),
+                Some(outcome.source_repo.id),
+            );
 
             outcome
         };
@@ -717,27 +723,15 @@ impl ServerApplicationDomains {
         .await
         .map_err(internal_error)?;
 
-        if !args.force
-            && (!ConversationTurnRecord::in_flight_conversation_ids_for_workspace(
-                self.reader_pool(),
-                workspace.id,
-            )
-            .await
-            .map_err(internal_error)?
-            .is_empty()
-                || ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
-                    self.reader_pool(),
-                    workspace.id,
-                )
-                .await
-                .map_err(internal_error)?
-                || workspace_has_active_terminals(self.deployment.pty(), &workspace, &members)
-                    .await?)
-        {
-            return Err(ApplicationError::conflict(
-                "Cannot delete workspace while turns, processes, or terminals are running. Stop them first.",
-            ));
-        }
+        // `force` strictly overrides dirty-worktree checks and must never
+        // destroy an active running turn, non-dev process, or live terminal.
+        ensure_workspace_not_actively_running(
+            self.reader_pool(),
+            self.deployment.pty(),
+            &workspace,
+            &members,
+        )
+        .await?;
 
         for process in ExecutionProcess::find_running_dev_servers_by_workspace(
             self.reader_pool(),
@@ -769,7 +763,7 @@ impl ServerApplicationDomains {
             .worktree_settings
             .keep_unmerged_branches_on_cleanup;
         let keep_unmerged_branches = args.keep_unmerged_branches.unwrap_or(default_keep_unmerged);
-        let delete_branches = args.delete_branches.unwrap_or(true);
+        let delete_branches = resolve_bundle_delete_branches(args.delete_branches);
 
         let result = delete_workspace_bundle_inner(
             self.writer_pool(),
@@ -888,34 +882,38 @@ mod tests {
     }
 
     #[test]
-    fn bundle_args_decode_both_camel_and_snake_case() {
-        let (project_id, linked_id, workspace_id, session_id) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    fn bundle_args_decode_canonical_camel_case_and_nested_linked_repo_input() {
+        let (project_id, linked_id, workspace_id, session_id) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
 
         let preflight_camel: PreflightWorkspaceBundleArgs = parse(json!({
             "projectId": project_id, "branch": "dimo/feat", "baseBranch": "main",
             "includeUncommitted": true,
-            "linkedWorktreeRepos": [{ "projectId": linked_id, "baseBranch": "develop", "includeUncommitted": true }]
+            "linkedWorktreeRepos": [{ "project_id": linked_id, "base_branch": "develop", "include_uncommitted": true }]
         }))
-        .expect("camel preflight args");
+        .expect("camel preflight args with snake_case LinkedWorktreeRepoInput");
         assert_eq!(preflight_camel.project_id, project_id);
         assert!(preflight_camel.include_uncommitted);
         assert_eq!(
-            preflight_camel.linked_worktree_repos.as_ref().expect("linked")[0].project_id,
+            preflight_camel
+                .linked_worktree_repos
+                .as_ref()
+                .expect("linked")[0]
+                .project_id,
             linked_id
         );
-
-        let preflight_snake: PreflightWorkspaceBundleArgs = parse(json!({
-            "project_id": project_id, "base_branch": "main", "include_uncommitted": false,
-            "linked_worktree_repos": [{ "project_id": linked_id, "base_branch": "main", "include_uncommitted": false }]
-        }))
-        .expect("snake preflight args");
-        assert_eq!(preflight_snake.project_id, project_id);
         assert_eq!(
-            preflight_snake.linked_worktree_repos.as_ref().expect("linked")[0]
+            preflight_camel
+                .linked_worktree_repos
+                .as_ref()
+                .expect("linked")[0]
                 .base_branch
                 .as_deref(),
-            Some("main")
+            Some("develop")
         );
 
         let add_camel: AddWorkspaceLinkedRepoArgs = parse(json!({
@@ -923,25 +921,104 @@ mod tests {
             "sessionId": session_id, "includeUncommitted": true
         }))
         .expect("camel add args");
-        assert_eq!((add_camel.workspace_id, add_camel.session_id), (workspace_id, Some(session_id)));
-
-        let add_snake: AddWorkspaceLinkedRepoArgs = parse(json!({
-            "workspace_id": workspace_id, "project_id": linked_id, "base_branch": "main", "session_id": session_id
-        }))
-        .expect("snake add args");
-        assert_eq!(add_snake.project_id, linked_id);
+        assert_eq!(
+            (add_camel.workspace_id, add_camel.session_id),
+            (workspace_id, Some(session_id))
+        );
 
         let del_camel: DeleteWorkspaceBundleArgs = parse(json!({
             "workspaceId": workspace_id, "force": true, "keepUnmergedBranches": false, "deleteBranches": true
         }))
         .expect("camel delete args");
-        assert_eq!((del_camel.force, del_camel.keep_unmerged_branches, del_camel.delete_branches), (true, Some(false), Some(true)));
+        assert_eq!(
+            (
+                del_camel.force,
+                del_camel.keep_unmerged_branches,
+                del_camel.delete_branches
+            ),
+            (true, Some(false), Some(true))
+        );
 
-        let del_snake: DeleteWorkspaceBundleArgs = parse(json!({
-            "workspace_id": workspace_id, "keep_unmerged_branches": true, "delete_branches": false
-        }))
-        .expect("snake delete args");
-        assert_eq!((del_snake.keep_unmerged_branches, del_snake.delete_branches), (Some(true), Some(false)));
+        assert!(
+            parse::<DeleteWorkspaceBundleArgs>(json!({ "workspace_id": workspace_id })).is_err(),
+            "snake_case outer command field must be rejected"
+        );
+        assert!(!resolve_bundle_delete_branches(None));
+        assert!(resolve_bundle_delete_branches(Some(true)));
+        assert!(!resolve_bundle_delete_branches(Some(false)));
+    }
+
+    #[tokio::test]
+    async fn active_turn_blocks_bundle_deletion_regardless_of_force_flag() {
+        let pool = setup_pool().await;
+        let temp = TempDir::new().expect("tempdir");
+        let repo_dir = temp.path().join("repo");
+        init_git_repo(&repo_dir, "main");
+        let (project, _repo) =
+            create_project_with_repo(&pool, "Repo", &repo_dir, Some("main")).await;
+
+        let task = Task::create(
+            &pool,
+            &CreateTask {
+                project_id: project.id,
+                title: "Active turn guard".to_string(),
+                description: None,
+                status: Some(TaskStatus::Todo),
+                parent_workspace_id: None,
+                image_ids: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("create task");
+        let workspace = Workspace::create(
+            &pool,
+            &CreateWorkspace {
+                project_id: project.id,
+                parent_workspace_id: None,
+                branch: "dimo/active-guard".to_string(),
+                container_ref: Some(repo_dir.to_string_lossy().into_owned()),
+                use_worktree: true,
+                agent_working_dir: Some("repo".to_string()),
+            },
+            Uuid::new_v4(),
+            task.id,
+        )
+        .await
+        .expect("create workspace");
+
+        let pty = local_deployment::pty::PtyService::new();
+        ensure_workspace_not_actively_running(&pool, &pty, &workspace, &[])
+            .await
+            .expect("idle workspace may be deleted");
+
+        let session_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, executor) VALUES (?, ?, 'claude_code')",
+        )
+        .bind(session_id)
+        .bind(workspace.id)
+        .execute(&pool)
+        .await
+        .expect("insert session");
+        let turn_id = Uuid::new_v4();
+        ConversationTurnRecord::create_pending(
+            &pool,
+            turn_id,
+            db::models::conversation_turn::CreateConversationTurn {
+                conversation_id: session_id,
+                prompt_id: None,
+                text_preview: Some("running turn"),
+                input_blocks_json: "[]",
+            },
+        )
+        .await
+        .expect("insert active turn");
+
+        let err = ensure_workspace_not_actively_running(&pool, &pty, &workspace, &[])
+            .await
+            .expect_err("running turn must block bundle deletion even when force=true");
+        assert_eq!(err.envelope().code, remote_protocol::ErrorCode::Conflict);
     }
 
     #[tokio::test]
@@ -979,12 +1056,12 @@ mod tests {
                 include_uncommitted: false,
                 repos: None,
                 linked_worktree_repos: Some(vec![
-                    LinkedWorktreeRepoArg {
+                    LinkedWorktreeRepoInput {
                         project_id: missing_project_id,
                         base_branch: Some("main".to_string()),
                         include_uncommitted: false,
                     },
-                    LinkedWorktreeRepoArg {
+                    LinkedWorktreeRepoInput {
                         project_id: non_git_project.id,
                         base_branch: Some("main".to_string()),
                         include_uncommitted: false,
@@ -1097,7 +1174,6 @@ mod tests {
         let added = add_workspace_linked_repo_inner(
             &pool,
             &git,
-            &events,
             &workspace,
             &AddWorkspaceLinkedRepoArgs {
                 workspace_id: workspace.id,
@@ -1113,6 +1189,12 @@ mod tests {
         assert_eq!(added.member_view.repo.path, added.worktree_path);
         assert!(added.worktree_path.is_dir());
 
+        // `WorkspaceReposChanged` must NOT fire before post-create copy/hook steps finish.
+        assert!(
+            rx.try_recv().is_err(),
+            "add_workspace_linked_repo_inner must defer WorkspaceReposChanged until post-create hooks finish"
+        );
+
         let init_state: WorkspaceInitialization =
             read_section(&container_dir.join(".dimo-initialization.json"), "initialization")
                 .await
@@ -1123,15 +1205,6 @@ mod tests {
         assert!(init_state.completed_repos.contains(&repo_b.id));
         assert!(init_state.copied_repos.contains(&repo_a.id));
         assert!(init_state.copied_repos.contains(&repo_b.id));
-
-        let add_event = rx.try_recv().expect("workspace-repos-changed event on add");
-        assert_eq!(add_event.channel, WORKSPACE_REPOS_CHANGED_EVENT);
-        let add_payload: WorkspaceReposChanged =
-            serde_json::from_value(add_event.payload).expect("decode add event");
-        assert_eq!(
-            (add_payload.workspace_id, add_payload.project_id, add_payload.repo_id),
-            (workspace.id, Some(project_b.id), Some(repo_b.id))
-        );
 
         let settings_path = temp.path().join("settings.json");
         let deleted = delete_workspace_bundle_inner(

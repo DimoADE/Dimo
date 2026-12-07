@@ -167,20 +167,22 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
-fn parse_mcp_json_body(body: &Bytes) -> Result<Value, Response> {
+fn parse_mcp_json_body(body: &Bytes) -> Result<Value, Box<Response>> {
     serde_json::from_slice::<Value>(body).map_err(|err| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {
-                    "code": -32700,
-                    "message": format!("Invalid JSON-RPC payload: {err}"),
-                },
-            })),
+        Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Invalid JSON-RPC payload: {err}"),
+                    },
+                })),
+            )
+                .into_response(),
         )
-            .into_response()
     })
 }
 
@@ -200,7 +202,7 @@ pub(crate) async fn dual_auth_mcp_handler<R: Send + Sync + 'static>(
         if let Some(verified) = state.mcp_oauth.verify_access_token(bearer) {
             let payload = match parse_mcp_json_body(&body) {
                 Ok(value) => value,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             return crate::product_mcp::remote_mcp_jsonrpc_with_auth(
                 headers,
@@ -215,7 +217,7 @@ pub(crate) async fn dual_auth_mcp_handler<R: Send + Sync + 'static>(
                 Ok(true) => {
                     let payload = match parse_mcp_json_body(&body) {
                         Ok(value) => value,
-                        Err(resp) => return resp,
+                        Err(resp) => return *resp,
                     };
                     return crate::product_mcp::remote_mcp_jsonrpc_with_auth(
                         headers,

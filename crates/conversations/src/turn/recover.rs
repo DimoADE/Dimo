@@ -1963,12 +1963,9 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_truncate_checkpoint_lookup_and_deletion_preserve_sibling_repos() {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .expect("sqlite options")
-            .foreign_keys(false);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(options)
+            .connect("sqlite::memory:")
             .await
             .expect("connect");
         sqlx::migrate!("../db/migrations")
@@ -1976,10 +1973,78 @@ mod tests {
             .await
             .expect("migrate");
 
-        let workspace_id = Uuid::new_v4();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir_primary = temp.path().join("primary");
+        let dir_secondary = temp.path().join("secondary");
+        std::fs::create_dir_all(&dir_primary).expect("mkdir primary");
+        std::fs::create_dir_all(&dir_secondary).expect("mkdir secondary");
+
+        let project = Project::create(
+            &pool,
+            &CreateProject {
+                name: "ScopedTruncate".into(),
+                root_path: temp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("project");
+        let repo_primary = ProjectRepo::add_repo_to_project(
+            &pool,
+            project.id,
+            &dir_primary.to_string_lossy(),
+            "primary",
+        )
+        .await
+        .expect("repo primary")
+        .id;
+        let repo_secondary = ProjectRepo::add_repo_to_project(
+            &pool,
+            project.id,
+            &dir_secondary.to_string_lossy(),
+            "secondary",
+        )
+        .await
+        .expect("repo secondary")
+        .id;
+        let task = Task::create(
+            &pool,
+            &CreateTask {
+                project_id: project.id,
+                title: "ScopedTruncate".into(),
+                description: None,
+                status: Some(TaskStatus::Todo),
+                parent_workspace_id: None,
+                image_ids: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("task");
+        let workspace = Workspace::create(
+            &pool,
+            &CreateWorkspace {
+                project_id: project.id,
+                parent_workspace_id: None,
+                branch: "main".into(),
+                container_ref: Some(temp.path().to_string_lossy().into_owned()),
+                use_worktree: false,
+                agent_working_dir: None,
+            },
+            Uuid::new_v4(),
+            task.id,
+        )
+        .await
+        .expect("workspace");
+        let workspace_id = workspace.id;
         let session_id = Uuid::new_v4();
-        let repo_primary = Uuid::new_v4();
-        let repo_secondary = Uuid::new_v4();
+        sqlx::query("INSERT INTO sessions (id, workspace_id, executor) VALUES (?, ?, 'codex')")
+            .bind(session_id)
+            .bind(workspace_id)
+            .execute(&pool)
+            .await
+            .expect("session");
 
         WorkspaceRepo::create_many_members(
             &pool,

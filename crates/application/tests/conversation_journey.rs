@@ -138,6 +138,43 @@ async fn steering_binds_operation_expected_turn_and_principal_in_the_core() {
     assert_eq!(calls[0].principal["kind"], "local_desktop");
 }
 
+#[test]
+fn steer_conversation_turn_request_uses_canonical_camel_case_only() {
+    let conversation_id = Uuid::new_v4();
+    let expected_turn_id = Uuid::new_v4();
+    let promoted_input_id = Uuid::new_v4();
+
+    let decoded: SteerConversationTurnRequest = serde_json::from_value(serde_json::json!({
+        "conversationId": conversation_id,
+        "expectedTurnId": expected_turn_id,
+        "text": "focus on tests",
+        "displayText": "focus",
+        "promotedInputId": promoted_input_id,
+        "expectedRevision": 4,
+        "allowInterruptRestart": false
+    }))
+    .expect("canonical camelCase steer request");
+    assert_eq!(decoded.conversation_id, conversation_id);
+    assert_eq!(decoded.expected_turn_id, expected_turn_id);
+    assert_eq!(decoded.display_text.as_deref(), Some("focus"));
+    assert_eq!(decoded.promoted_input_id, Some(promoted_input_id));
+    assert_eq!(decoded.expected_revision, Some(4));
+    assert!(!decoded.allow_interrupt_restart);
+
+    let legacy: SteerConversationTurnRequest = serde_json::from_value(serde_json::json!({
+        "conversationId": conversation_id,
+        "expectedTurnId": expected_turn_id,
+        "text": "focus on tests",
+        "promoted_input_id": promoted_input_id,
+        "promotedInputExpectedRevision": 4,
+        "allow_interrupt_restart": false
+    }))
+    .expect("unknown fields ignored by default");
+    assert_eq!(legacy.promoted_input_id, None);
+    assert_eq!(legacy.expected_revision, None);
+    assert!(legacy.allow_interrupt_restart);
+}
+
 #[tokio::test]
 async fn cancel_turn_is_forwarded_to_the_same_execution_port() {
     let options = SqliteConnectOptions::from_str("sqlite::memory:")
