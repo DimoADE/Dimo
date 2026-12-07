@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::{ConversationSessionService, is_in_flight_turn_status};
 use crate::{
     ConversationInputControl, ConversationServiceError, SessionWorkspaceSwitched,
-    SubmitConversationInput, resolve_absolute_workspace_agent_working_dir_for_members,
+    SubmitConversationInput, resolve_absolute_workspace_agent_working_dir,
 };
 
 pub const WORKSPACE_SWITCH_CONTINUATION_ORIGIN: &str = "workspace_switch";

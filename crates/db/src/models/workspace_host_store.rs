@@ -133,6 +133,13 @@ impl WorkspaceHostStore {
         WorkspaceRepo::find_repos_with_target_branch_for_workspace(&self.pool, workspace_id).await
     }
 
+    pub async fn find_workspace_repos(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<Vec<WorkspaceRepo>, sqlx::Error> {
+        WorkspaceRepo::find_by_workspace_id(&self.pool, workspace_id).await
+    }
+
     pub async fn find_workspace_repo(
         &self,
         workspace_id: Uuid,

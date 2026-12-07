@@ -70,4 +70,33 @@ describe('sessionsApi.createProject', () => {
       }),
     });
   });
+
+  it('forwards canonical linked_worktree_repos as camelCase linkedWorktreeRepos while preserving nested snake_case DTO fields', async () => {
+    const linkedRepos = [
+      {
+        project_id: '33333333-3333-3333-3333-333333333333',
+        base_branch: 'develop',
+        include_uncommitted: true,
+      },
+    ];
+
+    await sessionsApi.createProject({
+      project_id: '11111111-1111-1111-1111-111111111111',
+      executor: 'codex',
+      create_workspace: true,
+      linked_worktree_repos: linkedRepos,
+    });
+
+    expect(backendCall).toHaveBeenCalledWith('create_project_session', {
+      payload: expect.objectContaining({
+        createWorkspace: true,
+        linkedWorktreeRepos: linkedRepos,
+      }),
+    });
+    const sentPayload = backendCall.mock.calls[0]?.[1]?.payload as Record<
+      string,
+      unknown
+    >;
+    expect(sentPayload).not.toHaveProperty('linked_worktree_repos');
+  });
 });

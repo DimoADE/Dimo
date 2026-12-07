@@ -815,7 +815,7 @@ impl ServerApplicationDomains {
         if let Some(conversation_id) = session_id {
             let (sandbox_roots, _) = self
                 .conversations
-                .resolve_session_linked_directories_for_members(
+                .resolve_session_linked_directories(
                     Some(workspace),
                     Some(&container),
                     &members,
@@ -828,12 +828,7 @@ impl ServerApplicationDomains {
             Ok(self
                 .conversations
                 .host
-                .resolve_additional_directories_for_members(
-                    workspace,
-                    &container,
-                    &members,
-                    &working_dir_str,
-                ))
+                .resolve_additional_directories(workspace, &container, &members, &working_dir_str))
         }
     }
 
@@ -852,7 +847,7 @@ impl ServerApplicationDomains {
             .find_repos_with_target_branch_for_workspace(workspace.id)
             .await
             .map_err(internal_error)?;
-        let resolved = conversations::resolve_absolute_workspace_agent_working_dir_for_members(
+        let resolved = conversations::resolve_absolute_workspace_agent_working_dir(
             workspace, &container, &members,
         );
         if resolved.trim().is_empty() {

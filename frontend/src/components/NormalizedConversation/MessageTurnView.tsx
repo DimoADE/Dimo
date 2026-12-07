@@ -213,6 +213,7 @@ function renderItem(
                   title={seg.title}
                   workspacePath={context.workspacePath}
                   standalone
+                  silentOnError={seg.source === 'file-link'}
                 />
               ) : (
                 <AstryxMarkdown

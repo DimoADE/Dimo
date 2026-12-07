@@ -771,4 +771,74 @@ describe('SessionLinkedDirectoriesPopover', () => {
       screen.getByTestId('linked-dir-isolated-repo-main')
     ).toHaveTextContent('main');
   });
+
+  it('includes unisolated linked git projects in the footer count badge in worktree mode', async () => {
+    mocks.listExtraDirectories.mockResolvedValue([]);
+    mocks.getAttemptRepos.mockResolvedValue([
+      {
+        id: 'repo-main',
+        name: 'main-app',
+        display_name: 'Main App',
+        path: '/workspace/main',
+        target_branch: 'main',
+        member_dir_name: 'main-app',
+        source_project_id: 'proj-1',
+        is_primary: true,
+        setup_script: null,
+        cleanup_script: null,
+        archive_script: null,
+        copy_files: null,
+        parallel_setup_script: false,
+        dev_server_script: null,
+        default_target_branch: 'main',
+        default_working_dir: null,
+        created_at: new Date('2026-01-01T00:00:00Z'),
+        updated_at: new Date('2026-01-01T00:00:00Z'),
+      },
+    ]);
+    mocks.listProjectLinks.mockResolvedValue([
+      {
+        id: 'plink-unisolated',
+        project_id: 'proj-1',
+        target_project_id: 'proj-2',
+        resolved_path: '/workspace/backend',
+        display_name: 'Backend API',
+        is_git: true,
+        path_exists: true,
+        access_mode: 'read_write',
+        sort_order: 0n,
+      },
+    ]);
+
+    renderPopover({
+      useWorktree: true,
+      workspaceId: 'ws-1',
+    });
+
+    // 0 additional (non-primary) isolated repos + 1 unisolated linked git repo = 1
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('composer-footer-linked-dirs-count')
+      ).toHaveTextContent('1');
+    });
+  });
+
+  it('renders a Loader2 spinner icon instead of plain ellipsis text while loading projects', async () => {
+    const user = userEvent.setup();
+    mocks.listExtraDirectories.mockResolvedValue([]);
+    mocks.getAllProjects.mockImplementation(() => new Promise(() => {}));
+
+    renderPopover();
+
+    await user.click(screen.getByTestId('composer-footer-linked-dirs'));
+    await user.click(screen.getByTestId('linked-dirs-add-project-btn'));
+
+    const loadingContainer = await screen.findByTestId(
+      'linked-dirs-projects-loading'
+    );
+    const spinner = loadingContainer.querySelector('svg');
+    expect(spinner).not.toBeNull();
+    expect(spinner).toHaveClass('animate-spin');
+    expect(loadingContainer.textContent).not.toContain('…');
+  });
 });

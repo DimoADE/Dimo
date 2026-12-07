@@ -73,22 +73,9 @@ impl ConversationHost for DefaultConversationHost {
         &self,
         workspace: &Workspace,
         container_ref: &str,
-        repos: &[Repo],
-    ) -> Option<String> {
-        Some(resolve_absolute_workspace_agent_working_dir(
-            workspace,
-            container_ref,
-            repos,
-        ))
-    }
-
-    fn resolve_working_dir_for_members(
-        &self,
-        workspace: &Workspace,
-        container_ref: &str,
         members: &[RepoWithTargetBranch],
     ) -> Option<String> {
-        Some(resolve_absolute_workspace_agent_working_dir_for_members(
+        Some(resolve_absolute_workspace_agent_working_dir(
             workspace,
             container_ref,
             members,
@@ -99,26 +86,10 @@ impl ConversationHost for DefaultConversationHost {
         &self,
         workspace: &Workspace,
         container_ref: &str,
-        repos: &[Repo],
-        working_dir: &str,
-    ) -> Vec<PathBuf> {
-        resolve_workspace_additional_directories_with_policy(
-            workspace,
-            container_ref,
-            repos,
-            working_dir,
-            self.allow_primary_checkout_access(),
-        )
-    }
-
-    fn resolve_additional_directories_for_members(
-        &self,
-        workspace: &Workspace,
-        container_ref: &str,
         members: &[RepoWithTargetBranch],
         working_dir: &str,
     ) -> Vec<PathBuf> {
-        resolve_workspace_additional_directories_for_members(
+        resolve_workspace_additional_directories_with_policy(
             workspace,
             container_ref,
             members,
@@ -907,30 +878,7 @@ pub(crate) fn mime_type_for_agent_asset(path: &Path) -> &'static str {
     }
 }
 
-fn repos_as_members(repos: &[Repo]) -> Vec<RepoWithTargetBranch> {
-    repos
-        .iter()
-        .cloned()
-        .map(|repo| RepoWithTargetBranch {
-            repo,
-            target_branch: String::new(),
-            member_dir_name: None,
-            source_project_id: None,
-            is_primary: false,
-        })
-        .collect()
-}
-
 pub fn resolve_workspace_agent_working_dir(
-    workspace: &Workspace,
-    container_ref: &str,
-    repos: &[Repo],
-) -> Option<String> {
-    let members = repos_as_members(repos);
-    resolve_workspace_agent_working_dir_for_members(workspace, container_ref, &members)
-}
-
-pub fn resolve_workspace_agent_working_dir_for_members(
     workspace: &Workspace,
     container_ref: &str,
     members: &[RepoWithTargetBranch],
@@ -978,20 +926,11 @@ fn workspace_repo_root_for_members(
 pub fn resolve_absolute_workspace_agent_working_dir(
     workspace: &Workspace,
     container_ref: &str,
-    repos: &[Repo],
-) -> String {
-    let members = repos_as_members(repos);
-    resolve_absolute_workspace_agent_working_dir_for_members(workspace, container_ref, &members)
-}
-
-pub fn resolve_absolute_workspace_agent_working_dir_for_members(
-    workspace: &Workspace,
-    container_ref: &str,
     members: &[RepoWithTargetBranch],
 ) -> String {
     let base = workspace_base_path_for_members(workspace, container_ref, members);
     if let Some(working_dir) =
-        resolve_workspace_agent_working_dir_for_members(workspace, container_ref, members)
+        resolve_workspace_agent_working_dir(workspace, container_ref, members)
     {
         let path = PathBuf::from(&working_dir);
         if path.is_absolute() {
@@ -1007,36 +946,19 @@ pub fn resolve_absolute_workspace_agent_working_dir_for_members(
 pub fn resolve_workspace_additional_directories(
     workspace: &Workspace,
     container_ref: &str,
-    repos: &[Repo],
+    members: &[RepoWithTargetBranch],
     working_dir: &str,
 ) -> Vec<PathBuf> {
     resolve_workspace_additional_directories_with_policy(
         workspace,
         container_ref,
-        repos,
+        members,
         working_dir,
         false,
     )
 }
 
 pub fn resolve_workspace_additional_directories_with_policy(
-    workspace: &Workspace,
-    container_ref: &str,
-    repos: &[Repo],
-    working_dir: &str,
-    allow_primary_checkout_access: bool,
-) -> Vec<PathBuf> {
-    let members = repos_as_members(repos);
-    resolve_workspace_additional_directories_for_members(
-        workspace,
-        container_ref,
-        &members,
-        working_dir,
-        allow_primary_checkout_access,
-    )
-}
-
-pub fn resolve_workspace_additional_directories_for_members(
     workspace: &Workspace,
     container_ref: &str,
     members: &[RepoWithTargetBranch],

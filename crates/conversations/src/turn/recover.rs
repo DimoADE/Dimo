@@ -377,6 +377,26 @@ impl ConversationSessionService {
         restore_files: bool,
         checkpoint_handle: Option<agents::checkpoint_ref::CheckpointRefHandle>,
     ) -> Result<Option<agents::checkpoint_ref::GitDiffSummary>, ConversationServiceError> {
+        self.atomic_rewind_to_turn_repos(
+            conversation_id,
+            user_ordinal,
+            restore_files,
+            checkpoint_handle,
+            None,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::atomic_rewind_to_turn`] that optionally scopes git
+    /// restoration and checkpoint truncation to specific `repo_ids`.
+    pub async fn atomic_rewind_to_turn_repos(
+        &self,
+        conversation_id: Uuid,
+        user_ordinal: i64,
+        restore_files: bool,
+        checkpoint_handle: Option<agents::checkpoint_ref::CheckpointRefHandle>,
+        repo_ids: Option<&[Uuid]>,
+    ) -> Result<Option<agents::checkpoint_ref::GitDiffSummary>, ConversationServiceError> {
         // Hold the conversation turn lock across preflight, optional workspace file
         // restoration, and DB truncation so a concurrent turn cannot start or mutate
         // files between preflight and truncate.
@@ -391,6 +411,10 @@ impl ConversationSessionService {
         )
         .await?;
 
+        let mut inferred_scoped_repos: Option<Vec<Uuid>> = repo_ids
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.to_vec());
+
         let summary = if restore_files {
             let pool = &self.ctx.deployment.db().pool;
             let workspace_id = ConversationRecord::find_by_id(pool, conversation_id)
@@ -402,17 +426,40 @@ impl ConversationSessionService {
                 .ok_or_else(|| {
                     ConversationServiceError::NotFound("Conversation not found".into())
                 })?;
-            let worktrees =
+            let all_worktrees =
                 resolve_checkpoint_worktrees(pool, conversation_id, workspace_id).await?;
+            let worktrees: Vec<(Option<Uuid>, std::path::PathBuf)> =
+                if let Some(ids) = inferred_scoped_repos.as_deref() {
+                    all_worktrees
+                        .into_iter()
+                        .filter(|(repo_id, _)| {
+                            repo_id.is_some_and(|id| ids.contains(&id))
+                        })
+                        .collect()
+                } else {
+                    all_worktrees
+                };
+            if worktrees.is_empty() {
+                return Err(ConversationServiceError::NotFound(
+                    "No matching repository worktrees found for rewind".into(),
+                ));
+            }
             let cp = agents::checkpoint_ref::CheckpointRef::new();
             let diff = if let Some(ref handle) = checkpoint_handle {
+                let mut target_repo_id = worktrees[0].0;
                 let mut target_worktree = &worktrees[0].1;
                 if worktrees.len() > 1 {
-                    for (_, worktree) in &worktrees {
+                    for (repo_id, worktree) in &worktrees {
                         if cp.diff_summary(worktree, handle).await.is_ok() {
+                            target_repo_id = *repo_id;
                             target_worktree = worktree;
                             break;
                         }
+                    }
+                    if inferred_scoped_repos.is_none()
+                        && let Some(repo_id) = target_repo_id
+                    {
+                        inferred_scoped_repos = Some(vec![repo_id]);
                     }
                 }
                 cp.restore(target_worktree, handle)
@@ -424,7 +471,7 @@ impl ConversationSessionService {
                         "Checkpoint ordinal {user_ordinal} out of range"
                     ))
                 })?;
-                let allow_unscoped_fallback = worktrees.len() == 1;
+                let allow_unscoped_fallback = worktrees.len() == 1 && inferred_scoped_repos.is_none();
                 let mut combined = agents::checkpoint_ref::GitDiffSummary::default();
                 let mut restored_any = false;
                 for (repo_id, worktree) in &worktrees {
@@ -464,8 +511,12 @@ impl ConversationSessionService {
             None
         };
 
-        self.truncate_to_turn_locked(conversation_id, user_ordinal)
-            .await?;
+        self.truncate_to_turn_locked(
+            conversation_id,
+            user_ordinal,
+            inferred_scoped_repos.as_deref(),
+        )
+        .await?;
         Ok(summary)
     }
 
@@ -483,7 +534,7 @@ impl ConversationSessionService {
         // Serialize against start_turn / cancel_turn on the same conversation.
         let turn_lock = self.turn_lock(conversation_id).await;
         let _turn_guard = turn_lock.lock().await;
-        self.truncate_to_turn_locked(conversation_id, user_ordinal)
+        self.truncate_to_turn_locked(conversation_id, user_ordinal, None)
             .await
     }
 
@@ -491,6 +542,7 @@ impl ConversationSessionService {
         &self,
         conversation_id: Uuid,
         user_ordinal: i64,
+        scoped_repo_ids: Option<&[Uuid]>,
     ) -> Result<(), ConversationServiceError> {
         let pool = &self.ctx.deployment.db().pool;
         // Reject truncation while a Turn is in flight; the pending Turn's
@@ -562,17 +614,14 @@ impl ConversationSessionService {
                     .has_bound_acp_session(AgentSessionId(conversation_id))
                     .await
             {
-                let checkpoint_commit: Option<String> = sqlx::query_scalar(
-                    "SELECT COALESCE(NULLIF(commit_oid, ''), before_head_commit) \
-                     FROM session_checkpoints \
-                     WHERE session_id = ? AND ordinal = ? \
-                     LIMIT 1",
+                let checkpoint_commit = resolve_truncate_checkpoint_commit(
+                    pool,
+                    conversation.workspace_id,
+                    conversation_id,
+                    user_ordinal,
+                    scoped_repo_ids,
                 )
-                .bind(conversation_id)
-                .bind(user_ordinal)
-                .fetch_optional(pool)
-                .await?
-                .flatten();
+                .await?;
                 let git_ref = i32::try_from(user_ordinal).ok().map(|ord| {
                     agents::checkpoint_ref::CheckpointRef::ref_name(conversation_id, ord)
                 });
@@ -629,7 +678,8 @@ impl ConversationSessionService {
             // `user_ordinal + 1`; checkpoints share the 0-based basis.
             ConversationProjector::truncate_to_turn_ordinal(pool, conversation_id, turn_ordinal)
                 .await?;
-            SessionCheckpoint::delete_from_ordinal(pool, conversation_id, user_ordinal).await?;
+            delete_checkpoints_from_ordinal(pool, conversation_id, user_ordinal, scoped_repo_ids)
+                .await?;
             ConversationRecord::update_active_turn(pool, conversation_id, None).await?;
             // The live projector cursor may now point beyond the truncated event log.
             // Invalidate it at the mutation boundary so the next committed event seeds a
@@ -1726,6 +1776,63 @@ async fn resolve_worktree_checkpoint_handle(
     }))
 }
 
+async fn resolve_truncate_checkpoint_commit(
+    pool: &sqlx::SqlitePool,
+    workspace_id: Uuid,
+    conversation_id: Uuid,
+    user_ordinal: i64,
+    scoped_repo_ids: Option<&[Uuid]>,
+) -> Result<Option<String>, ConversationServiceError> {
+    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT sc.repo_id, COALESCE(NULLIF(sc.commit_oid, ''), sc.before_head_commit) \
+         FROM session_checkpoints sc \
+         LEFT JOIN workspace_repos wr \
+           ON wr.workspace_id = ? AND wr.repo_id = sc.repo_id \
+         WHERE sc.session_id = ? AND sc.ordinal = ? \
+         ORDER BY COALESCE(wr.is_primary, 0) DESC, wr.created_at ASC, sc.repo_id ASC",
+    )
+    .bind(workspace_id)
+    .bind(conversation_id)
+    .bind(user_ordinal)
+    .fetch_all(pool)
+    .await?;
+
+    let scoped = scoped_repo_ids.filter(|ids| !ids.is_empty());
+    let matched = rows.into_iter().find_map(|(repo_id, commit)| {
+        if let Some(ids) = scoped
+            && !ids.contains(&repo_id)
+        {
+            return None;
+        }
+        commit.filter(|value| !value.is_empty())
+    });
+    Ok(matched)
+}
+
+async fn delete_checkpoints_from_ordinal(
+    pool: &sqlx::SqlitePool,
+    conversation_id: Uuid,
+    user_ordinal: i64,
+    scoped_repo_ids: Option<&[Uuid]>,
+) -> Result<(), ConversationServiceError> {
+    if let Some(repo_ids) = scoped_repo_ids.filter(|ids| !ids.is_empty()) {
+        for repo_id in repo_ids {
+            sqlx::query(
+                "DELETE FROM session_checkpoints \
+                 WHERE session_id = ? AND ordinal >= ? AND repo_id = ?",
+            )
+            .bind(conversation_id)
+            .bind(user_ordinal)
+            .bind(*repo_id)
+            .execute(pool)
+            .await?;
+        }
+    } else {
+        SessionCheckpoint::delete_from_ordinal(pool, conversation_id, user_ordinal).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -1852,5 +1959,107 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert!(resolved.contains(&(Some(repo_a.id), member_a)));
         assert!(resolved.contains(&(Some(repo_b.id), member_b)));
+    }
+
+    #[tokio::test]
+    async fn scoped_truncate_checkpoint_lookup_and_deletion_preserve_sibling_repos() {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrate");
+
+        let workspace_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let repo_primary = Uuid::new_v4();
+        let repo_secondary = Uuid::new_v4();
+
+        WorkspaceRepo::create_many_members(
+            &pool,
+            workspace_id,
+            &[
+                CreateWorkspaceRepoMember::simple(repo_secondary, "main", false),
+                CreateWorkspaceRepoMember::simple(repo_primary, "main", true),
+            ],
+        )
+        .await
+        .expect("members");
+
+        SessionCheckpoint::insert_with_ref(
+            &pool,
+            Uuid::new_v4(),
+            session_id,
+            1,
+            repo_secondary,
+            "sec-before-1",
+            None,
+            Some("sec-commit-1"),
+        )
+        .await
+        .expect("cp sec 1");
+        SessionCheckpoint::insert_with_ref(
+            &pool,
+            Uuid::new_v4(),
+            session_id,
+            1,
+            repo_primary,
+            "pri-before-1",
+            None,
+            Some("pri-commit-1"),
+        )
+        .await
+        .expect("cp pri 1");
+        SessionCheckpoint::insert_with_ref(
+            &pool,
+            Uuid::new_v4(),
+            session_id,
+            2,
+            repo_secondary,
+            "sec-before-2",
+            None,
+            Some("sec-commit-2"),
+        )
+        .await
+        .expect("cp sec 2");
+
+        // Unscoped lookup deterministically selects the primary repo's commit.
+        let unscoped =
+            resolve_truncate_checkpoint_commit(&pool, workspace_id, session_id, 1, None)
+                .await
+                .expect("unscoped");
+        assert_eq!(unscoped.as_deref(), Some("pri-commit-1"));
+
+        // Scoped lookup selects only the requested repo's commit.
+        let scoped = resolve_truncate_checkpoint_commit(
+            &pool,
+            workspace_id,
+            session_id,
+            1,
+            Some(&[repo_secondary]),
+        )
+        .await
+        .expect("scoped");
+        assert_eq!(scoped.as_deref(), Some("sec-commit-1"));
+
+        // Scoped deletion drops repo_secondary's checkpoints >= 1 while preserving repo_primary.
+        delete_checkpoints_from_ordinal(&pool, session_id, 1, Some(&[repo_secondary]))
+            .await
+            .expect("scoped delete");
+        let remaining_ord1 = SessionCheckpoint::find_by_ordinal(&pool, session_id, 1)
+            .await
+            .expect("remaining 1");
+        assert_eq!(remaining_ord1.len(), 1);
+        assert_eq!(remaining_ord1[0].repo_id, repo_primary);
+        let remaining_ord2 = SessionCheckpoint::find_by_ordinal(&pool, session_id, 2)
+            .await
+            .expect("remaining 2");
+        assert!(remaining_ord2.is_empty());
     }
 }

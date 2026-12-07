@@ -477,7 +477,7 @@ struct PreparedSteerDelivery {
     dest_thread: String,
     packed_prompt: String,
     display_text: String,
-    origin: agents::CollaborationOrigin,
+    origin: agents::CollaborationSpaceOrigin,
     target: SessionHead,
     envelope: Value,
     round_id: Option<String>,
