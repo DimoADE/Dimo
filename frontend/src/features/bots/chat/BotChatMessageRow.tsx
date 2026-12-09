@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, type MouseEvent } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, Forward } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import {
   MemberBotAvatar,
@@ -15,6 +16,10 @@ import {
   type MessageDeliveryTickStatus,
 } from '@/features/collaboration/SpaceMessageBody';
 import type { SpaceReaction } from '@/features/collaboration/spaceReactions';
+import {
+  formatForwardedTargetsLabel,
+  type ForwardedTargetRecord,
+} from './forwardedMessage';
 
 const DIMO_CONVERSATION_URI_RE =
   /(dimo:\/\/conversation\/([a-zA-Z0-9_-]+)(?:\?env=([a-zA-Z0-9_-]+))?)/g;
@@ -63,13 +68,16 @@ export interface BotChatMessageRowProps {
   avatar: MemberBotAvatarConfig;
   agentId?: string | null;
   modelLabel?: string | null;
+  workspaceId?: string | null;
+  workspacePath?: string | null;
   streaming?: boolean;
   /** Override avatar animation (defaults to `streaming`, keeping historical rows static). */
   avatarAnimated?: boolean;
+  /** Whether to render assistant avatar, display name, and model meta (false in 1-on-1 Bot DM). */
+  showIdentity?: boolean;
   deliveryStatus?: MessageDeliveryTickStatus;
   reactions?: readonly SpaceReaction[] | null;
-  avatarAriaLabel?: string;
-  onAvatarClick?: () => void;
+  forwardedTo?: readonly ForwardedTargetRecord[] | null;
   onBubbleContextMenu?: (
     event: MouseEvent<HTMLElement>,
     messageId: string,
@@ -90,15 +98,25 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
   avatar,
   agentId,
   modelLabel,
+  workspaceId,
+  workspacePath,
   streaming = false,
   avatarAnimated,
+  showIdentity = true,
   deliveryStatus = null,
   reactions = null,
-  avatarAriaLabel,
-  onAvatarClick,
+  forwardedTo = null,
   onBubbleContextMenu,
   onOpenWorkerTimeline,
 }: BotChatMessageRowProps) {
+  const { t } = useTranslation('bots');
+  const forwardedLabel = useMemo(
+    () =>
+      forwardedTo && forwardedTo.length > 0
+        ? formatForwardedTargetsLabel(forwardedTo, t)
+        : '',
+    [forwardedTo, t]
+  );
   const workerUriSegments = useMemo(() => {
     if (fromYou) return EMPTY_WORKER_URI_SEGMENTS;
     const filtered = parseDimoConversationLinks(content).filter(
@@ -121,22 +139,34 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
         className="collaboration-message"
         data-testid={`bot-chat-msg-${id}`}
         data-message-id={id}
+        data-message-context-menu={onBubbleContextMenu ? 'true' : undefined}
         onContextMenu={onBubbleContextMenu ? handleContextMenu : undefined}
       >
         <SpaceMessageBody
           fromYou
           text={content}
+          workspaceId={workspaceId ?? undefined}
+          workspacePath={workspacePath ?? undefined}
           deliveryStatus={deliveryStatus ?? 'delivered'}
           deliveryTickTestId={`bot-chat-ticks-${id}`}
           reactions={reactions}
           streaming={streaming}
         />
+        {forwardedLabel ? (
+          <div
+            data-testid={`message-forwarded-to-badge-${id}`}
+            className="mt-1 flex items-center justify-end gap-1 px-1 text-[11px] text-muted-foreground"
+          >
+            <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{forwardedLabel}</span>
+          </div>
+        ) : null}
       </article>
     );
   }
 
-  const showName = showsClusterName(cluster);
-  const showAvatar = showsClusterAvatar(cluster);
+  const showName = showIdentity && showsClusterName(cluster);
+  const showAvatar = showIdentity && showsClusterAvatar(cluster);
   const shouldAnimateAvatar = avatarAnimated ?? streaming;
   const resolvedModelText =
     modelLabel || (agentId ? getAgentName(agentId) : '');
@@ -149,26 +179,9 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
       data-message-id={id}
     >
       <div className="collaboration-message-row">
-        <div className="collaboration-message-avatar-slot">
-          {showAvatar ? (
-            onAvatarClick ? (
-              <button
-                type="button"
-                className="collaboration-message-avatar"
-                aria-label={avatarAriaLabel ?? authorName}
-                title={avatarAriaLabel ?? authorName}
-                data-testid={`bot-chat-avatar-btn-${id}`}
-                onClick={onAvatarClick}
-              >
-                <MemberBotAvatar
-                  config={avatar}
-                  animated={shouldAnimateAvatar}
-                  sessionActive={shouldAnimateAvatar && streaming}
-                  className="h-10 w-10"
-                  data-testid={`bot-chat-avatar-${id}`}
-                />
-              </button>
-            ) : (
+        {showIdentity ? (
+          <div className="collaboration-message-avatar-slot">
+            {showAvatar ? (
               <span className="collaboration-message-avatar">
                 <MemberBotAvatar
                   config={avatar}
@@ -178,12 +191,13 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
                   data-testid={`bot-chat-avatar-${id}`}
                 />
               </span>
-            )
-          ) : null}
-        </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div
           className="collaboration-message-main"
+          data-message-context-menu={onBubbleContextMenu ? 'true' : undefined}
           onContextMenu={onBubbleContextMenu ? handleContextMenu : undefined}
         >
           {showName ? (
@@ -215,9 +229,21 @@ export const BotChatMessageRow = memo(function BotChatMessageRow({
           <SpaceMessageBody
             fromYou={false}
             text={content}
+            workspaceId={workspaceId ?? undefined}
+            workspacePath={workspacePath ?? undefined}
             reactions={reactions}
             streaming={streaming}
           />
+
+          {forwardedLabel ? (
+            <div
+              data-testid={`message-forwarded-to-badge-${id}`}
+              className="mt-1 inline-flex items-center gap-1 px-1 text-[11px] text-muted-foreground"
+            >
+              <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{forwardedLabel}</span>
+            </div>
+          ) : null}
 
           {workerUriSegments.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-4">

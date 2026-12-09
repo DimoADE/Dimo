@@ -2844,3 +2844,43 @@ export type BotInteractionOriginKind = "bot_dm" | "group_chat";
 export type ConversationInputVisibility = "user" | "internal_event";
 
 export type GroupInteractiveCardsSnapshot = { groupId: string, offers: Array<BotConnectorOfferRecord>, googleSetupSnapshots: Array<GoogleSetupSnapshot>, needsYouItems: Array<BotItemRecord>, };
+
+export type ConnectorProviderProbeRequest = { botId: string, provider: string, };
+
+export type ConnectorProviderProbeResponse = { provider: string,
+/**
+ * True when the local `gh` CLI binary is available (GitHub).
+ */
+ghCliInstalled: boolean,
+/**
+ * Detected local CLI/env authenticated account label (e.g. `@octocat` from `gh auth token`).
+ */
+detectedAccountLabel: string | null,
+/**
+ * True when an existing active Host Vault connector account for this provider can be reused in 1 click.
+ */
+reusableAccountId: string | null, reusableAccountLabel: string | null,
+/**
+ * True when Host Vault already holds a rotated Slack App Configuration refresh token (`xoxe-1-...`).
+ */
+hasSavedSlackConfigToken: boolean,
+/**
+ * True when the provider supports zero-config 1-click OAuth 2.1 DCR + PKCE (Linear).
+ */
+supportsAutoOauth: boolean,
+/**
+ * Current bot's connected account label for this provider, if already bound.
+ */
+botConnectedLabel: string | null, };
+
+export type ConnectorQuickConnectRequest = { botId: string, offerId?: string, provider: string,
+/**
+ * Action: `"reuse_account"` | `"github_gh_cli"` | `"github_device_login"` | `"linear_auto_oauth"` | `"slack_manifest_oauth"`.
+ */
+action: string, configToken?: string, accountId?: string, selectedServices: Array<string>, inheritableByWorkers?: boolean, };
+
+export type ConnectorQuickConnectResponse = { provider: string,
+/**
+ * `"completed"` | `"pending_browser"` | `"pending_device"` | `"error"`.
+ */
+status: string, sessionId: string | null, authorizeUrl: string | null, userCode: string | null, accountLabel: string | null, binding: BotConnectorBindingRecord | null, errorCode: string | null, error: string | null, };

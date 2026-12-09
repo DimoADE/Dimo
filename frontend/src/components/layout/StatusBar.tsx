@@ -1,5 +1,5 @@
 import { useUserSystem } from '@/components/ConfigProvider';
-import { APP_NAME } from '@/lib/branding';
+import { AppVersionMenu } from '@/components/layout/AppVersionMenu';
 import { AttentionInboxBadge } from '@/components/layout/AttentionInboxBadge';
 import { AccountStatusMenu } from '@/components/layout/AccountStatusMenu';
 import { BackgroundProjectStatusStrip } from '@/components/layout/BackgroundProjectStatusStrip';
@@ -45,9 +45,7 @@ export function StatusBar() {
         <UpdateAvailableBadge />
         <PluginUpdateBadge />
         <AutomationFailureBadge />
-        <span className="hidden text-[10px] uppercase tracking-wide opacity-60 sm:inline">
-          {APP_NAME}
-        </span>
+        <AppVersionMenu />
         <HistoryImportStatusButton />
         <AgentStatusMenu
           agents={agentManagementState.agents}

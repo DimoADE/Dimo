@@ -48,6 +48,26 @@ describe('useCanvasRightDragPan', () => {
     }
   );
 
+  it('lets a [data-message-context-menu="true"] message bubble open its context menu without starting canvas pan', () => {
+    const { surface, ref } = mountSurface();
+    const bubble = document.createElement('div');
+    bubble.setAttribute('data-message-context-menu', 'true');
+    const text = document.createElement('p');
+    bubble.appendChild(text);
+    surface.appendChild(bubble);
+    const openMenu = vi.fn();
+    const onRightPan = vi.fn();
+    bubble.addEventListener('contextmenu', openMenu);
+    renderHook(() => useCanvasRightDragPan(ref, undefined, onRightPan));
+
+    text.dispatchEvent(pointer('pointerdown', { button: 2 }));
+    fireEvent.contextMenu(text, { button: 2 });
+
+    expect(openMenu).toHaveBeenCalledOnce();
+    expect(onRightPan).not.toHaveBeenCalled();
+    surface.remove();
+  });
+
   it('blocks the browser context menu so right-button pan can run', () => {
     const { surface, ref } = mountSurface();
     renderHook(() => useCanvasRightDragPan(ref));

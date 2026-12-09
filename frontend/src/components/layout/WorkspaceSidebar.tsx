@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import {
   DockviewReact,
   type DockviewApi,
@@ -11,10 +11,19 @@ import {
 } from '@/components/layout/panels/PanelRegistry';
 import { WorkspaceActivityRail } from '@/components/layout/WorkspaceActivityRail';
 import { setDockviewGroupRole } from '@/utils/dockviewGroupRole';
+import { applyLeftGroupHeaderHiding } from '@/utils/dockviewHelpers';
 import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
+import { listLeftDockGroups } from '@/utils/dockviewGroupPolicy';
 import {
+  ACTIVITY_RAIL_ITEMS,
+  ACTIVITY_RAIL_PANEL_TITLES,
+  type ActivityRailItemId,
+} from '@/lib/activityRailOrder';
+import {
+  MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_PANEL_HEIGHT,
   MIN_SIDEBAR_PANEL_WIDTH,
+  WORKSPACE_ACTIVITY_RAIL_WIDTH,
   type WorkspaceSidebarSide,
 } from '@/lib/workspaceSidebarState';
 import { Orientation, type SerializedDockview } from 'dockview-core';
@@ -202,6 +211,210 @@ export function countHorizontalSidebarColumns(
   return 1;
 }
 
+export function inferRestoredStageDockSide(
+  api: DockviewApi,
+  dockGroup: DockviewApi['groups'][number],
+  fallbackSide: WorkspaceSidebarSide
+): WorkspaceSidebarSide {
+  const dockGroupSet = new Set(listLeftDockGroups(api.groups));
+  const stageGroups = api.groups.filter(
+    (group) =>
+      group !== dockGroup &&
+      !dockGroupSet.has(group) &&
+      group.api.isVisible &&
+      group.panels.length > 0
+  );
+  const dockRect = dockGroup.element?.getBoundingClientRect();
+  if (dockRect && dockRect.width > 0) {
+    for (const stageGroup of stageGroups) {
+      const stageRect = stageGroup.element?.getBoundingClientRect();
+      if (stageRect && stageRect.width > 0) {
+        return dockRect.left + dockRect.width / 2 >
+          stageRect.left + stageRect.width / 2
+          ? 'right'
+          : 'left';
+      }
+    }
+  }
+  try {
+    const serialized = api.toJSON();
+    const leafOrder: string[] = [];
+    const visit = (node: SerializedSidebarGridNode | undefined) => {
+      if (!node) return;
+      if (node.type === 'leaf' && node.data?.id) {
+        leafOrder.push(node.data.id);
+        return;
+      }
+      if (node.type === 'branch' && Array.isArray(node.data)) {
+        node.data.forEach(visit);
+      }
+    };
+    visit(serialized?.grid?.root as SerializedSidebarGridNode | undefined);
+    const dockIdx = leafOrder.indexOf(dockGroup.id);
+    const stageIndices = stageGroups
+      .map((group) => leafOrder.indexOf(group.id))
+      .filter((idx) => idx >= 0);
+    if (dockIdx >= 0 && stageIndices.length > 0) {
+      return dockIdx < Math.min(...stageIndices) ? 'left' : 'right';
+    }
+  } catch {
+    // Fall back to caller-supplied side.
+  }
+  return fallbackSide;
+}
+
+export function migrateStageShellPanelsToSidebar(
+  stageApi: DockviewApi,
+  sidebarApi: DockviewApi,
+  options?: {
+    onlySide?: WorkspaceSidebarSide;
+    controller?: {
+      setVisible?: (visible: boolean) => void;
+      getWidth?: () => number;
+      setWidth?: (width: number) => void;
+    } | null;
+  }
+): number {
+  if (stageApi === sidebarApi) return 0;
+
+  const onlySide = options?.onlySide;
+  const controller = options?.controller ?? null;
+  const stageShellGroups = listLeftDockGroups(stageApi.groups)
+    .filter((group) => {
+      if (group.panels.length === 0) return false;
+      if (!onlySide) return true;
+      const attrSide = group.element?.getAttribute('data-shell-nav-side');
+      const groupSide: WorkspaceSidebarSide =
+        attrSide === 'left' || attrSide === 'right'
+          ? attrSide
+          : inferRestoredStageDockSide(stageApi, group, 'left');
+      return groupSide === onlySide;
+    })
+    .sort((a, b) => {
+      const aLeft = a.element?.getBoundingClientRect().left ?? 0;
+      const bLeft = b.element?.getBoundingClientRect().left ?? 0;
+      return aLeft - bLeft;
+    });
+
+  if (stageShellGroups.length === 0) return 0;
+
+  const panelsToMove: Array<{ id: ActivityRailItemId; wasVisible: boolean }> =
+    [];
+  for (const group of stageShellGroups) {
+    const wasVisible = group.api.isVisible;
+    for (const panel of [...group.panels]) {
+      if (ACTIVITY_RAIL_ITEMS.includes(panel.id as ActivityRailItemId)) {
+        panelsToMove.push({
+          id: panel.id as ActivityRailItemId,
+          wasVisible,
+        });
+      }
+      try {
+        stageApi.removePanel(panel);
+      } catch {
+        // Ignore removal failures if already detached.
+      }
+    }
+    if (group.panels.length === 0 && stageApi.groups.includes(group)) {
+      try {
+        stageApi.removeGroup(group);
+      } catch {
+        // Ignore group removal failures.
+      }
+    }
+  }
+
+  applyLeftGroupHeaderHiding(stageApi);
+  if (panelsToMove.length === 0) return 0;
+
+  const hadVisibleMovedPanel = panelsToMove.some((item) => item.wasVisible);
+  const existingVisiblePanels = sidebarApi.panels.filter(
+    (panel) => panel.group?.api.isVisible
+  );
+  let anchorPanel =
+    existingVisiblePanels[existingVisiblePanels.length - 1] ??
+    sidebarApi.panels[sidebarApi.panels.length - 1];
+
+  let addedCount = 0;
+  let addedColumns = 0;
+  for (const item of panelsToMove) {
+    if (sidebarApi.getPanel(item.id)) continue;
+    const title = ACTIVITY_RAIL_PANEL_TITLES[item.id] ?? item.id;
+    let created;
+    if (anchorPanel) {
+      created = sidebarApi.addPanel({
+        id: item.id,
+        component: item.id,
+        title,
+        position: { referencePanel: anchorPanel, direction: 'right' },
+      });
+      addedColumns += 1;
+    } else {
+      let hostGroup = sidebarApi.groups[0];
+      if (!hostGroup) {
+        hostGroup = sidebarApi.addGroup({
+          id: 'group-sidebar',
+          direction: 'right',
+          hideHeader: true,
+          constraints: {
+            minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+            minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+          },
+        });
+      }
+      created = sidebarApi.addPanel({
+        id: item.id,
+        component: item.id,
+        title,
+        position: { referenceGroup: hostGroup.id, direction: 'within' },
+      });
+    }
+    setDockviewGroupRole(created.group, 'left');
+    created.group.header.hidden = true;
+    created.group.element?.setAttribute('data-left-dock', 'true');
+    created.group.element?.classList.add('dv-header-hidden');
+    created.group.api.setConstraints({
+      minimumWidth: MIN_SIDEBAR_PANEL_WIDTH,
+      minimumHeight: MIN_SIDEBAR_PANEL_HEIGHT,
+    });
+    created.group.api.setVisible(true);
+    anchorPanel = created;
+    addedCount += 1;
+  }
+
+  if (hadVisibleMovedPanel) {
+    controller?.setVisible?.(true);
+  }
+  const columns = Math.max(
+    countHorizontalSidebarColumns(sidebarApi),
+    addedColumns > 0
+      ? addedColumns + (existingVisiblePanels.length > 0 ? 1 : 0)
+      : 1
+  );
+  const maxDockWidth = MAX_SIDEBAR_WIDTH - WORKSPACE_ACTIVITY_RAIL_WIDTH;
+  const requiredDockWidth = Math.min(
+    maxDockWidth,
+    columns * MIN_SIDEBAR_PANEL_WIDTH
+  );
+  const requiredSidebarWidth =
+    WORKSPACE_ACTIVITY_RAIL_WIDTH + requiredDockWidth;
+  const currentWidth =
+    controller?.getWidth?.() ??
+    sidebarApi.width + WORKSPACE_ACTIVITY_RAIL_WIDTH;
+  if (currentWidth < requiredSidebarWidth) {
+    controller?.setWidth?.(requiredSidebarWidth);
+  }
+  if (sidebarApi.width < requiredDockWidth && sidebarApi.height > 0) {
+    try {
+      sidebarApi.layout(requiredDockWidth, sidebarApi.height);
+    } catch {
+      // Ignore layout resize failures in test doubles.
+    }
+  }
+  applyLeftGroupHeaderHiding(sidebarApi);
+  return addedCount;
+}
+
 interface WorkspaceSidebarProps {
   side: WorkspaceSidebarSide;
   width: number;
@@ -209,6 +422,7 @@ interface WorkspaceSidebarProps {
   mode: 'workspace' | 'kanban';
   isEditorAreaVisible: boolean;
   initialLayout: SerializedDockview | null;
+  suppressLayoutPersistRef?: RefObject<boolean>;
   onToggleEditorArea: () => void;
   onReady: (api: DockviewApi) => void;
   onDispose: () => void;
@@ -222,6 +436,7 @@ export function WorkspaceSidebar({
   mode,
   isEditorAreaVisible,
   initialLayout,
+  suppressLayoutPersistRef,
   onToggleEditorArea,
   onReady,
   onDispose,
@@ -231,6 +446,8 @@ export function WorkspaceSidebar({
   const isPanelVisible = mode === 'workspace' && visible;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const onLayoutChangeRef = useRef(onLayoutChange);
+  onLayoutChangeRef.current = onLayoutChange;
   const layoutDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const dockviewRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -302,23 +519,42 @@ export function WorkspaceSidebar({
     } else {
       api.groups.forEach(markSidebarGroup);
     }
+    applyLeftGroupHeaderHiding(api);
+    let settleDividerFrame: number | null = null;
+    if (typeof requestAnimationFrame === 'function') {
+      settleDividerFrame = requestAnimationFrame(() => {
+        settleDividerFrame = null;
+        api.groups.forEach(markSidebarGroup);
+        applyLeftGroupHeaderHiding(api);
+      });
+    }
     const addGroupDisposable = api.onDidAddGroup((group) => {
       markSidebarGroup(group);
+      applyLeftGroupHeaderHiding(api);
     });
     const layoutDisposable = api.onDidLayoutChange(() => {
       api.groups.forEach(markSidebarGroup);
+      applyLeftGroupHeaderHiding(api);
       if (modeRef.current !== 'workspace') return;
-      onLayoutChange(api.toJSON());
+      if (suppressLayoutPersistRef?.current) return;
+      onLayoutChangeRef.current(api.toJSON());
     });
     layoutDisposableRef.current = {
       dispose: () => {
+        if (
+          settleDividerFrame !== null &&
+          typeof cancelAnimationFrame === 'function'
+        ) {
+          cancelAnimationFrame(settleDividerFrame);
+          settleDividerFrame = null;
+        }
         addGroupDisposable.dispose();
         layoutDisposable.dispose();
       },
     };
     onReady(api);
     if (modeRef.current === 'workspace') {
-      onLayoutChange(api.toJSON());
+      onLayoutChangeRef.current(api.toJSON());
     }
   };
 
@@ -371,6 +607,8 @@ interface WorkspaceSidebarSashProps {
   width: number;
   visible: boolean;
   onWidthChange: (width: number) => void;
+  onResizeStart?: () => void;
+  onResizeEnd?: (width: number) => void;
 }
 
 export function WorkspaceSidebarSash({
@@ -378,8 +616,14 @@ export function WorkspaceSidebarSash({
   width,
   visible,
   onWidthChange,
+  onResizeStart,
+  onResizeEnd,
 }: WorkspaceSidebarSashProps) {
-  const startRef = useRef<{ x: number; width: number } | null>(null);
+  const startRef = useRef<{
+    x: number;
+    width: number;
+    latestWidth: number;
+  } | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(
@@ -391,9 +635,24 @@ export function WorkspaceSidebarSash({
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!visible) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.preventDefault();
-    startRef.current = { x: event.clientX, width };
+    event.stopPropagation();
+
+    const sashEl = event.currentTarget;
+    const layoutRowEl = sashEl.closest('.workspace-layout-row');
+    const pointerId = event.pointerId;
+    startRef.current = { x: event.clientX, width, latestWidth: width };
     cleanupRef.current?.();
+
+    sashEl.setAttribute('data-dragging', 'true');
+    layoutRowEl?.setAttribute('data-sidebar-resizing', 'true');
+    try {
+      sashEl.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore synthetic PointerEvents without active capture state.
+    }
+    onResizeStart?.();
 
     const handleWindowPointerMove = (moveEvent: PointerEvent) => {
       const start = startRef.current;
@@ -402,20 +661,37 @@ export function WorkspaceSidebarSash({
         side === 'left'
           ? moveEvent.clientX - start.x
           : start.x - moveEvent.clientX;
-      onWidthChange(start.width + delta);
+      const nextWidth = start.width + delta;
+      start.latestWidth = nextWidth;
+      onWidthChange(nextWidth);
     };
     const stopDragging = () => {
+      const finalWidth = startRef.current?.latestWidth;
       startRef.current = null;
       cleanupRef.current?.();
       cleanupRef.current = null;
+      if (typeof finalWidth === 'number') {
+        onResizeEnd?.(finalWidth);
+      }
     };
     window.addEventListener('pointermove', handleWindowPointerMove, true);
     window.addEventListener('pointerup', stopDragging, true);
     window.addEventListener('pointercancel', stopDragging, true);
+    window.addEventListener('blur', stopDragging);
     cleanupRef.current = () => {
+      sashEl.removeAttribute('data-dragging');
+      layoutRowEl?.removeAttribute('data-sidebar-resizing');
+      try {
+        if (sashEl.hasPointerCapture?.(pointerId)) {
+          sashEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore pointer capture release errors.
+      }
       window.removeEventListener('pointermove', handleWindowPointerMove, true);
       window.removeEventListener('pointerup', stopDragging, true);
       window.removeEventListener('pointercancel', stopDragging, true);
+      window.removeEventListener('blur', stopDragging);
     };
   };
 

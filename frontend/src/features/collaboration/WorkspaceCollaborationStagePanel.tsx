@@ -6,14 +6,17 @@ import { useBotsQuery } from '@/features/bots/api';
 import { GlobalBotsWorkbench } from '@/features/bots/shell';
 import { GlobalGroupWorkbench, useGlobalGroups } from '@/features/groups';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
+import {
+  botCollaborationPanelId,
+  groupCollaborationPanelId,
+  parseCollaborationPanelId,
+} from './collaborationPanelId';
 
-export function botCollaborationPanelId(botId: string): string {
-  return `${PANEL_IDS.COLLABORATION_SPACE}:bot:${botId}`;
-}
-
-export function groupCollaborationPanelId(groupId: string): string {
-  return `${PANEL_IDS.COLLABORATION_SPACE}:group:${groupId}`;
-}
+export {
+  botCollaborationPanelId,
+  groupCollaborationPanelId,
+  parseCollaborationPanelId,
+};
 
 export interface WorkspaceCollaborationStageParams {
   __component?: string;
@@ -25,6 +28,20 @@ export interface WorkspaceCollaborationStageParams {
   initialTaskCreateKind?: 'event' | 'schedule' | null;
   createTaskNonce?: number;
   sectionNonce?: number;
+}
+
+function mergeStageParams(
+  prev: WorkspaceCollaborationStageParams,
+  incoming: WorkspaceCollaborationStageParams | null | undefined
+): WorkspaceCollaborationStageParams {
+  if (!incoming) return prev;
+  const merged: Record<string, unknown> = { ...prev, ...incoming };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === undefined) {
+      delete merged[key];
+    }
+  }
+  return merged as WorkspaceCollaborationStageParams;
 }
 
 export default function WorkspaceCollaborationStagePanel(
@@ -46,7 +63,12 @@ export default function WorkspaceCollaborationStagePanel(
     const api = props?.api;
     if (!api?.onDidParametersChange) return;
     const disposable = api.onDidParametersChange((nextParams) => {
-      setPanelParams((nextParams as WorkspaceCollaborationStageParams) ?? {});
+      setPanelParams((prev) =>
+        mergeStageParams(
+          prev,
+          nextParams as WorkspaceCollaborationStageParams | null | undefined
+        )
+      );
     });
     return () => disposable.dispose();
   }, [props?.api]);
@@ -152,18 +174,31 @@ export default function WorkspaceCollaborationStagePanel(
     [panelParams, props?.api]
   );
 
-  const botId =
+  const parsedPanelId = parseCollaborationPanelId(props?.api?.id);
+  const explicitBotId =
     typeof panelParams.botId === 'string' && panelParams.botId.length > 0
       ? panelParams.botId
       : null;
-  const groupId =
+  const explicitGroupId =
     typeof panelParams.spaceId === 'string' && panelParams.spaceId.length > 0
       ? panelParams.spaceId
       : null;
 
   const isBotMode =
     panelParams.targetType === 'bot' ||
-    (botId !== null && panelParams.targetType !== 'group');
+    (panelParams.targetType !== 'group' &&
+      (explicitBotId !== null || parsedPanelId?.targetType === 'bot'));
+
+  const botId =
+    explicitBotId ??
+    (isBotMode && parsedPanelId?.targetType === 'bot'
+      ? parsedPanelId.botId
+      : null);
+  const groupId =
+    explicitGroupId ??
+    (!isBotMode && parsedPanelId?.targetType === 'group'
+      ? parsedPanelId.groupId
+      : null);
 
   const resolvedTitle = isBotMode
     ? bots.find((b) => b.id === botId)?.name
@@ -183,6 +218,7 @@ export default function WorkspaceCollaborationStagePanel(
     >
       {isBotMode ? (
         <GlobalBotsWorkbench
+          key={botId ?? 'default-bot'}
           initialBotId={botId}
           initialSection={panelParams.initialSection ?? null}
           initialSelectedItemId={panelParams.initialSelectedItemId ?? null}
@@ -197,6 +233,7 @@ export default function WorkspaceCollaborationStagePanel(
         />
       ) : (
         <GlobalGroupWorkbench
+          key={groupId ?? 'default-group'}
           initialGroupId={groupId}
           initialSection={panelParams.initialSection ?? null}
           sectionNonce={panelParams.sectionNonce}

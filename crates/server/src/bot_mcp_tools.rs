@@ -1249,7 +1249,7 @@ async fn handle_connector_offer(
             "A 'Connect Google' service offer card is now displayed inline in chat. Keep your reply concise: tell the owner the connection card is ready and wait for them to click 'Connect Google' (once they pick a setup mode and services, Dimo will notify you to drive the run via `google_setup_control`). Do NOT tell them to open Connectors settings or paste credentials in chat.".to_string()
         } else {
             format!(
-                "A 'Connect {}' service offer card is now displayed inline in chat. Keep your reply concise: tell the owner the connection card is ready; do NOT tell them to open Connectors settings or paste credentials in chat.",
+                "A 'Connect {}' service offer card is now displayed inline in chat. Keep your reply concise (1-2 sentences): tell the owner the connection card is ready and they can click Connect directly inside the card. Do NOT ask them to create OAuth apps manually, enter Client ID/Secret, open Connectors settings, or paste credentials in chat.",
                 builtin.display_name()
             )
         }

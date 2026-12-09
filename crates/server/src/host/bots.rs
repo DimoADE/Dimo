@@ -11,7 +11,8 @@ use std::{
 use agents::ConversationFileRef;
 use api_types::bot_v2::{
     BotHostEvent, BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOAuthStartRequest,
-    ConnectorOwnerKind, ConnectorSetupStartRequest, ConnectorTokenConnectRequest,
+    ConnectorOwnerKind, ConnectorProviderProbeRequest, ConnectorQuickConnectRequest,
+    ConnectorSetupStartRequest, ConnectorTokenConnectRequest,
     CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GoogleSetupAnswerRequest,
     GoogleSetupImportKeyRequest, GoogleSetupStartOAuthRequest, GoogleSetupStartRequest,
     GoogleSetupStopRequest, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
@@ -39,7 +40,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 74 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 76 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -83,6 +84,8 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ConnectorOAuthStart
             | DomainCommand::BotV2ConnectorOAuthStatus
             | DomainCommand::BotV2ConnectorTokenConnect
+            | DomainCommand::BotV2ConnectorProviderProbe
+            | DomainCommand::BotV2ConnectorQuickConnect
             | DomainCommand::BotV2GoogleSetupGet
             | DomainCommand::BotV2GoogleSetupStart
             | DomainCommand::BotV2GoogleSetupAnswer
@@ -797,6 +800,22 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             bots.evict_connector_binding_stdio(&result.binding.binding_id)
                 .await;
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorProviderProbe => {
+            let input: ConnectorProviderProbeRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .connector_provider_probe(&input.bot_id, &input.provider)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorQuickConnect => {
+            let input: ConnectorQuickConnectRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .connector_quick_connect(input)
+                .await
+                .map_err(map_bot_error)?;
             to_json(result)
         }
         DomainCommand::BotV2GoogleSetupGet => {
@@ -1673,8 +1692,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            74,
-            "expected all 74 bot_v2.* + group_v2.* DomainCommands"
+            76,
+            "expected all 76 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -15,9 +16,11 @@ import {
   AlertCircle,
   Archive,
   ArrowUpRight,
+  AtSign,
   Check,
   ChevronDown,
   FileText,
+  Forward,
   History,
   Image as ImageIcon,
   Loader2,
@@ -45,6 +48,7 @@ import type {
   TimelineRow,
 } from 'shared/types';
 
+import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
 import {
@@ -58,17 +62,18 @@ import { Button } from '@/components/ui/button';
 import {
   deriveFallbackGroupAvatars,
   getBotAvatar,
-  toggleBotMessageReaction,
   useBotAvatarVersion,
-  useBotMessageReactions,
   useGroupTagHue,
 } from '@/features/bots/api/botAvatarStore';
-import {
-  formatCompactRelativeTime,
-  formatLocaleDateTime,
-} from '@/features/bots/api/botFormatters';
+import { formatCompactRelativeTime } from '@/features/bots/api/botFormatters';
 import { CollaborationComposerContextFooter } from '@/features/bots/chat/CollaborationComposerContextFooter';
 import { CollaborationV2Composer } from '@/features/bots/chat/CollaborationV2Composer';
+import { ForwardMessageDialog } from '@/features/bots/chat/ForwardMessageDialog';
+import {
+  formatForwardedTargetsLabel,
+  useScopeMessageForwards,
+  type ForwardedTargetRecord,
+} from '@/features/bots/chat/forwardedMessage';
 import { sessionStatusTone } from '@/features/bots/lib/botUiUtils';
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
@@ -91,6 +96,10 @@ import {
   dimoTurnIdFromTimelineRowId,
   isTimelineTurnInFlight,
 } from '@/components/NormalizedConversation/timelineMemoHelpers';
+import {
+  loadUserMessageImageSrc,
+  resolveWorkspaceVibeImagePath,
+} from '@/components/NormalizedConversation/userMessageImages';
 import { createConversationApi } from '@/features/conversation/conversationApi';
 import type { ConversationTimelineTurn } from '@/features/conversation/conversationStore';
 import {
@@ -99,7 +108,11 @@ import {
 } from '@/features/conversation/runtimeStatus';
 import { useConversationTimeline } from '@/features/conversation/useConversationTimeline';
 import type { PromptEnhancementContextMessage } from '@/lib/api/config';
-import { isDirectBrowserDisplayUrl } from '@/lib/hostAsset';
+import {
+  hostFileSrc,
+  isDirectBrowserDisplayUrl,
+  releaseHostFileSrc,
+} from '@/lib/hostAsset';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
 
@@ -189,12 +202,105 @@ function isInlineImageUrl(value: string): boolean {
   );
 }
 
+function GroupUserImageAttachment({
+  entryId,
+  idx,
+  imagePath,
+  label,
+  workspacePaths,
+}: {
+  entryId: string;
+  idx: number;
+  imagePath: string;
+  label: string;
+  workspacePaths: readonly string[];
+}) {
+  const inlineUrl = isInlineImageUrl(imagePath) ? imagePath : null;
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(inlineUrl);
+  const [failed, setFailed] = useState(false);
+
+  const candidatePaths = useMemo(() => {
+    if (inlineUrl) return [];
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const workspacePath of workspacePaths) {
+      const candidate = resolveWorkspaceVibeImagePath(workspacePath, imagePath);
+      if (candidate && !seen.has(candidate)) {
+        seen.add(candidate);
+        paths.push(candidate);
+      }
+    }
+    return paths;
+  }, [imagePath, inlineUrl, workspacePaths]);
+
+  useEffect(() => {
+    setFailed(false);
+    if (inlineUrl) {
+      setResolvedUrl(inlineUrl);
+      return;
+    }
+    if (candidatePaths.length === 0) {
+      setResolvedUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+    let acquiredPath: string | null = null;
+    void loadUserMessageImageSrc(candidatePaths, hostFileSrc).then((loaded) => {
+      if (cancelled) {
+        if (loaded) releaseHostFileSrc(loaded.path);
+        return;
+      }
+      if (!loaded) {
+        setResolvedUrl(null);
+        return;
+      }
+      acquiredPath = loaded.path;
+      setResolvedUrl(loaded.url);
+    });
+
+    return () => {
+      cancelled = true;
+      if (acquiredPath) {
+        releaseHostFileSrc(acquiredPath);
+      }
+    };
+  }, [candidatePaths, inlineUrl]);
+
+  const thumbUrl = !failed ? (inlineUrl ?? resolvedUrl) : null;
+
+  return (
+    <div
+      data-testid={`group-chat-msg-image-${entryId}-${idx}`}
+      title={imagePath}
+      className="inline-flex max-w-[240px] items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-1.5 text-xs text-foreground"
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={label}
+          onError={() => setFailed(true)}
+          className="h-10 w-10 shrink-0 rounded object-cover"
+        />
+      ) : (
+        <ImageIcon
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+      )}
+      <span className="truncate font-medium">{label}</span>
+    </div>
+  );
+}
+
 function GroupUserMessageAttachments({
   entryId,
   attachments,
+  workspacePaths = [],
 }: {
   entryId: string;
   attachments: GroupChatSendAttachments;
+  workspacePaths?: readonly string[];
 }) {
   const { t } = useTranslation('bots');
   const images = attachments.images ?? [];
@@ -212,28 +318,15 @@ function GroupUserMessageAttachments({
           t('groups.chat.imageAttachmentPlaceholder', {
             defaultValue: 'Image attachment',
           });
-        const showThumb = isInlineImageUrl(imagePath);
         return (
-          <div
+          <GroupUserImageAttachment
             key={`img-${idx}-${imagePath}`}
-            data-testid={`group-chat-msg-image-${entryId}-${idx}`}
-            title={imagePath}
-            className="inline-flex max-w-[240px] items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-1.5 text-xs text-foreground"
-          >
-            {showThumb ? (
-              <img
-                src={imagePath}
-                alt={label}
-                className="h-10 w-10 shrink-0 rounded object-cover"
-              />
-            ) : (
-              <ImageIcon
-                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-            )}
-            <span className="truncate font-medium">{label}</span>
-          </div>
+            entryId={entryId}
+            idx={idx}
+            imagePath={imagePath}
+            label={label}
+            workspacePaths={workspacePaths}
+          />
         );
       })}
       {fileRefs.map((ref, idx) => {
@@ -502,6 +595,18 @@ interface GroupMemberTurnReplyProps {
     phase: MemberReplyPhase,
     wasLive: boolean
   ) => void;
+  forwardedTo?: readonly ForwardedTargetRecord[] | null;
+  onReplyContextMenu?: (
+    event: MouseEvent<HTMLElement>,
+    messageId: string,
+    content: string,
+    sourceLabel: string
+  ) => void;
+  onAvatarContextMenu?: (
+    event: MouseEvent<HTMLElement>,
+    botId: string,
+    botLabel: string
+  ) => void;
 }
 
 const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
@@ -518,6 +623,9 @@ const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   retryDisabled = false,
   retryTitle,
   onStatusChange,
+  forwardedTo = null,
+  onReplyContextMenu,
+  onAvatarContextMenu,
 }: GroupMemberTurnReplyProps) {
   const { t } = useTranslation('bots');
   const transport = useBackendTransport();
@@ -759,123 +867,205 @@ const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
     void avatarVersion;
     return getBotAvatar(turn.botId, botLabel);
   }, [avatarVersion, botLabel, turn.botId]);
+  const agentId = bot?.defaultAgentId ?? null;
+  const resolvedModelText =
+    bot?.defaultModel || (agentId ? getAgentName(agentId) : '');
+  const replyMessageId = `${turn.botId}:${turn.turnId}`;
+  const forwardedLabel = useMemo(
+    () =>
+      forwardedTo && forwardedTo.length > 0
+        ? formatForwardedTargetsLabel(forwardedTo, t)
+        : '',
+    [forwardedTo, t]
+  );
 
   return (
-    <div
-      className="mt-2 flex flex-col gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-content)] px-3 py-2"
+    <article
+      className="collaboration-message"
       data-testid={`group-member-reply-${turn.botId}-${turn.turnId}`}
       data-reply-phase={phase}
       data-live-active={liveActive ? 'true' : 'false'}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <MemberBotAvatar
-            config={avatar}
-            animated={phase === 'replying'}
-            className="h-5 w-5 shrink-0"
-          />
-          <span className="truncate text-xs font-medium text-foreground">
-            {botLabel}
-          </span>
-          {turnErrorMessage !== null ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.1)] px-1.5 py-0.5 text-2xs font-medium text-[var(--status-danger-text)]">
-              <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" />
-              <span>
-                {t('chat.turnFailed', { defaultValue: 'Response failed' })}
-              </span>
-            </span>
-          ) : phase !== 'completed' ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-2xs text-muted-foreground">
-              {phase === 'replying' ? (
-                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-              ) : null}
-              <span>
-                {phase === 'replying'
-                  ? t('groups.chat.memberReplying')
-                  : t('groups.chat.memberWaiting')}
-              </span>
-            </span>
-          ) : null}
-        </div>
-        {onNavigateToBot ? (
-          <button
-            type="button"
-            onClick={() => onNavigateToBot(turn.botId)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground"
+      <div className="collaboration-message-row">
+        <div className="collaboration-message-avatar-slot">
+          <span
+            className="collaboration-message-avatar"
+            data-testid={`group-member-avatar-${turn.botId}-${turn.turnId}`}
+            data-message-context-menu={onAvatarContextMenu ? 'true' : undefined}
+            onContextMenu={
+              onAvatarContextMenu
+                ? (event) => onAvatarContextMenu(event, turn.botId, botLabel)
+                : undefined
+            }
           >
-            <span>{t('groups.chat.openBot', { name: botLabel })}</span>
-            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-          </button>
-        ) : null}
-      </div>
-
-      {reply?.text ? (
-        <SpaceMessageBody
-          fromYou={false}
-          text={reply.text}
-          streaming={reply.streaming}
-        />
-      ) : null}
-
-      {turnErrorMessage !== null ? (
-        <div
-          role="alert"
-          data-testid={`group-member-turn-error-${turn.botId}-${turn.turnId}`}
-          className="flex items-start justify-between gap-2 rounded-md border border-[hsl(var(--destructive)/0.25)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-2 text-xs text-[var(--status-danger-text)]"
-        >
-          <div className="flex min-w-0 items-start gap-1.5">
-            <AlertCircle
-              className="mt-0.5 h-3.5 w-3.5 shrink-0"
-              aria-hidden="true"
+            <MemberBotAvatar
+              config={avatar}
+              animated={phase === 'replying'}
+              sessionActive={phase === 'replying'}
+              className="h-10 w-10"
             />
-            <span className="break-words">{turnErrorMessage}</span>
-          </div>
-          {onRetry || (onRetryEntry && entry) ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              disabled={retryDisabled}
-              title={retryTitle}
-              data-testid={`group-member-retry-${turn.botId}-${turn.turnId}`}
-              onClick={() => {
-                if (onRetry) {
-                  onRetry();
-                } else if (onRetryEntry && entry) {
-                  void onRetryEntry(entry);
-                }
-              }}
-              className="shrink-0"
+          </span>
+        </div>
+
+        <div
+          className="collaboration-message-main"
+          data-message-context-menu={
+            reply?.text && onReplyContextMenu ? 'true' : undefined
+          }
+          onContextMenu={
+            reply?.text && onReplyContextMenu
+              ? (event) =>
+                  onReplyContextMenu(event, replyMessageId, reply.text, botLabel)
+              : undefined
+          }
+        >
+          <div className="group/header collaboration-message-header">
+            <p
+              className="collaboration-message-name"
+              style={{ color: avatar.color }}
             >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span>{t('common.retry', { defaultValue: 'Retry' })}</span>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+              {botLabel}
+            </p>
+            {agentId || resolvedModelText ? (
+              <span className="collaboration-message-agent-meta">
+                {agentId ? (
+                  <AgentIcon
+                    agent={agentId}
+                    className="collaboration-message-agent-icon h-3.5 w-3.5 shrink-0"
+                  />
+                ) : null}
+                {resolvedModelText ? (
+                  <span className="collaboration-message-model-label">
+                    {resolvedModelText}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+            {turnErrorMessage !== null ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.1)] px-1.5 py-0.5 text-2xs font-medium text-[var(--status-danger-text)]">
+                <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>
+                  {t('chat.turnFailed', { defaultValue: 'Response failed' })}
+                </span>
+              </span>
+            ) : null}
+            {onNavigateToBot ? (
+              <button
+                type="button"
+                aria-label={t('groups.chat.openBot', { name: botLabel })}
+                title={t('groups.chat.openBot', { name: botLabel })}
+                onClick={() => onNavigateToBot(turn.botId)}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1 py-0.5 text-2xs text-muted-foreground opacity-0 transition-opacity hover:bg-[var(--surface-control-hover)] hover:text-foreground focus-visible:opacity-100 group-hover/header:opacity-100"
+              >
+                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
 
-      {hasPendingInteraction ? (
-        <div
-          className="mt-1 flex flex-col gap-1.5"
-          data-testid={`group-member-interactions-${turn.botId}-${turn.turnId}`}
-        >
-          {permissionStackItems.length > 0 ? (
-            <PermissionRequestStack items={permissionStackItems} />
-          ) : null}
-          {pendingQuestions.map((question) => (
-            <AgentQuestionCard
-              key={question.question_id}
-              request={question}
-              responding={respondingQuestionId === question.question_id}
-              onRespond={handleRespondQuestion}
-              onDismiss={(qId) =>
-                setDismissedQuestionIds((prev) => new Set(prev).add(qId))
-              }
+          {reply?.text ? (
+            <SpaceMessageBody
+              fromYou={false}
+              text={reply.text}
+              streaming={reply.streaming}
             />
-          ))}
+          ) : turnErrorMessage === null && phase !== 'completed' ? (
+            <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
+              <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
+                <div className="collaboration-bubble-shell">
+                  <div className="conv-assistant-body collaboration-member-bubble text-muted-foreground animate-pulse">
+                    <span
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                      data-testid={`group-member-reply-status-${turn.botId}-${turn.turnId}`}
+                    >
+                      {phase === 'replying' ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 shrink-0 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span>
+                        {phase === 'replying'
+                          ? t('groups.chat.memberReplying')
+                          : t('groups.chat.memberWaiting')}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {forwardedLabel ? (
+            <div
+              data-testid={`message-forwarded-to-badge-${replyMessageId}`}
+              className="mt-1 inline-flex items-center gap-1 px-1 text-[11px] text-muted-foreground"
+            >
+              <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{forwardedLabel}</span>
+            </div>
+          ) : null}
+
+          {turnErrorMessage !== null ? (
+            <div
+              role="alert"
+              data-testid={`group-member-turn-error-${turn.botId}-${turn.turnId}`}
+              className="mt-1 flex items-start justify-between gap-2 rounded-md border border-[hsl(var(--destructive)/0.25)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-2 text-xs text-[var(--status-danger-text)]"
+            >
+              <div className="flex min-w-0 items-start gap-1.5">
+                <AlertCircle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="break-words">{turnErrorMessage}</span>
+              </div>
+              {onRetry || (onRetryEntry && entry) ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  disabled={retryDisabled}
+                  title={retryTitle}
+                  data-testid={`group-member-retry-${turn.botId}-${turn.turnId}`}
+                  onClick={() => {
+                    if (onRetry) {
+                      onRetry();
+                    } else if (onRetryEntry && entry) {
+                      void onRetryEntry(entry);
+                    }
+                  }}
+                  className="shrink-0"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('common.retry', { defaultValue: 'Retry' })}</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {hasPendingInteraction ? (
+            <div
+              className="mt-1 flex flex-col gap-1.5"
+              data-testid={`group-member-interactions-${turn.botId}-${turn.turnId}`}
+            >
+              {permissionStackItems.length > 0 ? (
+                <PermissionRequestStack items={permissionStackItems} />
+              ) : null}
+              {pendingQuestions.map((question) => (
+                <AgentQuestionCard
+                  key={question.question_id}
+                  request={question}
+                  responding={respondingQuestionId === question.question_id}
+                  onRespond={handleRespondQuestion}
+                  onDismiss={(qId) =>
+                    setDismissedQuestionIds((prev) => new Set(prev).add(qId))
+                  }
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
-      ) : null}
-    </div>
+      </div>
+    </article>
   );
 });
 
@@ -917,7 +1107,7 @@ export function GroupChatPanel({
   onOpenMembers,
   onOpenCustomize,
 }: GroupChatPanelProps) {
-  const { t, i18n } = useTranslation('bots');
+  const { t } = useTranslation('bots');
   const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const transport = useBackendTransport();
   const historyQuery = useGroupChatMessages(groupId);
@@ -934,8 +1124,8 @@ export function GroupChatPanel({
   const updateGroup = useUpdateGlobalGroup();
   const avatarVersion = useBotAvatarVersion();
   const tagHue = useGroupTagHue(groupId);
-  const reactionScopeKey = `group:${groupId}`;
-  const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
+  const forwardScopeKey = `group:${groupId}`;
+  const forwardsByMessageId = useScopeMessageForwards(forwardScopeKey);
 
   const [pendingEntries, setPendingEntries] = useState<GroupChatEntry[]>([]);
   const [attachmentsByMessageId, setAttachmentsByMessageId] = useState<
@@ -961,6 +1151,11 @@ export function GroupChatPanel({
     x: number;
     y: number;
     items: ProductContextMenuItem[];
+  } | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<{
+    id: string;
+    content: string;
+    sourceLabel: string;
   } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
@@ -1241,14 +1436,6 @@ export function GroupChatPanel({
     return [...persisted, ...remainingPending];
   }, [attachmentsByMessageId, groupId, historyQuery.data, pendingEntries]);
 
-  const formattedEntryTimestamps = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const entry of entries) {
-      map.set(entry.id, formatLocaleDateTime(entry.createdAt, i18n.language));
-    }
-    return map;
-  }, [entries, i18n.language]);
-
   const hasEntries = entries.length > 0;
   const hasMembers = memberships.length > 0;
 
@@ -1396,6 +1583,19 @@ export function GroupChatPanel({
     [botsById, memberships]
   );
 
+  const memberWorkspacePaths = useMemo(() => {
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const { bot } of memberBots) {
+      const home = bot.homePath?.trim();
+      if (home && !seen.has(home)) {
+        seen.add(home);
+        paths.push(home);
+      }
+    }
+    return paths;
+  }, [memberBots]);
+
   const memberAvatars = useMemo(() => {
     void avatarVersion;
     const resolved = memberBots.map(({ bot }) => getBotAvatar(bot.id, bot.name));
@@ -1512,16 +1712,107 @@ export function GroupChatPanel({
           defaultValue: 'Image attachment',
         });
       const items = buildMessageBubbleMenuItems({
-        canCopyRequestId: Boolean(entry.id),
-        onReact: (emoji) =>
-          toggleBotMessageReaction(reactionScopeKey, entry.id, emoji),
         onReply: () => setReplyingTo({ id: entry.id, text: replyPreview }),
         onCopy: () => void copyText(entry.content),
-        onCopyRequestId: () => void copyText(entry.id),
+        onForward: entry.content.trim()
+          ? () =>
+              setForwardingMessage({
+                id: entry.id,
+                content: entry.content,
+                sourceLabel: groupName,
+              })
+          : undefined,
       });
       setBubbleMenu({ x: event.clientX, y: event.clientY, items });
     },
-    [reactionScopeKey, t]
+    [groupName, t]
+  );
+
+  const openMemberReplyContextMenu = useCallback(
+    (
+      event: MouseEvent<HTMLElement>,
+      messageId: string,
+      content: string,
+      sourceLabel: string
+    ) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const items = buildMessageBubbleMenuItems({
+        onReply: () => setReplyingTo({ id: messageId, text: content }),
+        onCopy: () => void copyText(content),
+        onForward: content.trim()
+          ? () =>
+              setForwardingMessage({
+                id: messageId,
+                content,
+                sourceLabel,
+              })
+          : undefined,
+      });
+      setBubbleMenu({ x: event.clientX, y: event.clientY, items });
+    },
+    []
+  );
+
+  const openMemberAvatarContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>, botId: string, botLabel: string) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const targetBot = botsById.get(botId);
+      const mentionToken = targetBot ? getBotMentionToken(targetBot) : botLabel;
+      const targetAvatar = getBotAvatar(botId, botLabel);
+      const items: ProductContextMenuItem[] = [
+        {
+          id: 'mention-member',
+          label: t('groups.chat.mentionMember', {
+            name: botLabel,
+            defaultValue: `Mention ${botLabel}`,
+          }),
+          labelNode: (
+            <span
+              className="inline-flex min-w-0 items-center gap-1.5"
+              data-testid={`group-avatar-menu-mention-${botId}`}
+            >
+              <MemberBotAvatar
+                config={targetAvatar}
+                animated={false}
+                className="h-4 w-4 shrink-0"
+              />
+              <span
+                className="truncate font-medium"
+                style={{ color: targetAvatar.color }}
+              >
+                {botLabel}
+              </span>
+            </span>
+          ),
+          icon: AtSign,
+          onSelect: () => {
+            const mention = `@${mentionToken} `;
+            const current = draftRef.current;
+            const next = !current
+              ? mention
+              : /\s$/.test(current)
+                ? `${current}${mention}`
+                : `${current} ${mention}`;
+            replaceDraftRef.current?.(next);
+          },
+        },
+        {
+          id: 'open-member-main-chat',
+          label: t('groups.chat.openMemberMainChat', {
+            defaultValue: 'Open main chat',
+          }),
+          icon: MessageSquare,
+          disabled: !onNavigateToBot,
+          onSelect: () => {
+            onNavigateToBot?.(botId);
+          },
+        },
+      ];
+      setBubbleMenu({ x: event.clientX, y: event.clientY, items });
+    },
+    [botsById, getBotMentionToken, onNavigateToBot, t]
   );
 
   const handleSend = async (
@@ -2025,6 +2316,14 @@ export function GroupChatPanel({
                             key={bot.id}
                             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-content)] px-2 py-1 text-xs text-foreground"
                             data-testid={`group-welcome-member-${bot.id}`}
+                            data-message-context-menu="true"
+                            onContextMenu={(event) =>
+                              openMemberAvatarContextMenu(
+                                event,
+                                bot.id,
+                                bot.name
+                              )
+                            }
                           >
                             <MemberBotAvatar
                               config={getBotAvatar(bot.id, bot.name)}
@@ -2100,154 +2399,153 @@ export function GroupChatPanel({
                   if (entry.isInternalEvent && totalTurns === 0) {
                     return null;
                   }
-                  const completedTurns = entry.dispatchedTurns.filter(
-                    (turn) =>
-                      replyPhases[`${turn.botId}:${turn.turnId}`] === 'completed'
-                  ).length;
                   const isRecent = entryIndex >= entries.length - 2;
                   const hasText = entry.content.trim().length > 0;
                   const entryHasAttachments = hasEntryAttachments(
                     entry.attachments
                   );
                   const entryCanRetry = canRetryGroupEntry(entry);
+                  const entryForwards = forwardsByMessageId[entry.id] ?? null;
+                  const entryForwardedLabel =
+                    entryForwards && entryForwards.length > 0
+                      ? formatForwardedTargetsLabel(entryForwards, t)
+                      : '';
 
                   return (
-                    <article
-                      key={entry.id}
-                      className="collaboration-message"
-                      data-testid={`group-chat-msg-${entry.id}`}
-                      data-message-id={entry.id}
-                      onContextMenu={
-                        entry.isInternalEvent
-                          ? undefined
-                          : (event) => openEntryContextMenu(event, entry)
-                      }
-                    >
-                      {entry.isInternalEvent ? null : hasText ? (
-                        <>
-                          {entryHasAttachments && entry.attachments ? (
-                            <div className="mb-1.5">
+                    <Fragment key={entry.id}>
+                      {!entry.isInternalEvent ? (
+                        <article
+                          className="collaboration-message"
+                          data-testid={`group-chat-msg-${entry.id}`}
+                          data-message-id={entry.id}
+                          data-message-context-menu="true"
+                          onContextMenu={(event) =>
+                            openEntryContextMenu(event, entry)
+                          }
+                        >
+                          {hasText ? (
+                            <>
+                              {entryHasAttachments && entry.attachments ? (
+                                <div className="mb-1.5">
+                                  <GroupUserMessageAttachments
+                                    entryId={entry.id}
+                                    attachments={entry.attachments}
+                                    workspacePaths={memberWorkspacePaths}
+                                  />
+                                </div>
+                              ) : null}
+                              <SpaceMessageBody
+                                fromYou
+                                text={entry.content}
+                                deliveryStatus={entry.deliveryStatus}
+                                deliveryTickTestId={`group-chat-ticks-${entry.id}`}
+                              />
+                            </>
+                          ) : entryHasAttachments && entry.attachments ? (
+                            <div className="conv-entry-item conv-user-msg flex flex-col items-end gap-1.5">
                               <GroupUserMessageAttachments
                                 entryId={entry.id}
                                 attachments={entry.attachments}
+                                workspacePaths={memberWorkspacePaths}
                               />
+                              <div className="px-4">
+                                <GroupUserDeliveryTicks
+                                  status={entry.deliveryStatus}
+                                  testId={`group-chat-ticks-${entry.id}`}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="conv-entry-item conv-user-msg">
+                              <ChatMessage
+                                sender="user"
+                                density="compact"
+                                className="dimo-user-message"
+                              >
+                                <ChatMessageBubble className="conv-user-bubble">
+                                  <span
+                                    className="inline-flex items-center gap-1.5 text-xs italic opacity-85"
+                                    data-testid={`group-chat-msg-placeholder-${entry.id}`}
+                                  >
+                                    <ImageIcon
+                                      className="h-3.5 w-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {t(
+                                        'groups.chat.imageAttachmentPlaceholder',
+                                        {
+                                          defaultValue: 'Image attachment',
+                                        }
+                                      )}
+                                    </span>
+                                  </span>
+                                </ChatMessageBubble>
+                                <GroupUserDeliveryTicks
+                                  status={entry.deliveryStatus}
+                                  testId={`group-chat-ticks-${entry.id}`}
+                                />
+                              </ChatMessage>
+                            </div>
+                          )}
+
+                          {entryForwardedLabel ? (
+                            <div
+                              data-testid={`message-forwarded-to-badge-${entry.id}`}
+                              className="mt-1 flex items-center justify-end gap-1 px-1 text-[11px] text-muted-foreground"
+                            >
+                              <Forward
+                                className="h-3 w-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{entryForwardedLabel}</span>
                             </div>
                           ) : null}
-                          <SpaceMessageBody
-                            fromYou
-                            text={entry.content}
-                            deliveryStatus={entry.deliveryStatus}
-                            deliveryTickTestId={`group-chat-ticks-${entry.id}`}
-                            reactions={reactionsByMessageId[entry.id] ?? null}
-                          />
-                        </>
-                      ) : entryHasAttachments && entry.attachments ? (
-                        <div className="conv-entry-item conv-user-msg flex flex-col items-end gap-1.5">
-                          <GroupUserMessageAttachments
-                            entryId={entry.id}
-                            attachments={entry.attachments}
-                          />
-                          <div className="px-4">
-                            <GroupUserDeliveryTicks
-                              status={entry.deliveryStatus}
-                              testId={`group-chat-ticks-${entry.id}`}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="conv-entry-item conv-user-msg">
-                          <ChatMessage
-                            sender="user"
-                            density="compact"
-                            className="dimo-user-message"
-                          >
-                            <ChatMessageBubble className="conv-user-bubble">
-                              <span
-                                className="inline-flex items-center gap-1.5 text-xs italic opacity-85"
-                                data-testid={`group-chat-msg-placeholder-${entry.id}`}
-                              >
-                                <ImageIcon
-                                  className="h-3.5 w-3.5 shrink-0"
-                                  aria-hidden="true"
-                                />
-                                <span>
-                                  {t('groups.chat.imageAttachmentPlaceholder', {
-                                    defaultValue: 'Image attachment',
-                                  })}
-                                </span>
-                              </span>
-                            </ChatMessageBubble>
-                            <GroupUserDeliveryTicks
-                              status={entry.deliveryStatus}
-                              testId={`group-chat-ticks-${entry.id}`}
-                            />
-                          </ChatMessage>
-                        </div>
-                      )}
-
-                      {!entry.isInternalEvent &&
-                      entry.deliveryStatus === 'delivered' ? (
-                        <ul className="collaboration-receipts">
-                          <li className="collaboration-receipt">
-                            <span>
-                              {entry.routedBotIds.length > 0
-                                ? t('groups.chat.routedTo', {
-                                    count: entry.routedBotIds.length,
-                                  })
-                                : t('groups.chat.noBotsRouted')}
-                              {totalTurns > 0
-                                ? ` · ${t('groups.chat.repliesProgress', {
-                                    completed: completedTurns,
-                                    total: totalTurns,
-                                  })}`
-                                : ''}
-                              {' · '}
-                              {formattedEntryTimestamps.get(entry.id) ?? ''}
-                            </span>
-                          </li>
-                        </ul>
+                        </article>
                       ) : null}
 
-                      {totalTurns > 0 ? (
-                        <div className="flex flex-col gap-1 pt-1">
-                          {entry.dispatchedTurns.map((turn) => (
-                            <GroupMemberTurnReply
-                              key={`${turn.botId}-${turn.turnId}`}
-                              turn={turn}
-                              bot={botsById.get(turn.botId)}
-                              avatarVersion={avatarVersion}
-                              isRecent={isRecent}
-                              keepLive={trackedLiveTurns.has(
-                                `${turn.botId}:${turn.turnId}`
-                              )}
-                              isLatestForConversation={
-                                entryIndex ===
-                                latestTurnEntryIndexByConversation.get(
-                                  turn.conversationId
-                                )
-                              }
-                              onNavigateToBot={onNavigateToBot}
-                              entry={entry}
-                              onRetryEntry={handleRetryEntry}
-                              retryDisabled={
-                                sendGroupChat.isPending ||
-                                isInactiveGroup ||
-                                !entryCanRetry
-                              }
-                              retryTitle={
-                                !entryCanRetry
-                                  ? t('groups.chat.retryUnavailableHint', {
-                                      defaultValue:
-                                        'Re-attach the image to send again',
-                                    })
-                                  : undefined
-                              }
-                              onStatusChange={handleTurnStatusChange}
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                    </article>
+                      {entry.dispatchedTurns.map((turn) => (
+                        <GroupMemberTurnReply
+                          key={`${turn.botId}-${turn.turnId}`}
+                          turn={turn}
+                          bot={botsById.get(turn.botId)}
+                          avatarVersion={avatarVersion}
+                          isRecent={isRecent}
+                          keepLive={trackedLiveTurns.has(
+                            `${turn.botId}:${turn.turnId}`
+                          )}
+                          isLatestForConversation={
+                            entryIndex ===
+                            latestTurnEntryIndexByConversation.get(
+                              turn.conversationId
+                            )
+                          }
+                          onNavigateToBot={onNavigateToBot}
+                          entry={entry}
+                          onRetryEntry={handleRetryEntry}
+                          retryDisabled={
+                            sendGroupChat.isPending ||
+                            isInactiveGroup ||
+                            !entryCanRetry
+                          }
+                          retryTitle={
+                            !entryCanRetry
+                              ? t('groups.chat.retryUnavailableHint', {
+                                  defaultValue:
+                                    'Re-attach the image to send again',
+                                })
+                              : undefined
+                          }
+                          onStatusChange={handleTurnStatusChange}
+                          forwardedTo={
+                            forwardsByMessageId[`${turn.botId}:${turn.turnId}`] ??
+                            null
+                          }
+                          onReplyContextMenu={openMemberReplyContextMenu}
+                          onAvatarContextMenu={openMemberAvatarContextMenu}
+                        />
+                      ))}
+                    </Fragment>
                   );
                 })}
                 <GroupInlineInteractiveCards
@@ -2287,6 +2585,17 @@ export function GroupChatPanel({
               ariaLabel={t('chat.messageActions')}
             />
           ) : null}
+
+          <ForwardMessageDialog
+            open={forwardingMessage !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setForwardingMessage(null);
+            }}
+            scopeKey={forwardScopeKey}
+            messageId={forwardingMessage?.id ?? ''}
+            content={forwardingMessage?.content ?? ''}
+            sourceLabel={forwardingMessage?.sourceLabel ?? groupName}
+          />
         </div>
 
         {!atBottom && entries.length > 0 ? (

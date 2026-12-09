@@ -4,16 +4,26 @@ import type { AgentSessionControlsSnapshot } from 'shared/types';
 import { backendListen } from '@/lib/backendTransport';
 import { agentsApi } from './api';
 import {
+  invalidateAgentSessionControlsCaches,
   mergeCreateSessionControls,
   normalizeAgentType,
   sessionControlsQueryKey,
+  sessionControlsRefreshingQueryKey,
   sessionControlsSchemaQueryKey,
 } from './sessionControlsQuery';
+
+export type AgentCapabilityCatalogEventKind =
+  | 'updated'
+  | 'invalidated'
+  | 'refreshing'
+  | 'refresh_failed';
 
 export type AgentCapabilityCatalogUpdatedEvent = {
   agentId: string;
   providerInstanceId?: string | null;
-  controls: AgentSessionControlsSnapshot;
+  kind?: AgentCapabilityCatalogEventKind;
+  refreshing?: boolean;
+  controls?: AgentSessionControlsSnapshot | null;
 };
 
 function normalizeScopedInstance(
@@ -32,9 +42,46 @@ export function applyCapabilityCatalogUpdate(
   const normalizedAgent = normalizeAgentType(event.agentId);
   if (!normalizedAgent) return;
   const scopedInstance = normalizeScopedInstance(event.providerInstanceId);
+  const refreshingKey = sessionControlsRefreshingQueryKey(
+    normalizedAgent,
+    scopedInstance
+  );
+  const kind = event.kind ?? 'updated';
+
+  if (kind === 'refreshing') {
+    queryClient.setQueryData<boolean>(refreshingKey, true);
+    return;
+  }
+
+  if (kind === 'refresh_failed') {
+    queryClient.setQueryData<boolean>(refreshingKey, false);
+    return;
+  }
+
+  if (kind === 'invalidated') {
+    queryClient.setQueryData<boolean>(refreshingKey, Boolean(event.refreshing));
+    queryClient.setQueryData<AgentSessionControlsSnapshot | null>(
+      sessionControlsQueryKey(normalizedAgent, null, scopedInstance),
+      null
+    );
+    invalidateAgentSessionControlsCaches(
+      queryClient,
+      normalizedAgent,
+      scopedInstance
+    );
+    return;
+  }
+
+  if (!event.controls) {
+    queryClient.setQueryData<boolean>(refreshingKey, false);
+    return;
+  }
+
+  const controls = event.controls;
+  queryClient.setQueryData<boolean>(refreshingKey, false);
   queryClient.setQueryData(
     sessionControlsQueryKey(normalizedAgent, null, scopedInstance),
-    event.controls
+    controls
   );
   queryClient.setQueriesData<AgentSessionControlsSnapshot | null>(
     {
@@ -51,13 +98,18 @@ export function applyCapabilityCatalogUpdate(
         return keyInstance === scopedInstance;
       },
     },
-    () => event.controls
+    () => controls
   );
   queryClient.setQueryData<AgentSessionControlsSnapshot | null>(
     sessionControlsSchemaQueryKey(normalizedAgent, scopedInstance),
-    (existing) =>
-      mergeCreateSessionControls([event.controls, existing]) ?? event.controls
+    (existing) => mergeCreateSessionControls([controls, existing]) ?? controls
   );
+  void queryClient.invalidateQueries({
+    queryKey: ['agentCapabilityCatalogFreshness', normalizedAgent],
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ['agentSessionDefaults', normalizedAgent],
+  });
 }
 
 /**
@@ -78,10 +130,14 @@ export function useAgentCapabilityCatalogSync(): void {
     void backendListen<AgentCapabilityCatalogUpdatedEvent>(
       'agent-capability-catalog-updated',
       (payload) => {
-        if (!active || !payload?.agentId || !payload.controls) return;
-        receivedPushKeys.add(
-          cacheKeyFor(payload.agentId, payload.providerInstanceId)
-        );
+        if (!active || !payload?.agentId) return;
+        const kind = payload.kind ?? 'updated';
+        if (kind === 'updated' && !payload.controls) return;
+        if (kind === 'updated' || kind === 'invalidated') {
+          receivedPushKeys.add(
+            cacheKeyFor(payload.agentId, payload.providerInstanceId)
+          );
+        }
         applyCapabilityCatalogUpdate(queryClient, payload);
       }
     )
@@ -104,6 +160,8 @@ export function useAgentCapabilityCatalogSync(): void {
           applyCapabilityCatalogUpdate(queryClient, {
             agentId,
             providerInstanceId: null,
+            kind: 'updated',
+            refreshing: false,
             controls,
           });
         }

@@ -8,9 +8,15 @@ const { withNativeBuildEnv } = require('./cargo-path');
 const { applyLocalEnvFile } = require('./load-local-env');
 const { getPorts } = require('./setup-dev-environment');
 const {
+  formatBytes,
+  pruneRustTargetCache,
+} = require('./prune-rust-target-cache');
+const {
   applySidecarDevEnv,
   freeLockedSidecarOutputs,
+  rebuildHostSidecars,
   sidecarDebugBinary,
+  watchHostSidecars,
 } = require('./watch-host-sidecars');
 
 const WORKSPACE_ROOT = path.join(__dirname, '..');
@@ -252,19 +258,23 @@ async function main() {
   }
 
   if (shouldBuildServer || shouldBuildMcp) {
-    if (shouldBuildMcp) {
+    // Always compile dimo-server and dimo-mcp together in one Cargo invocation
+    // so dev sidecars never drift out of sync (e.g. CLI flag mismatches).
+    const buildMcpTogether = usingDefaultMcpBin && (shouldBuildMcp || shouldBuildServer);
+    const buildServerTogether = usingDefaultServerBin && (shouldBuildServer || shouldBuildMcp);
+    if (buildMcpTogether) {
       freeLockedSidecarOutputs({ repo: WORKSPACE_ROOT, env });
     }
     const cargoArgs = ['build'];
-    if (shouldBuildServer) {
+    if (buildServerTogether) {
       cargoArgs.push('-p', 'server', '--bin', 'dimo-server');
     }
-    if (shouldBuildMcp) {
+    if (buildMcpTogether) {
       cargoArgs.push('-p', 'dimo-mcp');
     }
     const targets = [
-      shouldBuildServer ? 'dimo-server' : null,
-      shouldBuildMcp ? 'dimo-mcp' : null,
+      buildServerTogether ? 'dimo-server' : null,
+      buildMcpTogether ? 'dimo-mcp' : null,
     ]
       .filter(Boolean)
       .join(' & ');
@@ -273,6 +283,14 @@ async function main() {
       cwd: WORKSPACE_ROOT,
       env,
     });
+
+    const targetDir = env.CARGO_TARGET_DIR || path.join(WORKSPACE_ROOT, 'target');
+    const pruned = pruneRustTargetCache({ targetDir });
+    if (pruned.removedBytes >= 50 * 1024 * 1024) {
+      console.log(
+        `[electron:dev] Pruned stale Cargo cache: ${formatBytes(pruned.removedBytes)} reclaimed.`
+      );
+    }
   }
 
   console.log('[electron:dev] Building @dimo/electron main & preload...');
@@ -306,9 +324,16 @@ async function main() {
 
   let electronProc = null;
   let shuttingDown = false;
+  const sidecarWatcher = usingDefaultMcpBin
+    ? watchHostSidecars({
+        repo: WORKSPACE_ROOT,
+        rebuild: () => rebuildHostSidecars({ repo: WORKSPACE_ROOT, env }),
+      })
+    : null;
   const cleanup = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    sidecarWatcher?.close();
     terminateTree(electronProc);
     terminateTree(viteProc);
   };

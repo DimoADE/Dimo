@@ -113,6 +113,7 @@ export function SessionCanvasFlow({
   );
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
+  const marqueeSelectingRef = useRef(false);
 
   const boardLifecycleRef = useRef<CanvasBoardLifecycleHandlers>({
     isDragActive: () => false,
@@ -136,6 +137,7 @@ export function SessionCanvasFlow({
     documentState: workspace.documentState,
     documentRef: workspace.documentRef,
     selectedIds,
+    marqueeSelectingRef,
     persist: workspace.persist,
     onPresentIdsChange,
     onWindowSessionIdsChange,
@@ -197,6 +199,8 @@ export function SessionCanvasFlow({
     documentRef: workspace.documentRef,
     flowNodeCacheRef: workspace.flowNodeCacheRef,
     zoomRef: workspace.zoomRef,
+    marqueeSelectingRef,
+    onMarqueeSelectionEnd: sessionSync.syncSelectedSession,
     nodes: sessionSync.nodes,
     allPlacedSessionIds: sessionSync.allPlacedSessionIds,
     runningSessionIds: sessionSync.runningSessionIds,

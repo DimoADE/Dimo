@@ -40,7 +40,10 @@ use services::services::{
 };
 use sha2::{Digest, Sha256};
 
-pub(crate) use self::diagnostics_and_env::{discover_profile_acp, probe_first_output_line};
+pub(crate) use self::{
+    account_catalog_sync::{ExplicitCatalogSyncAction, sync_catalog_after_explicit_change},
+    diagnostics_and_env::{discover_profile_acp, probe_first_output_line},
+};
 use self::{
     auth_projection::{
         bound_provider_has_credentials, bound_provider_id_for_env, preflight_auth_item,
@@ -903,12 +906,13 @@ async fn run_action_with_runtime(
             .set_account_signed_out(&agent_id, true)
             .await
             .map_err(internal_error)?;
-        account_catalog_sync::invalidate_catalog_and_stale_sessions(
+        account_catalog_sync::sync_catalog_after_explicit_change(
             pool,
             agent_runtime,
             &agent_id,
             None,
             "Agent 账号已退出",
+            account_catalog_sync::ExplicitCatalogSyncAction::InvalidateOnly,
         )
         .await;
         crate::host::events::current_host_events()

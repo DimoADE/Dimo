@@ -543,40 +543,16 @@ impl ServerApplicationDomains {
         instance_id: Option<&str>,
         message: &'static str,
     ) {
-        self.conversations
-            .agent_runtime
-            .mark_agent_sessions_config_stale(agent_id, message)
-            .await;
         let store = self.surface_host_store();
-        if let Err(error) = conversations::invalidate_open_capability_catalog_for_provider_instance(
+        crate::host::management::sync_catalog_after_explicit_change(
             store.pool(),
+            Some(&self.conversations.agent_runtime),
             agent_id,
             instance_id,
+            message,
+            crate::host::management::ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady,
         )
-        .await
-        {
-            tracing::warn!(%error, "failed to invalidate capability catalog");
-        }
-        if agents::catalog_refresh_policy_for_agent(agent_id.as_str())
-            == agents::CatalogRefreshPolicy::BackgroundNativeProbe
-        {
-            let runtime = self.conversations.agent_runtime.clone();
-            let agent_id = agent_id.clone();
-            let instance_id = instance_id.map(str::to_string);
-            tokio::spawn(async move {
-                if let Err(error) =
-                    conversations::refresh_open_capability_catalog_for_provider_instance(
-                        store.pool(),
-                        &runtime,
-                        &agent_id,
-                        instance_id.as_deref(),
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, "failed to refresh capability catalog in background");
-                }
-            });
-        }
+        .await;
     }
 
     pub(super) async fn agent_environment(&self, args: Value) -> Result<Value, ApplicationError> {
@@ -588,13 +564,22 @@ impl ServerApplicationDomains {
         &self,
         args: Value,
     ) -> Result<Value, ApplicationError> {
+        let instance_id =
+            crate::host::management::instance_scope::extract_provider_instance_id(&args);
         let store = self.surface_host_store();
         let (agent_id, view) =
             crate::host::management::dispatch_environment_write(store.pool(), args).await?;
-        self.conversations
-            .agent_runtime
-            .mark_agent_sessions_config_stale(&agent_id, "Agent 环境变量已更改")
-            .await;
+        if instance_id.is_none() {
+            let _ =
+                crate::host::management::persist_observed_authentication(store.pool(), &agent_id)
+                    .await;
+        }
+        self.after_agent_native_model_change(
+            &agent_id,
+            instance_id.as_deref(),
+            "Agent 环境变量已更改",
+        )
+        .await;
         Ok(view)
     }
 
@@ -614,33 +599,28 @@ impl ServerApplicationDomains {
         let preview: AuthModeSetArgs = parse(args.clone())?;
         let store = self.surface_host_store();
         let view = crate::host::management::dispatch_auth_mode_set(store.pool(), args).await?;
-        if let Err(error) = conversations::invalidate_open_capability_catalog_for_provider_instance(
-            store.pool(),
+        self.after_agent_native_model_change(
             &preview.agent_id,
             instance_id.as_deref(),
+            "Agent 鉴权模式已更改",
         )
-        .await
-        {
-            tracing::warn!(%error, "failed to invalidate capability catalog after auth mode change");
-        }
-        self.conversations
-            .agent_runtime
-            .mark_agent_sessions_config_stale(&preview.agent_id, "Agent 鉴权模式已更改")
-            .await;
+        .await;
         Ok(view)
     }
 
     pub(super) async fn dispatch_opencode_provider_mutation(
         &self,
+        raw_agent_id: Option<AgentId>,
         view: Value,
     ) -> Result<Value, ApplicationError> {
-        let agent_id = AgentId::parse("opencode").map_err(internal_error)?;
+        let agent_id = match raw_agent_id {
+            Some(id) => id,
+            None => AgentId::parse("opencode").map_err(internal_error)?,
+        };
         let store = self.surface_host_store();
         let _ =
             crate::host::management::persist_observed_authentication(store.pool(), &agent_id).await;
-        self.conversations
-            .agent_runtime
-            .mark_agent_sessions_config_stale(&agent_id, "OpenCode Provider 已更改")
+        self.after_agent_native_model_change(&agent_id, None, "OpenCode Provider 已更改")
             .await;
         Ok(view)
     }

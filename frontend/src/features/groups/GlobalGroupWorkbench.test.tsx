@@ -1187,17 +1187,74 @@ describe('GlobalGroupWorkbench', () => {
     const replyCard = await screen.findByTestId(
       'group-member-reply-bot-beta-turn-group-9'
     );
+    expect(replyCard).toHaveClass('collaboration-message');
     expect(
       await within(replyCard).findByText(
         'All SHA-256 signing hashes verified clean.'
       )
     ).toBeInTheDocument();
-    expect(await screen.findByText(/1\/1 replied/i)).toBeInTheDocument();
+    expect(screen.queryByText(/1\/1 replied/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Routed to/i)).not.toBeInTheDocument();
 
     expect(call).toHaveBeenCalledWith('group_v2.chat_list', {
       groupId: 'grp-release',
       limit: 100,
     });
+  });
+
+  it('opens a member context menu on right-clicking a Bot avatar in group chat to @mention or open its main chat', async () => {
+    const user = userEvent.setup();
+    const onNavigateToBot = vi.fn();
+    const { transport } = createGroupsTransport(seedDetails, seedItems, {
+      'grp-release': [
+        {
+          id: 'gmsg-avatar-1',
+          groupId: 'grp-release',
+          senderName: null,
+          content: '@Beta Reviewer check hashes',
+          routedBotIds: ['bot-beta'],
+          dispatchedTurns: [
+            {
+              botId: 'bot-beta',
+              conversationId: 'conv-group-beta',
+              turnId: 'turn-avatar-1',
+            },
+          ],
+          createdAt: '2026-12-03T10:00:00Z',
+        },
+      ],
+    });
+
+    renderWorkbench(transport, { onNavigateToBot });
+
+    const avatar = await screen.findByTestId(
+      'group-member-avatar-bot-beta-turn-avatar-1'
+    );
+    expect(avatar).toHaveAttribute('data-message-context-menu', 'true');
+
+    // 1. Right-click avatar -> @mention item displays Bot avatar + colored name (no duplicate @)
+    fireEvent.contextMenu(avatar, { clientX: 80, clientY: 120 });
+    const mentionItem = await screen.findByTestId(
+      'group-avatar-menu-mention-bot-beta'
+    );
+    expect(mentionItem).toHaveTextContent('Beta Reviewer');
+    expect(mentionItem.textContent).not.toContain('@');
+    expect(screen.getByText('Open main chat')).toBeInTheDocument();
+    await user.click(mentionItem);
+
+    const composer = screen.getByTestId('group-chat-composer');
+    const editor = composer.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+    expect(editor).not.toBeNull();
+    await waitFor(() => {
+      expect(editor.textContent).toContain('Beta Reviewer');
+    });
+
+    // 2. Right-click avatar again -> Open main chat navigates to the member Bot
+    fireEvent.contextMenu(avatar, { clientX: 80, clientY: 120 });
+    await user.click(await screen.findByText('Open main chat'));
+    expect(onNavigateToBot).toHaveBeenCalledWith('bot-beta');
   });
 
   it('forwards shared item selection and stops thinking on group turn_error', async () => {
@@ -2856,13 +2913,15 @@ describe('GlobalGroupWorkbench', () => {
       within(needsYouWrapper).getByTestId('group-card-attribution-bot-beta')
     ).toHaveTextContent('Beta Reviewer');
 
-    // Internal event message renders WITHOUT a user placeholder bubble or delivery receipts
-    const internalMsg = screen.getByTestId('group-chat-msg-msg-internal-wake');
+    // Internal event message renders WITHOUT a user bubble, placeholder, or delivery receipts
     expect(
-      within(internalMsg).queryByTestId('group-chat-msg-placeholder-msg-internal-wake')
+      screen.queryByTestId('group-chat-msg-msg-internal-wake')
     ).toBeNull();
     expect(
-      within(internalMsg).queryByTestId('group-chat-ticks-msg-internal-wake')
+      screen.queryByTestId('group-chat-msg-placeholder-msg-internal-wake')
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('group-chat-ticks-msg-internal-wake')
     ).toBeNull();
 
     // Clicking Connect Google preserves GroupChat origin
@@ -2895,5 +2954,78 @@ describe('GlobalGroupWorkbench', () => {
         }),
       });
     });
+  });
+
+  it('renders group member replying spinner and label inline on a single row inside the bubble', async () => {
+    const initialMessages = {
+      'grp-release': [
+        {
+          id: 'msg-pending-1',
+          groupId: 'grp-release',
+          senderName: null,
+          content: '你们好',
+          routedBotIds: ['bot-alpha'],
+          dispatchedTurns: [
+            {
+              botId: 'bot-alpha',
+              conversationId: 'conv-alpha-pending',
+              turnId: 'turn-alpha-pending',
+            },
+          ],
+          createdAt: '2026-12-09T14:40:00Z',
+        },
+      ],
+    };
+    const { transport: baseTransport } = createGroupsTransport(
+      seedDetails,
+      [],
+      initialMessages
+    );
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'conversation_detail') {
+          return {
+            summary: {
+              id: 'conv-alpha-pending',
+              status: 'running',
+            },
+            timeline: {
+              rows: [
+                {
+                  row: {
+                    kind: 'message_turn',
+                    phase: 'streaming',
+                    turn: {
+                      id: 'turn-alpha-pending',
+                      role: 'assistant',
+                      timestamp: '2026-12-09T14:40:01Z',
+                      blocks: [],
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return baseTransport.call(command, args);
+      }),
+    };
+
+    renderWorkbench(transport, { initialGroupId: 'grp-release' });
+
+    const replyRow = await screen.findByTestId(
+      'group-member-reply-bot-alpha-turn-alpha-pending'
+    );
+    const statusRow = await within(replyRow).findByTestId(
+      'group-member-reply-status-bot-alpha-turn-alpha-pending'
+    );
+    expect(statusRow.className).toContain('inline-flex');
+    expect(statusRow.className).toContain('items-center');
+    expect(statusRow.parentElement?.className).toContain(
+      'collaboration-member-bubble'
+    );
+    expect(statusRow.parentElement?.className).not.toContain('inline-flex');
+    expect(statusRow.querySelector('svg')).not.toBeNull();
   });
 });

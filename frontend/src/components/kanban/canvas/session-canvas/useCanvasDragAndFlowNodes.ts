@@ -64,6 +64,8 @@ interface UseCanvasDragAndFlowNodesOptions {
   documentRef: MutableRefObject<SessionCanvasDocument>;
   flowNodeCacheRef: MutableRefObject<Map<string, Node>>;
   zoomRef: MutableRefObject<number>;
+  marqueeSelectingRef?: MutableRefObject<boolean>;
+  onMarqueeSelectionEnd?: () => void;
   nodes: readonly SessionCanvasNode[];
   allPlacedSessionIds: readonly string[];
   runningSessionIds: ReadonlySet<string>;
@@ -83,6 +85,8 @@ export function useCanvasDragAndFlowNodes({
   documentRef,
   flowNodeCacheRef,
   zoomRef,
+  marqueeSelectingRef: externalMarqueeSelectingRef,
+  onMarqueeSelectionEnd,
   nodes,
   allPlacedSessionIds,
   runningSessionIds,
@@ -125,7 +129,11 @@ export function useCanvasDragAndFlowNodes({
   const draggedIdRef = useRef<string | null>(null);
   const stableFlowNodesRef = useRef<Node[] | null>(null);
   const dragFreezeKeyRef = useRef<string | null>(null);
-  const marqueeSelectingRef = useRef(false);
+  const localMarqueeSelectingRef = useRef(false);
+  const marqueeSelectingRef =
+    externalMarqueeSelectingRef ?? localMarqueeSelectingRef;
+  const onMarqueeSelectionEndRef = useRef(onMarqueeSelectionEnd);
+  onMarqueeSelectionEndRef.current = onMarqueeSelectionEnd;
   const altHeldRef = useRef(false);
   const alignCandidatesRef = useRef<CanvasRect[]>([]);
   const alignPrimaryRef = useRef<{
@@ -182,6 +190,7 @@ export function useCanvasDragAndFlowNodes({
   const structuralRfNodes = useMemo(() => {
     const cache = flowNodeCacheRef.current;
     const nextCache = new Map<string, Node>();
+    const nodeLookup = flowStore.getState()?.nodeLookup;
     const lookups = flowLookupsFromData(flowData, draggedId, selectedIds);
     const result = orderCanvasNodes(layoutNodes).map((node) => {
       const built = toFlowNode(
@@ -193,7 +202,25 @@ export function useCanvasDragAndFlowNodes({
         allPlacedSessionIds,
         runningSessionIds
       );
-      const reused = reuseUnchangedFlowNode(cache.get(built.id), built);
+      // Preserve React Flow's measured box across selection/zIndex rebuilds.
+      // Replacing a node without `measured` causes @xyflow/system's
+      // `adoptUserNodes` to wipe `measured` and `internals.handleBounds`,
+      // which makes `getNodesInside` force-select the node mid-marquee and
+      // triggers an infinite selection/ResizeObserver oscillation loop.
+      const existingInternal = nodeLookup?.get(built.id);
+      const builtWithMeasured =
+        existingInternal &&
+        existingInternal.type === built.type &&
+        existingInternal.width === built.width &&
+        existingInternal.height === built.height &&
+        existingInternal.measured?.width !== undefined &&
+        existingInternal.measured?.height !== undefined
+          ? { ...built, measured: existingInternal.measured }
+          : built;
+      const reused = reuseUnchangedFlowNode(
+        cache.get(built.id),
+        builtWithMeasured
+      );
       nextCache.set(reused.id, reused);
       return reused;
     });
@@ -205,6 +232,7 @@ export function useCanvasDragAndFlowNodes({
     dropHint,
     flowData,
     flowNodeCacheRef,
+    flowStore,
     layoutNodes,
     runningSessionIds,
     selectedIds,
@@ -318,7 +346,14 @@ export function useCanvasDragAndFlowNodes({
         return resolved;
       });
     },
-    [documentRef, flowStore, setSelectedIds, updateDragOverlay, zoomRef]
+    [
+      documentRef,
+      flowStore,
+      marqueeSelectingRef,
+      setSelectedIds,
+      updateDragOverlay,
+      zoomRef,
+    ]
   );
 
   const handleNodeDragStart = useCallback(
@@ -470,7 +505,7 @@ export function useCanvasDragAndFlowNodes({
   const handleSelectionStart = useCallback(() => {
     marqueeSelectingRef.current = true;
     setCanvasBrowserInteracting(true);
-  }, []);
+  }, [marqueeSelectingRef]);
 
   const handleSelectionEnd = useCallback(() => {
     setCanvasBrowserInteracting(false);
@@ -479,8 +514,9 @@ export function useCanvasDragAndFlowNodes({
     );
     window.setTimeout(() => {
       marqueeSelectingRef.current = false;
+      onMarqueeSelectionEndRef.current?.();
     }, 0);
-  }, [documentRef, setSelectedIds]);
+  }, [documentRef, marqueeSelectingRef, setSelectedIds]);
 
   const preventFlowContextMenu = useCallback(
     (event: { preventDefault: () => void }) => {

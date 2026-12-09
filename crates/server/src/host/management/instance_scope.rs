@@ -672,12 +672,13 @@ pub(crate) async fn custom_run_action(
                 .to_string()
         };
         let _ = sync_custom_instance_auth_summary(pool, record, &agent_id, &mode, None, None).await;
-        account_catalog_sync::invalidate_catalog_and_stale_sessions(
+        account_catalog_sync::sync_catalog_after_explicit_change(
             pool,
             agent_runtime,
             &agent_id,
             Some(&record.instance_id),
             "Agent 账号已退出",
+            account_catalog_sync::ExplicitCatalogSyncAction::InvalidateOnly,
         )
         .await;
         crate::host::events::current_host_events()

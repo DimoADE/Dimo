@@ -43,6 +43,7 @@ interface UseCanvasSessionSyncOptions {
   documentState: SessionCanvasDocument;
   documentRef: MutableRefObject<SessionCanvasDocument>;
   selectedIds: ReadonlySet<string>;
+  marqueeSelectingRef?: MutableRefObject<boolean>;
   persist: (next: SessionCanvasDocument) => void;
   onPresentIdsChange?: (sessionIds: string[]) => void;
   onWindowSessionIdsChange?: (sessionIds: string[]) => void;
@@ -59,6 +60,7 @@ export function useCanvasSessionSync({
   documentState,
   documentRef,
   selectedIds,
+  marqueeSelectingRef,
   persist,
   onPresentIdsChange,
   onWindowSessionIdsChange,
@@ -184,6 +186,8 @@ export function useCanvasSessionSync({
 
   const sessionsByIdRef = useRef(sessionsById);
   sessionsByIdRef.current = sessionsById;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const onSelectedSessionChangeRef = useRef(onSelectedSessionChange);
   onSelectedSessionChangeRef.current = onSelectedSessionChange;
 
@@ -192,12 +196,13 @@ export function useCanvasSessionSync({
   // execution area after the session list has already switched.
   const pendingCanvasSelectionIdRef = useRef<string | null>(null);
 
-  useLayoutEffect(() => {
+  const syncSelectedSession = useCallback(() => {
+    if (marqueeSelectingRef?.current) return;
     const notify = onSelectedSessionChangeRef.current;
     if (!notify) return;
     const sessionId = lastSelectedCanvasSessionId(
       documentRef.current.nodes,
-      selectedIds
+      selectedIdsRef.current
     );
     if (!sessionId) {
       pendingCanvasSelectionIdRef.current = null;
@@ -210,7 +215,11 @@ export function useCanvasSessionSync({
     }
     pendingCanvasSelectionIdRef.current = null;
     notify(session.placement);
-  }, [documentRef, selectedIds]);
+  }, [documentRef, marqueeSelectingRef]);
+
+  useLayoutEffect(() => {
+    syncSelectedSession();
+  }, [selectedIds, syncSelectedSession]);
 
   useLayoutEffect(() => {
     const sessionId = pendingCanvasSelectionIdRef.current;
@@ -373,5 +382,6 @@ export function useCanvasSessionSync({
     sessionStoreRef,
     presentSessionIds,
     holdSessionId,
+    syncSelectedSession,
   };
 }

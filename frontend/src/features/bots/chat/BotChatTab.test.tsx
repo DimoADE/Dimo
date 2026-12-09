@@ -14,7 +14,6 @@ import {
   BackendTransportProvider,
   type BackendTransport,
 } from '@/lib/transport';
-import * as panelActionsModule from '@/contexts/PanelActionsContext';
 import { resetSharedSpaceComposerDrafts } from '@/features/collaboration/spaceComposerDrafts';
 import {
   DEFAULT_MASTER_BOT_PERSONA_PROMPT,
@@ -631,22 +630,46 @@ describe('BotChatTab', () => {
     expect(screen.queryByText('QA 助手')).not.toBeInTheDocument();
   });
 
-  it('opens the current Bot session tab when clicking the Bot avatar on a coordinator message', async () => {
+  it('hides Bot avatar/name/model in 1-on-1 DM, shows clean context menu without emoji/request-id, and forwards to multiple Bots with sender & receiver badges', async () => {
     await i18n.changeLanguage('zh-CN');
-    const openSessionTab = vi.fn();
-    const panelActionsSpy = vi
-      .spyOn(panelActionsModule, 'useOptionalPanelActionsContext')
-      .mockReturnValue({
-        openSessionTab,
-      } as never);
+    const user = userEvent.setup();
+    const sentForwards: Array<{ botId: string; content: string }> = [];
 
-    try {
-      const call = vi.fn(async (command: string) => {
+    const call = vi.fn(
+      async (command: string, args: Record<string, unknown> = {}) => {
         if (command === 'bot_v2.chat_ensure') {
           return {
             botId: 'bot-1',
             conversationId: 'conv-bot-current',
             sessionId: 'conv-bot-current',
+          };
+        }
+        if (command === 'bot_v2.list') {
+          return [
+            BOT,
+            {
+              ...BOT,
+              id: 'bot-kuna',
+              slug: 'kuna',
+              name: 'kuna',
+            },
+            {
+              ...BOT,
+              id: 'bot-helper',
+              slug: 'helper',
+              name: '小助',
+            },
+          ];
+        }
+        if (command === 'bot_v2.chat_send') {
+          sentForwards.push({
+            botId: String(args.botId ?? ''),
+            content: String(args.content ?? ''),
+          });
+          return {
+            botId: String(args.botId ?? ''),
+            conversationId: `conv-${String(args.botId ?? '')}`,
+            turnId: 'turn-fwd-1',
           };
         }
         if (command === 'conversation_detail') {
@@ -663,9 +686,26 @@ describe('BotChatTab', () => {
                     kind: 'message_turn',
                     phase: 'completed',
                     turn: {
+                      id: 'turn-recv-1',
+                      role: 'user',
+                      timestamp: '2026-12-01T00:00:00Z',
+                      blocks: [
+                        {
+                          type: 'text',
+                          text: '[dimo:forwarded from="设计助手"]\n请核对最终接口文档\n[/dimo:forwarded]',
+                        },
+                      ],
+                    },
+                  },
+                },
+                {
+                  row: {
+                    kind: 'message_turn',
+                    phase: 'completed',
+                    turn: {
                       id: 'turn-bot-1',
                       role: 'assistant',
-                      timestamp: '2026-12-01T00:00:00Z',
+                      timestamp: '2026-12-01T00:00:01Z',
                       model: 'sonnet-4',
                       blocks: [{ type: 'text', text: '准备就绪。' }],
                     },
@@ -677,49 +717,82 @@ describe('BotChatTab', () => {
         }
         if (command === 'bot_v2.items_list') return { items: [], workers: [] };
         return [];
-      });
+      }
+    );
 
-      const transport: BackendTransport = {
-        environment: 'desktop',
-        call,
-        listen: vi.fn(async () => () => {}),
-      };
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
 
-      render(
-        <QueryClientProvider client={queryClient}>
-          <BackendTransportProvider transport={transport}>
-            <BotChatTab bot={BOT} />
-          </BackendTransportProvider>
-        </QueryClientProvider>
-      );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
 
-      const avatarBtn = await screen.findByTestId(
-        'bot-chat-avatar-btn-turn-bot-1'
-      );
-      expect(avatarBtn).toHaveAttribute('aria-label', '预览 Release Ops 会话');
+    // 1. Receiving-side forwarded badge renders cleanly without raw envelope markup
+    expect(await screen.findByTestId('forwarded-from-badge')).toHaveTextContent(
+      '转发自 设计助手'
+    );
+    expect(screen.getByText('请核对最终接口文档')).toBeInTheDocument();
 
-      fireEvent.click(avatarBtn);
+    // 2. Assistant message in Bot DM hides avatar, name, and model meta
+    const botMsg = await screen.findByTestId('bot-chat-msg-turn-bot-1');
+    expect(
+      screen.queryByTestId('bot-chat-avatar-turn-bot-1')
+    ).not.toBeInTheDocument();
+    expect(
+      botMsg.querySelector('.collaboration-message-avatar-slot')
+    ).toBeNull();
+    expect(botMsg.querySelector('.collaboration-message-header')).toBeNull();
+    expect(botMsg.querySelector('.collaboration-message-model-label')).toBeNull();
 
-      await waitFor(() => {
-        expect(openSessionTab).toHaveBeenCalledWith({
-          sessionId: 'conv-bot-current',
-          workspaceId: 'ws-bot-home',
-          title: BOT.name,
-          agentId: 'claude-code',
-          activate: true,
-        });
-      });
-    } finally {
-      panelActionsSpy.mockRestore();
-    }
+    // 3. Context menu has Reply, Copy, Forward to (and NO emoji reactions or Copy request ID)
+    const msgMain = botMsg.querySelector(
+      '[data-message-context-menu="true"]'
+    ) as HTMLElement;
+    expect(msgMain).not.toBeNull();
+    fireEvent.contextMenu(msgMain, { clientX: 120, clientY: 160 });
+
+    expect(await screen.findByText('回复')).toBeInTheDocument();
+    expect(screen.getByText('复制')).toBeInTheDocument();
+    expect(screen.queryByText('复制请求 ID')).not.toBeInTheDocument();
+    expect(screen.queryByText('👍')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('转发至'));
+
+    // 4. Forward dialog lists other bots (excluding current bot) and supports multi-select
+    expect(await screen.findByTestId('forward-message-dialog')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`forward-bot-option-${BOT.id}`)
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByTestId('forward-bot-option-bot-kuna'));
+    await user.click(screen.getByTestId('forward-bot-option-bot-helper'));
+    await user.click(screen.getByTestId('forward-confirm-btn'));
+
+    await waitFor(() => {
+      expect(sentForwards).toHaveLength(2);
+    });
+    expect(sentForwards[0]?.content).toContain(
+      `[dimo:forwarded from="${BOT.name}"]`
+    );
+    expect(sentForwards[0]?.content).toContain('准备就绪。');
+
+    // 5. Sender-side forwarded badge displays target summary
+    expect(
+      await screen.findByTestId('message-forwarded-to-badge-turn-bot-1')
+    ).toHaveTextContent('已转发至 kuna、小助 等 2 个助手');
   });
 
   it('renders onboarding card with starter chips, hides agent pill and quick actions, and does not open a raw session tab when clicking the empty-state avatar', async () => {
     await i18n.changeLanguage('en');
-    const onOpenBotSession = vi.fn();
     const onOpenWorkerTimeline = vi.fn();
     const onOpenConnectors = vi.fn();
     const call = vi.fn(
@@ -759,7 +832,6 @@ describe('BotChatTab', () => {
         <BackendTransportProvider transport={transport}>
           <BotChatTab
             bot={BOT}
-            onOpenBotSession={onOpenBotSession}
             onOpenWorkerTimeline={onOpenWorkerTimeline}
             onOpenConnectors={onOpenConnectors}
           />
@@ -780,7 +852,6 @@ describe('BotChatTab', () => {
     const emptyAvatar = screen.getByTestId('bot-chat-empty-avatar');
     expect(emptyAvatar.tagName).not.toBe('BUTTON');
     fireEvent.click(emptyAvatar);
-    expect(onOpenBotSession).not.toHaveBeenCalled();
     expect(onOpenWorkerTimeline).not.toHaveBeenCalled();
 
     // 3 clickable starter chips immediately send the prompt
@@ -952,13 +1023,13 @@ describe('BotChatTab', () => {
       screen.getByTestId('bot-chat-msg-turn-multi-1#seg-2')
     ).toBeInTheDocument();
 
-    // Avatar belongs to the end of the cluster (last split bubble)
+    // Bot DM omits avatar/name chrome on split bubbles
     expect(
-      screen.queryByTestId('bot-chat-avatar-btn-turn-multi-1')
+      screen.queryByTestId('bot-chat-avatar-turn-multi-1')
     ).not.toBeInTheDocument();
     expect(
-      screen.getByTestId('bot-chat-avatar-btn-turn-multi-1#seg-2')
-    ).toBeInTheDocument();
+      screen.queryByTestId('bot-chat-avatar-turn-multi-1#seg-2')
+    ).not.toBeInTheDocument();
   });
 
   it('pins the message log to the bottom on entry and when container resizes into view', async () => {
@@ -1747,7 +1818,7 @@ describe('BotChatTab', () => {
       });
 
       const user = userEvent.setup();
-      const { container } = render(
+      const { container, unmount } = render(
         <QueryClientProvider client={queryClient}>
           <BackendTransportProvider transport={transport}>
             <BotChatTab bot={BOT} />
@@ -1783,8 +1854,149 @@ describe('BotChatTab', () => {
           images: ['.vibe-images/screenshot-1.png'],
         });
       });
+      unmount();
     } finally {
       uploadSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('uploads via workspace when workspaceId is ready and renders image thumbnail in user message bubble', async () => {
+    await i18n.changeLanguage('en');
+    const uploadForAttemptSpy = vi
+      .spyOn(imagesApi, 'uploadForAttempt')
+      .mockResolvedValue({
+        id: 'img-ws-1',
+        file_path: 'ws-shot.png',
+        original_name: 'ws-shot.png',
+        mime_type: 'image/png',
+        size_bytes: 64n,
+        hash: 'ws-hash-1',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:ws-shot-preview');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const stagedAssetPath =
+        '/home/.dimo/bots/release-ops/.vibe-images/ws-shot.png';
+      const call = vi.fn(
+        async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'bot_v2.chat_ensure') {
+            return {
+              botId: 'bot-1',
+              conversationId: 'conv-bot-ws-img',
+              sessionId: 'conv-bot-ws-img',
+            };
+          }
+          if (command === 'conversation_detail') {
+            return {
+              summary: {
+                conversation_id: 'conv-bot-ws-img',
+                workspace_id: 'ws-bot-1',
+                agent_id: 'claude_code',
+              },
+              timeline: { rows: [] },
+            };
+          }
+          if (command === 'get_workspace_image_metadata') {
+            return {
+              exists: true,
+              file_name: 'ws-shot.png',
+              path: stagedAssetPath,
+              size_bytes: 64,
+              format: 'png',
+              proxy_url: stagedAssetPath,
+              updated_at: null,
+            };
+          }
+          if (command === 'read_binary_asset') {
+            return {
+              data_base64:
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+              mime_type: 'image/png',
+              size_bytes: 68,
+            };
+          }
+          if (command === 'bot_v2.chat_send') {
+            return {
+              botId: String(args.botId),
+              conversationId: 'conv-bot-ws-img',
+              turnId: 'turn-ws-img-1',
+            };
+          }
+          if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+          return [];
+        }
+      );
+
+      const transport: BackendTransport = {
+        environment: 'desktop',
+        call,
+        listen: vi.fn(async () => () => {}),
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const user = userEvent.setup();
+      const { container, unmount } = render(
+        <QueryClientProvider client={queryClient}>
+          <BackendTransportProvider transport={transport}>
+            <BotChatTab bot={BOT} />
+          </BackendTransportProvider>
+        </QueryClientProvider>
+      );
+
+      // Wait for conversation_detail to supply workspace_id
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith('conversation_detail', {
+          conversationId: 'conv-bot-ws-img',
+        });
+      });
+
+      const fileInput = container.querySelector(
+        'input[type="file"]'
+      ) as HTMLInputElement;
+      const imageFile = new File(['png-bytes'], 'ws-shot.png', {
+        type: 'image/png',
+      });
+      fireEvent.change(fileInput, { target: { files: [imageFile] } });
+
+      await waitFor(() => {
+        expect(uploadForAttemptSpy).toHaveBeenCalledWith(
+          'ws-bot-1',
+          expect.any(File)
+        );
+      });
+
+      const editor = screen
+        .getByTestId('session-composer-editor')
+        .querySelector('[contenteditable="true"]') as HTMLDivElement;
+      await user.click(editor);
+      await user.type(editor, 'Please check this UI');
+      await user.click(screen.getByRole('button', { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith('get_workspace_image_metadata', {
+          workspaceId: 'ws-bot-1',
+          path: '.vibe-images/ws-shot.png',
+        });
+      });
+
+      const userBubble = screen.getByTestId('bot-chat-msg-turn-ws-img-1');
+      await waitFor(() => {
+        const thumb = userBubble.querySelector('img');
+        expect(thumb).toBeTruthy();
+        expect(thumb?.getAttribute('src')).toBeTruthy();
+      });
+      unmount();
+    } finally {
+      uploadForAttemptSpy.mockRestore();
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
@@ -3064,8 +3276,7 @@ describe('BotChatTab', () => {
     });
   });
 
-  it('places guided connector setup card chronologically above subsequent Bot output and preserves wizard state', async () => {
-    const user = userEvent.setup();
+  it('places guided connector setup card chronologically above subsequent Bot output without sending any synthetic user message', async () => {
     const call = vi.fn(async (command: string) => {
       if (command === 'bot_v2.connector_offers_list') {
         return [
@@ -3085,6 +3296,18 @@ describe('BotChatTab', () => {
             createdAt: '2026-12-07T12:00:05.000Z',
           },
         ];
+      }
+      if (command === 'bot_v2.connector_provider_probe') {
+        return {
+          provider: 'slack',
+          ghCliInstalled: false,
+          detectedAccountLabel: null,
+          reusableAccountId: null,
+          reusableAccountLabel: null,
+          hasSavedSlackConfigToken: false,
+          supportsAutoOauth: false,
+          botConnectedLabel: null,
+        };
       }
       if (command === 'bot_v2.sessions_list') return [];
       return null;
@@ -3123,25 +3346,20 @@ describe('BotChatTab', () => {
       </QueryClientProvider>
     );
 
-    const card = await screen.findByTestId(
-      'guided-connector-card-offer-slack-1'
-    );
-    await user.click(screen.getByTestId('guided-mode-assist'));
-    await user.click(screen.getByTestId('guided-step2-continue'));
-    expect(screen.getByTestId('guided-step3-card')).toBeInTheDocument();
-    await user.click(screen.getByTestId('guided-assist-start'));
+    const card = await screen.findByTestId('guided-connector-card-slack');
+    expect(
+      await screen.findByTestId('slack-config-token-form')
+    ).toBeInTheDocument();
+    // Never sends synthetic user chat messages during connector setup.
+    expect(onSendMessage).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(onSendMessage).toHaveBeenCalledTimes(1);
-    });
-
-    // Subsequent Bot reply arrives after the user finishes Step 2
+    // Subsequent Bot reply arrives after the user opens the setup card
     const followUpMessages = [
       ...initialMessages,
       {
         id: 'msg-bot-browser-start',
         role: 'coordinator' as const,
-        content: 'Checking Slack workspace login status in the built-in browser.',
+        content: 'Ready whenever you finish connecting Slack.',
         createdAt: '2026-12-07T12:00:20.000Z',
       },
     ];
@@ -3160,11 +3378,9 @@ describe('BotChatTab', () => {
 
     const introMsg = screen.getByText('I opened the Slack setup card below.');
     const followUpMsg = screen.getByText(
-      'Checking Slack workspace login status in the built-in browser.'
+      'Ready whenever you finish connecting Slack.'
     );
-    const cardAfterRerender = screen.getByTestId(
-      'guided-connector-card-offer-slack-1'
-    );
+    const cardAfterRerender = screen.getByTestId('guided-connector-card-slack');
 
     // Order in DOM: introMsg -> guided card -> followUpMsg
     expect(
@@ -3175,9 +3391,10 @@ describe('BotChatTab', () => {
       cardAfterRerender.compareDocumentPosition(followUpMsg) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    // Card instance stayed mounted so Step 3 state is intact
+    // Card instance stayed mounted so form state is intact
     expect(cardAfterRerender).toBe(card);
-    expect(screen.getByTestId('guided-step3-card')).toBeInTheDocument();
+    expect(screen.getByTestId('slack-config-token-form')).toBeInTheDocument();
+    expect(onSendMessage).not.toHaveBeenCalled();
   });
 
   it('renders Google Stage 0 offer card before reply, starts GoogleSetupRun, and interleaves stacked Google setup cards chronologically', async () => {

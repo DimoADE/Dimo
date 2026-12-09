@@ -218,10 +218,38 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_native_config_read(store.pool(), args).await
             }
             DomainCommand::AgentManagementConfigWrite => {
-                super::native_commands::dispatch_native_config_write(store.pool(), args).await
+                let instance_id =
+                    crate::host::management::instance_scope::extract_provider_instance_id(&args);
+                let agent_id = extract_optional_agent_id(&args);
+                let view =
+                    super::native_commands::dispatch_native_config_write(store.pool(), args)
+                        .await?;
+                if let Some(agent_id) = agent_id {
+                    self.after_agent_native_model_change(
+                        &agent_id,
+                        instance_id.as_deref(),
+                        "Agent 原生配置已更改",
+                    )
+                    .await;
+                }
+                Ok(view)
             }
             DomainCommand::AgentManagementConfigFileWrite => {
-                super::native_commands::dispatch_native_config_file_write(store.pool(), args).await
+                let instance_id =
+                    crate::host::management::instance_scope::extract_provider_instance_id(&args);
+                let agent_id = extract_optional_agent_id(&args);
+                let view =
+                    super::native_commands::dispatch_native_config_file_write(store.pool(), args)
+                        .await?;
+                if let Some(agent_id) = agent_id {
+                    self.after_agent_native_model_change(
+                        &agent_id,
+                        instance_id.as_deref(),
+                        "Agent 配置文件已更改",
+                    )
+                    .await;
+                }
+                Ok(view)
             }
             DomainCommand::AgentAuthMode => self.agent_auth_mode(args).await,
             DomainCommand::AgentAuthModeSet => self.agent_auth_mode_set(args).await,
@@ -314,7 +342,21 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_codex_request_device_code().await
             }
             DomainCommand::CodexPollDeviceCode => {
-                super::native_commands::dispatch_codex_poll_device_code(store.pool(), args).await
+                let instance_id =
+                    crate::host::management::instance_scope::extract_provider_instance_id(&args);
+                let view =
+                    super::native_commands::dispatch_codex_poll_device_code(store.pool(), args)
+                        .await?;
+                if view.get("status").and_then(Value::as_str) == Some("success") {
+                    let agent_id = AgentId::parse("codex").map_err(internal_error)?;
+                    self.after_agent_native_model_change(
+                        &agent_id,
+                        instance_id.as_deref(),
+                        "Agent 账号已变更",
+                    )
+                    .await;
+                }
+                Ok(view)
             }
             DomainCommand::CreateWorkflowDebugWorkspace => {
                 self.create_workflow_debug_workspace(args).await
@@ -411,10 +453,21 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_dsh_providers(store.pool()).await
             }
             DomainCommand::DshProviderSave => {
-                super::native_commands::dispatch_dsh_provider_save(store.pool(), args).await
+                let view =
+                    super::native_commands::dispatch_dsh_provider_save(store.pool(), args).await?;
+                let agent_id = AgentId::parse("deepseek_harness").map_err(internal_error)?;
+                self.after_agent_native_model_change(&agent_id, None, "DeepSeek Provider 已更改")
+                    .await;
+                Ok(view)
             }
             DomainCommand::DshProviderDelete => {
-                super::native_commands::dispatch_dsh_provider_delete(store.pool(), args).await
+                let view =
+                    super::native_commands::dispatch_dsh_provider_delete(store.pool(), args)
+                        .await?;
+                let agent_id = AgentId::parse("deepseek_harness").map_err(internal_error)?;
+                self.after_agent_native_model_change(&agent_id, None, "DeepSeek Provider 已删除")
+                    .await;
+                Ok(view)
             }
             DomainCommand::DshProviderDiscoverModels => {
                 super::native_commands::dispatch_dsh_provider_discover(store.pool(), args).await
@@ -427,14 +480,18 @@ impl ServerApplicationDomains {
                     .await
             }
             DomainCommand::OpenCodeProviderConnect => {
+                let agent_id = extract_optional_agent_id(&args);
                 self.dispatch_opencode_provider_mutation(
+                    agent_id,
                     super::native_commands::dispatch_opencode_provider_connect(store.pool(), args)
                         .await?,
                 )
                 .await
             }
             DomainCommand::OpenCodeProviderDisconnect => {
+                let agent_id = extract_optional_agent_id(&args);
                 self.dispatch_opencode_provider_mutation(
+                    agent_id,
                     super::native_commands::dispatch_opencode_provider_disconnect(
                         store.pool(),
                         args,
@@ -444,14 +501,18 @@ impl ServerApplicationDomains {
                 .await
             }
             DomainCommand::OpenCodeProviderImport => {
+                let agent_id = extract_optional_agent_id(&args);
                 self.dispatch_opencode_provider_mutation(
+                    agent_id,
                     super::native_commands::dispatch_opencode_provider_import(store.pool(), args)
                         .await?,
                 )
                 .await
             }
             DomainCommand::OpenCodeProviderSetEnabled => {
+                let agent_id = extract_optional_agent_id(&args);
                 self.dispatch_opencode_provider_mutation(
+                    agent_id,
                     super::native_commands::dispatch_opencode_provider_set_enabled(
                         store.pool(),
                         args,
@@ -464,10 +525,21 @@ impl ServerApplicationDomains {
                 super::native_commands::dispatch_pi_configuration(store.pool()).await
             }
             DomainCommand::PiCredentialsSave => {
-                super::native_commands::dispatch_pi_credentials_save(store.pool(), args).await
+                let view =
+                    super::native_commands::dispatch_pi_credentials_save(store.pool(), args)
+                        .await?;
+                let agent_id = AgentId::parse("pi").map_err(internal_error)?;
+                self.after_agent_native_model_change(&agent_id, None, "Pi 凭据已更改")
+                    .await;
+                Ok(view)
             }
             DomainCommand::PiRuntimeSave => {
-                super::native_commands::dispatch_pi_runtime_save(store.pool(), args).await
+                let view =
+                    super::native_commands::dispatch_pi_runtime_save(store.pool(), args).await?;
+                let agent_id = AgentId::parse("pi").map_err(internal_error)?;
+                self.after_agent_native_model_change(&agent_id, None, "Pi 运行时配置已更改")
+                    .await;
+                Ok(view)
             }
             DomainCommand::PiCommandValidate => {
                 super::native_commands::dispatch_pi_command_validate(args).await
@@ -536,4 +608,14 @@ impl ServerApplicationDomains {
         }
         serialize(json!({ "status": status.status }))
     }
+}
+
+fn extract_optional_agent_id(args: &Value) -> Option<AgentId> {
+    let raw = args
+        .get("request")
+        .and_then(|req| req.get("agentId").or_else(|| req.get("agent_id")))
+        .or_else(|| args.get("agentId"))
+        .or_else(|| args.get("agent_id"))
+        .and_then(Value::as_str)?;
+    AgentId::parse(raw.trim()).ok()
 }

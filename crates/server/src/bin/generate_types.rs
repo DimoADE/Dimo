@@ -97,7 +97,9 @@ use api_types::{
         BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorAccountRecord,
         ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind,
         ConnectorOAuthSessionStatus, ConnectorOAuthStartRequest, ConnectorOAuthStartResponse,
-        ConnectorOAuthStatusResponse, ConnectorOwnerKind, ConnectorSetupStartRequest,
+        ConnectorOAuthStatusResponse, ConnectorOwnerKind, ConnectorProviderProbeRequest,
+        ConnectorProviderProbeResponse, ConnectorQuickConnectRequest,
+        ConnectorQuickConnectResponse, ConnectorSetupStartRequest,
         ConnectorSetupStartResponse, ConnectorTokenConnectRequest, ConnectorTokenConnectResponse,
         CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GoogleAccountKind,
         GoogleServiceReadiness, GoogleServiceReadinessState, GoogleSetupAccountOption,
@@ -1144,6 +1146,10 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<ConnectorOAuthStatusResponse>(&mut decls);
     insert_declaration::<ConnectorTokenConnectRequest>(&mut decls);
     insert_declaration::<ConnectorTokenConnectResponse>(&mut decls);
+    insert_declaration::<ConnectorProviderProbeRequest>(&mut decls);
+    insert_declaration::<ConnectorProviderProbeResponse>(&mut decls);
+    insert_declaration::<ConnectorQuickConnectRequest>(&mut decls);
+    insert_declaration::<ConnectorQuickConnectResponse>(&mut decls);
     insert_declaration::<GoogleSetupMode>(&mut decls);
     insert_declaration::<GoogleSetupRunState>(&mut decls);
     insert_declaration::<GoogleSetupStep>(&mut decls);

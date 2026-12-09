@@ -119,8 +119,8 @@ impl SignInOpener {
             return;
         }
         if let Some(payload) = message.strip_prefix(DIMO_ANTIGRAVITY_AUTH_BROWSER_MARKER) {
-            let decoded = serde_json::from_str::<String>(payload)
-                .unwrap_or_else(|_| payload.to_string());
+            let decoded =
+                serde_json::from_str::<String>(payload).unwrap_or_else(|_| payload.to_string());
             self.note_authorization_url(&decoded);
             return;
         }
@@ -144,9 +144,23 @@ pub async fn run_antigravity_login(
     program: &Path,
     args: &[String],
     env: &HashMap<String, String>,
-    _cwd: &Path,
+    cwd: &Path,
     timeout: Duration,
 ) -> Result<Option<AgentSessionControlsSnapshot>, String> {
+    run_antigravity_login_with_progress(program, args, env, cwd, timeout, || {}).await
+}
+
+pub async fn run_antigravity_login_with_progress<F>(
+    program: &Path,
+    args: &[String],
+    env: &HashMap<String, String>,
+    _cwd: &Path,
+    timeout: Duration,
+    on_authenticated: F,
+) -> Result<Option<AgentSessionControlsSnapshot>, String>
+where
+    F: Fn() + Send + Sync,
+{
     let mut env = env.clone();
     let agent_id = AgentId::parse("antigravity").expect("bundled AgentId");
     // Declared before `child` so the temp directory is removed after
@@ -159,9 +173,8 @@ pub async fn run_antigravity_login(
     // Use a disposable empty workspace so `session/new` verification never scans
     // the user's home directory or leaves stray session files behind.
     let login_cwd = runtime_temp.path().join("workspace");
-    std::fs::create_dir_all(&login_cwd).map_err(|err| {
-        format!("could not create an Antigravity sign-in workspace ({err})")
-    })?;
+    std::fs::create_dir_all(&login_cwd)
+        .map_err(|err| format!("could not create an Antigravity sign-in workspace ({err})"))?;
 
     env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_string(), "1".to_string());
     env.insert(
@@ -207,7 +220,14 @@ pub async fn run_antigravity_login(
     let preferred = recorded_auth_method(&env).unwrap_or("oauth-personal");
     match tokio::time::timeout(
         timeout,
-        sign_in_with(BufReader::new(stdout), stdin, &cwd, preferred, &opener),
+        sign_in_with(
+            BufReader::new(stdout),
+            stdin,
+            &cwd,
+            preferred,
+            &opener,
+            &on_authenticated,
+        ),
     )
     .await
     {
@@ -263,10 +283,7 @@ fn quote_browser_argument(value: &str) -> String {
     format!("'{}'", value.replace('\'', r#"'"'"'"#))
 }
 
-fn build_node_browser_suppression_command(
-    node_executable: &Path,
-    windows: bool,
-) -> Option<String> {
+fn build_node_browser_suppression_command(node_executable: &Path, windows: bool) -> Option<String> {
     let raw = node_executable.to_str()?;
     let helper_executable = if windows {
         raw.replace('\\', "/")
@@ -387,20 +404,23 @@ where
         cwd,
         "oauth-personal",
         &SignInOpener::discard(),
+        &|| {},
     )
     .await
 }
 
-async fn sign_in_with<R, W>(
+async fn sign_in_with<R, W, F>(
     mut reader: R,
     mut writer: W,
     cwd: &str,
     preferred_method: &str,
     opener: &SignInOpener,
+    on_authenticated: &F,
 ) -> Result<Option<AgentSessionControlsSnapshot>, String>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
+    F: Fn(),
 {
     let agent_id = AgentId::parse("antigravity").expect("bundled AgentId");
     let mut next_id = 1u64;
@@ -430,6 +450,7 @@ where
         .await
         .map_err(|error| error.message)?;
         authenticated = true;
+        on_authenticated();
     }
     let session_new = match call(
         &mut reader,
@@ -455,6 +476,7 @@ where
             )
             .await
             .map_err(|error| error.message)?;
+            on_authenticated();
             call(
                 &mut reader,
                 &mut writer,
@@ -759,16 +781,22 @@ mod tests {
         });
         let (read, write) = tokio::io::split(client);
 
+        let auth_notified = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let auth_notified_clone = Arc::clone(&auth_notified);
         let result = sign_in_with(
             BufReader::new(read),
             write,
             "/work",
             "oauth-business",
             &SignInOpener::discard(),
+            &move || {
+                auth_notified_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
         )
         .await;
 
         assert!(result.is_ok());
+        assert!(auth_notified.load(std::sync::atomic::Ordering::SeqCst));
         let (methods, method_id) = server.await.unwrap();
         assert_eq!(methods, ["initialize", "authenticate", "session/new"]);
         assert_eq!(method_id.as_deref(), Some("oauth-business"));
@@ -868,6 +896,7 @@ mod tests {
             "/work",
             "oauth-personal",
             &opener,
+            &|| {},
         )
         .await;
 
@@ -925,7 +954,9 @@ mod tests {
             "{DIMO_ANTIGRAVITY_AUTH_BROWSER_MARKER}{}",
             serde_json::to_string(SAMPLE_AUTH_URL).unwrap()
         ));
-        opener.note_stderr_line(&format!("{ANTIGRAVITY_AUTH_STDOUT_PREFIX}{SAMPLE_AUTH_URL}"));
+        opener.note_stderr_line(&format!(
+            "{ANTIGRAVITY_AUTH_STDOUT_PREFIX}{SAMPLE_AUTH_URL}"
+        ));
 
         assert_eq!(opened.lock().unwrap().as_slice(), [SAMPLE_AUTH_URL]);
     }

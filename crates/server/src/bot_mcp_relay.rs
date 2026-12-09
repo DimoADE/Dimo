@@ -1334,6 +1334,15 @@ async fn resolve_binding_secrets(
         }
 
         auth_kind = account.auth_kind;
+        if account.auth_kind == ConnectorAuthKind::Oauth {
+            let _ = crate::connector_oauth::resolve_valid_provider_credentials(
+                &state.pool,
+                &state.vault,
+                &state.http_client,
+                account_id,
+            )
+            .await;
+        }
         if account.auth_kind != ConnectorAuthKind::None {
             let secret = state
                 .vault

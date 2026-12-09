@@ -40,6 +40,7 @@ import {
 import { contributionIconComponent } from '@/components/plugins/contributionIcon';
 import { useOptionalKanbanSessionContext } from '@/contexts/KanbanSessionContext';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
+import { useWorkspaceOverlay } from '@/contexts/WorkspaceOverlayContext';
 import { useKanbanViews } from '@/hooks/useKanbanViews';
 import { useKanbanBoardStyle } from '@/lib/kanbanBoardStyle';
 import { resolveKanbanViewId } from '@/lib/kanbanViews';
@@ -210,6 +211,7 @@ function WorkspacePanelActivityRail({
     getWorkspaceSidebarSide,
     toggleWorkspaceSidebarSide,
   } = usePanelActionsContext();
+  const { setHtmlOverlayOpen } = useWorkspaceOverlay();
   const persistedOrder = useActivityRailOrder();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -218,9 +220,12 @@ function WorkspacePanelActivityRail({
   const [activeId, setActiveId] = useState<ActivityRailItemId | null>(null);
   const [dropZone, setDropZone] = useState<LeftPanelDropZone | null>(null);
   const [dockBox, setDockBox] = useState<Box | null>(null);
+  const [dropGhostBox, setDropGhostBox] = useState<Box | null>(null);
   const orderRef = useRef(order);
   const originRef = useRef<ActivityRailItemId[] | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
+  const dragLayoutRowRef = useRef<Element | null>(null);
+  const overlayHeldRef = useRef(false);
   const dropZoneRef = useRef<LeftPanelDropZone | null>(null);
   const dockBoxRef = useRef<Box | null>(null);
   const dropSideRef = useRef<'left' | 'right'>('left');
@@ -229,6 +234,18 @@ function WorkspacePanelActivityRail({
   dropZoneRef.current = dropZone;
   dockBoxRef.current = dockBox;
   const persistedKey = persistedOrder.join('|');
+
+  useEffect(
+    () => () => {
+      dragLayoutRowRef.current?.removeAttribute('data-shell-nav-dragging');
+      dragLayoutRowRef.current = null;
+      if (overlayHeldRef.current) {
+        overlayHeldRef.current = false;
+        setHtmlOverlayOpen(false);
+      }
+    },
+    [setHtmlOverlayOpen]
+  );
 
   useEffect(() => {
     if (originRef.current) return;
@@ -274,37 +291,55 @@ function WorkspacePanelActivityRail({
   const handleDragStart = useCallback(
     ({ active }: DragStartEvent) => {
       originRef.current = orderRef.current;
+      const layoutRowEl = railRef.current?.closest('.workspace-layout-row');
+      dragLayoutRowRef.current = layoutRowEl ?? null;
+      layoutRowEl?.setAttribute('data-shell-nav-dragging', 'true');
+      if (!overlayHeldRef.current) {
+        overlayHeldRef.current = true;
+        setHtmlOverlayOpen(true);
+      }
       setActiveId(String(active.id) as ActivityRailItemId);
       const box = measureLeftDock();
       dockBoxRef.current = box;
       setDockBox(box);
+      setDropGhostBox(null);
       dropZoneRef.current = null;
       dropSideRef.current = 'left';
       dropTargetPanelRef.current = undefined;
       setDropZone(null);
     },
-    [measureLeftDock]
+    [measureLeftDock, setHtmlOverlayOpen]
   );
 
-  const finishDrag = useCallback((next: ActivityRailItemId[] | null) => {
-    const origin = originRef.current;
-    originRef.current = null;
-    setActiveId(null);
-    dropZoneRef.current = null;
-    dropSideRef.current = 'left';
-    dropTargetPanelRef.current = undefined;
-    setDropZone(null);
-    dockBoxRef.current = null;
-    setDockBox(null);
-    if (!next) {
-      if (origin) setOrder(origin);
-      return;
-    }
-    setOrder(next);
-    if (origin && next.join('|') !== origin.join('|')) {
-      setActivityRailOrder(next);
-    }
-  }, []);
+  const finishDrag = useCallback(
+    (next: ActivityRailItemId[] | null) => {
+      const origin = originRef.current;
+      originRef.current = null;
+      dragLayoutRowRef.current?.removeAttribute('data-shell-nav-dragging');
+      dragLayoutRowRef.current = null;
+      if (overlayHeldRef.current) {
+        overlayHeldRef.current = false;
+        setHtmlOverlayOpen(false);
+      }
+      setActiveId(null);
+      dropZoneRef.current = null;
+      dropSideRef.current = 'left';
+      dropTargetPanelRef.current = undefined;
+      setDropZone(null);
+      dockBoxRef.current = null;
+      setDockBox(null);
+      setDropGhostBox(null);
+      if (!next) {
+        if (origin) setOrder(origin);
+        return;
+      }
+      setOrder(next);
+      if (origin && next.join('|') !== origin.join('|')) {
+        setActivityRailOrder(next);
+      }
+    },
+    [setHtmlOverlayOpen]
+  );
 
   const collisionDetection = useCallback<CollisionDetection>((args) => {
     const pointer = args.pointerCoordinates;
@@ -328,6 +363,7 @@ function WorkspacePanelActivityRail({
           dropSideRef.current = 'left';
           dropTargetPanelRef.current = undefined;
           setDropZone(null);
+          setDropGhostBox(null);
         }
         return;
       }
@@ -339,6 +375,7 @@ function WorkspacePanelActivityRail({
       if (target) {
         dockBoxRef.current = target.containerBox;
         setDockBox(target.containerBox);
+        setDropGhostBox(target.ghostBox);
         dropSideRef.current = target.side;
         dropTargetPanelRef.current = target.targetPanelId;
         if (target.zone !== dropZoneRef.current) {
@@ -355,6 +392,9 @@ function WorkspacePanelActivityRail({
       if (next && fallbackBox) {
         dockBoxRef.current = fallbackBox;
         setDockBox(fallbackBox);
+        setDropGhostBox(ghostBoxForZone(fallbackBox, next));
+      } else {
+        setDropGhostBox(null);
       }
       dropSideRef.current = getWorkspaceSidebarSide();
       dropTargetPanelRef.current = undefined;
@@ -464,7 +504,16 @@ function WorkspacePanelActivityRail({
             >
               <div
                 className="left-panel-split-ghost"
-                style={ghostStyle(dockBox, dropZone)}
+                style={
+                  dropGhostBox
+                    ? {
+                        top: dropGhostBox.y - dockBox.y,
+                        left: dropGhostBox.x - dockBox.x,
+                        width: dropGhostBox.width,
+                        height: dropGhostBox.height,
+                      }
+                    : ghostStyle(dockBox, dropZone)
+                }
               />
             </div>,
             document.body

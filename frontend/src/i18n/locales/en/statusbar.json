@@ -174,5 +174,15 @@
       "browser_close_tab": "Close a tab",
       "browser_eval": "Run page JavaScript"
     }
+  },
+  "versionMenu": {
+    "triggerAria": "App version {{version}}",
+    "checkForUpdates": "Check for updates",
+    "checkingUpdates": "Checking for updates…",
+    "viewChangelog": "View changelog",
+    "updateFound": "New version v{{version}} available",
+    "upToDate": "You're up to date ({{version}})",
+    "checkFailed": "Update check failed: {{message}}",
+    "unknownError": "Unknown error"
   }
 }

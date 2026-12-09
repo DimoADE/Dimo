@@ -1573,6 +1573,89 @@ pub struct ConnectorTokenConnectResponse {
     pub binding: BotConnectorBindingRecord,
 }
 
+/// Request payload for `bot_v2.connector_provider_probe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorProviderProbeRequest {
+    pub bot_id: String,
+    pub provider: String,
+}
+
+/// Host readiness probe for Orca-aligned zero-secret connector flows (`github`, `linear`, `slack`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorProviderProbeResponse {
+    pub provider: String,
+    /// True when the local `gh` CLI binary is available (GitHub).
+    pub gh_cli_installed: bool,
+    /// Detected local CLI/env authenticated account label (e.g. `@octocat` from `gh auth token`).
+    #[serde(default)]
+    pub detected_account_label: Option<String>,
+    /// True when an existing active Host Vault connector account for this provider can be reused in 1 click.
+    #[serde(default)]
+    pub reusable_account_id: Option<String>,
+    #[serde(default)]
+    pub reusable_account_label: Option<String>,
+    /// True when Host Vault already holds a rotated Slack App Configuration refresh token (`xoxe-1-...`).
+    pub has_saved_slack_config_token: bool,
+    /// True when the provider supports zero-config 1-click OAuth 2.1 DCR + PKCE (Linear).
+    pub supports_auto_oauth: bool,
+    /// Current bot's connected account label for this provider, if already bound.
+    #[serde(default)]
+    pub bot_connected_label: Option<String>,
+}
+
+/// Request payload for `bot_v2.connector_quick_connect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorQuickConnectRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offer_id: Option<String>,
+    pub provider: String,
+    /// Action: `"reuse_account"` | `"github_gh_cli"` | `"github_device_login"` | `"linear_auto_oauth"` | `"slack_manifest_oauth"`.
+    pub action: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub config_token: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub selected_services: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub inheritable_by_workers: Option<bool>,
+}
+
+/// Response returned by `bot_v2.connector_quick_connect`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorQuickConnectResponse {
+    pub provider: String,
+    /// `"completed"` | `"pending_browser"` | `"pending_device"` | `"error"`.
+    pub status: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub authorize_url: Option<String>,
+    #[serde(default)]
+    pub user_code: Option<String>,
+    #[serde(default)]
+    pub account_label: Option<String>,
+    #[serde(default)]
+    pub binding: Option<BotConnectorBindingRecord>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Setup mode chosen by the owner for Orca-aligned Google connector setup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]

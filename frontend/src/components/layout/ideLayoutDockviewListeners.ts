@@ -954,6 +954,23 @@ export function forwardPointerDownToCanvasBoundarySash(
   if (!bestSash) return;
   event.preventDefault();
   event.stopPropagation();
+
+  const proxyEl = event.currentTarget;
+  bestSash.setAttribute('data-dragging', 'true');
+  proxyEl.setAttribute('data-dragging', 'true');
+  const clearDragging = () => {
+    bestSash.removeAttribute('data-dragging');
+    proxyEl.removeAttribute('data-dragging');
+    document.removeEventListener('pointerup', clearDragging, true);
+    document.removeEventListener('pointercancel', clearDragging, true);
+    document.removeEventListener('contextmenu', clearDragging, true);
+    window.removeEventListener('blur', clearDragging);
+  };
+  document.addEventListener('pointerup', clearDragging, true);
+  document.addEventListener('pointercancel', clearDragging, true);
+  document.addEventListener('contextmenu', clearDragging, true);
+  window.addEventListener('blur', clearDragging);
+
   bestSash.dispatchEvent(
     new PointerEvent('pointerdown', {
       bubbles: true,

@@ -57,7 +57,8 @@ export function GlobalBotsWorkbench({
 }: GlobalBotsWorkbenchProps) {
   const { t } = useTranslation('bots');
   const transport = useBackendTransport();
-  const { data: bots = [], isLoading, error: loadError } = useBotsQuery();
+  const { data: rawBots, isLoading, error: loadError } = useBotsQuery();
+  const bots = useMemo(() => rawBots ?? [], [rawBots]);
   const migrationStatusQuery = useBotMigrationStatusQuery();
   const resolveMigrationMutation = useResolveBotMigrationMutation();
 
@@ -122,11 +123,22 @@ export function GlobalBotsWorkbench({
   }, [initialBotId]);
 
   useEffect(() => {
+    if (rawBots === undefined) {
+      return;
+    }
     if (selectedBotId && bots.some((bot) => bot.id === selectedBotId)) {
       return;
     }
+    if (initialBotId && bots.some((bot) => bot.id === initialBotId)) {
+      setSelectedBotId(initialBotId);
+      return;
+    }
+    if (hideSidebar && initialBotId) {
+      setSelectedBotId(null);
+      return;
+    }
     setSelectedBotId(bots[0]?.id ?? null);
-  }, [bots, selectedBotId]);
+  }, [bots, hideSidebar, initialBotId, rawBots, selectedBotId]);
 
   const selectedBot: BotRecord | null =
     bots.find((bot) => bot.id === selectedBotId) ?? null;
@@ -284,6 +296,7 @@ export function GlobalBotsWorkbench({
           </div>
         ) : (
           <BotWorkbenchShell
+            key={selectedBot.id}
             bot={selectedBot}
             defaultTab={initialTab}
             initialSection={initialSection}

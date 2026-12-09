@@ -41,6 +41,9 @@ const MIN_DOCK_GROUP_WIDTH = MIN_LEFT_PANEL_WIDTH;
 const MAX_DOCK_WIDTH_RATIO = 0.34;
 const RIGHT_EDGE_DROP_WIDTH = 180;
 const LEFT_EDGE_DROP_WIDTH = 180;
+const STAGE_EDGE_TOP_TOLERANCE = 48;
+const STAGE_EDGE_BOTTOM_TOLERANCE = 32;
+const STAGE_EDGE_OUTER_OVERSHOOT = 64;
 
 export interface ShellNavDropTarget {
   side: 'left' | 'right';
@@ -338,14 +341,19 @@ export function resolveShellNavDropTarget(
       ? document.querySelector<HTMLElement>('.workspace-stage-host')
       : null;
   const stageBox = boxFromElement(stageEl);
-  if (stageBox && boxContains(stageBox, point)) {
+  const withinStageVerticalBand =
+    stageBox !== null &&
+    point.y >= stageBox.y - STAGE_EDGE_TOP_TOLERANCE &&
+    point.y <= stageBox.y + stageBox.height + STAGE_EDGE_BOTTOM_TOLERANCE;
+  if (stageBox && withinStageVerticalBand) {
     const hasVisibleRightGroup = candidates.some(
       (item) => item.side === 'right'
     );
     const rightStripWidth = Math.min(RIGHT_EDGE_DROP_WIDTH, stageBox.width / 3);
     if (
       !hasVisibleRightGroup &&
-      point.x >= stageBox.x + stageBox.width - rightStripWidth
+      point.x >= stageBox.x + stageBox.width - rightStripWidth &&
+      point.x <= stageBox.x + stageBox.width + STAGE_EDGE_OUTER_OVERSHOOT
     ) {
       const ghostWidth = Math.max(
         MIN_LEFT_PANEL_WIDTH,
@@ -367,7 +375,11 @@ export function resolveShellNavDropTarget(
 
     const hasVisibleLeftGroup = candidates.some((item) => item.side === 'left');
     const leftStripWidth = Math.min(LEFT_EDGE_DROP_WIDTH, stageBox.width / 3);
-    if (!hasVisibleLeftGroup && point.x <= stageBox.x + leftStripWidth) {
+    if (
+      !hasVisibleLeftGroup &&
+      point.x <= stageBox.x + leftStripWidth &&
+      point.x >= stageBox.x - STAGE_EDGE_OUTER_OVERSHOOT
+    ) {
       const ghostWidth = Math.max(
         MIN_LEFT_PANEL_WIDTH,
         Math.min(240, Math.round(stageBox.width * 0.25))
@@ -384,6 +396,56 @@ export function resolveShellNavDropTarget(
         containerBox: ghostBox,
         ghostBox,
       };
+    }
+
+    // If the pointer slightly overshoots the top toolbar, status bar, or outer
+    // window edge while hovering an already-docked opposite-side panel, clamp
+    // into stage bounds so the drop target does not vanish right at the edge.
+    const clampedPoint: Point = {
+      x: Math.min(
+        stageBox.x + stageBox.width - 1,
+        Math.max(stageBox.x + 1, point.x)
+      ),
+      y: Math.min(
+        stageBox.y + stageBox.height - 1,
+        Math.max(stageBox.y + 1, point.y)
+      ),
+    };
+    const withinHorizontalOvershoot =
+      point.x >= stageBox.x - STAGE_EDGE_OUTER_OVERSHOOT &&
+      point.x <= stageBox.x + stageBox.width + STAGE_EDGE_OUTER_OVERSHOOT;
+    if (withinHorizontalOvershoot) {
+      for (const { group, side } of candidates) {
+        if (independentSide && side === independentSide) continue;
+        const box = boxFromElement(group.element);
+        if (!box || !boxContains(box, clampedPoint)) continue;
+        const zone = resolveLeftPanelDropZone(clampedPoint, box);
+        if (!zone) continue;
+
+        const rawPanelId = group.activePanel?.id ?? group.panels[0]?.id;
+        const targetPanelId = ACTIVITY_RAIL_ITEMS.includes(
+          rawPanelId as ActivityRailItemId
+        )
+          ? (rawPanelId as ActivityRailItemId)
+          : undefined;
+        const sameSideCount = candidates.filter(
+          (item) => item.side === side
+        ).length;
+        if (
+          sourcePanelId &&
+          targetPanelId === sourcePanelId &&
+          sameSideCount === 1
+        ) {
+          return null;
+        }
+        return {
+          side,
+          zone,
+          targetPanelId,
+          containerBox: box,
+          ghostBox: ghostBoxForZone(box, zone),
+        };
+      }
     }
   }
 

@@ -1654,7 +1654,9 @@ pub(super) async fn spawn_antigravity_login_flow(
     }
     let cwd =
         dirs::home_dir().ok_or_else(|| ApplicationError::internal("home directory missing"))?;
-    let instance_id = custom_record.as_ref().map(|record| record.instance_id.as_str());
+    let instance_id = custom_record
+        .as_ref()
+        .map(|record| record.instance_id.as_str());
     let result_path = account_flow::account_flow_result_path_for_instance(&agent_id, instance_id);
     let _ = tokio::fs::remove_file(&result_path).await;
     account_flow::register_account_flow_for_instance(
@@ -1670,12 +1672,22 @@ pub(super) async fn spawn_antigravity_login_flow(
         launched: true,
     };
     tokio::spawn(async move {
-        let outcome = agents::run_antigravity_login(
+        let notify_agent_id = agent_id.clone();
+        let notify_instance_id = custom_record
+            .as_ref()
+            .map(|record| record.instance_id.clone());
+        let outcome = agents::run_antigravity_login_with_progress(
             &program.path,
             &program.args,
             &environment,
             &cwd,
             agents::ANTIGRAVITY_LOGIN_TIMEOUT,
+            move || {
+                conversations::emit_capability_catalog_refreshing(
+                    &notify_agent_id,
+                    notify_instance_id.as_deref(),
+                );
+            },
         )
         .await;
         let exit_code = match outcome {
@@ -1694,6 +1706,12 @@ pub(super) async fn spawn_antigravity_login_flow(
             }
             Err(reason) => {
                 tracing::warn!(%reason, "Antigravity sign-in failed");
+                conversations::emit_capability_catalog_refresh_failed(
+                    &agent_id,
+                    custom_record
+                        .as_ref()
+                        .map(|record| record.instance_id.as_str()),
+                );
                 1
             }
         };

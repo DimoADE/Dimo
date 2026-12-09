@@ -69,6 +69,23 @@ export function sessionControlsSchemaQueryKey(
       ] as const);
 }
 
+export function sessionControlsRefreshingQueryKey(
+  agentType: string | null | undefined,
+  providerInstanceId?: string | null
+) {
+  const instance = providerInstanceId?.trim();
+  return instance && instance.toLowerCase() !== 'local'
+    ? ([
+        'agent-session-controls-refreshing',
+        normalizeAgentType(agentType),
+        instance,
+      ] as const)
+    : ([
+        'agent-session-controls-refreshing',
+        normalizeAgentType(agentType),
+      ] as const);
+}
+
 export async function loadAgentSessionControlsCatalog(
   agentType: string | null | undefined,
   providerInstanceId?: string | null
@@ -209,18 +226,68 @@ export function preferSessionControlValues(
   };
 }
 
+function normalizeScopedInstanceId(
+  providerInstanceId: string | null | undefined
+): string | null {
+  const trimmed = providerInstanceId?.trim() ?? '';
+  return trimmed.length > 0 && trimmed.toLowerCase() !== 'local'
+    ? trimmed
+    : null;
+}
+
 /**
  * Drop stale cached session controls (catalog, workspace live snapshots,
- * agent-wide schema, freshness, and saved defaults) after an Agent's native
- * configuration file changes so the next create-session surface reflects the
- * updated defaults immediately.
+ * agent-wide schema, freshness, and saved defaults) after an Agent's auth,
+ * provider, or native configuration changes so the next create-session surface
+ * reflects the updated options immediately.
+ *
+ * Pass `providerInstanceId` (`null` for local default, or a custom instance id)
+ * to scope invalidation to that instance without disturbing sibling instances;
+ * omit it (`undefined`) to invalidate all instances for `agentType`.
  */
 export function invalidateAgentSessionControlsCaches(
   queryClient: QueryClient,
-  agentType: string | null | undefined
+  agentType: string | null | undefined,
+  providerInstanceId?: string | null
 ): void {
   const normalized = normalizeAgentType(agentType);
   if (!normalized) return;
+
+  if (providerInstanceId !== undefined) {
+    const scopedInstance = normalizeScopedInstanceId(providerInstanceId);
+    const matchesCatalogInstance = (queryKey: readonly unknown[]) => {
+      if (
+        queryKey[0] !== 'agent-session-controls-catalog' ||
+        queryKey[1] !== normalized
+      ) {
+        return false;
+      }
+      const keyInstance =
+        typeof queryKey[3] === 'string'
+          ? normalizeScopedInstanceId(queryKey[3])
+          : null;
+      return keyInstance === scopedInstance;
+    };
+    queryClient.removeQueries({
+      predicate: (query) =>
+        matchesCatalogInstance(query.queryKey) && query.queryKey[2] !== null,
+    });
+    void queryClient.invalidateQueries({
+      predicate: (query) => matchesCatalogInstance(query.queryKey),
+    });
+    queryClient.removeQueries({
+      queryKey: sessionControlsSchemaQueryKey(normalized, scopedInstance),
+      exact: true,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['agentCapabilityCatalogFreshness', normalized],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['agentSessionDefaults', normalized],
+    });
+    return;
+  }
+
   queryClient.removeQueries({
     queryKey: ['agent-session-controls-catalog', normalized],
     predicate: (query) => query.queryKey[2] !== null,

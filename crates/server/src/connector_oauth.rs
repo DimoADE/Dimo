@@ -111,6 +111,8 @@ struct PendingOAuthSession {
     client_id: String,
     client_secret: Option<String>,
     redirect_uri: String,
+    custom_token_url: Option<String>,
+    custom_streamable_http_url: Option<String>,
     code_verifier: String,
     state_token: String,
     selected_services: Vec<String>,
@@ -156,6 +158,10 @@ impl ConnectorOAuthManager {
 
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http_client
+    }
+
+    pub(crate) fn connectors(&self) -> &Arc<DefaultBotConnectorService> {
+        &self.connectors
     }
 
     pub fn set_offer_cleanup_hook(&self, hook: OfferCleanupHook) {
@@ -282,6 +288,8 @@ impl ConnectorOAuthManager {
             client_id,
             client_secret,
             redirect_uri: redirect_uri.clone(),
+            custom_token_url: None,
+            custom_streamable_http_url: None,
             code_verifier,
             state_token: state_token.clone(),
             selected_services,
@@ -311,6 +319,161 @@ impl ConnectorOAuthManager {
             redirect_uri,
             expires_at: expires_at.to_rfc3339(),
         })
+    }
+
+    /// Starts an OAuth 2.1 Authorization Code + PKCE (`S256`) session against custom
+    /// authorize/token endpoints (used by Linear Dynamic Client Registration via `mcp.linear.app`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_custom_oauth(
+        &self,
+        bot_id: &str,
+        offer_id: Option<String>,
+        provider: BuiltinConnectorProvider,
+        client_id: String,
+        client_secret: Option<String>,
+        authorize_base_url: &str,
+        token_url: String,
+        streamable_http_url: Option<String>,
+        redirect_uri: String,
+        selected_services: Vec<String>,
+        inheritable_by_workers: bool,
+    ) -> BotResult<ConnectorOAuthStartResponse> {
+        let normalized_services = normalize_selected_services(provider, &selected_services);
+        let scopes = scopes_for_services(provider, &normalized_services);
+        let code_verifier = generate_random_token(48);
+        let code_challenge = compute_pkce_s256(&code_verifier);
+        let state_token = generate_random_token(32);
+        let session_id = Uuid::new_v4().to_string();
+        let expires_at = Utc::now() + ChronoDuration::seconds(OAUTH_SESSION_TTL_SECS);
+
+        let mut url = Url::parse(authorize_base_url).map_err(|err| {
+            BotError::Internal(anyhow::anyhow!("invalid custom authorize url: {err}"))
+        })?;
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("client_id", client_id.trim());
+            q.append_pair("redirect_uri", redirect_uri.trim());
+            q.append_pair("response_type", "code");
+            q.append_pair("state", &state_token);
+            q.append_pair("scope", &scopes.join(" "));
+            q.append_pair("code_challenge", &code_challenge);
+            q.append_pair("code_challenge_method", "S256");
+        }
+        let authorize_url = url.to_string();
+
+        let session = PendingOAuthSession {
+            session_id: session_id.clone(),
+            bot_id: bot_id.trim().to_string(),
+            offer_id: offer_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            provider,
+            client_id: client_id.trim().to_string(),
+            client_secret: client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            redirect_uri: redirect_uri.clone(),
+            custom_token_url: Some(token_url),
+            custom_streamable_http_url: streamable_http_url,
+            code_verifier,
+            state_token: state_token.clone(),
+            selected_services: normalized_services,
+            scopes,
+            inheritable_by_workers,
+            expires_at,
+            status: ConnectorOAuthSessionStatus::Pending,
+            account_label: None,
+            binding: None,
+            error: None,
+        };
+
+        self.prune_expired_sessions().await;
+        self.sessions
+            .write()
+            .await
+            .insert(session_id.clone(), session);
+        self.state_to_session
+            .write()
+            .await
+            .insert(state_token, session_id.clone());
+
+        Ok(ConnectorOAuthStartResponse {
+            session_id,
+            provider: provider.as_str().to_string(),
+            authorize_url,
+            redirect_uri,
+            expires_at: expires_at.to_rfc3339(),
+        })
+    }
+
+    /// Registers an externally-driven async connection session (e.g. GitHub `gh auth login --web`
+    /// device flow) so the UI can poll its completion via `bot_v2.connector_oauth_status`.
+    pub(crate) async fn register_external_session(
+        &self,
+        bot_id: &str,
+        offer_id: Option<String>,
+        provider: BuiltinConnectorProvider,
+        selected_services: Vec<String>,
+        inheritable_by_workers: bool,
+    ) -> String {
+        let session_id = Uuid::new_v4().to_string();
+        let expires_at = Utc::now() + ChronoDuration::seconds(OAUTH_SESSION_TTL_SECS);
+        let normalized_services = normalize_selected_services(provider, &selected_services);
+        let scopes = scopes_for_services(provider, &normalized_services);
+        let session = PendingOAuthSession {
+            session_id: session_id.clone(),
+            bot_id: bot_id.trim().to_string(),
+            offer_id: offer_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            provider,
+            client_id: String::new(),
+            client_secret: None,
+            redirect_uri: String::new(),
+            custom_token_url: None,
+            custom_streamable_http_url: None,
+            code_verifier: String::new(),
+            state_token: format!("ext-{session_id}"),
+            selected_services: normalized_services,
+            scopes,
+            inheritable_by_workers,
+            expires_at,
+            status: ConnectorOAuthSessionStatus::Pending,
+            account_label: None,
+            binding: None,
+            error: None,
+        };
+        self.prune_expired_sessions().await;
+        self.sessions
+            .write()
+            .await
+            .insert(session_id.clone(), session);
+        session_id
+    }
+
+    pub(crate) async fn complete_external_session(
+        &self,
+        session_id: &str,
+        account_label: String,
+        binding: BotConnectorBindingRecord,
+    ) {
+        if let Some(entry) = self.sessions.write().await.get_mut(session_id) {
+            entry.status = ConnectorOAuthSessionStatus::Completed;
+            entry.account_label = Some(account_label);
+            entry.binding = Some(binding);
+            entry.error = None;
+        }
+    }
+
+    pub(crate) async fn fail_external_session(&self, session_id: &str, error: String) {
+        self.mark_session_failed(session_id, ConnectorOAuthSessionStatus::Failed, error)
+            .await;
     }
 
     /// Returns the current status of an OAuth session.
@@ -541,20 +704,39 @@ impl ConnectorOAuthManager {
         session: &PendingOAuthSession,
         code: &str,
     ) -> BotResult<(String, BotConnectorBindingRecord)> {
+        let token_url = session
+            .custom_token_url
+            .as_deref()
+            .unwrap_or_else(|| provider_token_url(session.provider));
         let token_response = exchange_authorization_code(&self.http_client, session, code).await?;
-        let account_label = verify_provider_token(
+
+        let mut use_streamable_http_url: Option<&str> = None;
+        let account_label = match verify_provider_token(
             &self.http_client,
             session.provider,
             &token_response.access_token,
             token_response.account_hint.as_deref(),
         )
         .await
-        .unwrap_or_else(|_| {
-            token_response
-                .account_hint
-                .clone()
-                .unwrap_or_else(|| session.provider.display_name().to_string())
-        });
+        {
+            Ok(label) => label,
+            Err(_) => {
+                if let Some(mcp_url) = session.custom_streamable_http_url.as_deref() {
+                    // Token is scoped for the official MCP Streamable HTTP endpoint (e.g. mcp.linear.app/mcp).
+                    let _ = verify_mcp_streamable_http_token(
+                        &self.http_client,
+                        mcp_url,
+                        &token_response.access_token,
+                    )
+                    .await;
+                    use_streamable_http_url = Some(mcp_url);
+                }
+                token_response
+                    .account_hint
+                    .clone()
+                    .unwrap_or_else(|| session.provider.display_name().to_string())
+            }
+        };
 
         let expires_at = token_response
             .expires_in
@@ -567,7 +749,7 @@ impl ConnectorOAuthManager {
             refresh_token: token_response.refresh_token,
             client_id: Some(session.client_id.clone()),
             client_secret: session.client_secret.clone(),
-            token_uri: Some(provider_token_url(session.provider).to_string()),
+            token_uri: Some(token_url.to_string()),
             expires_at,
             scopes: if token_response.scopes.is_empty() {
                 session.scopes.clone()
@@ -578,7 +760,7 @@ impl ConnectorOAuthManager {
         };
 
         let binding = self
-            .persist_account_and_binding(
+            .persist_account_and_binding_with_config(
                 &session.bot_id,
                 session.provider,
                 ConnectorAuthKind::Oauth,
@@ -587,6 +769,7 @@ impl ConnectorOAuthManager {
                 &session.selected_services,
                 session.inheritable_by_workers,
                 session.offer_id.as_deref(),
+                use_streamable_http_url,
             )
             .await?;
 
@@ -605,6 +788,33 @@ impl ConnectorOAuthManager {
         inheritable_by_workers: bool,
         offer_id: Option<&str>,
     ) -> BotResult<BotConnectorBindingRecord> {
+        self.persist_account_and_binding_with_config(
+            bot_id,
+            provider,
+            auth_kind,
+            account_label,
+            stored,
+            selected_services,
+            inheritable_by_workers,
+            offer_id,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn persist_account_and_binding_with_config(
+        &self,
+        bot_id: &str,
+        provider: BuiltinConnectorProvider,
+        auth_kind: ConnectorAuthKind,
+        account_label: &str,
+        stored: &StoredProviderCredentials,
+        selected_services: &[String],
+        inheritable_by_workers: bool,
+        offer_id: Option<&str>,
+        streamable_http_url: Option<&str>,
+    ) -> BotResult<BotConnectorBindingRecord> {
         let secret_payload = serde_json::to_value(stored)
             .map_err(|err| BotError::Internal(anyhow::anyhow!("serialize credentials: {err}")))?;
 
@@ -621,10 +831,77 @@ impl ConnectorOAuthManager {
             })
             .await?;
 
+        let config_json = if let Some(url) = streamable_http_url {
+            json!({
+                "transport": "streamable_http",
+                "url": url,
+                "provider": provider.as_str(),
+                "selectedServices": selected_services,
+                "accountLabel": account_label,
+            })
+        } else {
+            json!({
+                "transport": "builtin_provider",
+                "provider": provider.as_str(),
+                "selectedServices": selected_services,
+                "accountLabel": account_label,
+            })
+        };
+
+        let binding = self
+            .connectors
+            .upsert_binding(UpsertConnectorBindingInput {
+                owner_kind: ConnectorOwnerKind::Bot,
+                owner_id: bot_id.to_string(),
+                binding_id: provider.as_str().to_string(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                account_id: Some(account.id),
+                config_json,
+                allowed_tools: vec!["*".to_string()],
+                inheritable_by_workers,
+                who_can_ask: None,
+                enabled: true,
+            })
+            .await?;
+
+        self.cleanup_offer_if_present(bot_id, offer_id).await;
+        Ok(binding)
+    }
+
+    /// Reuses an existing active Host Vault connector account for `bot_id` without re-entering credentials.
+    pub(crate) async fn bind_existing_account(
+        &self,
+        bot_id: &str,
+        provider: BuiltinConnectorProvider,
+        account_id: &str,
+        selected_services: &[String],
+        inheritable_by_workers: bool,
+        offer_id: Option<&str>,
+    ) -> BotResult<(String, BotConnectorBindingRecord)> {
+        let accounts = self
+            .connectors
+            .list_accounts(Some(provider.as_str()))
+            .await?;
+        let account = accounts
+            .into_iter()
+            .find(|a| {
+                a.id == account_id
+                    && a.provider.eq_ignore_ascii_case(provider.as_str())
+                    && a.status == ConnectorAccountStatus::Active
+            })
+            .ok_or_else(|| {
+                BotError::NotFound(format!(
+                    "active {} connector account `{account_id}` not found",
+                    provider.display_name()
+                ))
+            })?;
+
+        let account_label = extract_short_account_label(&account.label, provider);
+        let normalized_services = normalize_selected_services(provider, selected_services);
         let config_json = json!({
             "transport": "builtin_provider",
             "provider": provider.as_str(),
-            "selectedServices": selected_services,
+            "selectedServices": normalized_services,
             "accountLabel": account_label,
         });
 
@@ -644,6 +921,11 @@ impl ConnectorOAuthManager {
             })
             .await?;
 
+        self.cleanup_offer_if_present(bot_id, offer_id).await;
+        Ok((account_label, binding))
+    }
+
+    async fn cleanup_offer_if_present(&self, bot_id: &str, offer_id: Option<&str>) {
         if let Some(offer_id) = offer_id.map(str::trim).filter(|s| !s.is_empty()) {
             let maybe_hook = self
                 .offer_cleanup
@@ -654,8 +936,6 @@ impl ConnectorOAuthManager {
                 hook(bot_id.to_string(), offer_id.to_string()).await;
             }
         }
-
-        Ok(binding)
     }
 
     async fn mark_session_failed(
@@ -1043,7 +1323,10 @@ async fn exchange_authorization_code(
     session: &PendingOAuthSession,
     code: &str,
 ) -> BotResult<ExchangedToken> {
-    let token_url = provider_token_url(session.provider);
+    let token_url = session
+        .custom_token_url
+        .as_deref()
+        .unwrap_or_else(|| provider_token_url(session.provider));
     let mut form: Vec<(&str, String)> = vec![
         ("client_id", session.client_id.clone()),
         ("code", code.to_string()),
@@ -1161,7 +1444,7 @@ async fn exchange_authorization_code(
     })
 }
 
-async fn verify_provider_token(
+pub(crate) async fn verify_provider_token(
     http_client: &reqwest::Client,
     provider: BuiltinConnectorProvider,
     access_token: &str,
@@ -1278,6 +1561,51 @@ async fn verify_provider_token(
                 .unwrap_or_else(|| "GitHub Account".to_string()))
         }
     }
+}
+
+async fn verify_mcp_streamable_http_token(
+    http_client: &reqwest::Client,
+    mcp_url: &str,
+    access_token: &str,
+) -> BotResult<()> {
+    let resp = http_client
+        .post(mcp_url)
+        .bearer_auth(access_token)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "Dimo", "version": "1.0.0" }
+            }
+        }))
+        .send()
+        .await
+        .map_err(|err| BotError::InvalidInput(format!("failed to verify MCP endpoint: {err}")))?;
+    if !resp.status().is_success() {
+        return Err(BotError::InvalidInput(format!(
+            "MCP endpoint verification failed (HTTP {})",
+            resp.status()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_short_account_label(
+    full_label: &str,
+    provider: BuiltinConnectorProvider,
+) -> String {
+    let prefix = format!("{} (", provider.display_name());
+    if let Some(rest) = full_label.strip_prefix(&prefix)
+        && let Some(inner) = rest.strip_suffix(')')
+        && !inner.trim().is_empty()
+    {
+        return inner.trim().to_string();
+    }
+    full_label.trim().to_string()
 }
 
 fn generate_random_token(num_bytes: usize) -> String {

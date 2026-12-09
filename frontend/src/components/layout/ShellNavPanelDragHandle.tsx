@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { GripVertical } from 'lucide-react';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
+import { useWorkspaceOverlay } from '@/contexts/WorkspaceOverlayContext';
 import {
   ACTIVITY_RAIL_PANEL_TITLES,
   type ActivityRailItemId,
@@ -37,6 +38,7 @@ export function ShellNavPanelDragHandle({
     measureShellNavPanels,
     measureLeftDock,
   } = usePanelActionsContext();
+  const { setHtmlOverlayOpen } = useWorkspaceOverlay();
 
   const [dragging, setDragging] = useState(false);
   const [pointer, setPointer] = useState<Point | null>(null);
@@ -50,6 +52,7 @@ export function ShellNavPanelDragHandle({
     resolveShellNavDropTarget,
     measureShellNavPanels,
     measureLeftDock,
+    setHtmlOverlayOpen,
   });
   actionsRef.current = {
     getWorkspaceSidebarSide,
@@ -58,6 +61,7 @@ export function ShellNavPanelDragHandle({
     resolveShellNavDropTarget,
     measureShellNavPanels,
     measureLeftDock,
+    setHtmlOverlayOpen,
   };
 
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -76,15 +80,26 @@ export function ShellNavPanelDragHandle({
 
     cleanupDragRef.current?.();
 
+    const handleEl = event.currentTarget;
+    const layoutRowEl = handleEl.closest('.workspace-layout-row');
+    const pointerId = event.pointerId;
+    try {
+      handleEl.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore synthetic PointerEvents without active capture state.
+    }
+
     const initialPoint: Point = { x: event.clientX, y: event.clientY };
     const measuredPanels = actionsRef.current.measureShellNavPanels();
     const ownMeasurement = measuredPanels.find(
       (item) => item.panelId === panelId
     );
-    const groupEl = event.currentTarget.closest<HTMLElement>('.dv-groupview');
+    const groupEl = handleEl.closest<HTMLElement>('.dv-groupview');
     const groupRect = groupEl?.getBoundingClientRect();
     const fallbackDock = actionsRef.current.measureLeftDock();
 
+    let currentSourceSide: 'left' | 'right' =
+      ownMeasurement?.side ?? actionsRef.current.getWorkspaceSidebarSide();
     let currentSourceBox: Box =
       ownMeasurement?.box ??
       (groupRect && groupRect.width >= 1 && groupRect.height >= 1
@@ -103,6 +118,7 @@ export function ShellNavPanelDragHandle({
 
     let anchorPoint: Point = initialPoint;
     let isDraggingNow = false;
+    let overlayHeld = false;
     let currentTarget: ShellNavDropTarget | null = null;
     let didAutoSwap = false;
     let pendingCommitSplit = false;
@@ -125,6 +141,11 @@ export function ShellNavPanelDragHandle({
         );
         if (dist < DRAG_ACTIVATION_DISTANCE) return;
         isDraggingNow = true;
+        layoutRowEl?.setAttribute('data-shell-nav-dragging', 'true');
+        if (!overlayHeld) {
+          overlayHeld = true;
+          actionsRef.current.setHtmlOverlayOpen(true);
+        }
         setDragging(true);
       }
 
@@ -141,16 +162,18 @@ export function ShellNavPanelDragHandle({
       setDraggedBox(translatedBox);
 
       const openPanels = actionsRef.current.measureShellNavPanels();
-      const others = openPanels.filter((item) => item.panelId !== panelId);
+      const sameSideOthers = openPanels.filter(
+        (item) => item.panelId !== panelId && item.side === currentSourceSide
+      );
 
-      // Live auto-swap when overlapping >= 50% with another open sidebar panel.
+      // Live auto-swap only with panels sharing the same dock side.
       let bestSwapCandidate: {
         panelId: ActivityRailItemId;
         box: Box;
         area: number;
       } | null = null;
 
-      for (const candidate of others) {
+      for (const candidate of sameSideOthers) {
         const pointerCenteredBox: Box = {
           x: current.x - currentSourceBox.width / 2,
           y: currentSourceBox.y + dy,
@@ -209,12 +232,12 @@ export function ShellNavPanelDragHandle({
             (item) => item.panelId === panelId
           );
           const nextSlotBox = updatedSelf?.box ?? bestSwapCandidate.box;
+          currentSourceSide = updatedSelf?.side ?? currentSourceSide;
           currentSourceBox = nextSlotBox;
           anchorPoint = current;
 
           const swapGhostTarget: ShellNavDropTarget = {
-            side:
-              updatedSelf?.side ?? actionsRef.current.getWorkspaceSidebarSide(),
+            side: currentSourceSide,
             zone: dx >= 0 ? 'right' : 'left',
             targetPanelId: bestSwapCandidate.panelId,
             containerBox: nextSlotBox,
@@ -245,8 +268,10 @@ export function ShellNavPanelDragHandle({
         }
       }
 
-      if (others.length > 0) {
-        for (const candidate of others) {
+      const targetsOppositeSide =
+        resolved !== null && resolved.side !== currentSourceSide;
+      if (!targetsOppositeSide && sameSideOthers.length > 0) {
+        for (const candidate of sameSideOthers) {
           const ratios = boxAxisOverlapRatios(translatedBox, candidate.box);
           const approachingHorizontalSwap =
             ratios.heightRatio > 0.5 && ratios.widthRatio >= 0.2;
@@ -290,11 +315,24 @@ export function ShellNavPanelDragHandle({
     };
 
     const finishDrag = (commit: boolean) => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
-      window.removeEventListener('pointercancel', handlePointerCancel);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('pointermove', handlePointerMove, true);
+      window.removeEventListener('pointerup', handlePointerUp, true);
+      window.removeEventListener('pointercancel', handlePointerCancel, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('blur', handleWindowBlur);
       cleanupDragRef.current = null;
+      layoutRowEl?.removeAttribute('data-shell-nav-dragging');
+      try {
+        if (handleEl.hasPointerCapture?.(pointerId)) {
+          handleEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore pointer capture release errors.
+      }
+      if (overlayHeld) {
+        overlayHeld = false;
+        actionsRef.current.setHtmlOverlayOpen(false);
+      }
 
       const finalTarget = currentTarget;
       const wasDragging = isDraggingNow;
@@ -320,6 +358,7 @@ export function ShellNavPanelDragHandle({
 
     const handlePointerUp = () => finishDrag(true);
     const handlePointerCancel = () => finishDrag(false);
+    const handleWindowBlur = () => finishDrag(false);
     const handleKeyDown = (keyEvent: KeyboardEvent) => {
       if (keyEvent.key === 'Escape') {
         finishDrag(false);
@@ -328,10 +367,11 @@ export function ShellNavPanelDragHandle({
 
     cleanupDragRef.current = () => finishDrag(false);
 
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
-    window.addEventListener('pointercancel', handlePointerCancel);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('pointermove', handlePointerMove, true);
+    window.addEventListener('pointerup', handlePointerUp, true);
+    window.addEventListener('pointercancel', handlePointerCancel, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('blur', handleWindowBlur);
   };
 
   const dragTitle = t(

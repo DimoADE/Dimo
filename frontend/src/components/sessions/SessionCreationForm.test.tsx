@@ -28,6 +28,7 @@ import {
   type LinkedWorktreeOption,
 } from './useLinkedWorktreeSelection';
 import { publishLiveSessionControls } from '@/features/agents/sessionControlsQuery';
+import { applyCapabilityCatalogUpdate } from '@/features/agents/capabilityCatalogSync';
 
 const capabilityCatalog = vi.fn();
 const capabilityCatalogFresh = vi.fn();
@@ -546,6 +547,55 @@ describe('SessionCreationForm agent capability catalog controls', () => {
       expect(capabilityCatalog).toHaveBeenCalledWith('antigravity')
     );
     expect(refreshCapabilityCatalog).not.toHaveBeenCalled();
+  });
+
+  it('shows controls loading during an in-flight login/auth catalog refresh and renders controls once updated', async () => {
+    capabilityCatalog.mockResolvedValueOnce(null);
+    const { client } = renderForm('antigravity', vi.fn(), 'new_workspace');
+
+    await waitFor(() => {
+      expect(capabilityCatalog).toHaveBeenCalledWith('antigravity');
+      expect(
+        screen.queryByText('sessionCreation.controlsLoading')
+      ).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      applyCapabilityCatalogUpdate(client, {
+        agentId: 'antigravity',
+        providerInstanceId: null,
+        kind: 'refreshing',
+        refreshing: true,
+        controls: null,
+      });
+    });
+
+    expect(
+      await screen.findByText('sessionCreation.controlsLoading')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'sessionCreation.submit' })
+    ).toBeDisabled();
+
+    act(() => {
+      applyCapabilityCatalogUpdate(client, {
+        agentId: 'antigravity',
+        providerInstanceId: null,
+        kind: 'updated',
+        refreshing: false,
+        controls: CONTROLS,
+      });
+    });
+
+    expect(
+      await screen.findByTestId('session-settings-summary')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('sessionCreation.controlsLoading')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'sessionCreation.submit' })
+    ).toBeEnabled();
   });
 
   it('serves cached controls immediately without triggering a frontend background refresh probe', async () => {

@@ -583,4 +583,198 @@ describe('shell nav placement regressions', () => {
     stageApi.dispose();
     stageContainer.remove();
   });
+
+  it('moves all open shell-nav panels together when toggling workspace sidebar side left <-> right', () => {
+    const { api: stageApi, container: stageContainer } = setupDock();
+    const detachStage = attachWorkspaceListeners(stageApi);
+    const sidebarContainer = document.createElement('div');
+    document.body.appendChild(sidebarContainer);
+    const sidebarApi = createDockview(sidebarContainer, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    sidebarApi.layout(240, 720, true);
+    const leftGroup = sidebarApi.addGroup();
+    (leftGroup as { id: string }).id = 'group-left';
+    leftGroup.header.hidden = true;
+    leftGroup.element?.setAttribute('data-left-dock', 'true');
+    syncDockviewGroupRegistry(sidebarApi);
+
+    let sidebarSide: 'left' | 'right' = 'left';
+    let sidebarVisible = true;
+    let sidebarWidth = 240;
+
+    const getActions = renderActions();
+    act(() => {
+      getActions()?.setDockviewApi(stageApi as unknown as DockviewApi);
+      getActions()?.setSidebarDockviewApi(sidebarApi as unknown as DockviewApi);
+      getActions()?.setWorkspaceSidebarController({
+        isVisible: () => sidebarVisible,
+        setVisible: (visible) => {
+          sidebarVisible = visible;
+        },
+        getSide: () => sidebarSide,
+        setSide: (nextSide) => {
+          sidebarSide = nextSide;
+        },
+        toggleSide: () => {
+          sidebarSide = sidebarSide === 'left' ? 'right' : 'left';
+        },
+        getWidth: () => sidebarWidth,
+        setWidth: (width) => {
+          sidebarWidth = width;
+        },
+      });
+    });
+
+    // Open file-tree inside WorkspaceSidebar and dock bots in stageApi.
+    act(() => {
+      getActions()?.toggleFileTree();
+      getActions()?.placeLeftDockPanel(PANEL_IDS.BOTS, 'right', {
+        side: 'right',
+      });
+    });
+    expect(sidebarApi.getPanel(PANEL_IDS.FILE_TREE)).toBeDefined();
+    expect(stageApi.getPanel(PANEL_IDS.BOTS)).toBeDefined();
+
+    // Moving sidebar to the right consolidates ALL panels into WorkspaceSidebar.
+    act(() => {
+      getActions()?.toggleWorkspaceSidebarSide();
+    });
+    expect(sidebarSide).toBe('right');
+    expect(sidebarVisible).toBe(true);
+    expect(sidebarWidth).toBeGreaterThanOrEqual(436);
+    expect(
+      sidebarApi.panels.map((panel) => panel.id).sort()
+    ).toEqual([PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort());
+    expect(shellSnapshot(stageApi as unknown as DockviewApi)).toEqual([]);
+
+    // Moving sidebar back to the left brings all panels back together too.
+    act(() => {
+      getActions()?.toggleWorkspaceSidebarSide();
+    });
+    expect(sidebarSide).toBe('left');
+    expect(
+      sidebarApi.panels.map((panel) => panel.id).sort()
+    ).toEqual([PANEL_IDS.BOTS, PANEL_IDS.FILE_TREE].sort());
+    expect(shellSnapshot(stageApi as unknown as DockviewApi)).toEqual([]);
+
+    detachStage();
+    sidebarApi.dispose();
+    sidebarContainer.remove();
+    stageApi.dispose();
+    stageContainer.remove();
+  });
+
+  it('docks a dragged panel visibly on the right even when a previously right-docked panel is hidden or the stage is vertically split', () => {
+    const { api: stageApi, container: stageContainer } = setupDock();
+    const detachStage = attachWorkspaceListeners(stageApi);
+    const welcomePanel = stageApi.getPanel(PANEL_IDS.WELCOME)!;
+    const bottomGroup = stageApi.addGroup({
+      id: 'group-bottom',
+      referencePanel: welcomePanel,
+      direction: 'below',
+    });
+    stageApi.addPanel({
+      id: PANEL_IDS.TERMINAL,
+      component: PANEL_IDS.TERMINAL,
+      title: 'Terminal',
+      position: { referenceGroup: bottomGroup.id, direction: 'within' },
+    });
+
+    const sidebarContainer = document.createElement('div');
+    document.body.appendChild(sidebarContainer);
+    const sidebarApi = createDockview(sidebarContainer, {
+      createComponent: () => ({
+        element: document.createElement('div'),
+        init: () => {},
+        dispose: () => {},
+      }),
+    });
+    sidebarApi.layout(240, 720, true);
+    const leftGroup = sidebarApi.addGroup();
+    (leftGroup as { id: string }).id = 'group-left';
+    leftGroup.header.hidden = true;
+    leftGroup.element?.setAttribute('data-left-dock', 'true');
+    syncDockviewGroupRegistry(sidebarApi);
+
+    let sidebarSide: 'left' | 'right' = 'left';
+    let sidebarVisible = true;
+    let sidebarWidth = 276;
+
+    const getActions = renderActions();
+    act(() => {
+      getActions()?.setDockviewApi(stageApi as unknown as DockviewApi);
+      getActions()?.setSidebarDockviewApi(sidebarApi as unknown as DockviewApi);
+      getActions()?.setWorkspaceSidebarController({
+        isVisible: () => sidebarVisible,
+        setVisible: (visible) => {
+          sidebarVisible = visible;
+        },
+        getSide: () => sidebarSide,
+        setSide: (nextSide) => {
+          sidebarSide = nextSide;
+        },
+        toggleSide: () => {
+          sidebarSide = sidebarSide === 'left' ? 'right' : 'left';
+        },
+        getWidth: () => sidebarWidth,
+        setWidth: (width) => {
+          sidebarWidth = width;
+        },
+      });
+    });
+
+    // Dock file-tree to the right edge of a vertically-split stage; it must
+    // take full stage height (800px) and live in a non-canonical group-left-N id.
+    act(() => {
+      getActions()?.toggleFileTree();
+      getActions()?.placeLeftDockPanel(PANEL_IDS.FILE_TREE, 'right', {
+        side: 'right',
+      });
+    });
+
+    const firstRight = shellSnapshot(stageApi as unknown as DockviewApi).find(
+      (panel) => panel.id === PANEL_IDS.FILE_TREE
+    );
+    expect(firstRight).toEqual(
+      expect.objectContaining({
+        id: PANEL_IDS.FILE_TREE,
+        side: 'right',
+        visible: true,
+      })
+    );
+    expect(firstRight?.group).toMatch(/^group-left-\d+$/);
+    expect(firstRight?.height).toBeGreaterThanOrEqual(790);
+
+    // Hide the right sidebar, then drag git from the left sidebar to the right edge.
+    act(() => {
+      getActions()?.toggleRightSidebar();
+      getActions()?.toggleGitPanel();
+      getActions()?.placeLeftDockPanel(PANEL_IDS.GIT, 'right', {
+        side: 'right',
+      });
+    });
+
+    const gitRight = shellSnapshot(stageApi as unknown as DockviewApi).find(
+      (panel) => panel.id === PANEL_IDS.GIT
+    );
+    expect(gitRight).toEqual(
+      expect.objectContaining({
+        id: PANEL_IDS.GIT,
+        side: 'right',
+        visible: true,
+      })
+    );
+    expect(gitRight?.width).toBeGreaterThanOrEqual(200);
+
+    detachStage();
+    sidebarApi.dispose();
+    sidebarContainer.remove();
+    stageApi.dispose();
+    stageContainer.remove();
+  });
 });

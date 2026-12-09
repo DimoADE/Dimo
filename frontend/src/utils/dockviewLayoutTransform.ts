@@ -346,11 +346,31 @@ export function serializedLayoutMatchesArrangement(
     );
 
   let idx = 0;
+  let leadingOppositeDockCount = 0;
+  if (arrangement.right === 'dock') {
+    while (
+      idx < columnZones.length &&
+      isExactly(columnZones[idx], 'dock')
+    ) {
+      leadingOppositeDockCount += 1;
+      idx += 1;
+    }
+  }
+
+  let leftCount = 0;
   while (
     idx < columnZones.length &&
     isExactly(columnZones[idx], arrangement.left)
   ) {
+    leftCount += 1;
     idx += 1;
+  }
+  if (
+    leadingOppositeDockCount > 0 &&
+    arrangement.left !== 'dock' &&
+    leftCount === 0
+  ) {
+    return false;
   }
 
   let centerCount = 0;
@@ -373,7 +393,24 @@ export function serializedLayoutMatchesArrangement(
     idx += 1;
   }
 
-  return rightCount > 0 && idx === columnZones.length;
+  let trailingOppositeDockCount = 0;
+  if (arrangement.left === 'dock' && rightCount > 0) {
+    while (
+      idx < columnZones.length &&
+      isExactly(columnZones[idx], 'dock')
+    ) {
+      trailingOppositeDockCount += 1;
+      idx += 1;
+    }
+  }
+
+  const hasValidRight =
+    rightCount > 0 ||
+    (arrangement.right === 'dock' && leadingOppositeDockCount > 0);
+  return (
+    (hasValidRight || trailingOppositeDockCount > 0) &&
+    idx === columnZones.length
+  );
 }
 
 export function arrangeSerializedLayout(

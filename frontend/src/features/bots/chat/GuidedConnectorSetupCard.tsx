@@ -2,26 +2,28 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
-  type ChangeEvent,
   type FormEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   ExternalLink,
+  Globe,
   KeyRound,
   Loader2,
-  Sparkles,
-  Upload,
+  Monitor,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import type {
   BotConnectorBindingRecord,
   BotConnectorOffer,
+  ConnectorProviderProbeResponse,
 } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,7 +34,8 @@ import { cn } from '@/lib/utils';
 import {
   connectConnectorWithToken,
   getConnectorOAuthStatus,
-  startConnectorOAuth,
+  probeConnectorProvider,
+  quickConnectConnector,
 } from '../api/botV2Api';
 import { copyText } from '../lib/botUiUtils';
 import {
@@ -40,13 +43,11 @@ import {
   GuidedServiceIcon,
 } from '../connectors/GuidedConnectorIcons';
 import {
-  buildGuidedSetupAssistPrompt,
-  DEFAULT_LOCAL_OAUTH_REDIRECT_URI,
+  classifySlackConfigToken,
   getDefaultSelectedServices,
   getGuidedProviderMeta,
-  parseGoogleOAuthClientJson,
+  matchesDirectTokenPrefix,
   type GuidedConnectorProviderId,
-  type GuidedSetupMode,
 } from '../connectors/guidedConnectorProviders';
 
 export interface GuidedConnectorSetupCardProps {
@@ -56,75 +57,103 @@ export interface GuidedConnectorSetupCardProps {
   suggestedConfig?: Record<string, unknown> | null;
   onConnected?: (binding: BotConnectorBindingRecord) => void;
   onDismiss?: (offerId: string) => void;
-  onSendAssistMessage?: (prompt: string) => void | Promise<void>;
 }
 
+type BrowserTarget = 'in_app' | 'external';
+
 const OAUTH_POLL_INTERVAL_MS = 1200;
+const SLACK_APPS_URL = 'https://api.slack.com/apps';
 
 export function GuidedConnectorSetupCard({
   offer,
   providerId,
   botName,
-  suggestedConfig,
   onConnected,
   onDismiss,
-  onSendAssistMessage,
 }: GuidedConnectorSetupCardProps) {
-  const { t, i18n } = useTranslation('bots');
+  const { t } = useTranslation('bots');
   const transport = useBackendTransport();
   const provider = useMemo(
     () => getGuidedProviderMeta(providerId),
     [providerId]
   );
-  const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
 
-  const initialRedirectUri = useMemo(() => {
-    const fromConfig =
-      typeof suggestedConfig?.redirectUri === 'string' &&
-      suggestedConfig.redirectUri.trim()
-        ? suggestedConfig.redirectUri.trim()
-        : null;
-    return fromConfig ?? DEFAULT_LOCAL_OAUTH_REDIRECT_URI;
-  }, [suggestedConfig]);
-
-  const [mode, setMode] = useState<GuidedSetupMode | null>(null);
+  const [probe, setProbe] = useState<ConnectorProviderProbeResponse | null>(
+    null
+  );
+  const [probing, setProbing] = useState(true);
+  const [browserTarget, setBrowserTarget] = useState<BrowserTarget>('in_app');
   const [selectedServices, setSelectedServices] = useState<string[]>(() =>
     getDefaultSelectedServices(providerId)
   );
-  const [step2Confirmed, setStep2Confirmed] = useState(false);
-
-  const [authTab, setAuthTab] = useState<'oauth' | 'token'>('oauth');
-  const [redirectUri, setRedirectUri] = useState(initialRedirectUri);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
-  const [clientId, setClientId] = useState('');
-  const [clientSecret, setClientSecret] = useState('');
-  const [jsonNotice, setJsonNotice] = useState<string | null>(null);
-  const [directToken, setDirectToken] = useState('');
   const [inheritableByWorkers, setInheritableByWorkers] = useState(
     offer.inheritableByWorkers
   );
 
-  const [assistDispatched, setAssistDispatched] = useState(false);
+  // Slack configuration token state (Orca SlackConfigTokenForm pattern)
+  const [slackConfigToken, setSlackConfigToken] = useState('');
+  const [slackTokenMistake, setSlackTokenMistake] = useState(false);
+  const [replacingSlackConfigToken, setReplacingSlackConfigToken] =
+    useState(false);
+
+  // Collapsed PAT / API Key fallback state
+  const [showTokenFallback, setShowTokenFallback] = useState(false);
+  const [directToken, setDirectToken] = useState('');
+  const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+
+  // Async authorization state (browser OAuth or GitHub device flow)
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [oauthSessionId, setOauthSessionId] = useState<string | null>(null);
-  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = useState<string | null>(
+  const [pendingSessionId, setPendingSessionId] = useState<string | null>(null);
+  const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
+  const [pendingDeviceCode, setPendingDeviceCode] = useState<string | null>(
     null
   );
+  const [copiedDeviceCode, setCopiedDeviceCode] = useState(false);
   const [connectedState, setConnectedState] = useState<{
     accountLabel: string;
     binding: BotConnectorBindingRecord;
   } | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
+  // Probe Host readiness on mount so we present the shortest zero-secret path.
   useEffect(() => {
-    setRedirectUri(initialRedirectUri);
-  }, [initialRedirectUri]);
+    let cancelled = false;
+    setProbing(true);
+    void probeConnectorProvider(transport, {
+      botId: offer.botId,
+      provider: providerId,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setProbe(res);
+        // Auto-expand PAT fallback only for GitHub when neither gh CLI nor reusable account exists.
+        if (
+          providerId === 'github' &&
+          !res.ghCliInstalled &&
+          !res.detectedAccountLabel &&
+          !res.reusableAccountId
+        ) {
+          setShowTokenFallback(true);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setProbe(null);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setProbing(false);
+        }
+      });
 
-  const openUrlForMode = useCallback(
+    return () => {
+      cancelled = true;
+    };
+  }, [offer.botId, providerId, transport]);
+
+  const openUrl = useCallback(
     (url: string) => {
-      if (mode === 'guide_external') {
+      if (browserTarget === 'external') {
         void openExternalUrl(url);
         return;
       }
@@ -133,20 +162,22 @@ export function GuidedConnectorSetupCard({
         void openExternalUrl(url);
       }
     },
-    [mode]
+    [browserTarget]
   );
 
-  // Live poll local OAuth loopback session status while awaiting user consent.
+  // Live poll local OAuth / GitHub device login session until settled.
   useEffect(() => {
-    if (!oauthSessionId || connectedState) return;
+    if (!pendingSessionId || connectedState) return;
     let cancelled = false;
 
     const poll = async () => {
       try {
-        const res = await getConnectorOAuthStatus(transport, oauthSessionId);
+        const res = await getConnectorOAuthStatus(transport, pendingSessionId);
         if (cancelled) return;
         if (res.status === 'completed' && res.binding) {
-          setOauthSessionId(null);
+          setPendingSessionId(null);
+          setPendingAuthUrl(null);
+          setPendingDeviceCode(null);
           setSubmitting(false);
           setError(null);
           setConnectedState({
@@ -155,7 +186,9 @@ export function GuidedConnectorSetupCard({
           });
           onConnected?.(res.binding);
         } else if (res.status === 'failed' || res.status === 'expired') {
-          setOauthSessionId(null);
+          setPendingSessionId(null);
+          setPendingAuthUrl(null);
+          setPendingDeviceCode(null);
           setSubmitting(false);
           setError(
             res.error ??
@@ -165,7 +198,7 @@ export function GuidedConnectorSetupCard({
           );
         }
       } catch {
-        // Transient network hiccup; keep polling until session resolves or user cancels.
+        // Transient network error; continue polling.
       }
     };
 
@@ -179,225 +212,231 @@ export function GuidedConnectorSetupCard({
     };
   }, [
     connectedState,
-    oauthSessionId,
     onConnected,
+    pendingSessionId,
     provider.displayName,
     t,
     transport,
   ]);
 
-  const modeOptions = useMemo(
-    () => [
-      {
-        id: 'assist' as const,
-        title: t('chat.guidedConnector.modes.assist.title', {
-          defaultValue: 'Do it for me',
-        }),
-        subtitle: t('chat.guidedConnector.modes.assist.subtitle', {
-          botName,
-          defaultValue: 'Have {{botName}} click through it for you',
-        }),
-      },
-      {
-        id: 'guide_in_app' as const,
-        title: t('chat.guidedConnector.modes.guideInApp.title', {
-          defaultValue: 'Guide me here',
-        }),
-        subtitle: t('chat.guidedConnector.modes.guideInApp.subtitle', {
-          defaultValue: 'You click inside Dimo',
-        }),
-      },
-      {
-        id: 'guide_external' as const,
-        title: t('chat.guidedConnector.modes.guideExternal.title', {
-          defaultValue: 'Guide me in my browser',
-        }),
-        subtitle: t('chat.guidedConnector.modes.guideExternal.subtitle', {
-          defaultValue: 'You click in your browser',
-        }),
-      },
-    ],
-    [botName, t]
-  );
-
-  const selectedModeLabel = useMemo(
-    () => modeOptions.find((option) => option.id === mode)?.title ?? '',
-    [mode, modeOptions]
-  );
-
-  const selectedServiceLabels = useMemo(
-    () =>
-      provider.services
-        .filter((svc) => selectedServices.includes(svc.id))
-        .map((svc) => t(svc.labelKey, { defaultValue: svc.defaultLabel })),
-    [provider.services, selectedServices, t]
-  );
-
-  const toggleService = useCallback((serviceId: string) => {
-    setSelectedServices((prev) =>
-      prev.includes(serviceId)
-        ? prev.filter((id) => id !== serviceId)
-        : [...prev, serviceId]
-    );
-  }, []);
-
-  const handleCopyRedirect = useCallback(() => {
-    void copyText(redirectUri)
-      .then(() => {
-        setCopiedRedirect(true);
-        window.setTimeout(() => setCopiedRedirect(false), 1800);
-      })
-      .catch(() => undefined);
-  }, [redirectUri]);
-
-  const applyGoogleJsonContent = useCallback(
-    (rawText: string): boolean => {
-      const parsed = parseGoogleOAuthClientJson(rawText);
-      if (!parsed) return false;
-      setClientId(parsed.clientId);
-      if (parsed.clientSecret) {
-        setClientSecret(parsed.clientSecret);
-      }
-      setJsonNotice(
-        t('chat.guidedConnector.jsonImported', {
-          defaultValue: 'Loaded Client ID and Client Secret from JSON.',
-        })
-      );
+  const runQuickConnect = useCallback(
+    async (params: {
+      action:
+        | 'reuse_account'
+        | 'github_gh_cli'
+        | 'github_device_login'
+        | 'linear_auto_oauth'
+        | 'slack_manifest_oauth';
+      accountId?: string;
+      configToken?: string;
+    }) => {
       setError(null);
-      return true;
-    },
-    [t]
-  );
-
-  const handleClientIdChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const next = event.target.value;
-      if (provider.supportsGoogleJsonImport && next.trim().startsWith('{')) {
-        if (applyGoogleJsonContent(next)) {
-          return;
-        }
-      }
-      setClientId(next);
-      setJsonNotice(null);
-    },
-    [applyGoogleJsonContent, provider.supportsGoogleJsonImport]
-  );
-
-  const handleJsonFileSelected = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = '';
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = typeof reader.result === 'string' ? reader.result : '';
-        if (!applyGoogleJsonContent(text)) {
-          setError(
-            t('chat.guidedConnector.jsonInvalid', {
-              defaultValue:
-                'Could not find client_id in this JSON file. Please export an OAuth Client JSON from Google Cloud Console.',
-            })
-          );
-        }
-      };
-      reader.readAsText(file);
-    },
-    [applyGoogleJsonContent, t]
-  );
-
-  const handleLaunchBotAssist = useCallback(
-    async (alsoOpenConsole: boolean) => {
-      if (!mode) return;
-      if (alsoOpenConsole) {
-        openUrlForMode(provider.consoleUrl);
-      }
-      if (!onSendAssistMessage) return;
-      const prompt = buildGuidedSetupAssistPrompt({
-        provider,
-        mode,
-        selectedServices,
-        redirectUri,
-        isZh,
-      });
-      setAssistDispatched(true);
-      await Promise.resolve(onSendAssistMessage(prompt)).catch(() => undefined);
-    },
-    [
-      isZh,
-      mode,
-      onSendAssistMessage,
-      openUrlForMode,
-      provider,
-      redirectUri,
-      selectedServices,
-    ]
-  );
-
-  const handleStartOAuth = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault();
-      const trimmedClientId = clientId.trim();
-      const trimmedClientSecret = clientSecret.trim();
-      if (!trimmedClientId) {
-        setError(
-          t('chat.guidedConnector.clientIdRequired', {
-            defaultValue: 'Please enter the OAuth Client ID first.',
-          })
-        );
-        return;
-      }
-      if (provider.clientSecretRequired && !trimmedClientSecret) {
-        setError(
-          t('chat.guidedConnector.clientSecretRequired', {
-            defaultValue: 'Please enter the OAuth Client Secret.',
-          })
-        );
-        return;
-      }
-
+      setSlackTokenMistake(false);
       setSubmitting(true);
-      setError(null);
       try {
-        const started = await startConnectorOAuth(transport, {
+        const res = await quickConnectConnector(transport, {
           botId: offer.botId,
           offerId: offer.offerId,
-          provider: provider.id,
-          clientId: trimmedClientId,
-          clientSecret: trimmedClientSecret || undefined,
+          provider: providerId,
+          action: params.action,
+          accountId: params.accountId,
+          configToken: params.configToken,
           selectedServices,
           inheritableByWorkers,
         });
-        setRedirectUri(started.redirectUri);
-        setOauthSessionId(started.sessionId);
-        setOauthAuthorizeUrl(started.authorizeUrl);
-        openUrlForMode(started.authorizeUrl);
+
+        if (res.status === 'completed' && res.binding) {
+          setSubmitting(false);
+          setConnectedState({
+            accountLabel: res.accountLabel ?? provider.displayName,
+            binding: res.binding,
+          });
+          onConnected?.(res.binding);
+          return;
+        }
+
+        if (res.status === 'pending_browser' && res.sessionId && res.authorizeUrl) {
+          setPendingSessionId(res.sessionId);
+          setPendingAuthUrl(res.authorizeUrl);
+          setPendingDeviceCode(null);
+          setSubmitting(false);
+          openUrl(res.authorizeUrl);
+          return;
+        }
+
+        if (
+          res.status === 'pending_device' &&
+          res.sessionId &&
+          res.authorizeUrl &&
+          res.userCode
+        ) {
+          setPendingSessionId(res.sessionId);
+          setPendingAuthUrl(res.authorizeUrl);
+          setPendingDeviceCode(res.userCode);
+          setSubmitting(false);
+          void copyText(res.userCode)
+            .then(() => {
+              setCopiedDeviceCode(true);
+              window.setTimeout(() => setCopiedDeviceCode(false), 2500);
+            })
+            .catch(() => undefined);
+          openUrl(res.authorizeUrl);
+          return;
+        }
+
+        setSubmitting(false);
+        if (res.errorCode === 'slack_access_token_pasted') {
+          setSlackTokenMistake(true);
+        }
+        setError(
+          res.error ??
+            t('chat.guidedConnector.oauthStartError', {
+              defaultValue: 'Failed to start authorization.',
+            })
+        );
       } catch (err) {
         setSubmitting(false);
         setError(
           err instanceof Error
             ? err.message
             : t('chat.guidedConnector.oauthStartError', {
-                defaultValue: 'Failed to start OAuth authorization.',
+                defaultValue: 'Failed to start authorization.',
               })
         );
       }
     },
     [
-      clientId,
-      clientSecret,
       inheritableByWorkers,
       offer.botId,
       offer.offerId,
-      openUrlForMode,
-      provider.clientSecretRequired,
-      provider.id,
+      onConnected,
+      openUrl,
+      provider.displayName,
+      providerId,
       selectedServices,
       t,
       transport,
     ]
   );
 
-  const handleConnectWithToken = useCallback(
+  // Window-focus clipboard auto-read (matches Orca's SlackConfigTokenForm & token fallback ergonomics).
+  useEffect(() => {
+    if (connectedState || pendingSessionId || submitting) return;
+    const handleFocus = async () => {
+      if (!navigator.clipboard?.readText) return;
+      try {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (!text) return;
+
+        const needsSlackToken =
+          providerId === 'slack' &&
+          (!probe?.hasSavedSlackConfigToken || replacingSlackConfigToken);
+        if (needsSlackToken && !slackConfigToken) {
+          const kind = classifySlackConfigToken(text);
+          if (kind === 'refresh') {
+            setSlackConfigToken(text);
+            setSlackTokenMistake(false);
+            setClipboardHint(
+              t('chat.guidedConnector.quick.clipboardFilled', {
+                defaultValue: 'Filled from clipboard',
+              })
+            );
+            return;
+          }
+          if (kind === 'access') {
+            setSlackConfigToken(text);
+            setSlackTokenMistake(true);
+            return;
+          }
+        }
+
+        if (
+          showTokenFallback &&
+          !directToken &&
+          matchesDirectTokenPrefix(providerId, text)
+        ) {
+          setDirectToken(text);
+          setClipboardHint(
+            t('chat.guidedConnector.quick.clipboardFilled', {
+              defaultValue: 'Filled from clipboard',
+            })
+          );
+        }
+      } catch {
+        // Clipboard permission unavailable; ignore silently.
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [
+    connectedState,
+    directToken,
+    pendingSessionId,
+    probe?.hasSavedSlackConfigToken,
+    providerId,
+    replacingSlackConfigToken,
+    showTokenFallback,
+    slackConfigToken,
+    submitting,
+    t,
+  ]);
+
+  const toggleService = useCallback((serviceId: string) => {
+    setSelectedServices((prev) => {
+      if (prev.includes(serviceId)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== serviceId);
+      }
+      return [...prev, serviceId];
+    });
+  }, []);
+
+  const handleSlackConfigTokenChange = useCallback(
+    (nextValue: string, autoSubmitOnValid: boolean) => {
+      const trimmed = nextValue.trim();
+      setSlackConfigToken(nextValue);
+      setClipboardHint(null);
+      setError(null);
+      const kind = classifySlackConfigToken(trimmed);
+      setSlackTokenMistake(kind === 'access');
+      if (autoSubmitOnValid && kind === 'refresh' && !submitting) {
+        void runQuickConnect({
+          action: 'slack_manifest_oauth',
+          configToken: trimmed,
+        });
+      }
+    },
+    [runQuickConnect, submitting]
+  );
+
+  const handleSlackConfigSubmit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      const trimmed = slackConfigToken.trim();
+      const kind = classifySlackConfigToken(trimmed);
+      if (kind === 'access') {
+        setSlackTokenMistake(true);
+        return;
+      }
+      if (kind !== 'refresh') {
+        setError(
+          t('chat.guidedConnector.quick.slackTokenInvalid', {
+            defaultValue:
+              'Please paste a Slack App Configuration Refresh Token starting with xoxe-1-.',
+          })
+        );
+        return;
+      }
+      void runQuickConnect({
+        action: 'slack_manifest_oauth',
+        configToken: trimmed,
+      });
+    },
+    [runQuickConnect, slackConfigToken, t]
+  );
+
+  const handleDirectTokenSubmit = useCallback(
     async (event: FormEvent) => {
       event.preventDefault();
       const trimmed = directToken.trim();
@@ -409,19 +448,18 @@ export function GuidedConnectorSetupCard({
         );
         return;
       }
-      setSubmitting(true);
       setError(null);
+      setSubmitting(true);
       try {
         const res = await connectConnectorWithToken(transport, {
           botId: offer.botId,
           offerId: offer.offerId,
-          provider: provider.id,
+          provider: providerId,
           token: trimmed,
           selectedServices,
           inheritableByWorkers,
         });
         setSubmitting(false);
-        setDirectToken('');
         setConnectedState({
           accountLabel: res.accountLabel,
           binding: res.binding,
@@ -444,770 +482,744 @@ export function GuidedConnectorSetupCard({
       offer.botId,
       offer.offerId,
       onConnected,
-      provider.id,
+      providerId,
       selectedServices,
       t,
       transport,
     ]
   );
 
-  const renderCardHeader = (stepNumber: 1 | 2 | 3, title: string, subtitle?: string) => (
-    <div className="flex items-start gap-3">
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] text-foreground">
-        <GuidedProviderBrandIcon providerId={providerId} className="h-4 w-4" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
-            {t('chat.guidedConnector.connectKicker', {
-              provider: provider.displayName,
-              defaultValue: 'Connect {{provider}}',
-            })}
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {t('chat.guidedConnector.stepProgress', {
-                current: stepNumber,
-                total: 3,
-                defaultValue: 'Step {{current}} of {{total}}',
-              })}
-            </span>
-            {stepNumber === 1 && onDismiss && !connectedState ? (
-              <button
-                type="button"
-                onClick={() => onDismiss(offer.offerId)}
-                aria-label={t('chat.offer.dismiss')}
-                className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-        <h3 className="mt-0.5 text-[15px] font-semibold leading-snug tracking-tight text-foreground">
-          {title}
-        </h3>
-        {subtitle ? (
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {subtitle}
-          </p>
-        ) : null}
-      </div>
-    </div>
-  );
+  const handleCopyDeviceCode = useCallback(async () => {
+    if (!pendingDeviceCode) return;
+    try {
+      await copyText(pendingDeviceCode);
+      setCopiedDeviceCode(true);
+      window.setTimeout(() => setCopiedDeviceCode(false), 2000);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }, [pendingDeviceCode]);
 
+  const handleCancelPending = useCallback(() => {
+    setPendingSessionId(null);
+    setPendingAuthUrl(null);
+    setPendingDeviceCode(null);
+    setSubmitting(false);
+  }, []);
+
+  // Connected receipt card (aligned with GoogleSetupFlowCards Connected card)
   if (connectedState) {
     return (
-      <div
+      <section
+        aria-label={t('chat.guidedConnector.connectedTitle', {
+          provider: provider.displayName,
+          defaultValue: `Connected ${provider.displayName}`,
+        })}
         data-testid={`guided-connector-connected-${providerId}`}
-        className="rounded-2xl border border-[var(--status-success-border)] bg-[var(--surface-card)] p-4"
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-5 py-4 shadow-2xs"
       >
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-text)]">
-            <Check className="h-4 w-4" aria-hidden="true" />
-          </div>
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-background">
+            <GuidedProviderBrandIcon
+              providerId={providerId}
+              className="h-4 w-4 text-foreground"
+            />
+          </span>
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-foreground">
-              {t('chat.guidedConnector.connectedTitle', {
-                provider: provider.displayName,
-                defaultValue: 'Connected {{provider}}',
-              })}
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <Check className="h-4 w-4 text-success" aria-hidden="true" />
+              <span>
+                {t('chat.guidedConnector.connectedTitle', {
+                  provider: provider.displayName,
+                  defaultValue: `Connected ${provider.displayName}`,
+                })}
+              </span>
             </div>
-            <div className="mt-0.5 text-xs text-muted-foreground">
+            <p className="mt-0.5 text-xs text-muted-foreground">
               {connectedState.accountLabel}
-              {selectedServiceLabels.length > 0
-                ? ` · ${selectedServiceLabels.join('、')}`
-                : ''}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {selectedServices.map((serviceId) => {
+                const svc = provider.services.find((s) => s.id === serviceId);
+                return (
+                  <span
+                    key={serviceId}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-background px-2.5 py-0.5 text-[11px] font-medium text-foreground"
+                  >
+                    <GuidedServiceIcon
+                      providerId={providerId}
+                      serviceId={serviceId}
+                    />
+                    {svc
+                      ? t(svc.labelKey, { defaultValue: svc.defaultLabel })
+                      : serviceId}
+                  </span>
+                );
+              })}
             </div>
           </div>
         </div>
-      </div>
+      </section>
     );
   }
 
-  return (
-    <div
-      data-testid={`guided-connector-card-${offer.offerId}`}
-      data-provider={providerId}
-      className="space-y-2.5"
-    >
-      {/* STEP 1 of 3 — How would you like to set it up? */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
-        {renderCardHeader(
-          1,
-          t('chat.guidedConnector.step1Title', {
-            defaultValue: 'How should we set this up?',
-          }),
-          t('chat.guidedConnector.step1Subtitle', {
-            provider: provider.displayName,
-            defaultValue:
-              'You will create your own {{provider}} app so your credentials stay on your computer.',
-          })
-        )}
+  const showSlackSavedFlow =
+    providerId === 'slack' &&
+    Boolean(probe?.hasSavedSlackConfigToken) &&
+    !replacingSlackConfigToken;
+  const showBrowserPicker =
+    providerId === 'linear' ||
+    providerId === 'slack' ||
+    (providerId === 'github' && Boolean(probe?.ghCliInstalled));
 
-        <div className="mt-3 space-y-2 pl-0 sm:pl-12">
-          {modeOptions.map((option) => {
-            const isSelected = mode === option.id;
-            const isDimmed = mode !== null && !isSelected;
-            return (
+  return (
+    <section
+      aria-label={t('chat.guidedConnector.connectKicker', {
+        provider: provider.displayName,
+        defaultValue: `Connect ${provider.displayName}`,
+      })}
+      data-testid={`guided-connector-card-${providerId}`}
+      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-5 py-4 shadow-2xs"
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-background">
+            <GuidedProviderBrandIcon
+              providerId={providerId}
+              className="h-4 w-4 text-foreground"
+            />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-foreground">
+                {t('chat.guidedConnector.connectKicker', {
+                  provider: provider.displayName,
+                  defaultValue: `Connect ${provider.displayName}`,
+                })}
+              </span>
+              {probe?.botConnectedLabel ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  {probe.botConnectedLabel}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t(`chat.guidedConnector.quick.subtitle.${providerId}`, {
+                botName,
+                defaultValue:
+                  providerId === 'linear'
+                    ? 'Sign in with Linear directly — no manual Client ID or Secret needed.'
+                    : providerId === 'slack'
+                      ? `Creates a dedicated Slack app for ${botName} automatically and installs it in one click.`
+                      : 'Connect using your local GitHub login or sign in with your browser.',
+              })}
+            </p>
+          </div>
+        </div>
+
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={() => onDismiss(offer.offerId)}
+            aria-label={t('chat.serviceOffer.notNow', {
+              defaultValue: 'Not now',
+            })}
+            data-testid={`guided-connector-dismiss-${providerId}`}
+            className="rounded-lg p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
+
+      {/* Scope / Permission checkboxes */}
+      <div className="mt-3.5 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-muted-foreground">
+            {t('chat.guidedConnector.quick.permissionsLabel', {
+              defaultValue: 'Permissions',
+            })}
+          </span>
+          {showBrowserPicker ? (
+            <div
+              className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-background p-0.5 text-[11px]"
+              role="group"
+              aria-label={t('chat.guidedConnector.quick.browserTarget', {
+                defaultValue: 'Browser',
+              })}
+            >
               <button
-                key={option.id}
                 type="button"
-                data-testid={`guided-mode-${option.id}`}
-                aria-pressed={isSelected}
-                onClick={() => {
-                  setMode(option.id);
-                  setError(null);
-                }}
+                data-testid={`guided-browser-in-app-${providerId}`}
+                onClick={() => setBrowserTarget('in_app')}
                 className={cn(
-                  'flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                  isSelected
-                    ? 'border-[var(--border-strong)] bg-[var(--surface-control-solid)] text-foreground'
-                    : 'border-[var(--border-subtle)] bg-transparent text-foreground hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)]',
-                  isDimmed && 'opacity-50 hover:opacity-85'
+                  'inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors',
+                  browserTarget === 'in_app'
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
                 )}
               >
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium leading-snug">
-                    {option.title}
-                  </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">
-                    {option.subtitle}
-                  </div>
-                </div>
-                {isSelected ? (
-                  <Check
-                    className="h-4 w-4 shrink-0 text-foreground"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ChevronRight
-                    className="h-4 w-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                <Monitor className="h-3 w-3" aria-hidden="true" />
+                <span>
+                  {t('chat.guidedConnector.quick.browserDimo', {
+                    defaultValue: 'Dimo browser',
+                  })}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid={`guided-browser-external-${providerId}`}
+                onClick={() => setBrowserTarget('external')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors',
+                  browserTarget === 'external'
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
                 )}
+              >
+                <Globe className="h-3 w-3" aria-hidden="true" />
+                <span>
+                  {t('chat.guidedConnector.quick.browserSystem', {
+                    defaultValue: 'System browser',
+                  })}
+                </span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {provider.services.map((service) => {
+            const checked = selectedServices.includes(service.id);
+            return (
+              <button
+                key={service.id}
+                type="button"
+                disabled={Boolean(pendingSessionId) || submitting}
+                data-testid={`guided-service-${providerId}-${service.id}`}
+                onClick={() => toggleService(service.id)}
+                className={cn(
+                  'flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60',
+                  checked
+                    ? 'border-foreground/30 bg-background'
+                    : 'border-[var(--border-subtle)] bg-background/50 opacity-75 hover:opacity-100'
+                )}
+              >
+                <span
+                  className={cn(
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                    checked
+                      ? 'border-foreground bg-foreground text-background'
+                      : 'border-muted-foreground/40 bg-background'
+                  )}
+                >
+                  {checked ? <Check className="h-3 w-3" /> : null}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <GuidedServiceIcon
+                      providerId={providerId}
+                      serviceId={service.id}
+                    />
+                    <span className="truncate">
+                      {t(service.labelKey, {
+                        defaultValue: service.defaultLabel,
+                      })}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block line-clamp-1 text-[11px] text-muted-foreground">
+                    {t(service.descriptionKey, {
+                      defaultValue: service.defaultDescription,
+                    })}
+                  </span>
+                </span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {mode !== null ? (
+      {/* Waiting state: Browser OAuth or GitHub Device Flow */}
+      {pendingSessionId ? (
         <div
-          data-testid="guided-step1-summary"
-          className="flex items-center justify-end gap-1.5 px-1 text-xs text-muted-foreground"
+          data-testid={`guided-oauth-waiting-${providerId}`}
+          className="mt-3.5 rounded-xl border border-[var(--border-subtle)] bg-background p-3.5"
         >
-          <Check className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
-          <span>
-            {t('chat.guidedConnector.modeChosen', {
-              mode: selectedModeLabel,
-              defaultValue: 'You chose "{{mode}}"',
-            })}
-          </span>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => {
-              setMode(null);
-              setStep2Confirmed(false);
-              setOauthSessionId(null);
-              setSubmitting(false);
-            }}
-            className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-          >
-            {t('chat.guidedConnector.change', { defaultValue: 'Change' })}
-          </button>
-        </div>
-      ) : null}
-
-      {/* STEP 2 of 3 — Which services should I use? */}
-      {mode !== null ? (
-        <div
-          data-testid="guided-step2-card"
-          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"
-        >
-          {renderCardHeader(
-            2,
-            t('chat.guidedConnector.step2Title', {
-              provider: provider.displayName,
-              defaultValue: 'Which {{provider}} services should I use?',
-            })
-          )}
-
-          <div className="mt-3 divide-y divide-[var(--border-subtle)] pl-0 sm:pl-12">
-            {provider.services.map((service) => {
-              const checked = selectedServices.includes(service.id);
-              const label = t(service.labelKey, {
-                defaultValue: service.defaultLabel,
-              });
-              const description = t(service.descriptionKey, {
-                defaultValue: service.defaultDescription,
-              });
-              return (
-                <button
-                  key={service.id}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+              <span>
+                {pendingDeviceCode
+                  ? t('chat.guidedConnector.quick.waitingDevice', {
+                      defaultValue:
+                        'Paste the code in GitHub to finish sign-in…',
+                    })
+                  : t('chat.guidedConnector.waitingForOAuth', {
+                      provider: provider.displayName,
+                      defaultValue: `Waiting for ${provider.displayName} sign-in in browser…`,
+                    })}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {pendingAuthUrl ? (
+                <Button
                   type="button"
-                  role="checkbox"
-                  aria-checked={checked}
-                  data-testid={`guided-service-${service.id}`}
-                  onClick={() => toggleService(service.id)}
-                  className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => openUrl(pendingAuthUrl)}
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <GuidedServiceIcon
-                      providerId={providerId}
-                      serviceId={service.id}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-foreground">
-                        {label}
-                      </div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">
-                        {description}
-                      </div>
+                  <ExternalLink className="mr-1 h-3 w-3" />
+                  {t('chat.guidedConnector.reopenAuth', {
+                    defaultValue: 'Re-open',
+                  })}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-muted-foreground"
+                onClick={handleCancelPending}
+              >
+                {t('chat.guidedConnector.quick.cancel', {
+                  defaultValue: 'Cancel',
+                })}
+              </Button>
+            </div>
+          </div>
+
+          {pendingDeviceCode ? (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-muted/40 px-3 py-2">
+              <div>
+                <div className="text-[11px] text-muted-foreground">
+                  {t('chat.guidedConnector.quick.deviceCodeLabel', {
+                    defaultValue: 'One-time code',
+                  })}
+                </div>
+                <div
+                  data-testid="github-device-code"
+                  className="font-mono text-base font-semibold tracking-wider text-foreground"
+                >
+                  {pendingDeviceCode}
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => void handleCopyDeviceCode()}
+              >
+                {copiedDeviceCode ? (
+                  <>
+                    <Check className="mr-1 h-3 w-3 text-success" />
+                    {t('chat.guidedConnector.copied', {
+                      defaultValue: 'Copied',
+                    })}
+                  </>
+                ) : (
+                  <>
+                    <Copy className="mr-1 h-3 w-3" />
+                    {t('chat.guidedConnector.copy', { defaultValue: 'Copy' })}
+                  </>
+                )}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        /* Primary zero-secret provider actions */
+        <div className="mt-3.5 space-y-2.5">
+          {probing ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>
+                {t('chat.guidedConnector.quick.checkingHost', {
+                  defaultValue: 'Checking local accounts…',
+                })}
+              </span>
+            </div>
+          ) : (
+            <>
+              {/* 1-click Host Vault account reuse (all providers) */}
+              {probe?.reusableAccountId && probe?.reusableAccountLabel ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-background px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">
+                      {t('chat.guidedConnector.quick.reuseAccountTitle', {
+                        account: probe.reusableAccountLabel,
+                        defaultValue: `Reuse ${probe.reusableAccountLabel}`,
+                      })}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t('chat.guidedConnector.quick.reuseAccountHint', {
+                        defaultValue:
+                          'Already connected on this computer — no sign-in needed.',
+                      })}
                     </div>
                   </div>
-                  <span
-                    className={cn(
-                      'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors',
-                      checked
-                        ? 'border-foreground bg-foreground text-background'
-                        : 'border-[var(--border-strong)] bg-[var(--surface-control-solid)] text-transparent'
-                    )}
-                    aria-hidden="true"
-                  >
-                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-3 space-y-3 pl-0 sm:pl-12">
-            {provider.step2NoteKey ? (
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {t(provider.step2NoteKey, {
-                  defaultValue: provider.defaultStep2Note,
-                })}
-              </p>
-            ) : null}
-
-            {!step2Confirmed ? (
-              <div>
-                <button
-                  type="button"
-                  data-testid="guided-step2-continue"
-                  disabled={selectedServices.length === 0}
-                  onClick={() => {
-                    setStep2Confirmed(true);
-                    setError(null);
-                  }}
-                  className="inline-flex items-center justify-center rounded-full bg-foreground px-5 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {t('chat.guidedConnector.continue', {
-                    defaultValue: 'Continue',
-                  })}
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
-      {mode !== null && step2Confirmed ? (
-        <div
-          data-testid="guided-step2-summary"
-          className="flex items-center justify-end gap-1.5 px-1 text-xs text-muted-foreground"
-        >
-          <Check className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
-          <span>
-            {t('chat.guidedConnector.servicesChosen', {
-              services: selectedServiceLabels.join('、'),
-              defaultValue: 'Selected: {{services}}',
-            })}
-          </span>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => {
-              setStep2Confirmed(false);
-              setOauthSessionId(null);
-              setSubmitting(false);
-            }}
-            className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-          >
-            {t('chat.guidedConnector.change', { defaultValue: 'Change' })}
-          </button>
-        </div>
-      ) : null}
-
-      {/* STEP 3 of 3 — Configure credentials & authorize */}
-      {mode !== null && step2Confirmed ? (
-        <div
-          data-testid="guided-step3-card"
-          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"
-        >
-          {renderCardHeader(
-            3,
-            t('chat.guidedConnector.step3Title', {
-              provider: provider.displayName,
-              defaultValue: 'Finish {{provider}} setup & sign in',
-            }),
-            t('chat.guidedConnector.step3Subtitle', {
-              defaultValue:
-                'Credentials are encrypted in your local Host Vault and never sent to chat history.',
-            })
-          )}
-
-          <div className="mt-3 space-y-3 pl-0 sm:pl-12">
-            {/* Mode-aware launch & Bot assistance controls */}
-            <div className="flex flex-wrap items-center gap-2">
-              {mode === 'assist' ? (
-                <>
                   <Button
                     type="button"
                     size="sm"
-                    data-testid="guided-assist-start"
-                    onClick={() => void handleLaunchBotAssist(true)}
-                    className="h-8 gap-1.5 rounded-full px-3.5 text-xs"
+                    disabled={submitting}
+                    data-testid={`guided-reuse-account-btn-${providerId}`}
+                    onClick={() =>
+                      void runQuickConnect({
+                        action: 'reuse_account',
+                        accountId: probe.reusableAccountId ?? undefined,
+                      })
+                    }
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    {assistDispatched
-                      ? t('chat.guidedConnector.assistRunning', {
-                          botName,
-                          defaultValue: '{{botName}} is assisting',
-                        })
-                      : t('chat.guidedConnector.assistStart', {
-                          botName,
-                          defaultValue: 'Let {{botName}} set this up',
-                        })}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => openUrlForMode(provider.consoleUrl)}
-                    className="h-8 gap-1.5 rounded-full px-3 text-xs"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t(provider.consoleLabelKey, {
-                      defaultValue: provider.defaultConsoleLabel,
+                    {submitting ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : null}
+                    {t('chat.guidedConnector.quick.reuseAccountBtn', {
+                      defaultValue: 'Use this account',
                     })}
                   </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => openUrlForMode(provider.consoleUrl)}
-                    className="h-8 gap-1.5 rounded-full px-3.5 text-xs"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    {mode === 'guide_in_app'
-                      ? t('chat.guidedConnector.openConsoleInApp', {
-                          console: t(provider.consoleLabelKey, {
-                            defaultValue: provider.defaultConsoleLabel,
-                          }),
-                          defaultValue: 'Open {{console}} in Dimo',
-                        })
-                      : t('chat.guidedConnector.openConsoleExternal', {
-                          console: t(provider.consoleLabelKey, {
-                            defaultValue: provider.defaultConsoleLabel,
-                          }),
-                          defaultValue: 'Open {{console}} in Browser',
-                        })}
-                  </Button>
-                  {onSendAssistMessage ? (
+                </div>
+              ) : null}
+
+              {/* Provider-specific zero-secret flow */}
+              {providerId === 'github' ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {probe?.detectedAccountLabel ? (
                     <Button
                       type="button"
                       size="sm"
-                      variant="secondary"
-                      data-testid="guided-guide-start"
-                      onClick={() => void handleLaunchBotAssist(false)}
-                      className="h-8 gap-1.5 rounded-full px-3 text-xs"
+                      disabled={submitting}
+                      data-testid="github-gh-cli-connect-btn"
+                      onClick={() =>
+                        void runQuickConnect({ action: 'github_gh_cli' })
+                      }
                     >
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      {t('chat.guidedConnector.askBotToGuide', {
-                        botName,
-                        defaultValue: 'Walk me through it ({{botName}})',
+                      {submitting ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : null}
+                      {t('chat.guidedConnector.quick.githubUseLocal', {
+                        account: probe.detectedAccountLabel,
+                        defaultValue: `Connect as ${probe.detectedAccountLabel}`,
                       })}
                     </Button>
                   ) : null}
-                </>
-              )}
-            </div>
 
-            {/* Google required API quick links */}
-            {provider.id === 'google' ? (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] p-2.5">
-                <div className="text-[11px] font-medium text-muted-foreground">
-                  {t('chat.guidedConnector.enableApisHint', {
-                    defaultValue: 'Enable these Google APIs in your project:',
-                  })}
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {provider.alwaysRequiredApis?.map((api) => (
-                    <button
-                      key={api.url}
+                  {probe?.ghCliInstalled ? (
+                    <Button
                       type="button"
-                      onClick={() => openUrlForMode(api.url)}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--border-strong)]"
-                    >
-                      <span>{api.label}</span>
-                      <ExternalLink
-                        className="h-2.5 w-2.5 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  ))}
-                  {provider.services
-                    .filter(
-                      (svc) =>
-                        selectedServices.includes(svc.id) && svc.apiEnableUrl
-                    )
-                    .map((svc) => (
-                      <button
-                        key={svc.id}
-                        type="button"
-                        onClick={() =>
-                          svc.apiEnableUrl && openUrlForMode(svc.apiEnableUrl)
-                        }
-                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--border-strong)]"
-                      >
-                        <span>{svc.apiEnableLabel ?? svc.defaultLabel}</span>
-                        <ExternalLink
-                          className="h-2.5 w-2.5 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    ))}
-                </div>
-              </div>
-            ) : null}
-
-            {/* OAuth vs Direct Token mode toggle for Slack / Linear / GitHub */}
-            {provider.supportsDirectToken ? (
-              <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] p-0.5 text-xs">
-                <button
-                  type="button"
-                  data-testid="guided-auth-tab-oauth"
-                  onClick={() => {
-                    setAuthTab('oauth');
-                    setError(null);
-                  }}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 font-medium transition-colors',
-                    authTab === 'oauth'
-                      ? 'bg-[var(--surface-card)] text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {t('chat.guidedConnector.authTabOAuth', {
-                    defaultValue: 'OAuth App',
-                  })}
-                </button>
-                <button
-                  type="button"
-                  data-testid="guided-auth-tab-token"
-                  onClick={() => {
-                    setAuthTab('token');
-                    setError(null);
-                  }}
-                  className={cn(
-                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors',
-                    authTab === 'token'
-                      ? 'bg-[var(--surface-card)] text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  <KeyRound className="h-3 w-3" aria-hidden="true" />
-                  {t('chat.guidedConnector.authTabToken', {
-                    defaultValue: 'API Token',
-                  })}
-                </button>
-              </div>
-            ) : null}
-
-            {authTab === 'oauth' ? (
-              <form
-                onSubmit={(event) => void handleStartOAuth(event)}
-                className="space-y-2.5"
-              >
-                {/* Copyable local Redirect URI */}
-                <div className="space-y-1">
-                  <div className="text-[11px] font-medium text-muted-foreground">
-                    {t('chat.guidedConnector.redirectUriLabel', {
-                      defaultValue: 'Authorized Redirect URI',
-                    })}
-                  </div>
-                  <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-2.5 py-1.5">
-                    <code
-                      data-testid="guided-redirect-uri"
-                      className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
-                    >
-                      {redirectUri}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyRedirect}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-[var(--surface-control-hover)] hover:text-foreground"
-                    >
-                      {copiedRedirect ? (
-                        <>
-                          <Check className="h-3 w-3 text-[var(--status-success-text)]" />
-                          <span>
-                            {t('chat.guidedConnector.copied', {
-                              defaultValue: 'Copied',
-                            })}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>
-                            {t('chat.guidedConnector.copy', {
-                              defaultValue: 'Copy',
-                            })}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Google client_secret.json one-click importer */}
-                {provider.supportsGoogleJsonImport ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleJsonFileSelected}
-                    />
-                    <button
-                      type="button"
-                      data-testid="guided-import-google-json"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-control-solid)] px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-control-hover)]"
-                    >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      {t('chat.guidedConnector.importJsonButton', {
-                        defaultValue: 'Import client_secret.json',
-                      })}
-                    </button>
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('chat.guidedConnector.importJsonHint', {
-                        defaultValue: 'Or paste JSON directly into Client ID',
-                      })}
-                    </span>
-                  </div>
-                ) : null}
-
-                {jsonNotice ? (
-                  <div className="text-xs text-[var(--status-success-text)]">
-                    {jsonNotice}
-                  </div>
-                ) : null}
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor={`guided-client-id-${offer.offerId}`}
-                      className="block text-[11px] font-medium text-muted-foreground"
-                    >
-                      Client ID
-                    </label>
-                    <Input
-                      id={`guided-client-id-${offer.offerId}`}
-                      data-testid="guided-client-id-input"
-                      value={clientId}
-                      onChange={handleClientIdChange}
-                      placeholder={
-                        provider.id === 'google'
-                          ? 'xxxx.apps.googleusercontent.com'
-                          : 'Client ID'
+                      size="sm"
+                      variant={
+                        probe.detectedAccountLabel ? 'outline' : 'default'
                       }
-                      disabled={Boolean(oauthSessionId)}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor={`guided-client-secret-${offer.offerId}`}
-                      className="block text-[11px] font-medium text-muted-foreground"
+                      disabled={submitting}
+                      data-testid="github-device-login-btn"
+                      onClick={() =>
+                        void runQuickConnect({ action: 'github_device_login' })
+                      }
                     >
-                      Client Secret
-                    </label>
-                    <Input
-                      id={`guided-client-secret-${offer.offerId}`}
-                      data-testid="guided-client-secret-input"
-                      type="password"
-                      value={clientSecret}
-                      onChange={(e) => setClientSecret(e.target.value)}
-                      placeholder="Client Secret"
-                      disabled={Boolean(oauthSessionId)}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={inheritableByWorkers}
-                    onChange={(e) => setInheritableByWorkers(e.target.checked)}
-                    disabled={Boolean(oauthSessionId)}
-                    className="h-3.5 w-3.5 rounded border-[var(--border-subtle)] accent-primary"
-                  />
-                  <span>{t('chat.connectorOffer.inheritWorkers')}</span>
-                </label>
-
-                {oauthSessionId ? (
-                  <div
-                    data-testid="guided-oauth-waiting"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-3 py-2.5 text-xs"
-                  >
-                    <div className="flex items-center gap-2 text-foreground">
-                      <Loader2
-                        className="h-3.5 w-3.5 animate-spin text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {t('chat.guidedConnector.waitingForOAuth', {
-                          provider: provider.displayName,
-                          defaultValue:
-                            'Waiting for {{provider}} sign-in in browser…',
-                        })}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {oauthAuthorizeUrl ? (
-                        <button
-                          type="button"
-                          onClick={() => openUrlForMode(oauthAuthorizeUrl)}
-                          className="font-medium text-foreground underline underline-offset-2"
-                        >
-                          {t('chat.guidedConnector.reopenAuth', {
-                            defaultValue: 'Re-open',
+                      {submitting && !probe.detectedAccountLabel ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      {probe.detectedAccountLabel
+                        ? t('chat.guidedConnector.quick.githubSignInOther', {
+                            defaultValue: 'Sign in with another account',
+                          })
+                        : t('chat.guidedConnector.quick.githubSignInBrowser', {
+                            defaultValue: 'Sign in with GitHub',
                           })}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOauthSessionId(null);
-                          setSubmitting(false);
-                        }}
-                        className="text-muted-foreground hover:text-foreground"
-                      >
-                        {t('common.cancel', { defaultValue: 'Cancel' })}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <button
-                      type="submit"
-                      data-testid="guided-oauth-submit"
-                      disabled={submitting || !clientId.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-4 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {providerId === 'linear' ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={submitting}
+                    data-testid="linear-auto-oauth-btn"
+                    onClick={() =>
+                      void runQuickConnect({ action: 'linear_auto_oauth' })
+                    }
+                  >
+                    {submitting ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {t('chat.guidedConnector.quick.linearConnectBtn', {
+                      defaultValue: 'Connect Linear',
+                    })}
+                  </Button>
+                </div>
+              ) : null}
+
+              {providerId === 'slack' ? (
+                showSlackSavedFlow ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={submitting}
+                      data-testid="slack-saved-manifest-connect-btn"
+                      onClick={() =>
+                        void runQuickConnect({ action: 'slack_manifest_oauth' })
+                      }
                     >
                       {submitting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : null}
-                      <span>
-                        {t('chat.guidedConnector.authorizeButton', {
-                          provider: provider.displayName,
-                          defaultValue: 'Sign in & Connect {{provider}}',
-                        })}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </form>
-            ) : (
-              <form
-                onSubmit={(event) => void handleConnectWithToken(event)}
-                className="space-y-2.5"
-              >
-                {provider.tokenHintKey ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span>
-                      {t(provider.tokenHintKey, {
-                        defaultValue: provider.defaultTokenHint,
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      {t('chat.guidedConnector.quick.slackCreateInstallBtn', {
+                        botName,
+                        defaultValue: `Create & install Slack app for ${botName}`,
                       })}
-                    </span>
-                    {provider.tokenConsoleUrl ? (
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-xs text-muted-foreground"
+                      data-testid="slack-replace-config-token-btn"
+                      onClick={() => {
+                        setReplacingSlackConfigToken(true);
+                        setError(null);
+                      }}
+                    >
+                      <RefreshCw className="mr-1 h-3 w-3" />
+                      {t('chat.guidedConnector.quick.slackChangeConfigToken', {
+                        defaultValue: 'Use another workspace token',
+                      })}
+                    </Button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleSlackConfigSubmit}
+                    className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-background p-3"
+                    data-testid="slack-config-token-form"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-muted-foreground">
+                        {t('chat.guidedConnector.quick.slackStepHint', {
+                          defaultValue:
+                            '1. Open Slack API Apps → "Your App Configuration Tokens" → Generate Token → copy the Refresh Token (xoxe-1-…).',
+                        })}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 shrink-0 px-2.5 text-xs"
+                        data-testid="slack-open-apps-btn"
+                        onClick={() => openUrl(SLACK_APPS_URL)}
+                      >
+                        <ExternalLink className="mr-1 h-3 w-3" />
+                        {t('chat.guidedConnector.quick.slackOpenApps', {
+                          defaultValue: 'Open Slack Apps',
+                        })}
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        type="password"
+                        value={slackConfigToken}
+                        data-testid="slack-config-token-input"
+                        placeholder="xoxe-1-..."
+                        autoComplete="off"
+                        disabled={submitting}
+                        onChange={(e) =>
+                          handleSlackConfigTokenChange(e.target.value, false)
+                        }
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData.getData('text');
+                          if (pasted) {
+                            e.preventDefault();
+                            handleSlackConfigTokenChange(pasted, true);
+                          }
+                        }}
+                        className="h-8 flex-1 font-mono text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={submitting || !slackConfigToken.trim()}
+                        data-testid="slack-config-token-submit"
+                        className="h-8 shrink-0"
+                      >
+                        {submitting ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        {t('chat.guidedConnector.quick.slackSubmitConfigBtn', {
+                          defaultValue: 'Create & Install',
+                        })}
+                      </Button>
+                    </div>
+
+                    {clipboardHint && !slackTokenMistake ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        {clipboardHint}
+                      </p>
+                    ) : null}
+
+                    {slackTokenMistake ? (
+                      <div
+                        role="alert"
+                        data-testid="slack-access-token-warning"
+                        className="flex items-start gap-1.5 text-xs text-[var(--status-warning-text)]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {t(
+                            'chat.guidedConnector.quick.slackAccessTokenMistake',
+                            {
+                              defaultValue:
+                                'That is the Access Token (xoxe.xoxp-). Please copy the Refresh Token (xoxe-1-) next to it instead.',
+                            }
+                          )}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {probe?.hasSavedSlackConfigToken ? (
                       <button
                         type="button"
-                        onClick={() =>
-                          provider.tokenConsoleUrl &&
-                          openUrlForMode(provider.tokenConsoleUrl)
-                        }
-                        className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-2"
+                        className="text-[11px] text-muted-foreground underline hover:text-foreground"
+                        onClick={() => {
+                          setReplacingSlackConfigToken(false);
+                          setSlackConfigToken('');
+                          setSlackTokenMistake(false);
+                        }}
                       >
-                        <span>
-                          {t('chat.guidedConnector.openTokenPage', {
-                            defaultValue: 'Create Token',
-                          })}
-                        </span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        {t('chat.guidedConnector.quick.slackUseSavedToken', {
+                          defaultValue: 'Back to saved workspace token',
+                        })}
                       </button>
                     ) : null}
-                  </div>
-                ) : null}
+                  </form>
+                )
+              ) : null}
+            </>
+          )}
 
-                <Input
-                  data-testid="guided-token-input"
-                  type="password"
-                  value={directToken}
-                  onChange={(e) => setDirectToken(e.target.value)}
-                  placeholder={provider.tokenPlaceholder ?? 'API Token'}
-                  className="h-8 font-mono text-xs"
-                />
+          {/* Worker inheritance toggle + collapsed API Token fallback */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={inheritableByWorkers}
+                onChange={(e) => setInheritableByWorkers(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-foreground"
+              />
+              <span>
+                {t('chat.guidedConnector.quick.inheritableByWorkers', {
+                  defaultValue: 'Allow workers to use this connector',
+                })}
+              </span>
+            </label>
 
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={inheritableByWorkers}
-                    onChange={(e) => setInheritableByWorkers(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-[var(--border-subtle)] accent-primary"
-                  />
-                  <span>{t('chat.connectorOffer.inheritWorkers')}</span>
-                </label>
-
-                <button
-                  type="submit"
-                  data-testid="guided-token-submit"
-                  disabled={submitting || !directToken.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-4 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : null}
-                  <span>
-                    {t('chat.guidedConnector.verifyTokenButton', {
-                      provider: provider.displayName,
-                      defaultValue: 'Verify & Connect {{provider}}',
-                    })}
-                  </span>
-                </button>
-              </form>
-            )}
-
-            {error ? (
-              <div
-                role="alert"
-                className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            {provider.supportsDirectToken ? (
+              <button
+                type="button"
+                data-testid={`guided-toggle-token-fallback-${providerId}`}
+                onClick={() => setShowTokenFallback((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
-                {error}
-              </div>
+                {showTokenFallback ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                <KeyRound className="h-3 w-3" />
+                <span>
+                  {t('chat.guidedConnector.quick.useTokenFallback', {
+                    defaultValue: 'Use API token instead',
+                  })}
+                </span>
+              </button>
             ) : null}
           </div>
+
+          {showTokenFallback && provider.supportsDirectToken ? (
+            <form
+              onSubmit={(e) => void handleDirectTokenSubmit(e)}
+              data-testid={`guided-token-fallback-form-${providerId}`}
+              className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-background p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-muted-foreground">
+                  {provider.tokenHintKey
+                    ? t(provider.tokenHintKey, {
+                        defaultValue: provider.defaultTokenHint ?? '',
+                      })
+                    : provider.defaultTokenHint}
+                </p>
+                {provider.tokenConsoleUrl ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    onClick={() => openUrl(provider.tokenConsoleUrl!)}
+                  >
+                    <ExternalLink className="mr-1 h-3 w-3" />
+                    {t('chat.guidedConnector.openTokenPage', {
+                      defaultValue: 'Create Token',
+                    })}
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  type="password"
+                  value={directToken}
+                  data-testid={`guided-direct-token-input-${providerId}`}
+                  placeholder={provider.tokenPlaceholder ?? 'Token...'}
+                  autoComplete="off"
+                  disabled={submitting}
+                  onChange={(e) => {
+                    setDirectToken(e.target.value);
+                    setError(null);
+                  }}
+                  className="h-8 flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={submitting || !directToken.trim()}
+                  data-testid={`guided-direct-token-submit-${providerId}`}
+                  className="h-8 shrink-0"
+                >
+                  {submitting ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  {t('chat.guidedConnector.verifyTokenButton', {
+                    provider: provider.displayName,
+                    defaultValue: `Verify & Connect ${provider.displayName}`,
+                  })}
+                </Button>
+              </div>
+            </form>
+          ) : null}
         </div>
+      )}
+
+      {error && !slackTokenMistake ? (
+        <p
+          role="alert"
+          data-testid={`guided-connector-error-${providerId}`}
+          className="mt-2.5 text-xs text-[var(--status-danger-text)]"
+        >
+          {error}
+        </p>
       ) : null}
-    </div>
+    </section>
   );
 }

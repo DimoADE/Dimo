@@ -1,6 +1,40 @@
 export type GuidedConnectorProviderId = 'google' | 'slack' | 'linear' | 'github';
 
-export type GuidedSetupMode = 'assist' | 'guide_in_app' | 'guide_external';
+export type SlackConfigTokenKind = 'refresh' | 'access' | null;
+
+export function classifySlackConfigToken(raw: string): SlackConfigTokenKind {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('xoxe.xoxp-') || trimmed.startsWith('xoxe.xoxb-')) {
+    return 'access';
+  }
+  if (trimmed.startsWith('xoxe-') && trimmed.length >= 16) {
+    return 'refresh';
+  }
+  return null;
+}
+
+export function matchesDirectTokenPrefix(
+  providerId: GuidedConnectorProviderId,
+  raw: string
+): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length < 12) return false;
+  switch (providerId) {
+    case 'github':
+      return (
+        trimmed.startsWith('ghp_') ||
+        trimmed.startsWith('github_pat_') ||
+        trimmed.startsWith('gho_') ||
+        trimmed.startsWith('ghu_')
+      );
+    case 'linear':
+      return trimmed.startsWith('lin_api_');
+    case 'slack':
+      return trimmed.startsWith('xoxb-') || trimmed.startsWith('xoxp-');
+    case 'google':
+      return false;
+  }
+}
 
 export interface GuidedConnectorServiceOption {
   id: string;
@@ -311,45 +345,4 @@ export function parseGoogleOAuthClientJson(
   } catch {
     return null;
   }
-}
-
-export function buildGuidedSetupAssistPrompt(params: {
-  provider: GuidedConnectorProviderMeta;
-  mode: GuidedSetupMode;
-  selectedServices: string[];
-  redirectUri: string;
-  isZh: boolean;
-}): string {
-  const { provider, mode, selectedServices, redirectUri, isZh } = params;
-  const serviceNames = selectedServices.join(', ');
-
-  if (isZh) {
-    const modeInstruction =
-      mode === 'assist'
-        ? `我选择了「帮我完成」，请在 Dimo 内置浏览器中（使用 dimo-browser 工具）帮我打开 ${provider.consoleUrl} 并协助点击完成应用创建与 API 开启。遇到需要我登录、二次验证或同意授权时请暂停提醒我。`
-        : mode === 'guide_in_app'
-          ? `我选择了「在这里指导我」，我将自己在 Dimo 内置浏览器中操作，请一步步清晰指导我如何完成配置。`
-          : `我选择了「在我的浏览器中指导我」，我将自己在系统浏览器中操作，请一步步清晰指导我如何完成配置。`;
-
-    const googleExtra =
-      provider.id === 'google'
-        ? `\n- 需要开启的 Google API：People API（联系人）${selectedServices.includes('gmail') ? '、Gmail API' : ''}${selectedServices.includes('calendar') ? '、Google Calendar API' : ''}${selectedServices.includes('drive') ? '、Google Drive API / Google Docs API / Google Sheets API' : ''}。\n- 创建 OAuth 2.0 客户端 ID 时可选择「Web 应用」并将重定向 URI 设为 \`${redirectUri}\`（或选择「桌面应用」并导出 client_secret.json）。\n- 提醒我不要把 Client Secret 粘贴到聊天消息里，而是直接填入下方配置卡片或导入 JSON 文件。`
-        : `\n- 创建 OAuth 应用时将 Redirect URI / Callback URL 设为 \`${redirectUri}\`（或引导我生成个人 API Token 直接填入下方配置卡片，不要把密钥发到聊天里）。`;
-
-    return `请协助我配置 **${provider.displayName}** 连接器（已选择服务：${serviceNames}）。\n${modeInstruction}${googleExtra}`;
-  }
-
-  const modeInstruction =
-    mode === 'assist'
-      ? `I chose "Do it for me". Please use Dimo's built-in browser tools (dimo-browser) to open ${provider.consoleUrl} and click through creating the app and enabling the selected APIs. Pause whenever I need to sign in, complete 2FA, or approve consent.`
-      : mode === 'guide_in_app'
-        ? `I chose "Guide me here". I will click inside Dimo's built-in browser—please walk me through each step concisely.`
-        : `I chose "Guide me in my browser". I will click in my external browser—please walk me through each step concisely.`;
-
-  const googleExtra =
-    provider.id === 'google'
-      ? `\n- Enable Google APIs: People API (Contacts)${selectedServices.includes('gmail') ? ', Gmail API' : ''}${selectedServices.includes('calendar') ? ', Google Calendar API' : ''}${selectedServices.includes('drive') ? ', Google Drive API, Google Docs API, Google Sheets API' : ''}.\n- For the OAuth 2.0 Client ID, set the Authorized Redirect URI to \`${redirectUri}\` (Web application) or create a Desktop App client and download client_secret.json.\n- Remind me to paste/import the credentials directly into the inline setup card (never into chat messages).`
-      : `\n- Set the OAuth Redirect / Callback URL to \`${redirectUri}\` (or guide me to generate a personal API token and paste it into the inline card—never into chat).`;
-
-  return `Please help me connect **${provider.displayName}** (selected services: ${serviceNames}).\n${modeInstruction}${googleExtra}`;
 }

@@ -44,8 +44,10 @@ pub use bundle::{
     import_conversation_bundle, resolve_agent_fork_point,
 };
 pub use capability_catalog::{
-    CapabilityCatalogUpdatedEvent, CatalogResolutionSource, InstantCapabilityCatalog,
-    capability_catalog_is_fresh, capability_catalog_is_fresh_for_provider_instance,
+    CapabilityCatalogEventKind, CapabilityCatalogUpdatedEvent, CatalogResolutionSource,
+    InstantCapabilityCatalog, capability_catalog_is_fresh,
+    capability_catalog_is_fresh_for_provider_instance, emit_capability_catalog_invalidated,
+    emit_capability_catalog_refresh_failed, emit_capability_catalog_refreshing,
     invalidate_open_capability_catalog, invalidate_open_capability_catalog_for_provider_instance,
     load_capability_catalog_for_session_defaults,
     load_capability_catalog_for_session_defaults_for_provider_instance,

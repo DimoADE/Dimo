@@ -308,6 +308,15 @@ impl ImageService {
         self.copy_images(&target_path, images)
     }
 
+    /// Copy a single cached image record into `<worktree_path>/.vibe-images/`.
+    pub fn copy_image_to_worktree(
+        &self,
+        worktree_path: &Path,
+        image: &Image,
+    ) -> Result<(), ImageError> {
+        self.copy_images(worktree_path, vec![image.clone()])
+    }
+
     /// Copy images to the worktree. Skips images that already exist at target.
     fn copy_images(&self, worktree_path: &Path, images: Vec<Image>) -> Result<(), ImageError> {
         if images.is_empty() {

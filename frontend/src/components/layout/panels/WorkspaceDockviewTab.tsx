@@ -59,6 +59,7 @@ import {
 } from '@/features/bots/api/botAvatarStore';
 import { GroupAvatar } from '@/features/collaboration/GroupAvatar';
 import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import { parseCollaborationPanelId } from '@/features/collaboration/collaborationPanelId';
 import type { GroupSpaceV2Detail } from '@/features/groups/useGlobalGroups';
 import type { BotRecord } from 'shared/types';
 
@@ -215,6 +216,7 @@ function GroupTabAvatarIcon({
 
 export function WorkspaceTabIcon({
   component,
+  panelId,
   params,
   title,
   isBoundSessionTab,
@@ -223,6 +225,7 @@ export function WorkspaceTabIcon({
   className,
 }: {
   component: string;
+  panelId?: string | null;
   params: WorkspaceTabParams;
   title?: string | null;
   isBoundSessionTab?: boolean;
@@ -266,27 +269,38 @@ export function WorkspaceTabIcon({
   }
 
   if (component === PANEL_IDS.COLLABORATION_SPACE) {
-    if (
-      params.targetType === 'group' &&
-      typeof params.spaceId === 'string' &&
-      params.spaceId.trim().length > 0
-    ) {
+    const parsedTarget = parseCollaborationPanelId(panelId);
+    const resolvedGroupId =
+      typeof params.spaceId === 'string' && params.spaceId.trim().length > 0
+        ? params.spaceId
+        : parsedTarget?.targetType === 'group'
+          ? parsedTarget.groupId
+          : null;
+    const resolvedBotId =
+      typeof params.botId === 'string' && params.botId.trim().length > 0
+        ? params.botId
+        : parsedTarget?.targetType === 'bot'
+          ? parsedTarget.botId
+          : null;
+    const isGroupTarget =
+      params.targetType === 'group' ||
+      (params.targetType !== 'bot' &&
+        resolvedBotId === null &&
+        parsedTarget?.targetType === 'group');
+
+    if (isGroupTarget && resolvedGroupId) {
       return (
         <GroupTabAvatarIcon
-          groupId={params.spaceId}
+          groupId={resolvedGroupId}
           groupName={title}
           className={className}
         />
       );
     }
-    if (
-      params.targetType !== 'group' &&
-      typeof params.botId === 'string' &&
-      params.botId.trim().length > 0
-    ) {
+    if (!isGroupTarget && resolvedBotId) {
       return (
         <BotTabAvatarIcon
-          botId={params.botId}
+          botId={resolvedBotId}
           botName={title}
           className={className}
         />
@@ -414,7 +428,16 @@ export function WorkspaceDockviewTab({
 
   React.useEffect(() => {
     const disposable = api.onDidParametersChange((nextParams) => {
-      setTabParams(nextParams as WorkspaceTabParams);
+      setTabParams((prev) => {
+        const incoming = (nextParams ?? {}) as WorkspaceTabParams;
+        const merged: Record<string, unknown> = { ...prev, ...incoming };
+        for (const [key, value] of Object.entries(incoming)) {
+          if (value === undefined) {
+            delete merged[key];
+          }
+        }
+        return merged as WorkspaceTabParams;
+      });
     });
     return () => disposable.dispose();
   }, [api]);
@@ -598,6 +621,7 @@ export function WorkspaceDockviewTab({
     >
       <WorkspaceTabIcon
         component={api.component}
+        panelId={api.id}
         params={tabParams}
         title={title}
         isBoundSessionTab={isBoundSessionTab}

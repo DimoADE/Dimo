@@ -219,6 +219,35 @@ describe('WorkspaceSidebar', () => {
       'false'
     );
   });
+
+  it('suppresses layout persistence notifications while sash resize is active', () => {
+    const onLayoutChange = vi.fn();
+    const suppressLayoutPersistRef = { current: true };
+
+    render(
+      <WorkspaceSidebar
+        side="left"
+        width={280}
+        visible={true}
+        mode="workspace"
+        isEditorAreaVisible={true}
+        initialLayout={null}
+        suppressLayoutPersistRef={suppressLayoutPersistRef}
+        onToggleEditorArea={vi.fn()}
+        onReady={vi.fn()}
+        onDispose={vi.fn()}
+        onLayoutChange={onLayoutChange}
+      />
+    );
+
+    onLayoutChange.mockClear();
+    mocks.triggerLayoutChange();
+    expect(onLayoutChange).not.toHaveBeenCalled();
+
+    suppressLayoutPersistRef.current = false;
+    mocks.triggerLayoutChange();
+    expect(onLayoutChange).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('WorkspaceSidebarSash', () => {
@@ -242,5 +271,40 @@ describe('WorkspaceSidebarSash', () => {
     fireEvent.pointerUp(window);
 
     expect(onWidthChange).not.toHaveBeenCalled();
+  });
+
+  it('tracks drag state without flickering and emits resize start, move, and end cleanly', () => {
+    const onResizeStart = vi.fn();
+    const onWidthChange = vi.fn();
+    const onResizeEnd = vi.fn();
+
+    render(
+      <div className="workspace-layout-row">
+        <WorkspaceSidebarSash
+          side="left"
+          width={280}
+          visible={true}
+          onResizeStart={onResizeStart}
+          onWidthChange={onWidthChange}
+          onResizeEnd={onResizeEnd}
+        />
+      </div>
+    );
+
+    const row = document.querySelector('.workspace-layout-row') as HTMLElement;
+    const sash = screen.getByTestId('workspace-sidebar-sash');
+
+    fireEvent.pointerDown(sash, { clientX: 280, button: 0, pointerId: 1 });
+    expect(onResizeStart).toHaveBeenCalledTimes(1);
+    expect(sash).toHaveAttribute('data-dragging', 'true');
+    expect(row).toHaveAttribute('data-sidebar-resizing', 'true');
+
+    fireEvent.pointerMove(window, { clientX: 340, pointerId: 1 });
+    expect(onWidthChange).toHaveBeenCalledWith(340);
+
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(sash).not.toHaveAttribute('data-dragging');
+    expect(row).not.toHaveAttribute('data-sidebar-resizing');
+    expect(onResizeEnd).toHaveBeenCalledWith(340);
   });
 });

@@ -1,6 +1,9 @@
 import { Search, X } from 'lucide-react';
 import { useEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Input } from '@/components/ui/input';
+import { usePortalContainer } from '@/contexts/PortalContainerContext';
+import { NativeSurfaceOcclusionHold } from '@/contexts/WorkspaceOverlayContext';
 import { COPY } from './spaceModel';
 import i18n from '@/i18n';
 
@@ -17,6 +20,7 @@ export function CollaborationGlobalSearchModal({
   children: ReactNode;
   empty: boolean;
 }) {
+  const portalContainer = usePortalContainer();
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     inputRef.current?.focus();
@@ -31,14 +35,16 @@ export function CollaborationGlobalSearchModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  return (
+  const modalLayer = (
     <div
       className="collaboration-global-search-backdrop"
+      data-floating-layer="dialog"
       data-testid="collaboration-global-search-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
+      <NativeSurfaceOcclusionHold />
       <div
         role="dialog"
         aria-modal="true"
@@ -96,4 +102,8 @@ export function CollaborationGlobalSearchModal({
       </div>
     </div>
   );
+
+  const target =
+    portalContainer ?? (typeof document !== 'undefined' ? document.body : null);
+  return target ? createPortal(modalLayer, target) : modalLayer;
 }

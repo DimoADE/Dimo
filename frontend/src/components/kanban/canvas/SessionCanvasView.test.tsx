@@ -25,20 +25,49 @@ const setViewport = vi.fn();
 const screenToFlowPosition = vi.fn(() => ({ x: 40, y: 40 }));
 
 let latestOnNodesChange: ((changes: unknown[]) => void) | undefined;
+let latestOnSelectionStart: (() => void) | undefined;
+let latestOnSelectionEnd: (() => void) | undefined;
+let latestFlowNodes: Array<{
+  id: string;
+  type?: string;
+  selected?: boolean;
+  width?: number;
+  height?: number;
+  measured?: { width?: number; height?: number };
+}> = [];
 let latestOnlyRenderVisibleElements: boolean | undefined;
+const mockNodeLookup = new Map<
+  string,
+  {
+    id: string;
+    type?: string;
+    width?: number;
+    height?: number;
+    measured?: { width?: number; height?: number };
+  }
+>();
 
 vi.mock('@xyflow/react', () => ({
   ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
   ReactFlow: ({
     children,
+    nodes,
     onNodesChange,
+    onSelectionStart,
+    onSelectionEnd,
     onlyRenderVisibleElements,
   }: {
     children: ReactNode;
+    nodes?: typeof latestFlowNodes;
     onNodesChange?: (changes: unknown[]) => void;
+    onSelectionStart?: () => void;
+    onSelectionEnd?: () => void;
     onlyRenderVisibleElements?: boolean;
   }) => {
+    latestFlowNodes = nodes ?? [];
     latestOnNodesChange = onNodesChange;
+    latestOnSelectionStart = onSelectionStart;
+    latestOnSelectionEnd = onSelectionEnd;
     latestOnlyRenderVisibleElements = onlyRenderVisibleElements;
     return <div data-testid="react-flow">{children}</div>;
   },
@@ -66,6 +95,7 @@ vi.mock('@xyflow/react', () => ({
   useStoreApi: () => ({
     getState: () => ({
       nodes: [] as Array<{ id: string; position: { x: number; y: number } }>,
+      nodeLookup: mockNodeLookup,
       setNodes: vi.fn(),
     }),
   }),
@@ -114,6 +144,10 @@ function session(id: string, updatedAt: string): KanbanProjectSessionRecord {
 describe('SessionCanvasView', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockNodeLookup.clear();
+    latestFlowNodes = [];
+    latestOnSelectionStart = undefined;
+    latestOnSelectionEnd = undefined;
     fitView.mockReset();
     setCenter.mockReset();
     getViewport.mockReset();
@@ -1217,5 +1251,86 @@ describe('SessionCanvasView', () => {
       window.localStorage.getItem('dimo:kanban-canvas:p1') ?? '{}'
     ) as { nodes: Array<{ id: string }> };
     expect(afterUndo.nodes.some((n) => n.id === nodeId)).toBe(true);
+  });
+
+  it('preserves measured dimensions and defers onSelectedSessionChange while marquee-selecting multiple nodes', async () => {
+    let api: SessionCanvasApi | null = null;
+    const onSelectedSessionChange = vi.fn();
+    const now = new Date().toISOString();
+    const s1 = {
+      ...session('s1', now),
+      placement: { sessionId: 's1', workspaceId: 'ws' },
+    } as KanbanProjectSessionRecord;
+    const s2 = {
+      ...session('s2', now),
+      placement: { sessionId: 's2', workspaceId: 'ws' },
+    } as KanbanProjectSessionRecord;
+
+    renderCanvas(
+      <SessionCanvasView
+        projectId="p-marquee"
+        sessions={[s1, s2]}
+        sessionsReady
+        listWidth={280}
+        list={<div>list</div>}
+        onApiReady={(next) => {
+          api = next;
+        }}
+        onSelectedSessionChange={onSelectedSessionChange}
+      />
+    );
+
+    act(() => {
+      api?.addSession('s1');
+      api?.addSession('s2');
+    });
+
+    expect(latestFlowNodes).toHaveLength(2);
+    // Clear initial selection from addSession so marquee selects both nodes fresh.
+    act(() => {
+      latestOnNodesChange?.(
+        latestFlowNodes.map((node) => ({
+          type: 'select',
+          id: node.id,
+          selected: false,
+        }))
+      );
+    });
+    for (const node of latestFlowNodes) {
+      mockNodeLookup.set(node.id, {
+        id: node.id,
+        type: node.type,
+        width: node.width,
+        height: node.height,
+        measured: { width: node.width ?? 220, height: node.height ?? 112 },
+      });
+    }
+    onSelectedSessionChange.mockClear();
+
+    const [firstNode, secondNode] = latestFlowNodes;
+    act(() => {
+      latestOnSelectionStart?.();
+      latestOnNodesChange?.([
+        { type: 'select', id: firstNode.id, selected: true },
+        { type: 'select', id: secondNode.id, selected: true },
+      ]);
+    });
+
+    expect(latestFlowNodes.every((node) => node.selected)).toBe(true);
+    expect(
+      latestFlowNodes.every(
+        (node) =>
+          node.measured?.width !== undefined &&
+          node.measured?.height !== undefined
+      )
+    ).toBe(true);
+    expect(onSelectedSessionChange).not.toHaveBeenCalled();
+
+    act(() => {
+      latestOnSelectionEnd?.();
+    });
+    await waitFor(() => {
+      expect(onSelectedSessionChange).toHaveBeenCalledTimes(1);
+    });
   });
 });

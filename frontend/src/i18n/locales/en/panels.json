@@ -1057,6 +1057,7 @@
     "reply": "Reply",
     "copy": "Copy",
     "copyRequestId": "Copy request ID",
+    "forwardTo": "Forward to",
     "moreReactions": "More reactions",
     "replyPlaceholder": "Reply...",
     "dismissReply": "Cancel reply",

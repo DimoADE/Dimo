@@ -44,12 +44,23 @@ pub struct InstantCapabilityCatalog {
     pub source: Option<CatalogResolutionSource>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityCatalogEventKind {
+    Updated,
+    Invalidated,
+    Refreshing,
+    RefreshFailed,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityCatalogUpdatedEvent {
     pub agent_id: String,
     pub provider_instance_id: Option<String>,
-    pub controls: AgentSessionControlsSnapshot,
+    pub kind: CapabilityCatalogEventKind,
+    pub refreshing: bool,
+    pub controls: Option<AgentSessionControlsSnapshot>,
 }
 
 static CAPABILITY_CATALOG_UPDATED_TX: OnceLock<broadcast::Sender<CapabilityCatalogUpdatedEvent>> =
@@ -81,7 +92,52 @@ fn emit_capability_catalog_updated(
     let _ = capability_catalog_updated_tx().send(CapabilityCatalogUpdatedEvent {
         agent_id: agent_id.as_str().to_string(),
         provider_instance_id,
-        controls: controls.clone(),
+        kind: CapabilityCatalogEventKind::Updated,
+        refreshing: false,
+        controls: Some(controls.clone()),
+    });
+}
+
+pub fn emit_capability_catalog_invalidated(
+    agent_id: &AgentId,
+    provider_instance_id: Option<&str>,
+    refreshing: bool,
+) {
+    let provider_instance_id =
+        db::models::session::normalize_provider_instance_id(provider_instance_id);
+    let _ = capability_catalog_updated_tx().send(CapabilityCatalogUpdatedEvent {
+        agent_id: agent_id.as_str().to_string(),
+        provider_instance_id,
+        kind: CapabilityCatalogEventKind::Invalidated,
+        refreshing,
+        controls: None,
+    });
+}
+
+pub fn emit_capability_catalog_refreshing(agent_id: &AgentId, provider_instance_id: Option<&str>) {
+    let provider_instance_id =
+        db::models::session::normalize_provider_instance_id(provider_instance_id);
+    let _ = capability_catalog_updated_tx().send(CapabilityCatalogUpdatedEvent {
+        agent_id: agent_id.as_str().to_string(),
+        provider_instance_id,
+        kind: CapabilityCatalogEventKind::Refreshing,
+        refreshing: true,
+        controls: None,
+    });
+}
+
+pub fn emit_capability_catalog_refresh_failed(
+    agent_id: &AgentId,
+    provider_instance_id: Option<&str>,
+) {
+    let provider_instance_id =
+        db::models::session::normalize_provider_instance_id(provider_instance_id);
+    let _ = capability_catalog_updated_tx().send(CapabilityCatalogUpdatedEvent {
+        agent_id: agent_id.as_str().to_string(),
+        provider_instance_id,
+        kind: CapabilityCatalogEventKind::RefreshFailed,
+        refreshing: false,
+        controls: None,
     });
 }
 
@@ -443,20 +499,58 @@ pub async fn invalidate_open_capability_catalog_for_provider_instance(
     agent_id: &AgentId,
     provider_instance_id: Option<&str>,
 ) -> Result<(), ConversationServiceError> {
-    let launch = match resolve_agent_runtime_launch_settings_for_provider_instance(
+    let normalized = db::models::session::normalize_provider_instance_id(provider_instance_id);
+    if let Some(custom_instance_id) = normalized.as_deref() {
+        let launch = match resolve_agent_runtime_launch_settings_for_provider_instance(
+            pool,
+            agent_id,
+            Some(custom_instance_id),
+        )
+        .await
+        {
+            Ok(launch) => launch,
+            Err(_) => return Ok(()),
+        };
+        let fingerprint = open_capability_catalog_fingerprint(pool, &launch).await?;
+        AgentCapabilityCatalogRecord::delete_for_fingerprint(pool, agent_id.as_str(), &fingerprint)
+            .await
+            .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
+        return Ok(());
+    }
+
+    // Mutations (auth mode switch, model provider switch, config/env writes)
+    // have already altered the local fingerprint before invalidation runs.
+    // Removing only the *new* fingerprint would leave the previous local row
+    // behind for `latest_persisted_catalog_for_agent` to resurrect. Preserve
+    // active custom provider instances' current fingerprints and wipe every
+    // other row for this agent.
+    let mut preserved = Vec::new();
+    if let Ok(instances) = db::models::provider_instance::ProviderInstanceRecord::list_by_agent(
         pool,
-        agent_id,
-        provider_instance_id,
+        agent_id.as_str(),
     )
     .await
     {
-        Ok(launch) => launch,
-        Err(_) => return Ok(()),
-    };
-    let fingerprint = open_capability_catalog_fingerprint(pool, &launch).await?;
-    AgentCapabilityCatalogRecord::delete_for_fingerprint(pool, agent_id.as_str(), &fingerprint)
-        .await
-        .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
+        for instance in instances {
+            if let Ok(launch) = resolve_agent_runtime_launch_settings_for_provider_instance(
+                pool,
+                agent_id,
+                Some(&instance.instance_id),
+            )
+            .await
+                && let Ok(fp) = open_capability_catalog_fingerprint(pool, &launch).await
+            {
+                preserved.push(fp);
+            }
+        }
+    }
+    AgentCapabilityCatalogRecord::delete_for_agent_except_fingerprints(
+        pool,
+        agent_id.as_str(),
+        &preserved,
+    )
+    .await
+    .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
     Ok(())
 }
 
@@ -1980,7 +2074,150 @@ mod tests {
         .await
         .expect("timed out waiting for catalog update event");
         assert_eq!(event.provider_instance_id, None);
-        assert_eq!(event.controls.current_mode.as_deref(), Some("planning"));
+        assert_eq!(event.kind, CapabilityCatalogEventKind::Updated);
+        assert!(!event.refreshing);
+        assert_eq!(
+            event
+                .controls
+                .as_ref()
+                .and_then(|controls| controls.current_mode.as_deref()),
+            Some("planning")
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidate_local_catalog_clears_stale_prior_fingerprint_while_preserving_custom_instances()
+     {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let agent_id = AgentId::parse("codex").unwrap();
+        let now = "2026-12-01T00:00:00Z";
+        sqlx::query(
+            r#"INSERT OR IGNORE INTO agent_membership (
+                   agent_id, source, built_in, retired, enabled, position, created_at, updated_at
+               ) VALUES ('codex', 'built_in_profile', 1, 0, 1, 0, ?, ?)"#,
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let exe_path = std::env::current_exe().unwrap();
+        let lock_payload = serde_json::json!({
+            "absolute_acp_program": exe_path,
+            "args": [],
+            "env": {},
+            "runtime_version": "1.5.2",
+            "acp_version": "1.5.2"
+        })
+        .to_string();
+        db::models::agent_management::InstallationRepository::new(pool.clone())
+            .set_current_lock(
+                &db::models::agent_management::InstallLockRecord {
+                    id: Uuid::new_v4(),
+                    agent_id: agent_id.clone(),
+                    registry_version: "1.5.2".to_string(),
+                    platform: "test".to_string(),
+                    distribution_kind: "binary".to_string(),
+                    resolved_json: lock_payload,
+                    created_at: now.to_string(),
+                },
+                "external",
+                "ready",
+            )
+            .await
+            .unwrap();
+        db::models::provider_instance::ProviderInstanceRecord::create(
+            &pool,
+            db::models::provider_instance::CreateProviderInstanceInput {
+                id: None,
+                agent_id: "codex",
+                instance_id: "work-a",
+                display_name: "Work A",
+                auth_mode: r#"{"mode":"OfficialOAuth"}"#,
+                is_default: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let snapshot = AgentSessionControlsSnapshot {
+            current_mode: Some("default".to_string()),
+            ..Default::default()
+        };
+        let launch_a = resolve_agent_runtime_launch_settings_for_provider_instance(
+            &pool,
+            &agent_id,
+            Some("work-a"),
+        )
+        .await
+        .unwrap();
+        record_open_capability_catalog(&pool, &agent_id, &launch_a, &snapshot)
+            .await
+            .unwrap();
+        // Seed a stale local row from a previous auth mode / provider fingerprint.
+        AgentCapabilityCatalogRecord::replace(
+            &pool,
+            "codex",
+            "stale-prior-local-fp",
+            &serde_json::to_string(&snapshot).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        invalidate_open_capability_catalog_for_provider_instance(&pool, &agent_id, None)
+            .await
+            .unwrap();
+
+        let fp_a = open_capability_catalog_fingerprint(&pool, &launch_a)
+            .await
+            .unwrap();
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "codex", "stale-prior-local-fp")
+                .await
+                .unwrap()
+                .is_none(),
+            "local invalidation must remove prior local fingerprints so fallback lookup cannot resurrect them"
+        );
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "codex", &fp_a)
+                .await
+                .unwrap()
+                .is_some(),
+            "local invalidation must preserve custom provider instance catalogs"
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_invalidation_and_refresh_events_broadcast_lifecycle_fields() {
+        let mut rx = subscribe_capability_catalog_updates();
+        let agent_id = AgentId::parse("opencode").unwrap();
+
+        emit_capability_catalog_invalidated(&agent_id, Some("local"), true);
+        emit_capability_catalog_refresh_failed(&agent_id, Some("work-1"));
+
+        let mut seen = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while seen.len() < 2 {
+                if let Ok(ev) = rx.recv().await
+                    && ev.agent_id == "opencode"
+                {
+                    seen.push(ev);
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for lifecycle events");
+
+        assert_eq!(seen[0].kind, CapabilityCatalogEventKind::Invalidated);
+        assert_eq!(seen[0].provider_instance_id, None);
+        assert!(seen[0].refreshing);
+        assert!(seen[0].controls.is_none());
+
+        assert_eq!(seen[1].kind, CapabilityCatalogEventKind::RefreshFailed);
+        assert_eq!(seen[1].provider_instance_id.as_deref(), Some("work-1"));
+        assert!(!seen[1].refreshing);
+        assert!(seen[1].controls.is_none());
     }
 
     #[tokio::test]

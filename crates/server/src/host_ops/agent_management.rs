@@ -105,6 +105,19 @@ impl ServerApplicationDomains {
             .into_iter()
             .find(|view| view.agent_id.as_str() == args.agent_id)
             .ok_or_else(|| ApplicationError::not_found(format!("agent {}", args.agent_id)))?;
+        if args.enabled
+            && let Ok(agent_id) = AgentId::parse(&args.agent_id)
+        {
+            crate::host::management::sync_catalog_after_explicit_change(
+                &self.pool,
+                Some(&self.conversations.agent_runtime),
+                &agent_id,
+                None,
+                "Agent 已启用",
+                crate::host::management::ExplicitCatalogSyncAction::RefreshIfMissingAndReady,
+            )
+            .await;
+        }
         self.events.emit(
             "agent-management-snapshot-invalidated",
             json!({ "agentId": args.agent_id, "enabled": args.enabled }),

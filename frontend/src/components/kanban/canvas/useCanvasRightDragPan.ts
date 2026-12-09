@@ -7,7 +7,7 @@ const RIGHT_BUTTON = 2;
 const RIGHT_BUTTON_MASK = 2;
 const MIDDLE_CLICK_SLOP_PX = 6;
 const RIGHT_PAN_SLOP_PX = 6;
-const NODE_MENU_SELECTOR = `${DRAG_HANDLE_SELECTOR}, .canvas-node-context-menu`;
+const NODE_MENU_SELECTOR = `${DRAG_HANDLE_SELECTOR}, .canvas-node-context-menu, [data-message-context-menu="true"]`;
 
 export type CanvasRightPanDelta = { x: number; y: number; gestureId: number };
 

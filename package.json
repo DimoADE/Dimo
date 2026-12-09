@@ -18,6 +18,7 @@
     "backend:dev": "node scripts/run-backend-standalone.js",
     "backend:check": "cargo check",
     "backend:dev:watch": "node scripts/run-backend-dev.js",
+    "clean:rust-cache": "node scripts/prune-rust-target-cache.js --aggressive --clear-incremental",
     "generate-types": "node scripts/run-generate-types.js",
     "generate-types:check": "node scripts/run-generate-types.js --check",
     "remote-protocol-schema": "node scripts/remote-protocol-schema.js",

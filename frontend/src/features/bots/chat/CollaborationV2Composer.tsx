@@ -65,6 +65,8 @@ export interface CollaborationV2ComposerProps {
   error?: string | null;
   onErrorChange?: (error: string | null) => void;
   spaceMembers?: AtReferenceMember[];
+  /** Optional workspace id so image uploads stage directly into the workspace `.vibe-images/` folder. */
+  workspaceId?: string | null;
   /** Working directory (e.g. Bot Home path) for resolving local skills in `/` and `$` triggers. */
   workspacePath?: string | null;
   /** Active Agent executor profile for resolving agent slash commands and skills. */
@@ -115,6 +117,7 @@ export function CollaborationV2Composer({
   error = null,
   onErrorChange,
   spaceMembers,
+  workspaceId = null,
   workspacePath = null,
   executorProfile = null,
   availableCommands = null,
@@ -270,7 +273,9 @@ export function CollaborationV2Composer({
         }
         try {
           const prepared = prepareImageFileForUpload(file);
-          const response = await imagesApi.upload(prepared);
+          const response = workspaceId
+            ? await imagesApi.uploadForAttempt(workspaceId, prepared)
+            : await imagesApi.upload(prepared);
           const nextAttachment = createUploadedImageAttachment(
             response,
             URL.createObjectURL(prepared)
@@ -290,7 +295,7 @@ export function CollaborationV2Composer({
         }
       }
     },
-    [draftKey, reportError, t]
+    [draftKey, reportError, t, workspaceId]
   );
 
   const handleComposerFileSelect = useCallback(

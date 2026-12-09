@@ -1057,6 +1057,7 @@
     "reply": "回复",
     "copy": "复制",
     "copyRequestId": "复制请求 ID",
+    "forwardTo": "转发至",
     "moreReactions": "更多表情",
     "replyPlaceholder": "回复...",
     "dismissReply": "取消回复",

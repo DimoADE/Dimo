@@ -12,6 +12,7 @@ const {
   applySidecarDevEnv,
   rebuildHostSidecars,
 } = require("./watch-host-sidecars");
+const { pruneRustTargetCache } = require("./prune-rust-target-cache");
 
 const WORKSPACE_ROOT = path.join(__dirname, "..");
 
@@ -33,12 +34,20 @@ if (env.CARGO_INCREMENTAL === "0") {
 }
 
 rebuildHostSidecars({ repo: WORKSPACE_ROOT, env });
+pruneRustTargetCache({
+  targetDir: env.CARGO_TARGET_DIR || path.join(WORKSPACE_ROOT, "target"),
+});
 
 // Don't use shell: true — pass args as an array so they aren't re-split.
-const child = spawn("cargo", ["watch", "-w", "crates", "-x", "run --bin dimo-server"], {
-  env,
-  stdio: "inherit",
-});
+// Keep dimo-mcp synchronized with dimo-server on every Rust rebuild.
+const child = spawn(
+  "cargo",
+  ["watch", "-w", "crates", "-x", "build -p dimo-mcp", "-x", "run --bin dimo-server"],
+  {
+    env,
+    stdio: "inherit",
+  }
+);
 
 child.on("error", (err) => {
   console.error("Failed to start cargo watch:", err.message);

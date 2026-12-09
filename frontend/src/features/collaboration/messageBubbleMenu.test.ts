@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  MESSAGE_REACTION_EMOJIS,
-  MESSAGE_REACTION_EXTRA_EMOJIS,
-  buildMessageBubbleMenuItems,
-} from './messageBubbleMenu';
+import { buildMessageBubbleMenuItems } from './messageBubbleMenu';
 
 const labels = (items: ReturnType<typeof buildMessageBubbleMenuItems>) =>
   items.map((item) => {
@@ -14,62 +10,35 @@ const labels = (items: ReturnType<typeof buildMessageBubbleMenuItems>) =>
   });
 
 describe('message bubble menu', () => {
-  it('lists reaction emojis, reply, copy and copy request id', () => {
-    const onReact = vi.fn();
+  it('lists reply, copy, and forward without emoji reactions or copy request id', () => {
+    const onForward = vi.fn();
     const items = buildMessageBubbleMenuItems({
-      canCopyRequestId: true,
-      onReact,
       onReply: vi.fn(),
       onCopy: vi.fn(),
-      onCopyRequestId: vi.fn(),
+      onForward,
     });
-    expect(labels(items)).toEqual([
-      '👍👎❤️😄🎉',
-      '---',
-      '回复',
-      '复制',
-      '复制请求 ID',
-    ]);
-    const row = items[0];
-    expect(row.type).toBe('emoji-row');
-    if (row.type === 'emoji-row') {
-      expect(row.emojis).toEqual([...MESSAGE_REACTION_EMOJIS]);
-      expect(row.extraEmojis).toEqual([...MESSAGE_REACTION_EXTRA_EMOJIS]);
-      row.onPick('👍');
+    expect(labels(items)).toEqual(['回复', '复制', '转发至']);
+    expect(items.some((item) => item.type === 'emoji-row')).toBe(false);
+    expect(items.some((item) => item.id === 'copy-request-id')).toBe(false);
+
+    const forwardItem = items.find((item) => item.id === 'forward');
+    expect(forwardItem).toBeDefined();
+    if (forwardItem && 'onSelect' in forwardItem && forwardItem.onSelect) {
+      forwardItem.onSelect();
     }
-    expect(onReact).toHaveBeenCalledWith('👍');
+    expect(onForward).toHaveBeenCalledOnce();
   });
 
-  it('disables copy request id when the message has no stable id', () => {
+  it('omits forward when no handler is provided and includes collection/memory actions when provided', () => {
     const items = buildMessageBubbleMenuItems({
-      canCopyRequestId: false,
-      onReact: vi.fn(),
       onReply: vi.fn(),
       onCopy: vi.fn(),
-      onCopyRequestId: vi.fn(),
-    });
-    const copyId = items.find((item) => item.id === 'copy-request-id');
-    expect(copyId && 'disabled' in copyId && copyId.disabled).toBe(true);
-  });
-
-  it('includes save-to-collection and distill-memory actions when handlers are provided', () => {
-    const onSaveToCollection = vi.fn();
-    const onDistillMemory = vi.fn();
-    const items = buildMessageBubbleMenuItems({
-      canCopyRequestId: true,
-      onReact: vi.fn(),
-      onReply: vi.fn(),
-      onCopy: vi.fn(),
-      onCopyRequestId: vi.fn(),
-      onSaveToCollection,
-      onDistillMemory,
+      onSaveToCollection: vi.fn(),
+      onDistillMemory: vi.fn(),
     });
     expect(labels(items)).toEqual([
-      '👍👎❤️😄🎉',
-      '---',
       '回复',
       '复制',
-      '复制请求 ID',
       '---',
       '收藏到本空间',
       '提炼为记忆',

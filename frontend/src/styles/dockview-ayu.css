@@ -97,6 +97,46 @@
   overflow: hidden;
 }
 
+.workspace-layout-row-right {
+  flex-direction: row-reverse;
+}
+
+.workspace-layout-row[data-sidebar-resizing='true'] {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.workspace-layout-row[data-sidebar-resizing='true'] .workspace-stage-host,
+.workspace-layout-row[data-sidebar-resizing='true'] .workspace-sidebar-dockview {
+  pointer-events: none !important;
+}
+
+.workspace-layout-row[data-shell-nav-dragging='true'] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.workspace-layout-row[data-shell-nav-dragging='true'] .workspace-stage-host,
+.workspace-layout-row[data-shell-nav-dragging='true'] .workspace-sidebar-dockview,
+.workspace-layout-row[data-shell-nav-dragging='true'] webview,
+.workspace-layout-row[data-shell-nav-dragging='true'] iframe {
+  pointer-events: none !important;
+}
+
+.workspace-layout-row[data-sidebar-resizing='true']
+  .workspace-stage-host
+  .dv-tabs-and-actions-container {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.workspace-layout-row[data-sidebar-resizing='true']
+  .workspace-sidebar-sash::before,
+.workspace-layout-row[data-sidebar-resizing='true']
+  .workspace-sidebar-sash::after {
+  transition: none !important;
+}
+
 .workspace-sidebar {
   display: flex;
   flex: 0 0 auto;
@@ -179,12 +219,58 @@
 }
 
 .workspace-sidebar-sash:hover::before,
-.workspace-sidebar-sash:active::before {
+.workspace-sidebar-sash:active::before,
+.workspace-sidebar-sash[data-dragging='true']::before {
   background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
 }
 
 .workspace-sidebar-sash:hover::after,
-.workspace-sidebar-sash:active::after {
+.workspace-sidebar-sash:active::after,
+.workspace-sidebar-sash[data-dragging='true']::after {
+  opacity: 1;
+  transform: translate(-50%, -50%) scaleX(1.35);
+  background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
+  box-shadow: 0 0 0 1px hsl(var(--background) / 0.88);
+}
+
+.workspace-canvas-sash-proxy::before {
+  content: '';
+  position: absolute;
+  top: var(--radius-container);
+  bottom: var(--radius-container);
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.workspace-canvas-sash-proxy::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 21px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  opacity: 0;
+  background-color: transparent;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.workspace-canvas-sash-proxy:hover::before,
+.workspace-canvas-sash-proxy:active::before,
+.workspace-canvas-sash-proxy[data-dragging='true']::before {
+  background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
+}
+
+.workspace-canvas-sash-proxy:hover::after,
+.workspace-canvas-sash-proxy:active::after,
+.workspace-canvas-sash-proxy[data-dragging='true']::after {
   opacity: 1;
   transform: translate(-50%, -50%) scaleX(1.35);
   background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
@@ -670,6 +756,51 @@
   border-radius: 0 !important;
   box-shadow: none !important;
   background: transparent !important;
+}
+
+/* Restore crisp 1px internal dividers between multiple panels open inside
+   WorkspaceSidebar (horizontal columns and vertical stacks) while keeping
+   single-panel sidebars completely frameless. */
+.workspace-sidebar-dockview
+  .dv-groupview[data-left-dock-split-left='true'],
+.dark
+  .workspace-sidebar-dockview
+  .dv-groupview[data-left-dock-split-left='true'],
+.workspace-sidebar-dockview
+  .dv-split-view-container.dv-horizontal
+  > .dv-view-container
+  > .dv-view
+  + .dv-view
+  > .dv-groupview,
+.dark
+  .workspace-sidebar-dockview
+  .dv-split-view-container.dv-horizontal
+  > .dv-view-container
+  > .dv-view
+  + .dv-view
+  > .dv-groupview {
+  border-left: 1px solid var(--zone-a-split-divider) !important;
+}
+
+.workspace-sidebar-dockview
+  .dv-groupview[data-left-dock-split-top='true'],
+.dark
+  .workspace-sidebar-dockview
+  .dv-groupview[data-left-dock-split-top='true'],
+.workspace-sidebar-dockview
+  .dv-split-view-container.dv-vertical
+  > .dv-view-container
+  > .dv-view
+  + .dv-view
+  > .dv-groupview,
+.dark
+  .workspace-sidebar-dockview
+  .dv-split-view-container.dv-vertical
+  > .dv-view-container
+  > .dv-view
+  + .dv-view
+  > .dv-groupview {
+  border-top: 1px solid var(--zone-a-split-divider) !important;
 }
 
 /* Sidebar panels reuse content fills (bg-background is #fff). Those fills
@@ -1593,7 +1724,11 @@
 [class*='dockview-theme-ayu']
   .dv-split-view-container.dv-horizontal
   > .dv-sash-container
-  > .dv-sash:active {
+  > .dv-sash:active,
+[class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-dragging='true'] {
   background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
 }
 
@@ -1604,11 +1739,46 @@
 [class*='dockview-theme-ayu']
   .dv-split-view-container.dv-horizontal
   > .dv-sash-container
-  > .dv-sash:active::after {
+  > .dv-sash:active::after,
+[class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-dragging='true']::after {
   opacity: 1;
   transform: translate(-50%, -50%) scaleX(1.35);
   background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
   box-shadow: 0 0 0 1px hsl(var(--background) / 0.88);
+}
+
+/* Keep the seam between any stage-hosted Zone A shell-nav group and Zone B
+   invisible at rest so it only highlights on hover or active drag, matching
+   .workspace-sidebar-sash. */
+.workspace-stage-host
+  [class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-shell-nav-boundary='true'] {
+  top: var(--radius-container);
+  bottom: var(--radius-container);
+  background-color: transparent;
+}
+
+.workspace-stage-host
+  [class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-shell-nav-boundary='true']:hover,
+.workspace-stage-host
+  [class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-shell-nav-boundary='true']:active,
+.workspace-stage-host
+  [class*='dockview-theme-ayu']
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash[data-shell-nav-boundary='true'][data-dragging='true'] {
+  background-color: var(--workspace-divider-hover, var(--dv-active-sash-color));
 }
 
 [class*='dockview-theme-ayu']
@@ -1816,7 +1986,8 @@
 }
 
 .workspace-stage-host[data-dockview-sash-resizing='true']
-  .dv-content-container {
+  .dv-content-container,
+.workspace-stage-host[data-dockview-sash-resizing='true'] > .kanban-overlay {
   pointer-events: none !important;
 }
 

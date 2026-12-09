@@ -83,7 +83,8 @@ export function GlobalGroupWorkbench({
   useBotHostEvents();
   const avatarVersion = useBotAvatarVersion();
 
-  const { data: groups = [], isLoading: loadingGroups } = useGlobalGroups();
+  const { data: rawGroups, isLoading: loadingGroups } = useGlobalGroups();
+  const groups = useMemo(() => rawGroups ?? [], [rawGroups]);
   const { data: fetchedBots = [] } = useAvailableBotsForGroups(
     providedBots === undefined
   );
@@ -117,11 +118,22 @@ export function GlobalGroupWorkbench({
   }, [initialSection, sectionNonce]);
 
   useEffect(() => {
+    if (rawGroups === undefined) {
+      return;
+    }
     if (selectedGroupId && groups.some((g) => g.id === selectedGroupId)) {
       return;
     }
+    if (initialGroupId && groups.some((g) => g.id === initialGroupId)) {
+      setSelectedGroupId(initialGroupId);
+      return;
+    }
+    if (hideSidebar && initialGroupId) {
+      setSelectedGroupId(null);
+      return;
+    }
     setSelectedGroupId(groups[0]?.id ?? null);
-  }, [groups, selectedGroupId]);
+  }, [groups, hideSidebar, initialGroupId, rawGroups, selectedGroupId]);
 
   const handleSelectGroup = (groupId: string) => {
     setSelectedGroupId(groupId);

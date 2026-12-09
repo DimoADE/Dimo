@@ -1,8 +1,7 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use agents::{
-    AgentId, AgentKind, AgentRuntime, AgentSessionControlsSnapshot, CatalogRefreshPolicy,
-    ProfileManagementActionKind,
+    AgentId, AgentKind, AgentRuntime, AgentSessionControlsSnapshot, ProfileManagementActionKind,
 };
 use api_types::{AgentAuthenticationStatus, AgentManagementActionReceipt};
 use application::ApplicationError;
@@ -12,9 +11,28 @@ use services::services::agent_management::AgentManagementApplicationService;
 use super::{
     account_flow,
     diagnostics_and_env::{management_program_names, spawn_antigravity_login_flow},
-    instance_scope::sync_custom_instance_auth_summary,
-    read_agent_environment, recorded_authentication, resolve_management_action_program,
+    instance_scope::{
+        ManagementInstanceScope, scoped_environment, scoped_logged_in,
+        sync_custom_instance_auth_summary,
+    },
+    read_agent_environment, resolve_management_action_program,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExplicitCatalogSyncAction {
+    /// Invalidate stale entries and broadcast cleared state without probing
+    /// (e.g. logout or deleting a provider instance).
+    InvalidateOnly,
+    /// Invalidate stale entries and asynchronously refresh the catalog whenever
+    /// the agent is enabled, installed, and authenticated — including ACP
+    /// (`PassiveOnly`) agents because the user explicitly changed auth,
+    /// provider, or config.
+    InvalidateAndRefreshIfReady,
+    /// Keep any already-matching catalog intact (e.g. enabling an agent), but
+    /// asynchronously refresh when no matching catalog exists yet and the agent
+    /// is enabled, installed, and authenticated.
+    RefreshIfMissingAndReady,
+}
 
 pub(super) async fn start_antigravity_login(
     pool: &SqlitePool,
@@ -71,17 +89,12 @@ pub(super) async fn invalidate_catalog_and_stale_sessions(
             .mark_agent_sessions_config_stale(agent_id, reason)
             .await;
     }
-    let result = match instance_id {
-        Some(instance_id) => {
-            conversations::invalidate_open_capability_catalog_for_provider_instance(
-                pool,
-                agent_id,
-                Some(instance_id),
-            )
-            .await
-        }
-        None => conversations::invalidate_open_capability_catalog(pool, agent_id).await,
-    };
+    let result = conversations::invalidate_open_capability_catalog_for_provider_instance(
+        pool,
+        agent_id,
+        instance_id,
+    )
+    .await;
     if let Err(error) = result {
         tracing::warn!(
             agent_id = %agent_id,
@@ -89,6 +102,197 @@ pub(super) async fn invalidate_catalog_and_stale_sessions(
             %error,
             "failed to invalidate capability catalog after account change"
         );
+    }
+}
+
+pub(crate) async fn agent_ready_for_explicit_catalog_refresh(
+    pool: &SqlitePool,
+    agent_id: &AgentId,
+    instance_id: Option<&str>,
+) -> bool {
+    let normalized_instance = db::models::session::normalize_provider_instance_id(instance_id);
+
+    if !db::models::agent_host_store::is_installed_enabled_agent(pool, agent_id.as_str())
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+
+    if db::models::surface_host_store::SurfaceHostStore::from_pool(pool)
+        .find_active_installation_operation_kind(agent_id.as_str())
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return false;
+    }
+
+    if conversations::resolve_agent_runtime_launch_settings_for_provider_instance(
+        pool,
+        agent_id,
+        normalized_instance.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return false;
+    }
+
+    if let Some(custom_id) = normalized_instance.as_deref() {
+        let record = match ProviderInstanceRecord::find_by_instance(
+            pool,
+            agent_id.as_str(),
+            custom_id,
+        )
+        .await
+        {
+            Ok(Some(record)) => record,
+            _ => return false,
+        };
+        let auth_mode: serde_json::Value =
+            serde_json::from_str(&record.auth_mode).unwrap_or(serde_json::Value::Null);
+        let mode = auth_mode
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("OfficialOAuth");
+        if mode == "OfficialOAuth" {
+            let has_token_ref = auth_mode
+                .get("oauthTokenRef")
+                .or_else(|| auth_mode.get("oauth_token_ref"))
+                .is_some_and(|v| !v.is_null());
+            let has_email = auth_mode
+                .get("accountEmail")
+                .or_else(|| auth_mode.get("account_email"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_token_ref && !has_email {
+                let scope = ManagementInstanceScope::Custom(record);
+                let env = scoped_environment(pool, &scope, agent_id)
+                    .await
+                    .unwrap_or_default();
+                if !scoped_logged_in(pool, &scope, agent_id, &env).await {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    if AgentManagementApplicationService::new(pool.clone())
+        .account_signed_out(agent_id)
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+
+    if let Ok(Some(probe)) =
+        db::models::agent_host_store::find_agent_probe_auth_state(pool, agent_id.as_str()).await
+        && probe.authentication == "not_logged_in"
+        && probe.authentication_required
+    {
+        return false;
+    }
+    true
+}
+
+fn spawn_explicit_catalog_refresh(
+    pool: SqlitePool,
+    runtime: Arc<AgentRuntime>,
+    agent_id: AgentId,
+    instance_id: Option<String>,
+) {
+    tokio::spawn(async move {
+        if let Err(error) = conversations::refresh_open_capability_catalog_for_provider_instance(
+            &pool,
+            &runtime,
+            &agent_id,
+            instance_id.as_deref(),
+        )
+        .await
+        {
+            tracing::debug!(
+                agent_id = %agent_id,
+                instance_id = ?instance_id,
+                %error,
+                "explicit capability catalog refresh after auth/provider change did not complete"
+            );
+            conversations::emit_capability_catalog_refresh_failed(
+                &agent_id,
+                instance_id.as_deref(),
+            );
+        }
+    });
+}
+
+/// Synchronizes an Agent's capability catalog after an explicit user-initiated
+/// authentication, provider, configuration, or enablement change.
+///
+/// Unlike startup warmup and TTL sweeps (which strictly skip `PassiveOnly` ACP
+/// engines), explicit user mutations invalidate stale caches, broadcast
+/// invalidation over `HostEventBus`, and trigger an asynchronous deduplicated
+/// refresh for any enabled, ready, authenticated engine (both Native and ACP).
+pub(crate) async fn sync_catalog_after_explicit_change(
+    pool: &SqlitePool,
+    agent_runtime: Option<&Arc<AgentRuntime>>,
+    agent_id: &AgentId,
+    instance_id: Option<&str>,
+    reason: &'static str,
+    action: ExplicitCatalogSyncAction,
+) -> bool {
+    let normalized_instance = db::models::session::normalize_provider_instance_id(instance_id);
+    let scoped = normalized_instance.as_deref();
+
+    match action {
+        ExplicitCatalogSyncAction::InvalidateOnly => {
+            invalidate_catalog_and_stale_sessions(pool, agent_runtime, agent_id, scoped, reason)
+                .await;
+            conversations::emit_capability_catalog_invalidated(agent_id, scoped, false);
+            false
+        }
+        ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady => {
+            invalidate_catalog_and_stale_sessions(pool, agent_runtime, agent_id, scoped, reason)
+                .await;
+            let should_refresh = agent_runtime.is_some()
+                && agent_ready_for_explicit_catalog_refresh(pool, agent_id, scoped).await;
+            conversations::emit_capability_catalog_invalidated(agent_id, scoped, should_refresh);
+            if should_refresh && let Some(runtime) = agent_runtime.cloned() {
+                spawn_explicit_catalog_refresh(
+                    pool.clone(),
+                    runtime,
+                    agent_id.clone(),
+                    normalized_instance,
+                );
+            }
+            should_refresh
+        }
+        ExplicitCatalogSyncAction::RefreshIfMissingAndReady => {
+            let has_matching =
+                conversations::read_matching_capability_catalog_for_defaults_for_provider_instance(
+                    pool, agent_id, scoped,
+                )
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if has_matching {
+                return false;
+            }
+            let should_refresh = agent_runtime.is_some()
+                && agent_ready_for_explicit_catalog_refresh(pool, agent_id, scoped).await;
+            if should_refresh && let Some(runtime) = agent_runtime.cloned() {
+                conversations::emit_capability_catalog_refreshing(agent_id, scoped);
+                spawn_explicit_catalog_refresh(
+                    pool.clone(),
+                    runtime,
+                    agent_id.clone(),
+                    normalized_instance,
+                );
+            }
+            should_refresh
+        }
     }
 }
 
@@ -124,11 +328,12 @@ pub(super) async fn finalize_antigravity_login_success(
         }
         None => {
             let service = AgentManagementApplicationService::new(pool.clone());
-            let recorded = recorded_authentication(pool, agent_id).await;
-            if recorded != AgentAuthenticationStatus::Account
-                && let Err(error) = service
-                    .sync_authentication(agent_id, AgentAuthenticationStatus::Account, None)
-                    .await
+            // Explicitly settle `authentication_required = Some(false)` before
+            // fingerprinting so the subsequent preflight probe does not alter
+            // `agent_probe` and drift the catalog fingerprint.
+            if let Err(error) = service
+                .sync_authentication(agent_id, AgentAuthenticationStatus::Account, Some(false))
+                .await
             {
                 tracing::warn!(
                     agent_id = %agent_id,
@@ -146,6 +351,19 @@ pub(super) async fn finalize_antigravity_login_success(
         }
     }
 
+    let Some(controls) = captured_controls else {
+        sync_catalog_after_explicit_change(
+            pool,
+            agent_runtime,
+            agent_id,
+            instance_id,
+            "Agent 账号已变更",
+            ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady,
+        )
+        .await;
+        return;
+    };
+
     invalidate_catalog_and_stale_sessions(
         pool,
         agent_runtime,
@@ -154,10 +372,8 @@ pub(super) async fn finalize_antigravity_login_success(
         "Agent 账号已变更",
     )
     .await;
+    conversations::emit_capability_catalog_invalidated(agent_id, instance_id, true);
 
-    let Some(controls) = captured_controls else {
-        return;
-    };
     match conversations::resolve_agent_runtime_launch_settings_for_provider_instance(
         pool,
         agent_id,
@@ -176,6 +392,7 @@ pub(super) async fn finalize_antigravity_login_success(
                     %error,
                     "failed to persist capability catalog captured from Antigravity login"
                 );
+                conversations::emit_capability_catalog_refresh_failed(agent_id, instance_id);
             }
         }
         Err(error) => {
@@ -185,6 +402,7 @@ pub(super) async fn finalize_antigravity_login_success(
                 %error,
                 "failed to resolve launch settings after Antigravity login"
             );
+            conversations::emit_capability_catalog_refresh_failed(agent_id, instance_id);
         }
     }
 }
@@ -198,55 +416,32 @@ pub(super) async fn after_account_flow_succeeded(
 ) {
     match kind {
         ProfileManagementActionKind::Logout => {
-            invalidate_catalog_and_stale_sessions(
+            sync_catalog_after_explicit_change(
                 pool,
                 agent_runtime,
                 agent_id,
                 instance_id,
                 "Agent 账号已退出",
+                ExplicitCatalogSyncAction::InvalidateOnly,
             )
             .await;
         }
         ProfileManagementActionKind::Login => {
             // Antigravity already invalidated stale entries and passively
-            // persisted the new account's controls during `finalize_antigravity_login_success`.
+            // persisted (or scheduled fallback refresh for) the new account's
+            // controls during `finalize_antigravity_login_success`.
             if AgentKind::Antigravity.matches_id(agent_id.as_str()) {
                 return;
             }
-            invalidate_catalog_and_stale_sessions(
+            sync_catalog_after_explicit_change(
                 pool,
                 agent_runtime,
                 agent_id,
                 instance_id,
                 "Agent 账号已变更",
+                ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady,
             )
             .await;
-            if agents::catalog_refresh_policy_for_agent(agent_id.as_str())
-                == CatalogRefreshPolicy::BackgroundNativeProbe
-                && let Some(runtime) = agent_runtime.cloned()
-            {
-                let pool = pool.clone();
-                let agent_id = agent_id.clone();
-                let instance_id = instance_id.map(str::to_string);
-                tokio::spawn(async move {
-                    if let Err(error) =
-                        conversations::refresh_open_capability_catalog_for_provider_instance(
-                            &pool,
-                            &runtime,
-                            &agent_id,
-                            instance_id.as_deref(),
-                        )
-                        .await
-                    {
-                        tracing::debug!(
-                            agent_id = %agent_id,
-                            instance_id = ?instance_id,
-                            %error,
-                            "background capability catalog refresh after login did not complete"
-                        );
-                    }
-                });
-            }
         }
         _ => {}
     }

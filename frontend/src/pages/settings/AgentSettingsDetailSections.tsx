@@ -1,4 +1,11 @@
-import { useMemo, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useContext,
+  useMemo,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type {
   AgentAuthModeView,
@@ -16,6 +23,7 @@ import type {
 } from 'shared/types';
 
 import type { AgentOperationState } from '@/features/agent-management';
+import { invalidateAgentSessionControlsCaches } from '@/features/agents/sessionControlsQuery';
 
 import { AgentAuthModeControl } from './AgentAuthModeControl';
 import {
@@ -172,6 +180,22 @@ export function AgentSettingsDetailSections({
   onRefreshManagement,
 }: AgentSettingsDetailSectionsProps) {
   const { t } = useTranslation(['settings', 'common']);
+  const queryClient = useContext(QueryClientContext);
+  const handleAuthenticationOrProviderChanged = useCallback(() => {
+    if (queryClient) {
+      invalidateAgentSessionControlsCaches(
+        queryClient,
+        selectedAgent.agent_id,
+        providerInstanceId
+      );
+    }
+    onNotifyAuthenticationChanged();
+  }, [
+    onNotifyAuthenticationChanged,
+    providerInstanceId,
+    queryClient,
+    selectedAgent.agent_id,
+  ]);
   const effectiveAuthentication =
     authenticationOverride ?? selectedAgent.authentication;
   const activeAgentOperation: AgentOperationState | null =
@@ -218,7 +242,7 @@ export function AgentSettingsDetailSections({
           key={`deepseek_harness:${providerRefreshKey}`}
           locked={agentLocked}
           onDirtyChange={dirtyHandlers.dshProvider}
-          onChanged={onNotifyAuthenticationChanged}
+          onChanged={handleAuthenticationOrProviderChanged}
         />
       </AgentLockedSurface>
     ) : hasAuthenticationMode ? (
@@ -277,7 +301,7 @@ export function AgentSettingsDetailSections({
                 agentId={selectedAgent.agent_id}
                 surface="provider"
                 onDirtyChange={dirtyHandlers.opencodeProvider}
-                onChanged={onNotifyAuthenticationChanged}
+                onChanged={handleAuthenticationOrProviderChanged}
               />
             ) : liveConfig?.settings_features.includes(
                 'reusable_model_providers'
@@ -295,20 +319,20 @@ export function AgentSettingsDetailSections({
                   effectiveAuthentication === 'multiple_unknown'
                 }
                 onDirtyChange={dirtyHandlers.modelProvider}
-                onChanged={onNotifyAuthenticationChanged}
+                onChanged={handleAuthenticationOrProviderChanged}
               />
             ) : undefined
           }
-          onChanged={onNotifyAuthenticationChanged}
+          onChanged={handleAuthenticationOrProviderChanged}
           onViewChange={onAuthViewChange}
           onDirtyChange={dirtyHandlers.authMode}
-          onAuthenticated={onNotifyAuthenticationChanged}
+          onAuthenticated={handleAuthenticationOrProviderChanged}
           onRunAction={onRunManagementAction}
           accountExtra={
             selectedAgent.agent_id === 'opencode' ? (
               <OpenCodeSubscriptionPanel
                 onDirtyChange={dirtyHandlers.opencodeSubscription}
-                onChanged={onNotifyAuthenticationChanged}
+                onChanged={handleAuthenticationOrProviderChanged}
               />
             ) : undefined
           }

@@ -726,6 +726,8 @@ domain_commands! {
     BotV2ConnectorOAuthStart => "bot_v2.connector_oauth_start" / "application.call",
     BotV2ConnectorOAuthStatus => "bot_v2.connector_oauth_status" / "application.call",
     BotV2ConnectorTokenConnect => "bot_v2.connector_token_connect" / "application.call",
+    BotV2ConnectorProviderProbe => "bot_v2.connector_provider_probe" / "application.call",
+    BotV2ConnectorQuickConnect => "bot_v2.connector_quick_connect" / "application.call",
     BotV2GoogleSetupGet => "bot_v2.google_setup_get" / "application.call",
     BotV2GoogleSetupStart => "bot_v2.google_setup_start" / "application.call",
     BotV2GoogleSetupAnswer => "bot_v2.google_setup_answer" / "application.call",

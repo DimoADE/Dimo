@@ -9,6 +9,7 @@ import {
   dimoTurnIdFromTimelineRowId,
   isTimelineTurnInFlight,
 } from '@/components/NormalizedConversation/timelineMemoHelpers';
+import { splitDisplayContentImages } from '@/components/NormalizedConversation/userMessageImages';
 import type { ConversationTimelineTurn } from '@/features/conversation/conversationStore';
 import {
   getConversationSessionFacts,
@@ -86,6 +87,26 @@ function extractUserBlocksText(blocks: readonly ContentBlock[]): string {
       parts.push(block.text.trim());
     } else if (block.type === 'image') {
       const src = block.uri?.trim();
+      if (src) {
+        parts.push(`![image](${src})`);
+      }
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+export function formatBotUserDisplayContent(
+  text: string,
+  attachments?: ComposerSendAttachments
+): string {
+  const parts: string[] = [];
+  const trimmed = text.trim();
+  if (trimmed) {
+    parts.push(trimmed);
+  }
+  if (attachments?.images?.length) {
+    for (const rawPath of attachments.images) {
+      const src = rawPath.trim();
       if (src) {
         parts.push(`![image](${src})`);
       }
@@ -664,11 +685,7 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
       }
       lastSentPayloadRef.current = { content: text, attachments };
 
-      const displayContent =
-        text.trim() ||
-        (attachments?.images?.length
-          ? attachments.images.map((path) => `![image](${path})`).join('\n')
-          : '');
+      const displayContent = formatBotUserDisplayContent(text, attachments);
       const tempId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const baseMatchCount = historyMessagesRef.current.filter(
         (m) => m.role === 'user' && m.content === displayContent
@@ -727,13 +744,26 @@ export function useBotChat({ botId, enabled = true }: UseBotChatOptions) {
       }
     }
     const lastSent = lastSentPayloadRef.current;
-    const contentToRetry = lastUserContent ?? lastSent?.content ?? null;
-    if (contentToRetry === null) return;
+    const lastSentDisplay = lastSent
+      ? formatBotUserDisplayContent(lastSent.content, lastSent.attachments)
+      : null;
+    if (
+      lastSent &&
+      (lastUserContent === null ||
+        lastUserContent === lastSent.content ||
+        lastUserContent === lastSentDisplay)
+    ) {
+      await sendMessage(lastSent.content, lastSent.attachments);
+      return;
+    }
+    if (lastUserContent === null) return;
+    const parsed = splitDisplayContentImages(lastUserContent);
+    const extractedImages = [...parsed.images, ...parsed.files].map(
+      (item) => item.path
+    );
     const attachmentsToRetry =
-      lastSent && lastSent.content === contentToRetry
-        ? lastSent.attachments
-        : undefined;
-    await sendMessage(contentToRetry, attachmentsToRetry);
+      extractedImages.length > 0 ? { images: extractedImages } : undefined;
+    await sendMessage(parsed.text, attachmentsToRetry);
   }, [clearTurnError, sendMessage]);
 
   const cancelTurn = useCallback(async () => {

@@ -31,7 +31,6 @@ import type {
   ConnectorBindingKind,
   ConversationPermissionView,
   ConversationQuestionRequest,
-  DbConversationDetail,
   ExecutorProfileId,
   GoogleSetupCardEntry,
   GoogleSetupSnapshot,
@@ -50,7 +49,6 @@ import type { ConversationMessageNavEntry } from '@/components/NormalizedConvers
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { useComposerContextUsage } from '@/components/tasks/follow-up/composerContextUsage';
 import { Button } from '@/components/ui/button';
-import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
   isCollabThreadLogAtBottom,
@@ -81,11 +79,7 @@ import {
   useUpdateBotMutation,
   type BotItemWithWorkers,
 } from '../api';
-import {
-  toggleBotMessageReaction,
-  useBotAvatar,
-  useBotMessageReactions,
-} from '../api/botAvatarStore';
+import { useBotAvatar } from '../api/botAvatarStore';
 import {
   decideConnectorOffer,
   getGoogleSetup,
@@ -99,6 +93,8 @@ import {
   parseDimoConversationLinks,
   type ParsedMessageSegment,
 } from './BotChatMessageRow';
+import { ForwardMessageDialog } from './ForwardMessageDialog';
+import { useScopeMessageForwards } from './forwardedMessage';
 import {
   BotInlineNeedsYouCards,
   type BotWakeFailureNotice,
@@ -150,12 +146,6 @@ export interface BotChatTabProps {
     targetEnvironmentId: string | null,
     targetProjectId?: string | null
   ) => void;
-  onOpenBotSession?: (session: {
-    conversationId: string;
-    workspaceId: string | null;
-    title: string;
-    agentId: string | null;
-  }) => void;
   onSelectItem?: (itemId: string) => void;
   onSendMessage?: (
     text: string,
@@ -282,7 +272,6 @@ export function BotChatTab({
   items,
   pendingOffers = [],
   onOpenWorkerTimeline,
-  onOpenBotSession,
   onSelectItem,
   onSendMessage,
   onOfferAccepted,
@@ -295,14 +284,13 @@ export function BotChatTab({
   const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
-  const panelActions = useOptionalPanelActionsContext();
   const avatar = useBotAvatar(bot.id, bot.name);
   const updateBotMutation = useUpdateBotMutation();
   const newSessionMutation = useNewBotChatSessionMutation();
   const switchSessionMutation = useSwitchBotChatSessionMutation();
   const deleteSessionMutation = useDeleteBotChatSessionMutation();
-  const reactionScopeKey = `bot:${bot.id}`;
-  const reactionsByMessageId = useBotMessageReactions(reactionScopeKey);
+  const forwardScopeKey = `bot:${bot.id}`;
+  const forwardsByMessageId = useScopeMessageForwards(forwardScopeKey);
 
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -332,6 +320,10 @@ export function BotChatTab({
     x: number;
     y: number;
     items: ProductContextMenuItem[];
+  } | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<{
+    id: string;
+    content: string;
   } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [activeNavIndex, setActiveNavIndex] = useState<number | null>(null);
@@ -1123,16 +1115,13 @@ export function BotChatTab({
       event.preventDefault();
       event.stopPropagation();
       const items = buildMessageBubbleMenuItems({
-        canCopyRequestId: Boolean(messageId),
-        onReact: (emoji) =>
-          toggleBotMessageReaction(reactionScopeKey, messageId, emoji),
         onReply: () => setReplyingTo({ id: messageId, text: content }),
         onCopy: () => void copyText(content),
-        onCopyRequestId: () => void copyText(messageId),
+        onForward: () => setForwardingMessage({ id: messageId, content }),
       });
       setBubbleMenu({ x: event.clientX, y: event.clientY, items });
     },
-    [reactionScopeKey]
+    []
   );
 
   const isArchived = bot.status === 'archived';
@@ -1338,105 +1327,6 @@ export function BotChatTab({
     },
     [bot.id, deleteSessionMutation, isSessionActionPending, t]
   );
-
-  const openingSessionRef = useRef(false);
-  const botAvatarAriaLabel = t('panels:ui.collabPage.previewNameSession', {
-    name: bot.name,
-  });
-
-  const handleOpenBotSession = useCallback(async () => {
-    if (openingSessionRef.current) return;
-    openingSessionRef.current = true;
-    try {
-      let conversationId = liveChat.conversationId;
-      if (!conversationId) {
-        try {
-          const ensured = (await transport.call('bot_v2.chat_ensure', {
-            botId: bot.id,
-          })) as {
-            conversationId?: string | null;
-            sessionId?: string | null;
-          } | null;
-          conversationId =
-            ensured?.conversationId ?? ensured?.sessionId ?? null;
-        } catch {
-          conversationId = null;
-        }
-      }
-      if (!conversationId) return;
-
-      let workspaceId = liveChat.workspaceId;
-      let agentId = liveChat.agentId ?? bot.defaultAgentId ?? null;
-
-      if (!workspaceId) {
-        try {
-          const detail = (await transport.call('conversation_detail', {
-            conversationId,
-          })) as DbConversationDetail | null;
-          workspaceId = detail?.summary?.workspace_id ?? null;
-          agentId = detail?.summary?.agent_id ?? agentId;
-        } catch {
-          // Fallback to get_session below
-        }
-      }
-
-      if (!workspaceId) {
-        try {
-          const session = (await transport.call('get_session', {
-            sessionId: conversationId,
-          })) as {
-            workspace_id?: string | null;
-            agent_id?: string | null;
-            executor?: string | null;
-          } | null;
-          workspaceId = session?.workspace_id ?? null;
-          agentId = session?.agent_id ?? session?.executor ?? agentId;
-        } catch {
-          // Fallback to onOpenWorkerTimeline below
-        }
-      }
-
-      if (onOpenBotSession) {
-        onOpenBotSession({
-          conversationId,
-          workspaceId,
-          title: bot.name,
-          agentId,
-        });
-        return;
-      }
-
-      if (panelActions && workspaceId) {
-        panelActions.openSessionTab({
-          sessionId: conversationId,
-          workspaceId,
-          title: bot.name,
-          agentId,
-          activate: true,
-        });
-        return;
-      }
-
-      handleOpenWorkerTimeline(conversationId, null);
-    } finally {
-      openingSessionRef.current = false;
-    }
-  }, [
-    bot.defaultAgentId,
-    bot.id,
-    bot.name,
-    handleOpenWorkerTimeline,
-    liveChat.agentId,
-    liveChat.conversationId,
-    liveChat.workspaceId,
-    onOpenBotSession,
-    panelActions,
-    transport,
-  ]);
-
-  const handleAvatarClick = useCallback(() => {
-    void handleOpenBotSession();
-  }, [handleOpenBotSession]);
 
   const handleDraftChange = useCallback((next: string) => {
     draftRef.current = next;
@@ -1855,16 +1745,17 @@ export function BotChatTab({
                         avatar={avatar}
                         agentId={bot.defaultAgentId}
                         modelLabel={message.model ?? bot.defaultModel}
+                        workspaceId={liveChat.workspaceId}
+                        workspacePath={bot.homePath}
                         streaming={Boolean(message.streaming)}
                         avatarAnimated={isVisible && Boolean(message.streaming)}
+                        showIdentity={false}
                         deliveryStatus={
                           message.role === 'user'
                             ? (message.deliveryStatus ?? 'delivered')
                             : null
                         }
-                        reactions={reactionsByMessageId[message.id] ?? null}
-                        avatarAriaLabel={botAvatarAriaLabel}
-                        onAvatarClick={handleAvatarClick}
+                        forwardedTo={forwardsByMessageId[message.id] ?? null}
                         onBubbleContextMenu={openMessageContextMenu}
                         onOpenWorkerTimeline={
                           onOpenWorkerTimeline
@@ -1954,6 +1845,15 @@ export function BotChatTab({
                           offer={entry.offer}
                           providerId={guidedProviderId}
                           onConnect={() => {
+                            const anchorIndex = resolvedMessages.length;
+                            setOfferAnchorById((prev) =>
+                              prev[entry.offer.offerId] !== undefined
+                                ? prev
+                                : {
+                                    ...prev,
+                                    [entry.offer.offerId]: anchorIndex,
+                                  }
+                            );
                             setExpandedGuidedOffers((prev) => {
                               const next = new Set(prev);
                               next.add(entry.offer.offerId);
@@ -1972,20 +1872,6 @@ export function BotChatTab({
                             handleOfferAcceptedInternal(entry.offer, binding)
                           }
                           onDismiss={handleDismissOffer}
-                          onSendAssistMessage={(prompt) => {
-                            const anchorIndex = resolvedMessages.length;
-                            setOfferAnchorById((prev) =>
-                              prev[entry.offer.offerId] !== undefined
-                                ? prev
-                                : {
-                                    ...prev,
-                                    [entry.offer.offerId]: anchorIndex,
-                                  }
-                            );
-                            stickToBottomRef.current = true;
-                            setAtBottom(true);
-                            void handleSend(prompt).catch(() => undefined);
-                          }}
                         />
                       ) : needsSafeMcpConfig(
                           entry.offer.connectorKind,
@@ -2039,32 +1925,7 @@ export function BotChatTab({
                     aria-live="polite"
                   >
                     <div className="collaboration-message-row">
-                      <div className="collaboration-message-avatar-slot">
-                        <button
-                          type="button"
-                          className="collaboration-message-avatar"
-                          aria-label={botAvatarAriaLabel}
-                          title={botAvatarAriaLabel}
-                          data-testid="bot-chat-working-avatar-btn"
-                          onClick={handleAvatarClick}
-                        >
-                          <MemberBotAvatar
-                            config={avatar}
-                            animated={isVisible}
-                            sessionActive={isVisible}
-                            className="h-10 w-10"
-                          />
-                        </button>
-                      </div>
                       <div className="collaboration-message-main">
-                        <div className="collaboration-message-header">
-                          <p
-                            className="collaboration-message-name"
-                            style={{ color: avatar.color }}
-                          >
-                            {bot.name}
-                          </p>
-                        </div>
                         <div className="conv-entry-item conv-assistant-msg collaboration-member-msg px-4 py-1.5 text-sm">
                           <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--member">
                             <div className="collaboration-bubble-shell">
@@ -2180,6 +2041,18 @@ export function BotChatTab({
               ariaLabel={t('chat.messageActions')}
             />
           ) : null}
+
+          <ForwardMessageDialog
+            open={forwardingMessage !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setForwardingMessage(null);
+            }}
+            scopeKey={forwardScopeKey}
+            messageId={forwardingMessage?.id ?? ''}
+            content={forwardingMessage?.content ?? ''}
+            sourceLabel={bot.name}
+            excludeBotId={bot.id}
+          />
         </div>
 
         {!atBottom && resolvedMessages.length > 0 ? (
@@ -2201,6 +2074,7 @@ export function BotChatTab({
           <CollaborationV2Composer
             scopeKey={bot.id}
             sessionId={liveChat.conversationId ?? `bot-v2-chat-${bot.id}`}
+            workspaceId={liveChat.workspaceId}
             workspacePath={bot.homePath}
             executorProfile={composerExecutorProfile}
             availableCommands={liveCommands.commands}

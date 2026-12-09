@@ -24,6 +24,8 @@ export {
   listBotItems,
   listBots,
   newBotChatSession,
+  probeConnectorProvider,
+  quickConnectConnector,
   resolveBotMigration,
   resolveNeedsYouItem,
   sendBotChat,

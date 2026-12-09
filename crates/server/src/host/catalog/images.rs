@@ -300,26 +300,46 @@ pub(super) async fn workspace_metadata(
     let image = Image::find_by_file_path(&domains.pool, &file_name)
         .await
         .map_err(internal_error)?;
-    let mut metadata = metadata_for(domains.deployment.image(), image);
+    let mut metadata = metadata_for(domains.deployment.image(), image.clone());
     if !metadata.exists {
         return serialize(metadata);
     }
     if let Some(container_ref) = &workspace.container_ref {
-        let candidate = PathBuf::from(container_ref)
+        let workspace_root = PathBuf::from(container_ref);
+        let stored_file_name = image
+            .as_ref()
+            .map(|record| record.file_path.as_str())
+            .unwrap_or(file_name.as_str());
+        let candidate = workspace_root
             .join(utils::path::VIBE_IMAGES_DIR)
-            .join(&file_name);
+            .join(stored_file_name);
         if !candidate.is_file() {
-            let _ = WorkspaceRepo::find_repos_for_workspace(&domains.pool, workspace.id).await;
-            domains
-                .deployment
-                .image()
-                .copy_images_by_task_to_worktree(
-                    &PathBuf::from(container_ref),
+            if let Some(image_record) = image.as_ref() {
+                TaskImage::associate_many_dedup(
+                    &domains.pool,
                     workspace.task_id,
-                    None,
+                    &[image_record.id],
                 )
                 .await
                 .map_err(internal_error)?;
+                domains
+                    .deployment
+                    .image()
+                    .copy_image_to_worktree(&workspace_root, image_record)
+                    .map_err(internal_error)?;
+            } else {
+                let _ = WorkspaceRepo::find_repos_for_workspace(&domains.pool, workspace.id).await;
+                domains
+                    .deployment
+                    .image()
+                    .copy_images_by_task_to_worktree(
+                        &workspace_root,
+                        workspace.task_id,
+                        None,
+                    )
+                    .await
+                    .map_err(internal_error)?;
+            }
         }
         // Thumbnails load via ReadBinaryAsset, which only sandboxes repos and
         // workspace folders. The host image cache is outside that sandbox, so

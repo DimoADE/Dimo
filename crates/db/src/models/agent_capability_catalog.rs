@@ -139,6 +139,25 @@ impl AgentCapabilityCatalogRecord {
         .rows_affected())
     }
 
+    pub async fn delete_for_agent_except_fingerprints(
+        pool: &SqlitePool,
+        agent_type: &str,
+        preserved_fingerprints: &[String],
+    ) -> Result<u64, sqlx::Error> {
+        if preserved_fingerprints.is_empty() {
+            return Self::delete_for_agent(pool, agent_type).await;
+        }
+        let placeholders = vec!["?"; preserved_fingerprints.len()].join(", ");
+        let sql = format!(
+            "DELETE FROM agent_capability_catalog WHERE agent_type = ? AND fingerprint NOT IN ({placeholders})"
+        );
+        let mut query = sqlx::query(&sql).bind(agent_type);
+        for fingerprint in preserved_fingerprints {
+            query = query.bind(fingerprint);
+        }
+        Ok(query.execute(pool).await?.rows_affected())
+    }
+
     pub async fn record_refresh_error_if_generation(
         pool: &SqlitePool,
         agent_type: &str,
@@ -390,6 +409,69 @@ mod tests {
         );
         assert!(
             AgentCapabilityCatalogRecord::find_matching(&pool, "claude_code", "fp-work")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_for_agent_except_fingerprints_removes_stale_local_rows_and_keeps_preserved() {
+        let pool = SqlitePool::connect(":memory:").await.unwrap();
+        sqlx::query(
+            r#"CREATE TABLE agent_capability_catalog (
+                agent_type TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                generation INTEGER NOT NULL DEFAULT 0, controls_json TEXT NOT NULL,
+                retrieved_at TEXT NOT NULL, refresh_error_code TEXT,
+                PRIMARY KEY (agent_type, fingerprint)
+            )"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        AgentCapabilityCatalogRecord::replace(&pool, "codex", "fp-old-local", r#"{"v":1}"#)
+            .await
+            .unwrap();
+        AgentCapabilityCatalogRecord::replace(&pool, "codex", "fp-custom-a", r#"{"v":2}"#)
+            .await
+            .unwrap();
+        AgentCapabilityCatalogRecord::replace(&pool, "codex", "fp-custom-b", r#"{"v":3}"#)
+            .await
+            .unwrap();
+        AgentCapabilityCatalogRecord::replace(&pool, "antigravity", "fp-old-local", r#"{"v":4}"#)
+            .await
+            .unwrap();
+
+        let deleted = AgentCapabilityCatalogRecord::delete_for_agent_except_fingerprints(
+            &pool,
+            "codex",
+            &["fp-custom-a".to_string(), "fp-custom-b".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(deleted, 1);
+
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "codex", "fp-old-local")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "codex", "fp-custom-a")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "codex", "fp-custom-b")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            AgentCapabilityCatalogRecord::find_matching(&pool, "antigravity", "fp-old-local")
                 .await
                 .unwrap()
                 .is_some()

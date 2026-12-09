@@ -112,7 +112,10 @@ pub use antigravity_auth::{
     apply_antigravity_launch_env, recorded_auth_method, resolve_gemini_home,
     resolve_gemini_home_from, sync_antigravity_settings,
 };
-pub use antigravity_login::{LOGIN_TIMEOUT as ANTIGRAVITY_LOGIN_TIMEOUT, run_antigravity_login};
+pub use antigravity_login::{
+    LOGIN_TIMEOUT as ANTIGRAVITY_LOGIN_TIMEOUT, run_antigravity_login,
+    run_antigravity_login_with_progress,
+};
 pub use api_types::{
     AgentAuthenticationStatus, AgentId, AgentKind, AgentLifecycleState, UserAgentDistributionKind,
 };

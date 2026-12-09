@@ -51,19 +51,29 @@ function buildTabProps({
   };
 }) {
   const close = vi.fn();
+  let paramsListener: ((nextParams: Record<string, unknown>) => void) | null =
+    null;
   const api = {
     close,
     component,
     getParameters: vi.fn(() => params),
     group,
     id,
-    onDidParametersChange: vi.fn(() => ({ dispose: vi.fn() })),
+    onDidParametersChange: vi.fn(
+      (listener: (nextParams: Record<string, unknown>) => void) => {
+        paramsListener = listener;
+        return { dispose: vi.fn() };
+      }
+    ),
     onDidTitleChange: vi.fn(() => ({ dispose: vi.fn() })),
     title,
   };
 
   return {
     close,
+    emitParams: (nextParams: Record<string, unknown>) => {
+      paramsListener?.(nextParams);
+    },
     props: {
       api,
       containerApi: {},
@@ -424,5 +434,38 @@ describe('WorkspaceDockviewTab', () => {
     expect(icons[0]?.querySelector('svg')).toBeTruthy();
     expect(icons[1]).toHaveAttribute('data-tab-icon', 'group-avatar');
     expect(icons[2]).toHaveAttribute('data-tab-icon', 'collaboration-space');
+  });
+
+  it('derives Bot/Group tab avatars from api.id and preserves params across partial updates', () => {
+    const botTab = buildTabProps({
+      component: PANEL_IDS.COLLABORATION_SPACE,
+      id: `${PANEL_IDS.COLLABORATION_SPACE}:bot:bot-kuna`,
+      params: {},
+      title: 'kuna',
+    });
+    const groupTab = buildTabProps({
+      component: PANEL_IDS.COLLABORATION_SPACE,
+      id: `${PANEL_IDS.COLLABORATION_SPACE}:group:grp-omni`,
+      params: {},
+      title: '万能小组',
+    });
+
+    const { container } = render(
+      <>
+        <WorkspaceDockviewTab {...botTab.props} />
+        <WorkspaceDockviewTab {...groupTab.props} />
+      </>
+    );
+
+    act(() => {
+      botTab.emitParams({ sectionNonce: 42 });
+    });
+
+    const icons = container.querySelectorAll(
+      '[data-testid="workspace-tab-icon"]'
+    );
+    expect(icons).toHaveLength(2);
+    expect(icons[0]).toHaveAttribute('data-tab-icon', 'bot-avatar');
+    expect(icons[1]).toHaveAttribute('data-tab-icon', 'group-avatar');
   });
 });

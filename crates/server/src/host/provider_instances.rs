@@ -355,6 +355,15 @@ pub(crate) async fn create(
     if created.is_default {
         mark_provider_agent_sessions_stale(domains, &created.agent_id).await;
     }
+    super::management::sync_catalog_after_explicit_change(
+        domains.writer_pool(),
+        Some(&domains.conversations.agent_runtime),
+        &parsed_agent,
+        Some(&created.instance_id),
+        "provider_instance_created",
+        super::management::ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady,
+    )
+    .await;
     let active = agent_has_active_sessions(domains, &created.agent_id).await;
     serialize(to_wire_view(created, active))
 }
@@ -398,7 +407,19 @@ pub(crate) async fn update(
     .await
     .map_err(map_store_error)?;
 
-    mark_provider_agent_sessions_stale(domains, &updated.agent_id).await;
+    if let Ok(parsed_agent) = agents::AgentId::parse(&updated.agent_id) {
+        super::management::sync_catalog_after_explicit_change(
+            domains.writer_pool(),
+            Some(&domains.conversations.agent_runtime),
+            &parsed_agent,
+            Some(&updated.instance_id),
+            "provider_instance_changed",
+            super::management::ExplicitCatalogSyncAction::InvalidateAndRefreshIfReady,
+        )
+        .await;
+    } else {
+        mark_provider_agent_sessions_stale(domains, &updated.agent_id).await;
+    }
     let active = agent_has_active_sessions(domains, &updated.agent_id).await;
     serialize(to_wire_view(updated, active))
 }
@@ -417,6 +438,17 @@ pub(crate) async fn set_default(
     .await
     .map_err(map_store_error)?;
     mark_provider_agent_sessions_stale(domains, &canonical_agent).await;
+    if let Ok(parsed_agent) = agents::AgentId::parse(&canonical_agent) {
+        super::management::sync_catalog_after_explicit_change(
+            domains.writer_pool(),
+            Some(&domains.conversations.agent_runtime),
+            &parsed_agent,
+            Some(&input.instance_id),
+            "provider_instance_default_changed",
+            super::management::ExplicitCatalogSyncAction::RefreshIfMissingAndReady,
+        )
+        .await;
+    }
     Ok(Value::Null)
 }
 
@@ -451,7 +483,19 @@ pub(crate) async fn delete(
             "failed to remove deleted provider instance directory"
         );
     }
-    mark_provider_agent_sessions_stale(domains, &canonical_agent).await;
+    if let Ok(parsed_agent) = agents::AgentId::parse(&canonical_agent) {
+        super::management::sync_catalog_after_explicit_change(
+            domains.writer_pool(),
+            Some(&domains.conversations.agent_runtime),
+            &parsed_agent,
+            Some(&input.instance_id),
+            "provider_instance_deleted",
+            super::management::ExplicitCatalogSyncAction::InvalidateOnly,
+        )
+        .await;
+    } else {
+        mark_provider_agent_sessions_stale(domains, &canonical_agent).await;
+    }
     Ok(Value::Null)
 }
 

@@ -184,10 +184,28 @@ export function isConversationSlotVisible(target: HTMLElement): boolean {
   if (!target.isConnected) {
     return false;
   }
+  const view = target.ownerDocument?.defaultView;
   let current: HTMLElement | null = target;
   while (current) {
-    if (current.hidden || current.style.display === 'none') {
+    if (
+      current.hidden ||
+      current.hasAttribute('inert') ||
+      current.getAttribute('aria-hidden') === 'true' ||
+      current.style.display === 'none' ||
+      current.style.visibility === 'hidden' ||
+      current.style.visibility === 'collapse'
+    ) {
       return false;
+    }
+    if (view && typeof view.getComputedStyle === 'function') {
+      const computed = view.getComputedStyle(current);
+      if (
+        computed.display === 'none' ||
+        computed.visibility === 'hidden' ||
+        computed.visibility === 'collapse'
+      ) {
+        return false;
+      }
     }
     current = current.parentElement;
   }

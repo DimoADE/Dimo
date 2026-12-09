@@ -6,6 +6,7 @@ import {
   syncDockviewGroupRegistry,
 } from '@/utils/dockviewHelpers';
 import { assignDockviewGroupIdAndRole } from '@/utils/dockviewGroupRole';
+import { migrateStageShellPanelsToSidebar } from '@/components/layout/WorkspaceSidebar';
 import { clearTerminalShelf } from '@/lib/terminalShelf';
 import {
   compareEditorGroups,
@@ -86,9 +87,21 @@ export function useDockviewCore(): DockviewCore {
     sidebarLayoutDisposableRef.current = null;
     sidebarApiRef.current = api;
     if (api) {
+      const computeSidebarSignature = () =>
+        api.groups
+          .map(
+            (group) =>
+              `${group.id}:${group.api.isVisible ? '1' : '0'}:${group.activePanel?.id ?? ''}:${group.panels.map((panel) => panel.id).join(',')}`
+          )
+          .join('|');
+      let lastSidebarSignature = computeSidebarSignature();
       sidebarDockLifecycleRef.current = createLeftDockPanelLifecycle(api);
       sidebarLayoutDisposableRef.current = api.onDidLayoutChange(() => {
-        setShellNavRevision((revision) => revision + 1);
+        const nextSignature = computeSidebarSignature();
+        if (nextSignature !== lastSidebarSignature) {
+          lastSidebarSignature = nextSignature;
+          setShellNavRevision((revision) => revision + 1);
+        }
       });
     }
     setShellNavRevision((revision) => revision + 1);
@@ -103,7 +116,17 @@ export function useDockviewCore(): DockviewCore {
   );
 
   const toggleWorkspaceSidebarSide = useCallback(() => {
-    workspaceSidebarControllerRef.current?.toggleSide();
+    const controller = workspaceSidebarControllerRef.current;
+    const stageApi = apiRef.current;
+    const sidebarApi = sidebarApiRef.current;
+
+    // Move every open shell-nav panel (including any panel docked in stageApi)
+    // together with the workspace sidebar when switching left <-> right.
+    if (stageApi && sidebarApi && stageApi !== sidebarApi) {
+      migrateStageShellPanelsToSidebar(stageApi, sidebarApi, { controller });
+    }
+
+    controller?.toggleSide();
     setShellNavRevision((revision) => revision + 1);
   }, []);
 

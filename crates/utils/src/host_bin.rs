@@ -87,6 +87,9 @@ fn locate_raw_host_family_binary(
     if let Some(path) = explicit_override.filter(|path| is_runnable(path)) {
         return Some(path.to_path_buf());
     }
+    let exe_profile = std::env::current_exe()
+        .ok()
+        .and_then(|exe| detect_exe_profile(&exe));
     if let Ok(exe) = std::env::current_exe()
         && let Some(found) = search_from(&exe, base, file_name)
     {
@@ -94,7 +97,11 @@ fn locate_raw_host_family_binary(
     }
     if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
         let dir = PathBuf::from(target);
-        for profile in ["debug", "release"] {
+        let profiles: &[&str] = match exe_profile {
+            Some(p) => &[p],
+            None => &["debug", "release"],
+        };
+        for profile in profiles {
             let candidate = dir.join(profile).join(file_name);
             if is_runnable(&candidate) {
                 return Some(candidate);
@@ -268,13 +275,33 @@ fn is_runnable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
+fn detect_exe_profile(exe: &Path) -> Option<&'static str> {
+    let parent = exe.parent()?;
+    let parent_name = parent.file_name()?.to_str()?;
+    match parent_name {
+        "debug" => Some("debug"),
+        "release" => Some("release"),
+        "deps" => match parent.parent()?.file_name()?.to_str()? {
+            "debug" => Some("debug"),
+            "release" => Some("release"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn search_from(exe: &Path, base: &str, file_name: &str) -> Option<PathBuf> {
+    let exe_profile = detect_exe_profile(exe);
+    let profiles: &[&str] = match exe_profile {
+        Some(p) => &[p],
+        None => &["debug", "release"],
+    };
     let mut dir = exe.parent()?;
     for _ in 0..16 {
         if let Some(found) = first_runnable_in(dir, base, file_name) {
             return Some(found);
         }
-        for profile in ["debug", "release"] {
+        for profile in profiles {
             if let Some(found) = first_runnable_in(&dir.join(profile), base, file_name) {
                 return Some(found);
             }
@@ -338,6 +365,30 @@ mod tests {
 
         let found = search_from(&macos.join("dimo"), "dimo-mcp", "dimo-mcp").unwrap();
         assert_eq!(found, real);
+    }
+
+    #[test]
+    fn debug_server_does_not_fall_back_to_stale_release_sidecar() {
+        let root = tempfile::tempdir().unwrap();
+        let debug_dir = root.path().join("target/debug");
+        let release_dir = root.path().join("target/release");
+        fs::create_dir_all(&debug_dir).unwrap();
+        fs::create_dir_all(&release_dir).unwrap();
+        let debug_server = debug_dir.join("dimo-server");
+        fs::write(&debug_server, b"debug-server").unwrap();
+        fs::write(release_dir.join("dimo-mcp"), b"stale-release-mcp").unwrap();
+
+        assert!(
+            search_from(&debug_server, "dimo-mcp", "dimo-mcp").is_none(),
+            "debug dimo-server must never silently fall back to target/release/dimo-mcp"
+        );
+
+        let debug_mcp = debug_dir.join("dimo-mcp");
+        fs::write(&debug_mcp, b"fresh-debug-mcp").unwrap();
+        assert_eq!(
+            search_from(&debug_server, "dimo-mcp", "dimo-mcp"),
+            Some(debug_mcp)
+        );
     }
 
     #[test]

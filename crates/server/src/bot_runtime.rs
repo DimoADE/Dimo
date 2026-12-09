@@ -26,7 +26,8 @@ use api_types::{
         BotMigrationStatusResult, BotRecord,
         BotStatus, BotWorkerCompletionWake, BotWorkerRunRecord, BotWorkerStatus,
         BotWorktreeStrategy, ConnectorBindingKind, ConnectorOAuthStartRequest,
-        ConnectorOAuthStartResponse, ConnectorOwnerKind, ConnectorSetupStartResponse,
+        ConnectorOAuthStartResponse, ConnectorOwnerKind, ConnectorProviderProbeResponse,
+        ConnectorQuickConnectRequest, ConnectorQuickConnectResponse, ConnectorSetupStartResponse,
         GROUP_INTERNAL_EVENT_SENDER, GoogleAccountKind, GoogleSetupAccountOption, GoogleSetupActor,
         GoogleSetupAnswerRequest, GoogleSetupCardKind, GoogleSetupImportKeyRequest,
         GoogleSetupImportKeyResponse, GoogleSetupMode, GoogleSetupRunRecord, GoogleSetupRunState,
@@ -83,6 +84,7 @@ use db::{
             NewGroupChatSessionV2Row, UpdateBotWorkerRunRow, ensure_bot_v2_schema,
         },
         conversation_usage::ConversationUsageSnapshotRecord,
+        image::{Image, TaskImage},
         project::{CreateProject, Project},
         project_repo::ProjectRepo,
         session::{CreateSession, Session, SessionStatus},
@@ -173,6 +175,21 @@ pub fn is_hidden_internal_user_prompt(text: &str) -> bool {
 
 fn short_prefix(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
+}
+
+fn extract_vibe_image_file_name(raw_path: &str) -> Option<String> {
+    let normalized = raw_path.trim().replace('\\', "/");
+    let stripped = normalized.strip_prefix("./").unwrap_or(normalized.as_str());
+    let file_name = stripped.strip_prefix(".vibe-images/")?;
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name == "."
+        || file_name == ".."
+    {
+        return None;
+    }
+    Some(file_name.to_string())
 }
 
 fn format_single_line_preview(raw: &str, max_chars: usize) -> Option<String> {
@@ -3183,6 +3200,141 @@ impl BotRuntime {
         Ok((workspace.id, task.id))
     }
 
+    fn resolve_image_cache_file(&self, file_name: &str) -> Option<PathBuf> {
+        let local_candidate = self.data_dir.join("images").join(file_name);
+        if local_candidate.is_file() {
+            return Some(local_candidate);
+        }
+        let host_candidate = utils::assets::host_data_dir()
+            .join("images")
+            .join(file_name);
+        if host_candidate.is_file() {
+            return Some(host_candidate);
+        }
+        None
+    }
+
+    /// Stages `.vibe-images/<file>` attachments from the host image cache into the Bot workspace's
+    /// `.vibe-images/` directory and associates them with the workspace's task before dispatching
+    /// the turn to `conversations`. Without this step, images uploaded via the global `imagesApi.upload`
+    /// endpoint only exist in `host_data_dir()/images/` and fail `resolve_allowed_asset_path` inside
+    /// `working_dir`.
+    async fn stage_vibe_images_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        fallback_working_dir: &Path,
+        images: &[String],
+    ) {
+        if images.is_empty() {
+            return;
+        }
+        let mut requested_files: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for raw_path in images {
+            if let Some(file_name) = extract_vibe_image_file_name(raw_path)
+                && seen.insert(file_name.clone())
+            {
+                requested_files.push(file_name);
+            }
+        }
+        if requested_files.is_empty() {
+            return;
+        }
+
+        let workspace = Workspace::find_by_id(&self.pool, workspace_id)
+            .await
+            .ok()
+            .flatten();
+
+        let mut target_dirs: Vec<PathBuf> = Vec::new();
+        let mut push_dir = |dir: PathBuf| {
+            if !dir.as_os_str().is_empty() && !target_dirs.contains(&dir) {
+                target_dirs.push(dir);
+            }
+        };
+        if let Some(ws) = workspace.as_ref() {
+            if let Some(container_ref) = ws.container_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let container_path = PathBuf::from(container_ref);
+                if let Some(agent_dir) = ws
+                    .agent_working_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let agent_path = PathBuf::from(agent_dir);
+                    if agent_path.is_absolute() {
+                        push_dir(agent_path);
+                    } else {
+                        push_dir(container_path.join(agent_path));
+                    }
+                }
+                push_dir(container_path);
+            }
+        }
+        push_dir(fallback_working_dir.to_path_buf());
+
+        let mut image_ids_to_associate: Vec<Uuid> = Vec::new();
+        for file_name in requested_files {
+            let db_image = Image::find_by_file_path(&self.pool, &file_name)
+                .await
+                .ok()
+                .flatten();
+            let canonical_name = db_image
+                .as_ref()
+                .map(|record| record.file_path.as_str())
+                .unwrap_or(file_name.as_str());
+            if let Some(record) = db_image.as_ref() {
+                image_ids_to_associate.push(record.id);
+            }
+
+            let Some(src_path) = self.resolve_image_cache_file(canonical_name) else {
+                continue;
+            };
+
+            for target_dir in &target_dirs {
+                let images_dir = target_dir.join(utils::path::VIBE_IMAGES_DIR);
+                let dst_path = images_dir.join(canonical_name);
+                if dst_path.is_file() {
+                    continue;
+                }
+                if let Err(err) = tokio::fs::create_dir_all(&images_dir).await {
+                    tracing::warn!(
+                        dir = %images_dir.display(),
+                        %err,
+                        "failed to create .vibe-images directory for bot workspace"
+                    );
+                    continue;
+                }
+                let gitignore_path = images_dir.join(".gitignore");
+                if !gitignore_path.exists() {
+                    let _ = tokio::fs::write(&gitignore_path, "*\n").await;
+                }
+                if let Err(err) = tokio::fs::copy(&src_path, &dst_path).await {
+                    tracing::warn!(
+                        src = %src_path.display(),
+                        dst = %dst_path.display(),
+                        %err,
+                        "failed to stage cached image into bot workspace .vibe-images"
+                    );
+                }
+            }
+        }
+
+        if let Some(ws) = workspace.as_ref()
+            && !image_ids_to_associate.is_empty()
+            && let Err(err) =
+                TaskImage::associate_many_dedup(&self.pool, ws.task_id, &image_ids_to_associate)
+                    .await
+        {
+            tracing::warn!(
+                workspace_id = %ws.id,
+                task_id = %ws.task_id,
+                %err,
+                "failed to associate staged images with bot workspace task"
+            );
+        }
+    }
+
     /// Sends a user (or mailbox) message to a Bot's durable Coordinator conversation,
     /// honoring `bot.default_agent_id` and `bot.default_model`.
     pub async fn send_bot_chat_message(
@@ -3307,6 +3459,12 @@ impl BotRuntime {
         }
 
         register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
+        self.stage_vibe_images_for_workspace(
+            session.workspace_id,
+            Path::new(&bot.home_path),
+            &images,
+        )
+        .await;
 
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
@@ -3737,6 +3895,12 @@ impl BotRuntime {
                 Some(ensured.conversation_id.clone()),
             ),
         );
+        self.stage_vibe_images_for_workspace(
+            session.workspace_id,
+            Path::new(&bot.home_path),
+            &images,
+        )
+        .await;
 
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
@@ -6057,6 +6221,45 @@ impl BotRuntime {
             }
         }
         Ok(removed)
+    }
+
+    /// Probes local Host readiness for an Orca-aligned zero-secret connector flow
+    /// (`github`, `linear`, `slack`).
+    pub async fn connector_provider_probe(
+        &self,
+        bot_id: &str,
+        provider: &str,
+    ) -> BotResult<ConnectorProviderProbeResponse> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        crate::connector_quick_connect::probe_provider(
+            &self.connector_oauth,
+            &self.vault,
+            bot_id,
+            provider,
+        )
+        .await
+    }
+
+    /// Executes an Orca-aligned zero-secret quick-connect action for `github`, `linear`, or `slack`.
+    pub async fn connector_quick_connect(
+        &self,
+        request: ConnectorQuickConnectRequest,
+    ) -> BotResult<ConnectorQuickConnectResponse> {
+        let bot = self.homes.get_bot(&request.bot_id).await?;
+        let response = crate::connector_quick_connect::quick_connect(
+            &self.connector_oauth,
+            &self.vault,
+            &bot.name,
+            request,
+        )
+        .await?;
+        if let Some(binding) = &response.binding {
+            self.evict_connector_binding_stdio(&binding.binding_id).await;
+            self.emit_event(BotHostEvent::BotChanged {
+                bot_id: bot.id.clone(),
+            });
+        }
+        Ok(response)
     }
 
     /// Starts the Orca-style 3-step guided setup wizard for a built-in provider (`google`, `slack`,
@@ -13479,6 +13682,127 @@ pub(crate) mod test_support {
         assert_eq!(item2_after.status, BotItemStatus::NeedsYou);
 
         server_handle.abort();
+    }
+
+    #[test]
+    fn extract_vibe_image_file_name_validates_and_normalizes_paths() {
+        assert_eq!(
+            extract_vibe_image_file_name(".vibe-images/abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(
+            extract_vibe_image_file_name("./.vibe-images/abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(
+            extract_vibe_image_file_name(r".vibe-images\abc_shot.png").as_deref(),
+            Some("abc_shot.png")
+        );
+        assert_eq!(extract_vibe_image_file_name(".vibe-images/"), None);
+        assert_eq!(extract_vibe_image_file_name(".vibe-images/.."), None);
+        assert_eq!(
+            extract_vibe_image_file_name(".vibe-images/nested/shot.png"),
+            None
+        );
+        assert_eq!(extract_vibe_image_file_name("/abs/shot.png"), None);
+    }
+
+    #[tokio::test]
+    async fn stage_vibe_images_for_workspace_copies_cached_image_and_resolves_prompt_block() {
+        use db::models::image::{CreateImage, Image};
+
+        let harness = build_bot_host_test_harness().await;
+        let bot = harness
+            .bots
+            .homes
+            .create_bot(api_types::bot_v2::CreateBotRequest {
+                name: "Image Bot".to_string(),
+                slug: Some("image-bot".to_string()),
+                default_agent_id: Some("claude_code".to_string()),
+                skip_bootstrap_greeting: true,
+                ..Default::default()
+            })
+            .await
+            .expect("create bot");
+
+        let (workspace_id, task_id) = harness
+            .bots
+            .ensure_bot_home_workspace(&bot)
+            .await
+            .expect("ensure bot home workspace");
+
+        let png_bytes: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R',
+        ];
+        let file_name = "c7e393aa-235e-4748-9a96-1917e7c5d02f_image.png";
+        let cache_dir = harness.bots.data_dir.join("images");
+        std::fs::create_dir_all(&cache_dir).expect("mkdir cache");
+        std::fs::write(cache_dir.join(file_name), png_bytes).expect("write cached image");
+
+        let stored = Image::create(
+            &harness.bots.pool,
+            &CreateImage {
+                file_path: file_name.to_string(),
+                original_name: "image.png".to_string(),
+                mime_type: Some("image/png".to_string()),
+                size_bytes: png_bytes.len() as i64,
+                hash: "bot-stage-image-test-hash".to_string(),
+            },
+        )
+        .await
+        .expect("insert image record");
+
+        let relative_ref = format!(".vibe-images/{file_name}");
+        harness
+            .bots
+            .stage_vibe_images_for_workspace(
+                workspace_id,
+                Path::new(&bot.home_path),
+                std::slice::from_ref(&relative_ref),
+            )
+            .await;
+
+        let staged_path = Path::new(&bot.home_path)
+            .join(".vibe-images")
+            .join(file_name);
+        assert!(
+            staged_path.is_file(),
+            "staged image must exist at {}",
+            staged_path.display()
+        );
+        assert_eq!(std::fs::read(&staged_path).expect("read staged"), png_bytes);
+        assert!(
+            Path::new(&bot.home_path)
+                .join(".vibe-images")
+                .join(".gitignore")
+                .is_file()
+        );
+
+        let task_images = Image::find_by_task_id(&harness.bots.pool, task_id)
+            .await
+            .expect("find_by_task_id");
+        assert!(
+            task_images.iter().any(|img| img.id == stored.id),
+            "staged image must be associated with bot workspace task"
+        );
+
+        let blocks = conversations::host::workspace_prompt_blocks(
+            &bot.home_path,
+            "Inspect this image".to_string(),
+            std::slice::from_ref(&relative_ref),
+            &[],
+        )
+        .await
+        .expect("workspace_prompt_blocks must resolve staged .vibe-images attachment");
+        assert!(
+            blocks.iter().any(|block| matches!(
+                block,
+                agents::AgentContentBlock::Image { mime_type, uri, .. }
+                    if mime_type == "image/png" && uri.as_deref() == Some(relative_ref.as_str())
+            )),
+            "expected resolved image content block in {blocks:?}"
+        );
     }
 }
 

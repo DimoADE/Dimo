@@ -7,8 +7,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Forward } from 'lucide-react';
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat';
+import { parseForwardedMessagePayload } from '@/features/bots/chat/forwardedMessage';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -1016,7 +1017,9 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
     card && cards ? (cards.find((item) => item.id === card.id) ?? null) : null;
   const handoff = useMemo(() => parseHandoff(text), [text]);
   if (fromYou) {
-    const source = handoff ? handoffSurroundingText(handoff) : text;
+    const rawSource = handoff ? handoffSurroundingText(handoff) : text;
+    const forwarded = parseForwardedMessagePayload(rawSource);
+    const source = forwarded ? forwarded.content : rawSource;
     const {
       text: cleanText,
       images,
@@ -1025,6 +1028,7 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
     const hasText =
       cleanText.trim().length > 0 ||
       Boolean(handoff) ||
+      Boolean(forwarded) ||
       (images.length === 0 && files.length === 0);
     return (
       <CollaborationMemberMentionContext.Provider value={effectiveMentionCtx}>
@@ -1046,6 +1050,20 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
               <div className="collaboration-bubble-outer-row collaboration-bubble-outer-row--user">
                 <div className="collaboration-bubble-shell">
                   <ChatMessageBubble className="conv-user-bubble">
+                    {forwarded ? (
+                      <div
+                        data-testid="forwarded-from-badge"
+                        className="mb-1.5 inline-flex items-center gap-1 border-b border-current/15 pb-1 text-[11px] opacity-80"
+                      >
+                        <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {i18n.t('bots:chat.forward.forwardedFrom', {
+                            name: forwarded.fromLabel,
+                            defaultValue: `转发自 ${forwarded.fromLabel}`,
+                          })}
+                        </span>
+                      </div>
+                    ) : null}
                     <CollapsibleSpaceBubbleContent
                       measureText={source}
                       streaming={streaming}
@@ -1055,6 +1073,14 @@ export const SpaceMessageBody = memo(function SpaceMessageBody({
                           value={cleanText}
                           workspacePath={workspacePath}
                         />
+                      ) : null}
+                      {forwarded?.note ? (
+                        <div className="mt-2 border-t border-current/15 pt-1.5 text-xs opacity-90">
+                          <UserMessageMarkdown
+                            value={forwarded.note}
+                            workspacePath={workspacePath}
+                          />
+                        </div>
                       ) : null}
                       {handoff ? (
                         <SpaceHandoffCard

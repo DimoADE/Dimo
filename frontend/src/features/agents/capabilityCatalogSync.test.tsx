@@ -8,6 +8,7 @@ import {
 } from './capabilityCatalogSync';
 import {
   sessionControlsQueryKey,
+  sessionControlsRefreshingQueryKey,
   sessionControlsSchemaQueryKey,
 } from './sessionControlsQuery';
 
@@ -255,5 +256,117 @@ describe('useAgentCapabilityCatalogSync', () => {
     expect(
       client.getQueryData(sessionControlsQueryKey('claude_code', 'ws-1'))
     ).toEqual(pushedClaude);
+  });
+
+  it('handles invalidated, refreshing, updated, and refresh_failed lifecycle pushes with instance isolation', async () => {
+    const deferred: {
+      resolve?: (value: Record<string, AgentSessionControlsSnapshot>) => void;
+    } = {};
+    capabilityCatalogsSnapshot.mockImplementation(
+      () =>
+        new Promise<Record<string, AgentSessionControlsSnapshot>>((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+    const client = new QueryClient();
+    const customControls: AgentSessionControlsSnapshot = {
+      modes: [{ id: 'custom', label: 'Custom', description: null }],
+      current_mode: 'custom',
+      config_options: [],
+    };
+    client.setQueryData(
+      sessionControlsQueryKey('antigravity', null),
+      AGY_CONTROLS
+    );
+    client.setQueryData(
+      sessionControlsQueryKey('antigravity', 'ws-1'),
+      AGY_CONTROLS
+    );
+    client.setQueryData(
+      sessionControlsSchemaQueryKey('antigravity'),
+      AGY_CONTROLS
+    );
+    client.setQueryData(
+      sessionControlsQueryKey('antigravity', null, 'work-a'),
+      customControls
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <SyncHarness />
+      </QueryClientProvider>
+    );
+
+    // Invalidated with refreshing=true clears local caches without touching custom instances.
+    catalogListener?.({
+      agentId: 'antigravity',
+      providerInstanceId: null,
+      kind: 'invalidated',
+      refreshing: true,
+      controls: null,
+    });
+
+    expect(
+      client.getQueryData(sessionControlsQueryKey('antigravity', null))
+    ).toBeNull();
+    expect(
+      client.getQueryData(sessionControlsQueryKey('antigravity', 'ws-1'))
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(sessionControlsSchemaQueryKey('antigravity'))
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(sessionControlsRefreshingQueryKey('antigravity'))
+    ).toBe(true);
+    expect(
+      client.getQueryData(
+        sessionControlsQueryKey('antigravity', null, 'work-a')
+      )
+    ).toEqual(customControls);
+
+    // Late bootstrap snapshot must not resurrect a just-invalidated catalog.
+    deferred.resolve?.({ antigravity: AGY_CONTROLS });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(
+      client.getQueryData(sessionControlsQueryKey('antigravity', null))
+    ).toBeNull();
+
+    // Refresh failure clears the refreshing indicator.
+    catalogListener?.({
+      agentId: 'antigravity',
+      providerInstanceId: null,
+      kind: 'refresh_failed',
+      refreshing: false,
+      controls: null,
+    });
+    expect(
+      client.getQueryData(sessionControlsRefreshingQueryKey('antigravity'))
+    ).toBe(false);
+
+    // Refreshing followed by updated transitions true -> false and populates controls.
+    catalogListener?.({
+      agentId: 'antigravity',
+      providerInstanceId: null,
+      kind: 'refreshing',
+      refreshing: true,
+      controls: null,
+    });
+    expect(
+      client.getQueryData(sessionControlsRefreshingQueryKey('antigravity'))
+    ).toBe(true);
+
+    catalogListener?.({
+      agentId: 'antigravity',
+      providerInstanceId: null,
+      kind: 'updated',
+      refreshing: false,
+      controls: AGY_CONTROLS,
+    });
+    expect(
+      client.getQueryData(sessionControlsRefreshingQueryKey('antigravity'))
+    ).toBe(false);
+    expect(
+      client.getQueryData(sessionControlsQueryKey('antigravity', null))
+    ).toEqual(AGY_CONTROLS);
   });
 });

@@ -36,6 +36,7 @@ import {
   Trash2,
   Type,
   UserMinus,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -800,6 +801,7 @@ export default function WorkspaceBotsDockPanel() {
 
   const handleInlineRenameKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         void commitInlineRename();
@@ -1670,13 +1672,6 @@ export default function WorkspaceBotsDockPanel() {
       const { group } = entry;
       const isRenaming =
         inlineRename?.kind === 'group' && inlineRename.id === group.id;
-      if (isRenaming) {
-        return (
-          <div key={entry.key} className="collaboration-space" data-space-id={group.id}>
-            {renderInlineRenameCard(inlineRename)}
-          </div>
-        );
-      }
 
       const { primarySession, childSessions } = partitionChatSessions(
         groupSessionsById[group.id]
@@ -1705,6 +1700,35 @@ export default function WorkspaceBotsDockPanel() {
         groupSessionsById[group.id]
       );
       const groupStatusTitle = t(`sidebar.sessionStatus.${groupTone}`);
+      const groupAvatarNode = (
+        <span
+          className="workspace-session-icon"
+          style={{
+            width: CONTACT_AVATAR_PX,
+            height: CONTACT_AVATAR_PX,
+          }}
+          title={groupStatusTitle}
+        >
+          <GroupAvatar
+            avatars={memberAvatars}
+            tagHue={tagHue}
+            size={CONTACT_AVATAR_PX}
+          />
+          <CollaborationStatusDot
+            tone={groupTone}
+            title={groupStatusTitle}
+            data-testid={`dock-group-status-${group.id}`}
+          />
+        </span>
+      );
+      const groupSubtitleNode = (
+        <span
+          className="collaboration-member-subtitle collaboration-member-last-message"
+          data-testid={`dock-group-last-message-${group.id}`}
+        >
+          {group.lastMessagePreview?.trim() || modeLabel}
+        </span>
+      );
 
       return (
         <div
@@ -1736,100 +1760,141 @@ export default function WorkspaceBotsDockPanel() {
             <div
               className={cn(
                 'workspace-session-row collaboration-space-row relative flex-1 min-w-0',
-                selected && 'is-selected'
+                selected && 'is-selected',
+                isRenaming && 'is-renaming'
               )}
             >
-              <button
-                type="button"
-                data-testid={`dock-group-row-${group.id}`}
-                aria-current={!isDeleteMode && selected ? 'true' : undefined}
-                aria-pressed={isDeleteMode ? selected : undefined}
-                aria-label={
-                  isDeleteMode
-                    ? t('sidebar.selectForDeleteAria', { name: group.name })
-                    : group.name
-                }
-                onClick={() => {
-                  if (isDeleteMode) {
-                    toggleSelectGroupForDelete(group.id);
-                  } else {
-                    handleSelectGroupPrimary(group, primarySession);
-                  }
-                }}
-                className="workspace-session-row-main collaboration-space-header-main collaboration-contact-row-main"
-              >
-                {isDeleteMode ? renderDeleteCheckbox(selected) : null}
-                <span
-                  className="workspace-session-icon"
-                  style={{
-                    width: CONTACT_AVATAR_PX,
-                    height: CONTACT_AVATAR_PX,
-                  }}
-                  title={groupStatusTitle}
+              {isRenaming ? (
+                <div
+                  data-testid={`dock-group-row-${group.id}`}
+                  className="workspace-session-row-main is-editing collaboration-space-header-main collaboration-contact-row-main"
                 >
-                  <GroupAvatar
-                    avatars={memberAvatars}
-                    tagHue={tagHue}
-                    size={CONTACT_AVATAR_PX}
-                  />
-                  <CollaborationStatusDot
-                    tone={groupTone}
-                    title={groupStatusTitle}
-                    data-testid={`dock-group-status-${group.id}`}
-                  />
-                </span>
-                <span className="collaboration-member-title-group">
-                  <span className="collaboration-contact-name-line">
-                    <span className="workspace-session-title">
-                      {group.name}
-                    </span>
-                    {typeof memberCount === 'number' && memberCount > 0 ? (
-                      <span className="collaboration-contact-count workspace-session-group-count">
-                        ({memberCount})
-                      </span>
-                    ) : null}
-                    {hasChildSessions ? (
-                      <span
-                        className="collaboration-session-count-badge"
-                        data-testid={`dock-collapsed-count-group-${group.id}`}
-                      >
-                        {childSessions.length}
-                      </span>
-                    ) : null}
-                    {isPinned ? (
-                      <Pin
-                        className="h-3 w-3 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
+                  {groupAvatarNode}
+                  <span className="collaboration-member-title-group">
+                    <span className="collaboration-contact-name-line is-renaming">
+                      <input
+                        type="text"
+                        value={inlineRename.name}
+                        onChange={(event) =>
+                          setInlineRename((prev) =>
+                            prev ? { ...prev, name: event.target.value } : null
+                          )
+                        }
+                        onKeyDown={handleInlineRenameKeyDown}
+                        onFocus={(event) => event.currentTarget.select()}
+                        onClick={(event) => event.stopPropagation()}
+                        autoFocus
+                        aria-label={t('sidebar.renameInputAria')}
+                        data-testid={`dock-group-rename-input-${group.id}`}
+                        className="collaboration-inline-rename-input"
                       />
-                    ) : null}
-                  </span>
-                  <span
-                    className="collaboration-member-subtitle collaboration-member-last-message"
-                    data-testid={`dock-group-last-message-${group.id}`}
-                  >
-                    {group.lastMessagePreview?.trim() || modeLabel}
-                  </span>
-                </span>
-                {!isDeleteMode ? (
-                  <span className="workspace-session-meta-idle collaboration-space-meta--hide-on-hover">
-                    {compactAge ? (
-                      <span className="workspace-session-age text-2xs text-muted-foreground">
-                        {compactAge}
+                      <span className="collaboration-inline-rename-actions">
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="collaboration-inline-rename-action collaboration-edit-name-btn"
+                          data-testid={`dock-group-rename-cancel-${group.id}`}
+                          aria-label={t('common.cancel')}
+                          title={t('common.cancel')}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setInlineRename(null);
+                          }}
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="collaboration-inline-rename-action collaboration-inline-rename-action--confirm collaboration-edit-name-btn"
+                          data-testid={`dock-group-rename-confirm-${group.id}`}
+                          aria-label={t('common.save')}
+                          title={t('common.save')}
+                          disabled={!inlineRename.name.trim()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void commitInlineRename();
+                          }}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
                       </span>
-                    ) : null}
-                    {unreadCount > 0 ? (
-                      <span
-                        className="collaboration-chat-unread"
-                        data-testid={`dock-unread-group-${group.id}`}
-                      >
-                        {unreadCount > 99 ? '99+' : unreadCount}
-                      </span>
-                    ) : null}
+                    </span>
+                    {groupSubtitleNode}
                   </span>
-                ) : null}
-              </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`dock-group-row-${group.id}`}
+                  aria-current={!isDeleteMode && selected ? 'true' : undefined}
+                  aria-pressed={isDeleteMode ? selected : undefined}
+                  aria-label={
+                    isDeleteMode
+                      ? t('sidebar.selectForDeleteAria', { name: group.name })
+                      : group.name
+                  }
+                  onClick={() => {
+                    if (isDeleteMode) {
+                      toggleSelectGroupForDelete(group.id);
+                    } else {
+                      handleSelectGroupPrimary(group, primarySession);
+                    }
+                  }}
+                  className="workspace-session-row-main collaboration-space-header-main collaboration-contact-row-main"
+                >
+                  {isDeleteMode ? renderDeleteCheckbox(selected) : null}
+                  {groupAvatarNode}
+                  <span className="collaboration-member-title-group">
+                    <span className="collaboration-contact-name-line">
+                      <span className="workspace-session-title">
+                        {group.name}
+                      </span>
+                      {typeof memberCount === 'number' && memberCount > 0 ? (
+                        <span className="collaboration-contact-count workspace-session-group-count">
+                          ({memberCount})
+                        </span>
+                      ) : null}
+                      {hasChildSessions ? (
+                        <span
+                          className="collaboration-session-count-badge"
+                          data-testid={`dock-collapsed-count-group-${group.id}`}
+                        >
+                          {childSessions.length}
+                        </span>
+                      ) : null}
+                      {isPinned ? (
+                        <Pin
+                          className="h-3 w-3 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </span>
+                    {groupSubtitleNode}
+                  </span>
+                  {!isDeleteMode ? (
+                    <span className="workspace-session-meta-idle collaboration-space-meta--hide-on-hover">
+                      {compactAge ? (
+                        <span className="workspace-session-age text-2xs text-muted-foreground">
+                          {compactAge}
+                        </span>
+                      ) : null}
+                      {unreadCount > 0 ? (
+                        <span
+                          className="collaboration-chat-unread"
+                          data-testid={`dock-unread-group-${group.id}`}
+                        >
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </button>
+              )}
 
-              {!isDeleteMode ? (
+              {!isDeleteMode && !isRenaming ? (
                 <div className="collaboration-space-hover-actions">
                   {hasChildSessions ? (
                     <Button
@@ -2140,46 +2205,31 @@ export default function WorkspaceBotsDockPanel() {
               ) : null}
             </button>
 
-            {!isDeleteMode ? (
+            {!isDeleteMode && hasChildSessions ? (
               <div className="collaboration-member-hover-actions">
-                {hasChildSessions ? (
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="collaboration-expand collaboration-edit-name-btn"
-                    data-testid={`dock-toggle-sessions-bot-${bot.id}`}
-                    aria-expanded={!isSessionsCollapsed}
-                    aria-label={t('sidebar.toggleSessionsAria', {
-                      name: bot.name,
-                    })}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      toggleSessionList(entry.key);
-                      if (event.detail > 0) {
-                        event.currentTarget.blur();
-                      }
-                    }}
-                  >
-                    {isSessionsCollapsed ? (
-                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </Button>
-                ) : null}
                 <Button
                   type="button"
                   size="icon"
                   variant="ghost"
                   className="collaboration-expand collaboration-edit-name-btn"
-                  aria-label={CONTACT_ROW_MENU_COPY.renameAssistant}
+                  data-testid={`dock-toggle-sessions-bot-${bot.id}`}
+                  aria-expanded={!isSessionsCollapsed}
+                  aria-label={t('sidebar.toggleSessionsAria', {
+                    name: bot.name,
+                  })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    beginRenameBot(bot);
+                    toggleSessionList(entry.key);
+                    if (event.detail > 0) {
+                      event.currentTarget.blur();
+                    }
                   }}
                 >
-                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isSessionsCollapsed ? (
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
                 </Button>
               </div>
             ) : null}
@@ -2355,51 +2405,36 @@ export default function WorkspaceBotsDockPanel() {
               {supervisorBot.name}
             </span>
           </button>
-          {!isDeleteMode ? (
+          {!isDeleteMode && hasSupChildSessions ? (
             <div className="absolute right-1 top-1 flex items-center gap-0.5">
-              {hasSupChildSessions ? (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className={cn(
-                    'collaboration-expand collaboration-edit-name-btn transition-opacity',
-                    isSupSessionsCollapsed
-                      ? 'opacity-100'
-                      : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                  )}
-                  data-testid={`dock-toggle-sessions-bot-${supervisorBot.id}`}
-                  aria-expanded={!isSupSessionsCollapsed}
-                  aria-label={t('sidebar.toggleSessionsAria', {
-                    name: supervisorBot.name,
-                  })}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    toggleSessionList(supKey);
-                    if (event.detail > 0) {
-                      event.currentTarget.blur();
-                    }
-                  }}
-                >
-                  {isSupSessionsCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </Button>
-              ) : null}
               <Button
                 type="button"
                 size="icon"
                 variant="ghost"
-                className="collaboration-expand collaboration-edit-name-btn opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                aria-label={CONTACT_ROW_MENU_COPY.renameAssistant}
+                className={cn(
+                  'collaboration-expand collaboration-edit-name-btn transition-opacity',
+                  isSupSessionsCollapsed
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                )}
+                data-testid={`dock-toggle-sessions-bot-${supervisorBot.id}`}
+                aria-expanded={!isSupSessionsCollapsed}
+                aria-label={t('sidebar.toggleSessionsAria', {
+                  name: supervisorBot.name,
+                })}
                 onClick={(event) => {
                   event.stopPropagation();
-                  beginRenameBot(supervisorBot);
+                  toggleSessionList(supKey);
+                  if (event.detail > 0) {
+                    event.currentTarget.blur();
+                  }
                 }}
               >
-                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                {isSupSessionsCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
               </Button>
             </div>
           ) : null}

@@ -1145,20 +1145,16 @@
   height: 1.75rem;
   padding: 0 0.75rem;
   border-radius: 999px;
-  border: 1px solid hsl(var(--border));
-  background: var(--surface-dialog);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-hover);
   color: var(--text-strong);
   font-size: 0.75rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  box-shadow: 0 4px 12px hsl(var(--shadow-ink) / 0.14);
+  box-shadow: 0 6px 16px hsl(var(--shadow-ink) / 0.18);
   cursor: pointer;
-  transition:
-    transform 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease,
-    box-shadow 120ms ease;
+  transition: transform 150ms ease-out;
 }
 
 .collaboration-load-earlier-btn {
@@ -1200,10 +1196,7 @@
 }
 
 .collaboration-bubble-expand-pill:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px hsl(var(--shadow-ink) / 0.18);
 }
 
 .collaboration-bubble-expand-pill:active {
@@ -1584,6 +1577,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .collaboration-bubble-expand-pill {
+    transition: none;
+  }
+
+  .collaboration-bubble-expand-pill:hover {
+    transform: none;
+  }
+
   .collaboration-working-copy {
     animation: none;
     color: var(--text-muted);
@@ -1607,7 +1608,6 @@
   overflow: visible;
   background: transparent !important;
   color: var(--text-strong);
-  cursor: pointer;
 }
 
 .collaboration-message-header {
@@ -1724,6 +1724,11 @@
 .collaboration-shell .workspace-session-row-main,
 .collaboration-bots-dock .workspace-session-row-main {
   cursor: pointer;
+}
+
+.collaboration-shell .workspace-session-row-main.is-editing,
+.collaboration-bots-dock .workspace-session-row-main.is-editing {
+  cursor: default;
 }
 
 .collaboration-space-list {
@@ -1918,8 +1923,11 @@
 .collaboration-space-row:hover .collaboration-space-meta--hide-on-hover,
 .collaboration-space-row:has(:focus-visible)
   .collaboration-space-meta--hide-on-hover,
-.collaboration-member-row:hover .collaboration-member-meta--hide-on-hover,
-.collaboration-member-row:has(:focus-visible)
+.collaboration-member-row:has(.collaboration-member-hover-actions):hover
+  .collaboration-member-meta--hide-on-hover,
+.collaboration-member-row:has(.collaboration-member-hover-actions):has(
+    :focus-visible
+  )
   .collaboration-member-meta--hide-on-hover {
   visibility: hidden;
 }
@@ -1955,8 +1963,9 @@
   pointer-events: auto;
 }
 
-.collaboration-space-row:hover .collaboration-contact-row-main,
-.collaboration-space-row:has(:focus-visible) .collaboration-contact-row-main {
+.collaboration-space-row:not(.is-renaming):hover .collaboration-contact-row-main,
+.collaboration-space-row:not(.is-renaming):has(:focus-visible)
+  .collaboration-contact-row-main {
   -webkit-mask-image: linear-gradient(
     to right,
     #000 50%,
@@ -2310,22 +2319,26 @@ body.is-dragging-collaboration-member * {
 }
 
 .collaboration-shell
-  .collaboration-member-row:hover
+  .collaboration-member-row:has(.collaboration-member-hover-actions):hover
   .workspace-session-meta-idle,
 .collaboration-shell
-  .collaboration-member-row:has(:focus-visible)
+  .collaboration-member-row:has(.collaboration-member-hover-actions):has(
+    :focus-visible
+  )
   .workspace-session-meta-idle,
 .collaboration-shell
-  .collaboration-member-row.is-hovered
+  .collaboration-member-row:has(.collaboration-member-hover-actions).is-hovered
   .workspace-session-meta-idle,
 .collaboration-bots-dock
-  .collaboration-member-row:hover
+  .collaboration-member-row:has(.collaboration-member-hover-actions):hover
   .workspace-session-meta-idle,
 .collaboration-bots-dock
-  .collaboration-member-row:has(:focus-visible)
+  .collaboration-member-row:has(.collaboration-member-hover-actions):has(
+    :focus-visible
+  )
   .workspace-session-meta-idle,
 .collaboration-bots-dock
-  .collaboration-member-row.is-hovered
+  .collaboration-member-row:has(.collaboration-member-hover-actions).is-hovered
   .workspace-session-meta-idle {
   display: inline-flex;
   visibility: hidden;
@@ -5203,6 +5216,64 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
   padding-top: 0.1875rem;
 }
 
+.collaboration-contact-row-main .collaboration-contact-name-line.is-renaming {
+  grid-column: 2 / -1;
+  align-items: center;
+  gap: 0.25rem;
+  padding-top: 0;
+}
+
+.collaboration-inline-rename-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1.5rem;
+  padding: 0 0.375rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-inner, 0.375rem);
+  background: var(--surface-content);
+  color: var(--text-strong);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  outline: none;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.collaboration-inline-rename-input:focus-visible {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--focus-ring);
+}
+
+.collaboration-inline-rename-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.collaboration-inline-rename-actions .collaboration-inline-rename-action {
+  width: 1.5rem;
+  height: 1.5rem;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.collaboration-inline-rename-actions
+  .collaboration-inline-rename-action:hover,
+.collaboration-inline-rename-actions
+  .collaboration-inline-rename-action:focus-visible {
+  color: var(--text-strong);
+}
+
+.collaboration-inline-rename-actions
+  .collaboration-inline-rename-action--confirm {
+  color: var(--text-strong);
+}
+
 .collaboration-contact-name-line {
   display: flex;
   min-width: 0;
@@ -6131,5 +6202,3 @@ html[data-gpu-mode='software'] .bot-glass-capsule:not(.is-in-header),
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-
-

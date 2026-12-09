@@ -8,11 +8,17 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import {
+  DockviewReact,
+  type DockviewApi,
+  type DockviewReadyEvent,
+} from 'dockview-react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { MemoryRouter } from 'react-router-dom';
 import type { BotRecord, GroupSpaceV2Record } from 'shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WorkspaceDockviewTab } from '@/components/layout/panels/WorkspaceDockviewTab';
 import { registerWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import { setSupervisorBotId } from '@/features/bots/api/botAvatarStore';
 import i18n from '@/i18n';
@@ -25,6 +31,7 @@ import {
   type BackendTransport,
 } from '@/lib/transport';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
+import { installDockviewPointerTabDnd } from '@/utils/dockviewPointerTabDnd';
 import WorkspaceBotsDockPanel from './WorkspaceBotsDockPanel';
 import WorkspaceCollaborationStagePanel, {
   botCollaborationPanelId,
@@ -37,6 +44,10 @@ const openSessionTabMock = vi.fn();
 
 vi.mock('@/contexts/PanelActionsContext', () => ({
   useOptionalPanelActionsContext: () => ({
+    openOrFocusPanel: openOrFocusPanelMock,
+    openSessionTab: openSessionTabMock,
+  }),
+  usePanelActionsContext: () => ({
     openOrFocusPanel: openOrFocusPanelMock,
     openSessionTab: openSessionTabMock,
   }),
@@ -2090,5 +2101,394 @@ describe('WorkspaceBotsDockPanel & WorkspaceCollaborationStagePanel', () => {
       `dock-group-status-${MOCK_GROUP.id}`
     );
     expect(idleGroupDot).toHaveAttribute('data-status', 'todo');
+  });
+
+  it('does not render hover edit buttons on Bot or Supervisor rows', async () => {
+    const supervisorBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-sup-1',
+      slug: 'master',
+      name: 'Master',
+      isSupervisor: true,
+    };
+    const { transport } = createTransport([supervisorBot, MOCK_BOT], []);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await screen.findByTestId(`dock-bot-row-${MOCK_BOT.id}`);
+    expect(
+      screen.queryByRole('button', { name: /rename bot|重命名助手/i })
+    ).toBeNull();
+  });
+
+  it('switches cleanly between multiple Bot tabs and Group tabs in Dockview even when bots/groups resolve after mount', async () => {
+    const masterBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-master',
+      slug: 'master',
+      name: 'Master',
+      isSupervisor: true,
+    };
+    const kunaBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-kuna',
+      slug: 'kuna',
+      name: 'kuna',
+    };
+    const squadGroup: GroupSpaceV2Record = {
+      ...MOCK_GROUP,
+      id: 'grp-omni',
+      slug: 'omni-squad',
+      name: '万能小组',
+    };
+
+    let resolveBotsList!: (value: BotRecord[]) => void;
+    let resolveGroupsList!: (value: GroupSpaceV2Record[]) => void;
+    const deferredBots = new Promise<BotRecord[]>((resolve) => {
+      resolveBotsList = resolve;
+    });
+    const deferredGroups = new Promise<GroupSpaceV2Record[]>((resolve) => {
+      resolveGroupsList = resolve;
+    });
+
+    const base = createTransport([masterBot, kunaBot], [squadGroup]);
+    const deferredTransport: BackendTransport = {
+      ...base.transport,
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'bot_v2.list_bots') {
+          return deferredBots;
+        }
+        if (command === 'group_v2.list') {
+          return deferredGroups;
+        }
+        return base.transport.call(command, args);
+      }),
+    };
+
+    let dockApi: DockviewApi | null = null;
+    const dockComponents = {
+      [PANEL_IDS.COLLABORATION_SPACE]: WorkspaceCollaborationStagePanel,
+    };
+    const handleReady = (event: DockviewReadyEvent) => {
+      dockApi = event.api;
+      event.api.addPanel({
+        id: botCollaborationPanelId(masterBot.id),
+        component: PANEL_IDS.COLLABORATION_SPACE,
+        title: masterBot.name,
+        params: {
+          __component: PANEL_IDS.COLLABORATION_SPACE,
+          targetType: 'bot',
+          botId: masterBot.id,
+          spaceId: null,
+        },
+      });
+      event.api.addPanel({
+        id: botCollaborationPanelId(kunaBot.id),
+        component: PANEL_IDS.COLLABORATION_SPACE,
+        title: kunaBot.name,
+        params: {
+          __component: PANEL_IDS.COLLABORATION_SPACE,
+          targetType: 'bot',
+          botId: kunaBot.id,
+          spaceId: null,
+        },
+      });
+      event.api.addPanel({
+        id: groupCollaborationPanelId(squadGroup.id),
+        component: PANEL_IDS.COLLABORATION_SPACE,
+        title: squadGroup.name,
+        params: {
+          __component: PANEL_IDS.COLLABORATION_SPACE,
+          targetType: 'group',
+          botId: null,
+          spaceId: squadGroup.id,
+        },
+      });
+      event.api.getPanel(botCollaborationPanelId(masterBot.id))?.api.setActive();
+    };
+
+    const { container } = renderWithProviders(
+      <div style={{ width: 960, height: 640 }}>
+        <DockviewReact
+          components={dockComponents}
+          defaultTabComponent={WorkspaceDockviewTab}
+          onReady={handleReady}
+        />
+      </div>,
+      deferredTransport
+    );
+
+    await waitFor(() => {
+      expect(dockApi).not.toBeNull();
+    });
+    const dnd = installDockviewPointerTabDnd(container);
+
+    try {
+      // Resolve bot & group queries AFTER all three Dockview panels have mounted
+      await act(async () => {
+        resolveBotsList([masterBot, kunaBot]);
+        resolveGroupsList([squadGroup]);
+        await Promise.resolve();
+      });
+
+      const clickDockTab = (panelId: string) => {
+        const inner = container.querySelector<HTMLElement>(
+          `[data-panel-id="${panelId}"]`
+        );
+        expect(inner).not.toBeNull();
+        fireEvent.pointerDown(inner!, {
+          button: 0,
+          pointerId: 1,
+          clientX: 40,
+          clientY: 16,
+        });
+        fireEvent.pointerUp(window, {
+          button: 0,
+          pointerId: 1,
+          clientX: 40,
+          clientY: 16,
+        });
+      };
+
+      const activeStage = () =>
+        container.querySelector<HTMLElement>(
+          '.dv-content-container [data-testid="workspace-collaboration-stage-panel"]'
+        );
+
+      // Initially active Master tab renders Master
+      await waitFor(() => {
+        const stage = activeStage();
+        expect(stage).not.toBeNull();
+        expect(
+          within(stage!).queryByTestId(`bot-header-avatar-${masterBot.id}`)
+        ).not.toBeNull();
+      });
+
+      // Switch to kuna tab — must render kuna, NOT stay locked on Master
+      clickDockTab(botCollaborationPanelId(kunaBot.id));
+      await waitFor(() => {
+        expect(dockApi?.activePanel?.id).toBe(
+          botCollaborationPanelId(kunaBot.id)
+        );
+        const stage = activeStage();
+        expect(stage).not.toBeNull();
+        expect(
+          within(stage!).queryByTestId(`bot-header-avatar-${kunaBot.id}`)
+        ).not.toBeNull();
+        expect(
+          within(stage!).queryByTestId(`bot-header-avatar-${masterBot.id}`)
+        ).toBeNull();
+      });
+
+      // Switch to Group tab
+      clickDockTab(groupCollaborationPanelId(squadGroup.id));
+      await waitFor(() => {
+        expect(dockApi?.activePanel?.id).toBe(
+          groupCollaborationPanelId(squadGroup.id)
+        );
+        const stage = activeStage();
+        expect(stage?.getAttribute('data-stage-mode')).toBe('group');
+        expect(
+          within(stage!).queryByTestId('group-glass-capsule')
+        ).not.toBeNull();
+      });
+
+      // Switch back to Master tab, then back to kuna tab
+      clickDockTab(botCollaborationPanelId(masterBot.id));
+      await waitFor(() => {
+        expect(dockApi?.activePanel?.id).toBe(
+          botCollaborationPanelId(masterBot.id)
+        );
+        const stage = activeStage();
+        expect(
+          within(stage!).queryByTestId(`bot-header-avatar-${masterBot.id}`)
+        ).not.toBeNull();
+      });
+
+      clickDockTab(botCollaborationPanelId(kunaBot.id));
+      await waitFor(() => {
+        expect(dockApi?.activePanel?.id).toBe(
+          botCollaborationPanelId(kunaBot.id)
+        );
+        const stage = activeStage();
+        expect(
+          within(stage!).queryByTestId(`bot-header-avatar-${kunaBot.id}`)
+        ).not.toBeNull();
+      });
+    } finally {
+      dnd.dispose();
+    }
+  });
+
+  it('keeps second Group tab locked to its own group when group list resolves after mount and falls back to api.id on partial param updates', async () => {
+    const firstBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-first',
+      slug: 'first',
+      name: 'First Bot',
+    };
+    const secondBot: BotRecord = {
+      ...MOCK_BOT,
+      id: 'bot-second',
+      slug: 'second',
+      name: 'Second Bot',
+    };
+    const firstGroup: GroupSpaceV2Record = {
+      ...MOCK_GROUP,
+      id: 'grp-first',
+      slug: 'first-group',
+      name: 'First Group',
+    };
+    const secondGroup: GroupSpaceV2Record = {
+      ...MOCK_GROUP,
+      id: 'grp-second',
+      slug: 'second-group',
+      name: 'Second Group',
+    };
+
+    let resolveGroups!: (value: GroupSpaceV2Record[]) => void;
+    const deferredGroups = new Promise<GroupSpaceV2Record[]>((resolve) => {
+      resolveGroups = resolve;
+    });
+    const base = createTransport(
+      [firstBot, secondBot],
+      [firstGroup, secondGroup]
+    );
+    const transport: BackendTransport = {
+      ...base.transport,
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'group_v2.list') {
+          return deferredGroups;
+        }
+        return base.transport.call(command, args);
+      }),
+    };
+
+    let botParamListener:
+      | ((next: WorkspaceCollaborationStageParams) => void)
+      | null = null;
+    const botPanelApi = {
+      id: botCollaborationPanelId(secondBot.id),
+      onDidParametersChange: vi.fn(
+        (cb: (next: WorkspaceCollaborationStageParams) => void) => {
+          botParamListener = cb;
+          return { dispose: vi.fn() };
+        }
+      ),
+      updateParameters: vi.fn(),
+      setTitle: vi.fn(),
+    };
+    const groupPanelApi = {
+      id: groupCollaborationPanelId(secondGroup.id),
+      onDidParametersChange: vi.fn(() => ({ dispose: vi.fn() })),
+      updateParameters: vi.fn(),
+      setTitle: vi.fn(),
+    };
+
+    renderWithProviders(
+      <>
+        <WorkspaceCollaborationStagePanel
+          params={{}}
+          api={botPanelApi as never}
+        />
+        <WorkspaceCollaborationStagePanel
+          params={{
+            targetType: 'group',
+            spaceId: secondGroup.id,
+            botId: null,
+          }}
+          api={groupPanelApi as never}
+        />
+      </>,
+      transport
+    );
+
+    // Partial parameter update without botId must keep secondBot via api.id
+    await act(async () => {
+      botParamListener?.({ sectionNonce: 99 });
+      resolveGroups([firstGroup, secondGroup]);
+      await Promise.resolve();
+    });
+
+    expect(
+      await screen.findByTestId(`bot-header-avatar-${secondBot.id}`)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`bot-header-avatar-${firstBot.id}`)
+    ).toBeNull();
+
+    await waitFor(() => {
+      const groupCapsule = screen.getByTestId('group-glass-capsule');
+      expect(groupCapsule).toHaveTextContent('Second Group');
+    });
+  });
+
+  it('edits only the group name inline with cancel (x) and confirm (check) icon buttons while keeping row avatar and subtitle intact', async () => {
+    const user = userEvent.setup();
+    const { transport, call } = createTransport([MOCK_BOT], [MOCK_GROUP]);
+    renderWithProviders(<WorkspaceBotsDockPanel />, transport);
+
+    await screen.findByTestId(`dock-group-row-${MOCK_GROUP.id}`);
+    const renameBtn = screen.getByRole('button', {
+      name: /rename group|重命名群组/i,
+    });
+    await user.click(renameBtn);
+
+    // Inline name editor replaces only the name slot, never the bulky rename card
+    expect(screen.queryByTestId('collaboration-inline-rename-card')).toBeNull();
+    expect(
+      screen.getByTestId(`dock-group-status-${MOCK_GROUP.id}`)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`dock-group-last-message-${MOCK_GROUP.id}`)
+    ).toBeInTheDocument();
+
+    const input = screen.getByTestId(
+      `dock-group-rename-input-${MOCK_GROUP.id}`
+    ) as HTMLInputElement;
+    const cancelBtn = screen.getByTestId(
+      `dock-group-rename-cancel-${MOCK_GROUP.id}`
+    );
+    const confirmBtn = screen.getByTestId(
+      `dock-group-rename-confirm-${MOCK_GROUP.id}`
+    );
+    expect(confirmBtn).toBeInTheDocument();
+    expect(input.value).toBe(MOCK_GROUP.name);
+
+    // Cancel exits without calling group_v2.update
+    await user.clear(input);
+    await user.type(input, 'Discarded Name');
+    await user.click(cancelBtn);
+    expect(
+      screen.queryByTestId(`dock-group-rename-input-${MOCK_GROUP.id}`)
+    ).toBeNull();
+    expect(call).not.toHaveBeenCalledWith(
+      'group_v2.update',
+      expect.anything()
+    );
+
+    // Confirm saves the new name and exits rename mode
+    await user.click(
+      screen.getByRole('button', { name: /rename group|重命名群组/i })
+    );
+    const nextInput = screen.getByTestId(
+      `dock-group-rename-input-${MOCK_GROUP.id}`
+    );
+    await user.clear(nextInput);
+    await user.type(nextInput, 'Renamed Squad');
+    await user.click(
+      screen.getByTestId(`dock-group-rename-confirm-${MOCK_GROUP.id}`)
+    );
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('group_v2.update', {
+        groupId: MOCK_GROUP.id,
+        name: 'Renamed Squad',
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(`dock-group-rename-input-${MOCK_GROUP.id}`)
+      ).toBeNull();
+    });
   });
 });

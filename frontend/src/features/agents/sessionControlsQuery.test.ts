@@ -434,4 +434,52 @@ describe('preferSessionControlValues & invalidateAgentSessionControlsCaches', ()
         ?.isInvalidated
     ).toBe(true);
   });
+
+  it('scopes cache invalidation to the specified provider instance without touching sibling instances', () => {
+    const client = new QueryClient();
+    const customControls: AgentSessionControlsSnapshot = {
+      modes: [{ id: 'custom', label: 'Custom', description: null }],
+      current_mode: 'custom',
+      config_options: [],
+    };
+    publishLiveSessionControls(client, {
+      agentType: 'antigravity',
+      workspaceId: 'workspace-1',
+      controls: CONTROLS,
+    });
+    client.setQueryData(sessionControlsQueryKey('antigravity', null), CONTROLS);
+    publishLiveSessionControls(client, {
+      agentType: 'antigravity',
+      workspaceId: 'workspace-1',
+      providerInstanceId: 'work-a',
+      controls: customControls,
+    });
+    client.setQueryData(
+      sessionControlsQueryKey('antigravity', null, 'work-a'),
+      customControls
+    );
+
+    invalidateAgentSessionControlsCaches(client, 'antigravity', null);
+
+    expect(
+      client.getQueryData(sessionControlsQueryKey('antigravity', 'workspace-1'))
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(sessionControlsSchemaQueryKey('antigravity'))
+    ).toBeUndefined();
+    expect(
+      client.getQueryState(sessionControlsQueryKey('antigravity', null))
+        ?.isInvalidated
+    ).toBe(true);
+    expect(
+      client.getQueryData(
+        sessionControlsQueryKey('antigravity', 'workspace-1', 'work-a')
+      )
+    ).toEqual(customControls);
+    expect(
+      client.getQueryState(
+        sessionControlsQueryKey('antigravity', null, 'work-a')
+      )?.isInvalidated
+    ).toBe(false);
+  });
 });

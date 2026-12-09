@@ -167,44 +167,36 @@ export function useLeftDockPlacementActions(core: DockviewCore) {
 
   const ensureStageShellNavGroup = useCallback(
     (stageApi: DockviewApi, side: 'left' | 'right') => {
-      const existing = listLeftDockGroups(stageApi.groups).find(
-        (group) => group.element?.getAttribute('data-shell-nav-side') === side
+      const existingEmpty = listLeftDockGroups(stageApi.groups).find(
+        (group) =>
+          group.panels.length === 0 &&
+          group.element?.getAttribute('data-shell-nav-side') === side
       );
-      if (existing) {
-        existing.api.setConstraints({
+      if (existingEmpty) {
+        existingEmpty.api.setConstraints({
           minimumWidth: MIN_LEFT_PANEL_WIDTH,
           minimumHeight: MIN_LEFT_PANEL_HEIGHT,
         });
-        existing.api.setVisible(true);
-        return existing;
+        existingEmpty.api.setVisible(true);
+        return existingEmpty;
       }
-
-      const stageGroups = [
-        ...getEditorGroups(stageApi),
-        ...listSessionGroups(stageApi.groups),
-      ].filter((group) => group.api.isVisible && group.panels.length > 0);
-      const anchorStage =
-        stageGroups.sort((a, b) => {
-          const aRect = a.element?.getBoundingClientRect();
-          const bRect = b.element?.getBoundingClientRect();
-          if (side === 'right') {
-            return (bRect?.right ?? 0) - (aRect?.right ?? 0);
-          }
-          return (aRect?.left ?? 0) - (bRect?.left ?? 0);
-        })[0] ??
-        getEditorGroups(stageApi)[0] ??
-        recreateWelcomeEditorGroup();
-
-      const referencePanel = anchorStage?.panels[0];
-      if (!referencePanel) return null;
 
       const defaultWidth = Math.max(
         MIN_LEFT_PANEL_WIDTH,
         intendedDockColumnWidth(stageApi.width, 240)
       );
+      const nextGroupId = (() => {
+        if (side === 'left') return getNextLeftGroupId(stageApi);
+        const existingIds = new Set(stageApi.groups.map((group) => group.id));
+        let index = 1;
+        while (existingIds.has(`${LEFT_GROUP_PREFIX}${index}`)) {
+          index += 1;
+        }
+        return `${LEFT_GROUP_PREFIX}${index}`;
+      })();
+
       const shellGroup = stageApi.addGroup({
-        id: getNextLeftGroupId(stageApi),
-        referencePanel,
+        id: nextGroupId,
         direction: side,
         hideHeader: true,
         constraints: {
@@ -224,7 +216,7 @@ export function useLeftDockPlacementActions(core: DockviewCore) {
       }
       return shellGroup;
     },
-    [getEditorGroups, recreateWelcomeEditorGroup]
+    []
   );
 
   const shrinkSidebarAfterColumnRemoval = useCallback(
@@ -536,11 +528,21 @@ export function useLeftDockPlacementActions(core: DockviewCore) {
         }
       }
 
+      const visibleOthersOnSide = othersOnSide.filter(
+        (panel) => panel.group.api.isVisible
+      );
+      const liveTargetPanel =
+        targetPanel && dockviewApi.getPanel(targetPanel.id);
       const reference =
-        (targetPanel && dockviewApi.getPanel(targetPanel.id)) ??
-        othersOnSide
+        (liveTargetPanel && liveTargetPanel.group.api.isVisible
+          ? liveTargetPanel
+          : undefined) ??
+        visibleOthersOnSide
           .map((panel) => dockviewApi.getPanel(panel.id))
-          .find((panel): panel is NonNullable<typeof panel> => Boolean(panel));
+          .find(
+            (panel): panel is NonNullable<typeof panel> =>
+              panel !== undefined && panel.group.api.isVisible
+          );
 
       if (!reference) {
         const hostGroup = targetIsIndependentSidebar
@@ -616,7 +618,11 @@ export function useLeftDockPlacementActions(core: DockviewCore) {
           othersOnSide
             .map((panel) => dockviewApi.getPanel(panel.id)?.group)
             .filter((group): group is NonNullable<typeof group> =>
-              Boolean(group && dockviewApi.groups.includes(group))
+              Boolean(
+                group &&
+                  group.api.isVisible &&
+                  dockviewApi.groups.includes(group)
+              )
             )
         )
       );

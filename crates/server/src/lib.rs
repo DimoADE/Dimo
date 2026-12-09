@@ -17,6 +17,7 @@ mod composition;
 mod config;
 pub mod connector_oauth;
 pub mod connector_providers;
+pub mod connector_quick_connect;
 pub mod google_setup_run;
 mod data_dir_adoption;
 mod delegation_runtime;

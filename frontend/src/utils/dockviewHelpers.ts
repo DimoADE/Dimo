@@ -61,8 +61,10 @@ export function applyLeftGroupHeaderHiding(api: DockviewApi): void {
   // --- Phase 1: Pure Reads (before any DOM/model writes) ---
   const leftGroups = new Set<DockviewGroup>([
     ...listLeftDockGroups(api.groups),
-    ...ACTIVITY_RAIL_ITEMS.map(
-      (panelId) => api.getPanel(panelId)?.group
+    ...ACTIVITY_RAIL_ITEMS.map((panelId) =>
+      typeof api.getPanel === 'function'
+        ? api.getPanel(panelId)?.group
+        : undefined
     ).filter((group): group is DockviewGroup =>
       Boolean(group && isLeftGroup(group))
     ),
@@ -297,5 +299,53 @@ export function applyLeftGroupHeaderHiding(api: DockviewApi): void {
       'data-left-dock-split-bottom',
       dockSplitBottom.has(group)
     );
+  }
+
+  // Mark horizontal sashes separating Zone A shell-nav groups from Zone B stage
+  // groups so their resting hairline stays invisible until hovered or dragged.
+  const firstGroupEl = api.groups.find((group) => group.element)?.element;
+  const dockviewRoot = firstGroupEl?.closest('.dv-dockview');
+  if (dockviewRoot) {
+    const leftGroupElements = Array.from(leftGroups)
+      .map((group) => group.element)
+      .filter((el): el is HTMLElement => Boolean(el));
+    const stageGroupElements = stageGroups
+      .map((group) => group.element)
+      .filter((el): el is HTMLElement => Boolean(el));
+    const viewContainsAny = (
+      view: Element | undefined,
+      elements: readonly HTMLElement[]
+    ) => Boolean(view && elements.some((el) => view.contains(el)));
+
+    const horizontalSplits = dockviewRoot.querySelectorAll(
+      '.dv-split-view-container.dv-horizontal'
+    );
+    for (const split of horizontalSplits) {
+      const sashContainer = Array.from(split.children).find((child) =>
+        child.classList.contains('dv-sash-container')
+      );
+      const viewContainer = Array.from(split.children).find((child) =>
+        child.classList.contains('dv-view-container')
+      );
+      if (!sashContainer || !viewContainer) continue;
+      const sashes = Array.from(sashContainer.children).filter(
+        (child): child is HTMLElement => child.classList.contains('dv-sash')
+      );
+      const views = Array.from(viewContainer.children).filter((child) =>
+        child.classList.contains('dv-view')
+      );
+      for (let i = 0; i < sashes.length; i += 1) {
+        const leftView = views[i];
+        const rightView = views[i + 1];
+        const leftHasDock = viewContainsAny(leftView, leftGroupElements);
+        const leftHasStage = viewContainsAny(leftView, stageGroupElements);
+        const rightHasDock = viewContainsAny(rightView, leftGroupElements);
+        const rightHasStage = viewContainsAny(rightView, stageGroupElements);
+        const isBoundary =
+          (leftHasDock && !leftHasStage && rightHasStage) ||
+          (leftHasStage && rightHasDock && !rightHasStage);
+        setOrRemoveAttr(sashes[i], 'data-shell-nav-boundary', isBoundary);
+      }
+    }
   }
 }

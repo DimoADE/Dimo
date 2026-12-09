@@ -169,4 +169,47 @@ describe('workspace dockview sash', () => {
     expect(declaration(hiddenSash!, 'margin')).toBe('0');
     expect(deadBottomPadding).toBeUndefined();
   });
+
+  it('draws internal dividers between split WorkspaceSidebar panels and hides resting shell-nav stage boundaries until hover or drag', () => {
+    const sidebarSplitLeft = rules().find(
+      (rule) =>
+        selector(rule).includes(
+          ".workspace-sidebar-dockview .dv-groupview[data-left-dock-split-left='true']"
+        ) && declaration(rule, 'border-left')?.includes('--zone-a-split-divider')
+    );
+    const sidebarSplitTop = rules().find(
+      (rule) =>
+        selector(rule).includes(
+          ".workspace-sidebar-dockview .dv-groupview[data-left-dock-split-top='true']"
+        ) && declaration(rule, 'border-top')?.includes('--zone-a-split-divider')
+    );
+    const stageBoundaryResting = rules().find(
+      (rule) =>
+        selector(rule).endsWith(
+          ".dv-sash[data-shell-nav-boundary='true']"
+        ) && !selector(rule).includes(':hover')
+    );
+    const stageBoundaryActive = rules().find(
+      (rule) =>
+        selector(rule).includes(
+          ".dv-sash[data-shell-nav-boundary='true']:hover"
+        ) &&
+        selector(rule).includes(
+          ".dv-sash[data-shell-nav-boundary='true'][data-dragging='true']"
+        )
+    );
+    const rightLayoutRow = rules().find(
+      (rule) => selector(rule) === '.workspace-layout-row-right'
+    );
+
+    expect(sidebarSplitLeft).toBeTruthy();
+    expect(sidebarSplitTop).toBeTruthy();
+    expect(declaration(stageBoundaryResting!, 'background-color')).toBe(
+      'transparent'
+    );
+    expect(declaration(stageBoundaryActive!, 'background-color')).toBe(
+      'var(--workspace-divider-hover, var(--dv-active-sash-color))'
+    );
+    expect(declaration(rightLayoutRow!, 'flex-direction')).toBe('row-reverse');
+  });
 });

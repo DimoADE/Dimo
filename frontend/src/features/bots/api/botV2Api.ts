@@ -11,6 +11,10 @@ import type {
   ConnectorOAuthStartRequest,
   ConnectorOAuthStartResponse,
   ConnectorOAuthStatusResponse,
+  ConnectorProviderProbeRequest,
+  ConnectorProviderProbeResponse,
+  ConnectorQuickConnectRequest,
+  ConnectorQuickConnectResponse,
   ConnectorSetupStartRequest,
   ConnectorSetupStartResponse,
   ConnectorTokenConnectRequest,
@@ -185,6 +189,14 @@ export interface BotV2CommandMap {
   'bot_v2.connector_token_connect': {
     args: ConnectorTokenConnectRequest;
     result: ConnectorTokenConnectResponse;
+  };
+  'bot_v2.connector_provider_probe': {
+    args: ConnectorProviderProbeRequest;
+    result: ConnectorProviderProbeResponse;
+  };
+  'bot_v2.connector_quick_connect': {
+    args: ConnectorQuickConnectRequest;
+    result: ConnectorQuickConnectResponse;
   };
   'bot_v2.google_setup_get': {
     args: { botId: string };
@@ -511,6 +523,20 @@ export function connectConnectorWithToken(
   return callBotV2Command(transport, 'bot_v2.connector_token_connect', input);
 }
 
+export function probeConnectorProvider(
+  transport: BackendTransport,
+  input: ConnectorProviderProbeRequest
+): Promise<ConnectorProviderProbeResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_provider_probe', input);
+}
+
+export function quickConnectConnector(
+  transport: BackendTransport,
+  input: ConnectorQuickConnectRequest
+): Promise<ConnectorQuickConnectResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_quick_connect', input);
+}
+
 export function getGoogleSetup(
   transport: BackendTransport,
   botId: string
@@ -616,6 +642,10 @@ export function createBotV2Api(transport: BackendTransport) {
       getConnectorOAuthStatus(transport, sessionId),
     connectConnectorWithToken: (input: ConnectorTokenConnectRequest) =>
       connectConnectorWithToken(transport, input),
+    probeConnectorProvider: (input: ConnectorProviderProbeRequest) =>
+      probeConnectorProvider(transport, input),
+    quickConnectConnector: (input: ConnectorQuickConnectRequest) =>
+      quickConnectConnector(transport, input),
     getGoogleSetup: (botId: string) => getGoogleSetup(transport, botId),
     startGoogleSetup: (input: GoogleSetupStartRequest) =>
       startGoogleSetup(transport, input),

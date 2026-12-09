@@ -351,4 +351,91 @@ describe('WorkspaceActivityRail', () => {
       }
     );
   });
+
+  it('guards the layout row during drag and commits opposite-side drops even after swapping past a same-side sibling', () => {
+    mocks.measureShellNavPanels.mockReturnValue([
+      {
+        panelId: PANEL_IDS.FILE_TREE,
+        side: 'left',
+        box: { x: 36, y: 44, width: 200, height: 600 },
+      },
+      {
+        panelId: PANEL_IDS.SESSION_LIST,
+        side: 'left',
+        box: { x: 236, y: 44, width: 200, height: 600 },
+      },
+      {
+        panelId: PANEL_IDS.GIT,
+        side: 'right',
+        box: { x: 1000, y: 44, width: 240, height: 600 },
+      },
+    ]);
+    mocks.swapLeftDockPanels.mockReturnValue(true);
+    mocks.resolveShellNavDropTarget.mockImplementation(
+      (point: { x: number; y: number }) =>
+        point.x >= 1000
+          ? {
+              side: 'right',
+              zone: 'bottom',
+              targetPanelId: PANEL_IDS.GIT,
+              containerBox: { x: 1000, y: 44, width: 240, height: 600 },
+              ghostBox: { x: 1000, y: 344, width: 240, height: 300 },
+            }
+          : null
+    );
+
+    render(
+      <div className="workspace-layout-row">
+        <ShellNavPanelDragHandle panelId={PANEL_IDS.FILE_TREE} />
+      </div>
+    );
+    const layoutRow = document.querySelector(
+      '.workspace-layout-row'
+    ) as HTMLElement;
+    const dragHandle = screen.getByTestId(
+      `shell-nav-drag-handle-${PANEL_IDS.FILE_TREE}`
+    );
+
+    fireEvent.pointerDown(dragHandle, {
+      button: 0,
+      pointerId: 1,
+      clientX: 180,
+      clientY: 60,
+    });
+    // Cross the same-side sibling first (triggers live auto-swap).
+    fireEvent.pointerMove(window, {
+      pointerId: 1,
+      clientX: 380,
+      clientY: 60,
+    });
+    expect(layoutRow).toHaveAttribute('data-shell-nav-dragging', 'true');
+    expect(mocks.swapLeftDockPanels).toHaveBeenCalledWith(
+      PANEL_IDS.FILE_TREE,
+      PANEL_IDS.SESSION_LIST
+    );
+
+    // Continue across the stage onto an existing right-side panel.
+    fireEvent.pointerMove(window, {
+      pointerId: 1,
+      clientX: 1120,
+      clientY: 500,
+    });
+    expect(mocks.swapLeftDockPanels).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerUp(window, {
+      pointerId: 1,
+      clientX: 1120,
+      clientY: 500,
+    });
+
+    expect(layoutRow).not.toHaveAttribute('data-shell-nav-dragging');
+    expect(mocks.placeLeftDockPanel).toHaveBeenCalledWith(
+      PANEL_IDS.FILE_TREE,
+      'bottom',
+      {
+        side: 'right',
+        targetPanelId: PANEL_IDS.GIT,
+      }
+    );
+  });
 });

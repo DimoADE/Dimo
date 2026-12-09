@@ -261,6 +261,69 @@ describe('shouldActivateConversationSlot', () => {
       })
     ).toBe(true);
   });
+
+  it('does not let a newly mounted slot inside a visibility:hidden, aria-hidden, or inert container steal from a visible canvas slot', () => {
+    const canvasSlot = visibleElement();
+
+    const style = document.createElement('style');
+    style.textContent = '.canvas-hidden-underlay { visibility: hidden; }';
+    document.head.appendChild(style);
+    const hiddenUnderlay = document.createElement('div');
+    hiddenUnderlay.className = 'canvas-hidden-underlay';
+    const underlaySlot = document.createElement('div');
+    hiddenUnderlay.appendChild(underlaySlot);
+    document.body.appendChild(hiddenUnderlay);
+
+    const ariaHiddenParent = document.createElement('div');
+    ariaHiddenParent.setAttribute('aria-hidden', 'true');
+    const ariaHiddenSlot = document.createElement('div');
+    ariaHiddenParent.appendChild(ariaHiddenSlot);
+    document.body.appendChild(ariaHiddenParent);
+
+    const inertParent = document.createElement('div');
+    inertParent.setAttribute('inert', '');
+    const inertSlot = document.createElement('div');
+    inertParent.appendChild(inertSlot);
+    document.body.appendChild(inertParent);
+
+    try {
+      expect(
+        shouldActivateConversationSlot({
+          activeSlotId: 'canvas-node',
+          slotId: 'right-panel-new',
+          isNewSlot: true,
+          target: underlaySlot,
+          activeTarget: canvasSlot,
+        })
+      ).toBe(false);
+
+      expect(
+        shouldActivateConversationSlot({
+          activeSlotId: 'canvas-node',
+          slotId: 'aria-hidden-new',
+          isNewSlot: true,
+          target: ariaHiddenSlot,
+          activeTarget: canvasSlot,
+        })
+      ).toBe(false);
+
+      expect(
+        shouldActivateConversationSlot({
+          activeSlotId: 'canvas-node',
+          slotId: 'inert-new',
+          isNewSlot: true,
+          target: inertSlot,
+          activeTarget: canvasSlot,
+        })
+      ).toBe(false);
+    } finally {
+      style.remove();
+      hiddenUnderlay.remove();
+      ariaHiddenParent.remove();
+      inertParent.remove();
+      canvasSlot.remove();
+    }
+  });
 });
 
 describe('KanbanSessionConversationView', () => {

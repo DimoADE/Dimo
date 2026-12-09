@@ -45,6 +45,7 @@ import {
   mergeCreateSessionControls,
   preferSessionControlValues,
   sessionControlsQueryKey,
+  sessionControlsRefreshingQueryKey,
   sessionControlsSchemaQueryKey,
 } from '@/features/agents/sessionControlsQuery';
 import { useUserSystem } from '@/components/ConfigProvider';
@@ -246,6 +247,18 @@ export function SessionCreationForm({
     gcTime: Infinity,
     retry: false,
   });
+  const refreshingQuery = useQuery<boolean>({
+    queryKey: sessionControlsRefreshingQueryKey(
+      executor ?? '',
+      scopedInstanceId
+    ),
+    queryFn: () => false,
+    enabled: false,
+    initialData: false,
+    staleTime: Infinity,
+    gcTime: Infinity,
+  });
+  const controlsRefreshing = Boolean(refreshingQuery.data);
   // The catalog is the latest probe or live bind for this Agent's current
   // config, so it owns the choices; a workspace's live controls can predate a
   // config change and only contribute their still-offered current values.
@@ -512,7 +525,10 @@ export function SessionCreationForm({
           ).length > 1
       ));
   const controlsPending =
-    Boolean(executor) && (catalogQuery.isPending || !instanceOptionsReady);
+    Boolean(executor) &&
+    (catalogQuery.isPending ||
+      !instanceOptionsReady ||
+      (!activeControls && controlsRefreshing));
   const preparationError = catalogQuery.error
     ? formatSessionControlsError(t, executor, catalogQuery.error)
     : null;
@@ -1006,7 +1022,10 @@ function LinkedWorktreeReposSection({
     linkedItems.length > 0 && selectedCount === linkedItems.length;
 
   return (
-    <div className="space-y-1.5 pt-1" data-testid="linked-worktree-repos-section">
+    <div
+      className="space-y-1.5 pt-1"
+      data-testid="linked-worktree-repos-section"
+    >
       {linkedItems.length > 0 ? (
         <>
           <div className="flex items-center justify-between gap-2">
@@ -1191,4 +1210,3 @@ function LinkedWorktreeReposSection({
     </div>
   );
 }
-

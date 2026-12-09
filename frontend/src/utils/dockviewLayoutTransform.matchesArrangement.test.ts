@@ -185,6 +185,45 @@ describe('serializedLayoutMatchesArrangement', () => {
     ).toBe(false);
   });
 
+  it('matches a stage layout with a right-docked shell-nav panel so reload preserves it on the right', () => {
+    const api = createApi();
+    const welcome = api.addPanel({
+      id: 'welcome',
+      component: 'welcome',
+      title: 'Welcome',
+    });
+    (welcome.group as { id: string }).id = 'group-editor-1';
+    const session = api.addGroup({
+      id: 'group-right',
+      referencePanel: welcome,
+      direction: 'right',
+    });
+    api.addPanel({
+      id: 'ai-chat',
+      component: 'ai-chat',
+      title: 'Sessions',
+      position: { referenceGroup: session, direction: 'within' },
+    });
+    const rightDock = api.addGroup({
+      id: 'group-left-1',
+      direction: 'right',
+      hideHeader: true,
+    });
+    api.addPanel({
+      id: 'file-tree',
+      component: 'file-tree',
+      title: 'Files',
+      position: { referenceGroup: rightDock, direction: 'within' },
+    });
+
+    expect(
+      serializedLayoutMatchesArrangement(
+        api.toJSON(),
+        DEFAULT_LAYOUT_ARRANGEMENT
+      )
+    ).toBe(true);
+  });
+
   it('rejects a layout persisted under a different arrangement', () => {
     const api = createApi();
     buildDefaultLayout(api);
