@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Bot, Cpu, Plus } from 'lucide-react';
 import type { BotRecord } from 'shared/types';
 import { Button } from '@/components/ui/button';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
+  MemberBotAvatar,
+  getBotNameColor,
+} from '@/features/collaboration/MemberBotAvatar';
 import { CONTACT_AVATAR_PX } from '@/features/collaboration/space/types';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
@@ -85,7 +88,10 @@ export function BotSidebarList({
         </Button>
       </div>
 
-      <div className="collaboration-space-list flex-1 overflow-y-auto space-y-0.5">
+      <div
+        className="collaboration-space-list flex-1 overflow-y-auto space-y-0.5"
+        data-overlay-scrollbar="off"
+      >
         {!bots && botsQuery.isLoading ? (
           <div className="px-2 py-3 text-xs text-muted-foreground">
             {t('sidebar.loading')}
@@ -103,6 +109,7 @@ export function BotSidebarList({
             };
             const tone = botStatusTone(bot.status, counts.runningWorkers);
             const avatar = getBotAvatar(bot.id, bot.name);
+            const nameColor = getBotNameColor(avatar);
             const lastMessagePreview = bot.lastMessagePreview?.trim() ?? '';
 
             return (
@@ -143,7 +150,10 @@ export function BotSidebarList({
 
                     <span className="collaboration-member-title-group">
                       <span className="collaboration-contact-name-line">
-                        <span className="collaboration-member-name">
+                        <span
+                          className="collaboration-member-name"
+                          style={nameColor ? { color: nameColor } : undefined}
+                        >
                           {bot.name}
                         </span>
                       </span>

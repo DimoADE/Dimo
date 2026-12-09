@@ -68,6 +68,14 @@ export const DEFAULT_MASTER_BOT_AVATAR: MemberBotAvatarConfig = {
   expression: 'neutral',
 };
 
+export function getBotNameColor(
+  avatar: Pick<MemberBotAvatarConfig, 'color'>
+): string | undefined {
+  return avatar.color.toLowerCase() === DEFAULT_MASTER_BOT_AVATAR.color
+    ? undefined
+    : avatar.color;
+}
+
 export const BOT_AVATAR_COLOR_PRESETS: ReadonlyArray<{
   id: string;
   label: string;

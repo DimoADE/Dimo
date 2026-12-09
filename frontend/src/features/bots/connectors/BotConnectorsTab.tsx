@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   KeyRound,
@@ -51,6 +52,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
+import { startGoogleSetup, startGuidedConnectorSetup } from '../api/botV2Api';
 import {
   bindingToImChannelView,
   buildBotImChannelBindingConfig,
@@ -65,6 +67,8 @@ import {
   readMcpTransportLabel,
   type BotImChannelView,
 } from './botConnectorAdapters';
+import { BotQuickConnectSection } from './BotQuickConnectSection';
+import type { GuidedConnectorProviderId } from './guidedConnectorProviders';
 import {
   WHO_CAN_ASK_POLICY_OPTIONS,
   parseConnectorTokenList,
@@ -92,6 +96,7 @@ export interface BotConnectorsTabProps {
   botName?: string;
   ownerKind?: ConnectorOwnerKind;
   showMcpSection?: boolean;
+  onJumpToChat?: () => void;
 }
 
 interface ImPolicyDraft {
@@ -106,10 +111,17 @@ export function BotConnectorsTab({
   botName,
   ownerKind = 'bot',
   showMcpSection = true,
+  onJumpToChat,
 }: BotConnectorsTabProps) {
   const { t } = useTranslation('bots');
   const { t: tSettings } = useTranslation('settings');
   const transport = useBackendTransport();
+  const queryClient = useQueryClient();
+  const [launchingProvider, setLaunchingProvider] =
+    useState<GuidedConnectorProviderId | null>(null);
+  const [guidedLaunchError, setGuidedLaunchError] = useState<string | null>(
+    null
+  );
   const {
     data: bindings = [],
     isLoading: loadingBindings,
@@ -168,6 +180,8 @@ export function BotConnectorsTab({
     setMcpToolDrafts({});
     setExpandedImBindingId(null);
     setImPolicyDraft(null);
+    setLaunchingProvider(null);
+    setGuidedLaunchError(null);
   }, [botId]);
 
   useEffect(() => {
@@ -651,6 +665,38 @@ export function BotConnectorsTab({
     }
   };
 
+  const handleLaunchGuidedConnector = useCallback(
+    async (providerId: GuidedConnectorProviderId) => {
+      setLaunchingProvider(providerId);
+      setGuidedLaunchError(null);
+      try {
+        if (providerId === 'google') {
+          const snapshot = await startGoogleSetup(transport, { botId });
+          queryClient.setQueryData(['bot_v2', 'google_setup', botId], snapshot);
+          await queryClient.invalidateQueries({
+            queryKey: ['bot_v2', 'google_setup', botId],
+          });
+        } else {
+          await startGuidedConnectorSetup(transport, {
+            botId,
+            provider: providerId,
+          });
+          await queryClient.invalidateQueries({
+            queryKey: ['bot_v2', 'connector_offers', botId],
+          });
+        }
+        onJumpToChat?.();
+      } catch (err) {
+        setGuidedLaunchError(
+          err instanceof Error ? err.message : t('connectors.actionError')
+        );
+      } finally {
+        setLaunchingProvider(null);
+      }
+    },
+    [botId, onJumpToChat, queryClient, t, transport]
+  );
+
   const actionError = upsertBinding.error ?? deleteBinding.error;
 
   return (
@@ -991,7 +1037,7 @@ export function BotConnectorsTab({
             )}
           </section>
 
-          {/* MCP Tools (Bot-scoped, reusing project Connector Marketplace) */}
+          {/* Connectors (Bot-scoped, reusing project Connector Marketplace) */}
           {showMcpSection ? (
             <section
               aria-label={t('connectors.section.mcp.title')}
@@ -1298,6 +1344,18 @@ export function BotConnectorsTab({
               embedded
               installedServers={botInstalledMcpServers}
               customAdapter={botMcpAdapter}
+              beforeGroupedSections={
+                ownerKind === 'bot' ? (
+                  <BotQuickConnectSection
+                    mcpBindings={mcpBindings}
+                    launchingProvider={launchingProvider}
+                    error={guidedLaunchError}
+                    onLaunch={(providerId) =>
+                      void handleLaunchGuidedConnector(providerId)
+                    }
+                  />
+                ) : undefined
+              }
             />
             </section>
           ) : null}

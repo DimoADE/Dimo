@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import {
   AlertCircle,
   Archive,
@@ -108,6 +109,7 @@ import {
   useGlobalGroupDetail,
   useGroupChatMessages,
   useGroupChatSessions,
+  useGroupInteractiveCards,
   useNewGroupChatSession,
   useSendGroupChat,
   useSwitchGroupChatSession,
@@ -116,6 +118,11 @@ import {
   type GroupChatSendAttachments,
   type GroupDispatchedTurn,
 } from './useGlobalGroups';
+import {
+  GroupInlineInteractiveCards,
+  type GroupWakeFailureNotice,
+} from './GroupInlineInteractiveCards';
+import { useBotHostEvents } from '@/features/bots/api/useBotHostEvents';
 
 interface GroupChatEntry {
   id: string;
@@ -125,6 +132,7 @@ interface GroupChatEntry {
   routedBotIds: string[];
   dispatchedTurns: GroupDispatchedTurn[];
   attachments?: GroupChatSendAttachments;
+  isInternalEvent?: boolean;
 }
 
 function normalizeGroupSendAttachments(
@@ -276,6 +284,7 @@ function GroupUserDeliveryTicks({
 type MemberReplyPhase = 'waiting' | 'replying' | 'completed';
 
 const TERMINAL_TURN_PHASES = new Set([
+  'settled',
   'completed',
   'failed',
   'cancelled',
@@ -682,7 +691,7 @@ const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
   );
 
   const isTerminalFromSideRows = useMemo(() => {
-    const { request } = conversationRuntimeStatus(liveTimeline.sideRows);
+    const { request } = conversationRuntimeStatus(effectiveSideRows);
     if (
       request &&
       request.turn_id === turn.turnId &&
@@ -691,7 +700,7 @@ const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
       return true;
     }
     return turnErrorMessage !== null;
-  }, [liveTimeline.sideRows, turn.turnId, turnErrorMessage]);
+  }, [effectiveSideRows, turn.turnId, turnErrorMessage]);
 
   const hasPendingInteraction =
     permissionStackItems.length > 0 || pendingQuestions.length > 0;
@@ -710,7 +719,7 @@ const GroupMemberTurnReply = memo(function GroupMemberTurnReply({
       Boolean(reply?.streaming) ||
       (isTimelineTurnInFlight(liveTimeline.timeline) &&
         (liveTimeline.currentTurnId === turn.turnId ||
-          !liveTimeline.currentTurnId)));
+          (!liveTimeline.currentTurnId && isLatestForConversation))));
 
   const phase: MemberReplyPhase = isTurnSettled
     ? 'completed'
@@ -909,6 +918,7 @@ export function GroupChatPanel({
   onOpenCustomize,
 }: GroupChatPanelProps) {
   const { t, i18n } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const transport = useBackendTransport();
   const historyQuery = useGroupChatMessages(groupId);
   const groupSessionsQuery = useGroupChatSessions(groupId);
@@ -1162,6 +1172,50 @@ export function GroupChatPanel({
     []
   );
 
+  const interactiveCardsQuery = useGroupInteractiveCards(groupId);
+  const [wakeFailures, setWakeFailures] = useState<GroupWakeFailureNotice[]>(
+    []
+  );
+
+  useEffect(() => {
+    setWakeFailures([]);
+  }, [groupId]);
+
+  useBotHostEvents({
+    enabled: Boolean(groupId),
+    onEvent: (event) => {
+      if (event.kind === 'internal_wake_failed' && event.groupId === groupId) {
+        setWakeFailures((prev) => [
+          ...prev.filter((item) => item.botId !== event.botId),
+          {
+            id: `${event.botId}:${event.eventKind}:${Date.now()}`,
+            botId: event.botId,
+            eventKind: event.eventKind,
+            reason: event.reason,
+            retryable: event.retryable,
+          },
+        ]);
+      }
+    },
+  });
+
+  const hasInteractiveCards = useMemo(() => {
+    const data = interactiveCardsQuery.data;
+    if (wakeFailures.length > 0) return true;
+    if (!data) return false;
+    return (
+      data.offers.length > 0 ||
+      data.googleSetupSnapshots.some(
+        (snap) => snap.run && snap.run.state !== 'cancelled'
+      ) ||
+      data.needsYouItems.some((item) => item.status === 'needs_you')
+    );
+  }, [interactiveCardsQuery.data, wakeFailures.length]);
+
+  const handleDismissWakeFailure = useCallback((id: string) => {
+    setWakeFailures((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
   const entries = useMemo<GroupChatEntry[]>(() => {
     const persisted = (historyQuery.data ?? []).map<GroupChatEntry>((msg) => ({
       id: msg.id,
@@ -1171,6 +1225,7 @@ export function GroupChatPanel({
       routedBotIds: msg.routedBotIds ?? [],
       dispatchedTurns: msg.dispatchedTurns ?? [],
       attachments: attachmentsByMessageId[`${groupId}:${msg.id}`],
+      isInternalEvent: Boolean(msg.isInternalEvent),
     }));
     if (pendingEntries.length === 0) {
       return persisted;
@@ -1252,7 +1307,13 @@ export function GroupChatPanel({
   useLayoutEffect(() => {
     if (!stickToBottomRef.current) return;
     pinLogToBottom('auto');
-  }, [groupId, entries.length, pinLogToBottom]);
+  }, [
+    groupId,
+    entries.length,
+    interactiveCardsQuery.data,
+    wakeFailures.length,
+    pinLogToBottom,
+  ]);
 
   useLayoutEffect(() => {
     const logEl = logRef.current;
@@ -1442,6 +1503,7 @@ export function GroupChatPanel({
 
   const openEntryContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>, entry: GroupChatEntry) => {
+      if (entry.isInternalEvent) return;
       event.preventDefault();
       event.stopPropagation();
       const replyPreview =
@@ -1667,7 +1729,8 @@ export function GroupChatPanel({
       <section
         aria-label={t('groups.chat.title')}
         className="collaboration-thread flex h-full min-h-0 flex-1 flex-col"
-        data-floating-capsule="true"
+        data-floating-capsule={inCanvasHeader ? undefined : 'true'}
+        data-header-member-bar={inCanvasHeader ? 'external' : undefined}
         data-testid="group-chat-panel"
       >
         <div className="collaboration-thread-body relative">
@@ -2004,12 +2067,39 @@ export function GroupChatPanel({
                       </button>
                     ))}
                   </div>
+                  {hasInteractiveCards ? (
+                    <div className="w-full text-left">
+                      <GroupInlineInteractiveCards
+                        groupId={groupId}
+                        snapshot={interactiveCardsQuery.data}
+                        botsById={botsById}
+                        avatarVersion={avatarVersion}
+                        wakeFailures={wakeFailures}
+                        onDismissWakeFailure={handleDismissWakeFailure}
+                        onRetryWakeFailure={(failure) => {
+                          const targetBot = botsById.get(failure.botId);
+                          const handle =
+                            targetBot?.slug || targetBot?.name || failure.botId;
+                          handleDismissWakeFailure(failure.id);
+                          void handleSend(
+                            t('chat.internalWakeRetryGroupPrompt', {
+                              handle,
+                              defaultValue: `@${handle} please continue from the latest update.`,
+                            })
+                          ).catch(() => undefined);
+                        }}
+                      />
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ) : (
               <div ref={contentRef} className="collaboration-thread-content">
                 {entries.map((entry, entryIndex) => {
                   const totalTurns = entry.dispatchedTurns.length;
+                  if (entry.isInternalEvent && totalTurns === 0) {
+                    return null;
+                  }
                   const completedTurns = entry.dispatchedTurns.filter(
                     (turn) =>
                       replyPhases[`${turn.botId}:${turn.turnId}`] === 'completed'
@@ -2027,9 +2117,13 @@ export function GroupChatPanel({
                       className="collaboration-message"
                       data-testid={`group-chat-msg-${entry.id}`}
                       data-message-id={entry.id}
-                      onContextMenu={(event) => openEntryContextMenu(event, entry)}
+                      onContextMenu={
+                        entry.isInternalEvent
+                          ? undefined
+                          : (event) => openEntryContextMenu(event, entry)
+                      }
                     >
-                      {hasText ? (
+                      {entry.isInternalEvent ? null : hasText ? (
                         <>
                           {entryHasAttachments && entry.attachments ? (
                             <div className="mb-1.5">
@@ -2091,7 +2185,8 @@ export function GroupChatPanel({
                         </div>
                       )}
 
-                      {entry.deliveryStatus === 'delivered' ? (
+                      {!entry.isInternalEvent &&
+                      entry.deliveryStatus === 'delivered' ? (
                         <ul className="collaboration-receipts">
                           <li className="collaboration-receipt">
                             <span>
@@ -2155,6 +2250,25 @@ export function GroupChatPanel({
                     </article>
                   );
                 })}
+                <GroupInlineInteractiveCards
+                  groupId={groupId}
+                  snapshot={interactiveCardsQuery.data}
+                  botsById={botsById}
+                  avatarVersion={avatarVersion}
+                  wakeFailures={wakeFailures}
+                  onDismissWakeFailure={handleDismissWakeFailure}
+                  onRetryWakeFailure={(failure) => {
+                    const targetBot = botsById.get(failure.botId);
+                    const handle = targetBot?.slug || targetBot?.name || failure.botId;
+                    handleDismissWakeFailure(failure.id);
+                    void handleSend(
+                      t('chat.internalWakeRetryGroupPrompt', {
+                        handle,
+                        defaultValue: `@${handle} please continue from the latest update.`,
+                      })
+                    ).catch(() => undefined);
+                  }}
+                />
               </div>
             )}
           </div>

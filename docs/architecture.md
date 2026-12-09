@@ -142,7 +142,7 @@ Under **Everything is a Plugin** ([ADR-0046](adr/0046-full-stack-plugin-platform
 | `crates/bots` | File-first Bot Homes (`~/.dimo/bots/<slug>/`), global GroupSpaces (`~/.dimo/groups/<slug>/`), `BotItem` & `BotWorkerRun` orchestrator, 4-tier Guarded Memory (`SecretScanner`, Re-add Guard, Tidy-Up), and per-Bot connector/account bindings. |
 | `crates/conversations` | SQLite single-authority Turn lifecycle, `StreamingThrottleCoalescer`, `DirtyRowMap` projections, durable input queue, Turn Steering, and deterministic cross-agent handoff. |
 | `crates/delegation` & `crates/delegation-proto` | Broker, spawner, cross-Host delegation engine, and wire protocol for agent-to-agent delegation. |
-| `crates/dimo-mcp` (`dimo-mcp`) | Unified Host-managed stdio/HTTP MCP companion (`Dimo-superagent-mcp`) exposing Bot Coordinator/Worker, delegation, Pulse, `workflow_*` authoring/debug, and `dimo.session-enhance` tools to agent sessions. |
+| `crates/dimo-mcp` (`dimo-mcp`) | Unified Host-managed stdio/HTTP MCP companion (`Dimo-superagent-mcp`) exposing Bot Coordinator/Worker, delegation, built-in browser (`browser_*`), Pulse, `workflow_*` authoring/debug, and `dimo.session-enhance` tools to agent sessions. |
 | `crates/pulse` | Event-driven automation engine: `EventEnvelope` bus, `StandardWebhookGateway`, source normalizers, bounded AST filters, 3-layer anti-loop & mandate guards, and `TemporalSource`. |
 | `crates/workflows` | Immutable Dual-Primitive DAG `WorkflowDefinition` compiler, checkpointed `WorkflowRun` state machine, `WorkflowGraphPatch`, debug runs, and run subscriptions. |
 | `crates/automation` | Single-owner lease scheduler, due-claim transactions, recovery reconciliation, and worktree/disk retention GC. |
@@ -150,7 +150,7 @@ Under **Everything is a Plugin** ([ADR-0046](adr/0046-full-stack-plugin-platform
 | `crates/plugin-sdk` | Rust Worker SDK for authoring native Dimo v4 plugin workers. |
 | `crates/tool-runtime` | Deterministic CLI/binary runtime resolution, SHA-256 verification, bounded health probing, and reference-counted installation locks. |
 | `crates/artifacts` | File-backed artifact identity tracking and reference-counted `ArtifactPreviewLease` lifecycle. |
-| `crates/browser-host` | Embedded browser tab lifecycle, cookie persistence, DOM element inspection, and `ElectronNativeTabs` preview bridge. |
+| `crates/browser-host` | First-class built-in browser engine: tab lifecycle, settings & profile persistence, DOM element inspection, native `browser.*` HostCommands, in-process `browser_*` MCP tools, and `ElectronNativeTabs` preview bridge. |
 | `crates/git` | Domain-split Git engine (worktrees, diffs, branches, remotes, 3-way conflict resolution, commit stats) over `git2` + CLI fallback. |
 | `crates/services` | Workspace orchestration, filesystem watcher, fuzzy file ranking, PR monitoring, chat channels, config, and approvals. |
 | `crates/db` | SQLite persistence layer (`WritePool(1)` / `ReadPool(4)` / `CommitVisibilityFence`), SQLx migrations, and offline `.sqlx` query cache. |

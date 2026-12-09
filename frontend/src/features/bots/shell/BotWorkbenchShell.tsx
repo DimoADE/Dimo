@@ -5,6 +5,7 @@ import {
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
 import type { BotConnectorOffer, BotRecord, BotStatus } from 'shared/types';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import {
   DEFAULT_MASTER_BOT_AVATAR,
   MemberBotAvatar,
@@ -126,6 +127,7 @@ export function BotWorkbenchShell({
   className,
 }: BotWorkbenchShellProps) {
   const { t } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const avatar = useBotAvatar(bot.id, bot.name);
   const [internalSection, setInternalSection] =
     useState<GlassCapsuleSectionId | null>(
@@ -377,7 +379,7 @@ export function BotWorkbenchShell({
           <MemberBotAvatar
             config={avatar}
             sessionActive={badgeCounts.runningWorkers > 0}
-            className="h-7 w-7"
+            className={inCanvasHeader ? 'h-5 w-5' : 'h-7 w-7'}
             data-testid={`bot-header-avatar-${bot.id}`}
           />
         }
@@ -423,7 +425,12 @@ export function BotWorkbenchShell({
         </div>
 
         {activeSection === 'tasks' && (
-          <div className="relative h-full overflow-y-auto px-4 pb-8 pt-16">
+          <div
+            className={cn(
+              'relative h-full overflow-y-auto px-4 pb-8',
+              inCanvasHeader ? 'pt-4' : 'pt-16'
+            )}
+          >
             <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-3">
               <div
                 data-testid="bot-tasks-header"
@@ -474,7 +481,6 @@ export function BotWorkbenchShell({
               ) : (
                 <BotItemsWorkersTab
                   botId={bot.id}
-                  botName={bot.name}
                   selectedItemId={selectedItemId}
                   onOpenConversation={
                     onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
@@ -488,7 +494,12 @@ export function BotWorkbenchShell({
         )}
 
         {activeSection === 'files' && (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4 pt-16">
+          <div
+            className={cn(
+              'flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4',
+              inCanvasHeader ? 'pt-4' : 'pt-16'
+            )}
+          >
             <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col gap-3">
               {renderFilesTab ? (
                 <>
@@ -539,6 +550,7 @@ export function BotWorkbenchShell({
             isUpdatingStatus={updateBotMutation.isPending}
             onStatusChange={(nextStatus) => void handleStatusChange(nextStatus)}
             onOpenDelete={() => setDeleteOpen(true)}
+            onJumpToChat={() => selectSection(null)}
             renderConnectors={
               renderConnectorsTab
                 ? () => renderConnectorsTab({ bot })

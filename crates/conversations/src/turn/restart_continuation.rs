@@ -438,6 +438,8 @@ fn build_continue_payload(
         provider_instance_id: original
             .and_then(|payload| payload.provider_instance_id.clone())
             .or_else(|| session.provider_instance_id.clone()),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     }
 }
 
@@ -488,6 +490,8 @@ fn build_original_retry_payload(
         internal_prompt_contributions: Vec::new(),
         collaboration_origin: None,
         provider_instance_id: session.provider_instance_id.clone(),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     })
 }
 

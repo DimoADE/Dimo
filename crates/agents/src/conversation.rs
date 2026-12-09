@@ -55,6 +55,18 @@ pub enum ContinuationPolicy {
     Fresh,
 }
 
+/// Visibility of a submitted conversation input in user-facing timelines and previews.
+/// `InternalEvent` wakes the agent (and is durably recorded in `conversation_events`)
+/// without rendering a visible user bubble in `conversation_timeline_rows`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConversationInputVisibility {
+    #[default]
+    User,
+    InternalEvent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -99,6 +111,15 @@ pub struct ConversationInputPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub provider_instance_id: Option<String>,
+    /// Whether this input renders a user bubble in the timeline or is a silent internal wake.
+    #[serde(default)]
+    #[ts(as = "Option<ConversationInputVisibility>", optional)]
+    pub visibility: ConversationInputVisibility,
+    /// Structured discriminator for `visibility == InternalEvent` (e.g. `google_setup_wake`,
+    /// `needs_you_resolved`, `worker_settled`, `pulse_automation`, `bootstrap`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub internal_event_kind: Option<String>,
 }
 
 /// Who posted a collaboration-space delivery that became this conversation
@@ -975,8 +996,32 @@ impl ConversationError {
         }
     }
 
+    pub fn is_quota_or_rate_limit(&self) -> bool {
+        if self.kind == ConversationTurnErrorKind::RateLimited {
+            return true;
+        }
+        if self
+            .code
+            .as_deref()
+            .is_some_and(|code| BILLING_ERROR_CODES.contains(&code))
+        {
+            return true;
+        }
+        if let Some(raw) = self.raw.as_ref()
+            && (structured_http_status(raw) == Some(402)
+                || structured_error_code(raw)
+                    .as_deref()
+                    .is_some_and(|code| BILLING_ERROR_CODES.contains(&code)))
+        {
+            return true;
+        }
+        false
+    }
+
     pub fn with_cached_plan_usage(mut self, agent_id: Option<&crate::AgentId>) -> Self {
-        if let Some(agent_id) = agent_id {
+        if self.is_quota_or_rate_limit()
+            && let Some(agent_id) = agent_id
+        {
             self.plan_usage = crate::cached_plan_usage(agent_id);
         }
         self
@@ -1303,6 +1348,10 @@ pub enum ConversationEvent {
             alias = "pluginActions"
         )]
         workflow_refs: Vec<ConversationWorkflowRef>,
+        #[serde(default)]
+        visibility: ConversationInputVisibility,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        internal_event_kind: Option<String>,
     },
     UserTurnQueued,
     UserTurnStarted,
@@ -1597,5 +1646,36 @@ mod error_classification_tests {
             classify_turn_error(Some("model_not_found"), None),
             ConversationTurnErrorKind::ServiceError
         );
+    }
+
+    #[test]
+    fn only_quota_and_rate_limit_errors_attach_plan_usage() {
+        let service_err = super::ConversationError::new(
+            "thread-store conflict",
+            Some("internal_error".into()),
+            None,
+        );
+        assert!(!service_err.is_quota_or_rate_limit());
+
+        let busy_err = super::ConversationError::new(
+            "thread-store conflict: already has an active writer",
+            Some("session_busy".into()),
+            None,
+        );
+        assert!(!busy_err.is_quota_or_rate_limit());
+
+        let rate_limited = super::ConversationError::new(
+            "too many requests",
+            None,
+            Some(json!({ "http_status": 429 })),
+        );
+        assert!(rate_limited.is_quota_or_rate_limit());
+
+        let billing = super::ConversationError::new(
+            "insufficient quota",
+            Some("insufficient_quota".into()),
+            None,
+        );
+        assert!(billing.is_quota_or_rate_limit());
     }
 }

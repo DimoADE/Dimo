@@ -61,7 +61,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
       const slashNames = slashCommandRegistry.getAll().map((s) => s.name);
       expect(slashNames).toEqual(
         expect.arrayContaining([
-          'browse',
           'office-summary',
           'workflow',
           'science-literature',
@@ -85,7 +84,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
 
       // Verify services provided by monorepo plugins
       expect(serviceContainer.has('dimo.session-enhance')).toBe(true);
-      expect(serviceContainer.has('dimo.browser')).toBe(true);
       expect(serviceContainer.has('dimo.office')).toBe(true);
       expect(serviceContainer.has('dimo.workflow-creator')).toBe(true);
       expect(serviceContainer.has('dimo.science')).toBe(true);
@@ -95,9 +93,6 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
       expect(serviceContainer.has('dimo.prompt-enhancer')).toBe(true);
 
       // Verify in-process React views registered natively onto the v2 foundation
-      expect(
-        settingsPageRegistry.get('dimo.browser:browser-settings')?.component
-      ).toBeTypeOf('function');
       expect(
         settingsPageRegistry.get('dimo-plugin-computer-use:computer-use')
           ?.component
@@ -112,10 +107,7 @@ describe('Phase 3: Monorepo Official Plugins, Host Provider Services & Cross-Plu
           .filter((page) => !page.builtin && !page.id.startsWith('builtin:'))
           .map((page) => `${page.pluginId}:${page.id}`)
           .sort()
-      ).toEqual([
-        'dimo-plugin-computer-use:computer-use',
-        'dimo.browser:browser-settings',
-      ]);
+      ).toEqual(['dimo-plugin-computer-use:computer-use']);
     } finally {
       fetchSpy.mockRestore();
     }

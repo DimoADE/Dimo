@@ -318,6 +318,279 @@
       "confirmBind": "I confirm connecting this bot to {{kind}}",
       "error": "Failed to bind connector to this bot."
     },
+    "guidedConnector": {
+      "connectKicker": "Connect {{provider}}",
+      "stepProgress": "Step {{current}} of {{total}}",
+      "step1Title": "How should we set this up?",
+      "step1Subtitle": "You will create your own {{provider}} app so your credentials stay on your computer.",
+      "modes": {
+        "assist": {
+          "title": "Do it for me",
+          "subtitle": "Have {{botName}} click through it for you"
+        },
+        "guideInApp": {
+          "title": "Guide me here",
+          "subtitle": "You click inside Dimo"
+        },
+        "guideExternal": {
+          "title": "Guide me in my browser",
+          "subtitle": "You click in your browser"
+        }
+      },
+      "modeChosen": "You chose \"{{mode}}\"",
+      "change": "Change",
+      "step2Title": "Which {{provider}} services should I use?",
+      "googleContactsNote": "Regardless of selection, I can look up contacts by name. You can add more services anytime.",
+      "continue": "Continue",
+      "servicesChosen": "Selected: {{services}}",
+      "step3Title": "Finish {{provider}} setup & sign in",
+      "step3Subtitle": "Credentials are encrypted in your local Host Vault and never sent to chat history.",
+      "assistStart": "Let {{botName}} set this up",
+      "assistRunning": "{{botName}} is assisting",
+      "openConsoleInApp": "Open {{console}} in Dimo",
+      "openConsoleExternal": "Open {{console}} in Browser",
+      "askBotToGuide": "Walk me through it ({{botName}})",
+      "enableApisHint": "Enable these Google APIs in your project:",
+      "authTabOAuth": "OAuth App",
+      "authTabToken": "API Token",
+      "redirectUriLabel": "Authorized Redirect URI",
+      "copy": "Copy",
+      "copied": "Copied",
+      "importJsonButton": "Import client_secret.json",
+      "importJsonHint": "Or paste JSON directly into Client ID",
+      "jsonImported": "Loaded Client ID and Client Secret from JSON.",
+      "jsonInvalid": "Could not find client_id in this JSON file. Please export an OAuth Client JSON from Google Cloud Console.",
+      "clientIdRequired": "Please enter the OAuth Client ID first.",
+      "clientSecretRequired": "Please enter the OAuth Client Secret.",
+      "authorizeButton": "Sign in & Connect {{provider}}",
+      "waitingForOAuth": "Waiting for {{provider}} sign-in in browser…",
+      "reopenAuth": "Re-open",
+      "oauthFailed": "Authorization did not complete. Please retry.",
+      "oauthStartError": "Failed to start OAuth authorization.",
+      "startError": "Failed to start connector setup",
+      "openTokenPage": "Create Token",
+      "tokenRequired": "Please paste a valid API token.",
+      "verifyTokenButton": "Verify & Connect {{provider}}",
+      "tokenConnectError": "Failed to verify token.",
+      "connectedTitle": "Connected {{provider}}",
+      "console": {
+        "google": "Google Cloud Console",
+        "slack": "Slack API Apps",
+        "linear": "Linear OAuth Applications",
+        "github": "GitHub Developer Settings"
+      },
+      "tokenHint": {
+        "slack": "Paste a Slack Bot Token (xoxb-) or User Token (xoxp-) from your Slack App OAuth & Permissions page.",
+        "linear": "Create a Personal API Key in Linear Settings → Account → Security & Access.",
+        "github": "Create a Personal Access Token (classic or fine-grained) in GitHub Developer Settings."
+      },
+      "services": {
+        "google": {
+          "gmail": {
+            "label": "Gmail",
+            "description": "Search and read emails, draft replies, and send with your approval"
+          },
+          "calendar": {
+            "label": "Google Calendar",
+            "description": "View, create, and adjust calendar events"
+          },
+          "drive": {
+            "label": "Drive, Docs & Sheets",
+            "description": "Find, read, and edit Drive files, Docs & Sheets"
+          }
+        },
+        "slack": {
+          "channelsRead": {
+            "label": "Channels & History",
+            "description": "List channels, browse members, and read conversation history"
+          },
+          "chatWrite": {
+            "label": "Post Messages",
+            "description": "Send messages and thread replies to channels"
+          },
+          "search": {
+            "label": "Workspace Search",
+            "description": "Search messages across accessible Slack channels"
+          }
+        },
+        "linear": {
+          "read": {
+            "label": "Read Issues & Teams",
+            "description": "Search issues, inspect issue details, and list Linear teams"
+          },
+          "write": {
+            "label": "Create & Update Issues",
+            "description": "Create issues, update fields, and add comments"
+          }
+        },
+        "github": {
+          "repoRead": {
+            "label": "Repositories & Files",
+            "description": "List repositories and read files from branches"
+          },
+          "issuesPrs": {
+            "label": "Issues & Pull Requests",
+            "description": "Search, inspect, create issues, list PRs, and post comments"
+          },
+          "actions": {
+            "label": "GitHub Actions",
+            "description": "Inspect CI workflow runs and statuses"
+          }
+        }
+      }
+    },
+    "serviceOffer": {
+      "eyebrow": "Connect service",
+      "notNow": "Not now",
+      "connect": "Connect {{provider}}",
+      "connected": "Connected",
+      "settingUp": "Setting up",
+      "descriptions": {
+        "google": "Let this assistant work in your Gmail, Calendar, and Drive, and trigger automations on new mail",
+        "slack": "Let this assistant read channels, reply to threads, and search your workspace",
+        "linear": "Let this assistant inspect and create issues, update statuses, and track team work",
+        "github": "Let this assistant inspect repositories, issues, pull requests, and Actions workflows"
+      }
+    },
+    "googleSetup": {
+      "continuedFurtherDown": "Continued further down.",
+      "importConfigFile": "Import config file",
+      "notNow": "Not now",
+      "change": "Change",
+      "chosenReceipt": "You chose \"{{value}}\"",
+      "path": {
+        "kicker": "Connect Google",
+        "title": "How should we set this up?",
+        "subtitle": "You will create your own Google app so your sign-in stays on your computer",
+        "doItForMe": "Do it for me",
+        "doItForMeDesc": "Have {{botName}} click through it for you",
+        "guideHere": "Guide me here",
+        "guideHereDesc": "You click inside Dimo",
+        "guideBrowser": "Guide me in my browser",
+        "guideBrowserDesc": "You click in your browser",
+        "importedLabel": "Import config file"
+      },
+      "account": {
+        "kicker": "Connect Google",
+        "title": "Which Google account should we use?",
+        "subtitle": "Choose the account you use in Google Cloud",
+        "useOther": "Use another account",
+        "workBadge": "Work",
+        "personalBadge": "Personal"
+      },
+      "services": {
+        "kicker": "Connect Google",
+        "title": "Which Google services should I use?",
+        "contactsNote": "Regardless of selection, I can look up contacts by name. You can add more services anytime",
+        "continue": "Continue"
+      },
+      "progress": {
+        "title": "Setting up Google",
+        "statusWorking": "Working",
+        "statusNeedsUser": "Waiting for you",
+        "statusDone": "Done",
+        "statusStopped": "Stopped",
+        "statusPaused": "Paused",
+        "byYou": "You",
+        "letMeDoThis": "Let me do this one",
+        "stopSetup": "Stop setup",
+        "switchAccount": "Switch account",
+        "importKeyFile": "Import key file",
+        "steps": {
+          "account": "Sign in to Google",
+          "project": "Create a project",
+          "apis": "Turn on {{services}}",
+          "apisFallback": "Turn on selected services",
+          "branding": "Set up Google sign-in screen",
+          "links": "Add app links",
+          "publish": "Publish app",
+          "client": "Create app key",
+          "connect": "Connect and check"
+        }
+      },
+      "step": {
+        "yourTurn": "Your turn",
+        "stepCount": "Step {{current}} of {{total}}",
+        "watchingPage": "Watching page",
+        "openInBrowser": "Open in browser",
+        "openInDimo": "Open in Dimo",
+        "done": "Done",
+        "takeOverFromHere": "Take over from here",
+        "scanDownloads": "Import from Downloads",
+        "importKeyFile": "Import key file",
+        "privacyUrlLabel": "Privacy policy URL",
+        "termsUrlLabel": "Terms of service URL",
+        "copy": "Copy",
+        "copied": "Copied",
+        "instructions": {
+          "account": "Sign in to Google Cloud Console with the Google account you want to connect.",
+          "project": "Create a new Google Cloud project or choose an existing one.",
+          "apis": "Click Next and Enable to turn on the selected Google APIs.",
+          "branding": "Enter app name and contact email, check the Google API Services User Data Policy box yourself, and save.",
+          "links": "Add Privacy Policy and Terms of Service links on the Branding page and save.",
+          "publish": "Open Audience and click Publish App to confirm.",
+          "client": "Create a Desktop app OAuth client and click Download JSON to save the key file.",
+          "connect": "Sign in with Google below to finish connecting."
+        }
+      },
+      "connect": {
+        "kicker": "Connect Google",
+        "title": "Sign in to your Google account",
+        "subtitle": "Credentials stay encrypted in your local Host Vault and never enter chat history.",
+        "signInButton": "Sign in with Google",
+        "waiting": "Waiting for Google sign-in in your browser…",
+        "reopen": "Re-open",
+        "signedInReceipt": "Signed in as {{email}}",
+        "checking": "Checking Google services…"
+      },
+      "connected": {
+        "title": "Google connected",
+        "canUse": "{{botName}} can now use {{services}}",
+        "addMoreServices": "Add more services",
+        "recheck": "Check again"
+      },
+      "blocker": {
+        "stoppedTitle": "Setup stopped",
+        "stoppedBody": "You can resume where you left off or start over anytime.",
+        "pausedTitle": "Setup paused",
+        "pausedBody": "The last step hit a snag. Resume or start over to try again.",
+        "needsUserTitle": "Your turn on this step",
+        "needsUserBody": "Click Done when ready, or hand it back.",
+        "noKeyTitle": "App key file not found yet",
+        "noKeyBody": "Make sure client_secret_*.json finished downloading, or import the key file manually.",
+        "keyGoneTitle": "App key is no longer valid",
+        "keyGoneBody": "Google rejected this OAuth client. Make a new key or import a valid key file.",
+        "keyOtherProjectTitle": "Key belongs to a different project",
+        "keyOtherProjectBody": "The imported key file doesn't match the Google Cloud project created in this run.",
+        "otherAccountTitle": "Signed in with a different account",
+        "otherAccountBody": "You signed in as {{signedIn}}, but selected {{wanted}} earlier.",
+        "signedOutTitle": "Google sign-in expired",
+        "signedOutBody": "Sign in again to refresh Google access.",
+        "needsPermissionTitle": "Some permissions are missing",
+        "needsPermissionBody": "Access was not granted for: {{services}}.",
+        "apiOffTitle": "Some Google APIs are still turned off",
+        "apiOffBody": "Enable {{apis}} in Google Cloud, then check again.",
+        "adminBlockedTitle": "Blocked by workspace administrator",
+        "adminBlockedBody": "Share the OAuth Client ID below with your Google Workspace admin to mark this app trusted.",
+        "checkFailedTitle": "Could not verify services",
+        "checkFailedBody": "Google readiness check failed temporarily. Please try again.",
+        "actions": {
+          "resume": "Resume",
+          "startOver": "Start over",
+          "redoClient": "Make a new key",
+          "importKey": "Import key file",
+          "keepAccount": "Keep {{email}}",
+          "signInWanted": "Sign in as {{email}}",
+          "signInAgain": "Sign in again",
+          "allowServices": "Allow {{services}}",
+          "continueWithout": "Continue without them",
+          "openApi": "Open API settings",
+          "recheck": "Check again",
+          "copyAdmin": "Copy note for admin",
+          "copiedAdmin": "Copied for admin"
+        }
+      }
+    },
     "onboarding": {
       "supervisorSummary": "Coordinates work across your workspace, dispatches workers, and keeps decisions moving.",
       "botSummary": "Dedicated assistant with its own memory, files, and task execution.",
@@ -346,6 +619,13 @@
       "heading": "{{count}} task(s) need your decision",
       "openInTasks": "Open in Tasks"
     },
+    "needsYouInline": {
+      "expand": "Show {{count}} more pending confirmation(s)",
+      "collapse": "Show fewer ({{count}} pending)"
+    },
+    "internalWakeFailed": "{{bot}} could not resume automatically: {{reason}}",
+    "internalWakeRetryPrompt": "Please continue from the latest update.",
+    "internalWakeRetryGroupPrompt": "@{{handle}} please continue from the latest update.",
     "contextFooter": {
       "localHost": "Local Host",
       "hostReadonlyTitle": "Current host (read-only): {{host}}",
@@ -728,9 +1008,9 @@
     "emptyChannelsHint": "Bind a Telegram, Feishu, Weixin, or QQ channel independently for this bot.",
     "section": {
       "mcp": {
-        "title": "MCP Tools",
+        "title": "Connectors",
         "desc": "External tools exposed only to this bot.",
-        "empty": "No MCP tools connected"
+        "empty": "No connectors connected"
       },
       "im": {
         "title": "Messaging Channels",
@@ -749,6 +1029,18 @@
       "other": {
         "title": "Other Integrations",
         "desc": "Additional connected services."
+      }
+    },
+    "guided": {
+      "title": "Quick Connect",
+      "connect": "Connect",
+      "reconfigure": "Reconfigure",
+      "connected": "Connected",
+      "descriptions": {
+        "google": "Gmail, Google Calendar, Drive, Docs, Sheets & Contacts",
+        "slack": "Channels, messages, replies, and workspace search",
+        "linear": "Issues, teams, status updates, and comments",
+        "github": "Repositories, issues, pull requests, and Actions"
       }
     },
     "platforms": {
@@ -1087,7 +1379,7 @@
     },
     "createDialog": {
       "title": "New Group",
-      "description": "Bring multiple bots together with shared items, charter rules, and coordination.",
+      "description": "Bring multiple bots together to collaborate on shared tasks.",
       "nameLabel": "Group name",
       "namePlaceholder": "e.g. Release Engineering",
       "slugLabel": "Folder name (optional)",
@@ -1096,7 +1388,7 @@
       "tagLabel": "Group tag",
       "tagNone": "None",
       "governanceLabel": "Governance mode",
-      "initialMembers": "Initial member bots ({{count}})",
+      "initialMembers": "Initial members ({{count}})",
       "noAvailableBots": "No available bots yet. Create a bot first.",
       "noBotsHelper": "A group requires at least one active member bot. Create a bot first to enable group creation.",
       "membersRequiredHint": "Select at least one member bot below to create this group.",

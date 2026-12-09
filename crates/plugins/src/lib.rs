@@ -92,8 +92,8 @@ pub use grants::{
     validate_no_parent_dir_str,
 };
 pub use host_call::{
-    HOST_CALL_PLUGIN_ID_ENV, HOST_CALL_TOKEN_ENV, HOST_CALL_URL_ENV, PluginHostCall,
-    PluginHostCallContext, attach_host_call_env, bind_packaged_stdio_paths,
+    HOST_CALL_PLUGIN_ID_ENV, HOST_CALL_STATE_FILE_ENV, HOST_CALL_TOKEN_ENV, HOST_CALL_URL_ENV,
+    PluginHostCall, PluginHostCallContext, attach_host_call_env, bind_packaged_stdio_paths,
     prepare_plugin_mcp_projection, spawnable_fs_path, strip_mcp_advertisement_fields,
 };
 pub use host_capability_broker::{

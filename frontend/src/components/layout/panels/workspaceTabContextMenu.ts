@@ -11,7 +11,7 @@ import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { agentManagementApi } from '@/features/agent-management';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
-import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
+import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import {
   contributionMetadata,
   pluginContributionCatalogQueryKey,
@@ -635,7 +635,7 @@ export function useWorkspaceEditorTabMenu(
       const pluginPanels = (catalogData?.items ?? []).filter(
         (item) => item.kind === 'app_panel'
       );
-      const browser = findHostBrowserContribution(pluginPanels);
+      const browser = resolveHostBrowserContribution(pluginPanels);
 
       const panels = current.panels;
       const closePanel = (panel: (typeof panels)[number]) => {

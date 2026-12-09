@@ -307,6 +307,7 @@ export function FileTreeNodeList({
   return (
     <div
       className="file-tree-list"
+      data-overlay-scrollbar="off"
       onClick={(event) => {
         if (event.target !== event.currentTarget) {
           return;

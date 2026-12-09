@@ -35,24 +35,24 @@ describe('PluginMarketplaceLogo', () => {
     expect(container.querySelector('.product-plugin-card-initials')).toBeNull();
   });
 
-  it('does not use Puzzle for browser or pluginDevelopment official keys', () => {
-    const browser = render(
+  it('does not use Puzzle for office or pluginDevelopment official keys', () => {
+    const office = render(
       <PluginMarketplaceLogo
         listing={listing({
           owner: 'dimo',
-          pluginName: 'browser',
-          offlinePluginId: 'dimo.browser',
+          pluginName: 'office',
+          offlinePluginId: 'dimo.office',
         })}
-        displayName="Browser"
+        displayName="Office"
       />
     );
     expect(
-      browser.container.querySelector('[data-official="browser"]')
+      office.container.querySelector('[data-official="office"]')
     ).not.toBeNull();
     expect(
-      browser.container.querySelector('[data-official="hostChrome"]')
+      office.container.querySelector('[data-official="hostChrome"]')
     ).toBeNull();
-    browser.unmount();
+    office.unmount();
 
     const pluginDev = render(
       <PluginMarketplaceLogo

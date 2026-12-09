@@ -141,7 +141,7 @@ describe('SessionCanvasDock', () => {
     expect(menu).toHaveTextContent('画布');
     expect(menu).toHaveTextContent('功能');
     expect(menu).toHaveTextContent('终端');
-    expect(menu).not.toHaveTextContent('浏览器');
+    expect(menu).toHaveTextContent('浏览器');
     expect(menu).not.toHaveTextContent('会话详情');
     expect(menu).not.toHaveTextContent('信息');
   });

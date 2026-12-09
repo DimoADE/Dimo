@@ -373,6 +373,8 @@ impl TryFrom<GroupChatMessageV2SqlRow> for GroupChatMessageRecord {
                     reason: err.to_string(),
                 }
             })?;
+        let is_internal_event = row.sender_name.as_deref()
+            == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
         Ok(Self {
             id: row.id,
             group_id: row.group_id,
@@ -381,6 +383,7 @@ impl TryFrom<GroupChatMessageV2SqlRow> for GroupChatMessageRecord {
             routed_bot_ids,
             dispatched_turns,
             created_at: row.created_at,
+            is_internal_event,
         })
     }
 }
@@ -421,6 +424,8 @@ impl GroupChatMessageV2Db {
         .execute(pool)
         .await?;
 
+        let is_internal_event = input.sender_name.as_deref()
+            == Some(api_types::bot_v2::GROUP_INTERNAL_EVENT_SENDER);
         Ok(GroupChatMessageRecord {
             id: input.id,
             group_id: input.group_id,
@@ -429,6 +434,7 @@ impl GroupChatMessageV2Db {
             routed_bot_ids: input.routed_bot_ids,
             dispatched_turns: input.dispatched_turns,
             created_at: now,
+            is_internal_event,
         })
     }
 

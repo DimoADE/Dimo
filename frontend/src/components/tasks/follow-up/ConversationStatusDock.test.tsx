@@ -84,8 +84,10 @@ describe('ConversationStatusDock', () => {
     });
     fireEvent.click(reloadButton);
     expect(onResend).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(reloadButton).not.toBeDisabled());
-    expect(onReload).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByText('Agent 连接已断开')).not.toBeInTheDocument()
+    );
   });
 
   it('keeps warning details collapsed until the user asks to inspect them', () => {

@@ -1,6 +1,7 @@
 //! Product commands that Settings, composer, and session extras call on Host.
 //! Implementations wrap the same services the desktop used to invoke locally.
 
+pub(crate) mod browser;
 mod chat;
 pub(crate) mod config;
 mod git_cli_install;
@@ -127,6 +128,10 @@ pub(crate) fn handles(command: DomainCommand) -> bool {
             | DomainCommand::CrashReportsList
             | DomainCommand::CrashReportRead
             | DomainCommand::CrashReportDelete
+            | DomainCommand::BrowserDispatch
+            | DomainCommand::BrowserSettingsGet
+            | DomainCommand::BrowserSettingsUpdate
+            | DomainCommand::BrowserCapabilities
     )
 }
 
@@ -248,6 +253,10 @@ pub(crate) async fn dispatch(
         DomainCommand::CrashReportsList => system::crash_reports_list().await,
         DomainCommand::CrashReportRead => system::crash_report_read(args).await,
         DomainCommand::CrashReportDelete => system::crash_report_delete(args).await,
+        DomainCommand::BrowserDispatch => browser::dispatch(domains, args).await,
+        DomainCommand::BrowserSettingsGet => browser::settings_get(domains).await,
+        DomainCommand::BrowserSettingsUpdate => browser::settings_update(domains, args).await,
+        DomainCommand::BrowserCapabilities => browser::capabilities(domains).await,
         other => Err(ApplicationError::internal(format!(
             "catalog does not handle {}",
             other.as_str()

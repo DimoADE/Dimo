@@ -477,6 +477,9 @@ fn group_dm_rows(
                     payload,
                     ..
                 } => {
+                    if payload.visibility == agents::ConversationInputVisibility::InternalEvent {
+                        continue;
+                    }
                     if collab_origin_is_foreign(
                         payload
                             .collaboration_origin
@@ -522,7 +525,12 @@ fn group_dm_rows(
                 }
                 _ => {}
             },
-            ConversationEvent::UserTurnCreated { blocks, .. } => {
+            ConversationEvent::UserTurnCreated {
+                blocks, visibility, ..
+            } => {
+                if visibility == agents::ConversationInputVisibility::InternalEvent {
+                    continue;
+                }
                 if collab_origin_is_foreign(protocol_collab_space_id(&blocks).as_deref(), thread_id)
                 {
                     continue;

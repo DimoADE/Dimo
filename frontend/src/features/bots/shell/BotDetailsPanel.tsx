@@ -16,6 +16,7 @@ import type {
   BotWorkerRunRecord,
 } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import {
   SessionUsageBody,
   hasReportedUsage,
@@ -198,6 +199,7 @@ export function BotDetailsPanel({
 }: BotDetailsPanelProps) {
   const { t, i18n } = useTranslation('bots');
   const { t: tPanels } = useTranslation('panels');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const chatEnsure = useBotChatEnsureQuery(bot.id);
   const chatSessions = useBotChatSessionsQuery(bot.id);
   const botItems = useBotItemsQuery(bot.id);
@@ -336,7 +338,10 @@ export function BotDetailsPanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-8 pt-16"
+      className={cn(
+        'h-full overflow-y-auto px-4 pb-8',
+        inCanvasHeader ? 'pt-4' : 'pt-16'
+      )}
       data-testid="bot-details-panel"
     >
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">

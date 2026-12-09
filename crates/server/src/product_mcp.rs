@@ -27,17 +27,36 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::RwLock};
 use uuid::Uuid;
 
-use crate::bot_mcp_tools::{
-    BotMcpCallerClaims, BotMcpCallerRole, BotMcpToolsContext, BotMcpToolsHost,
-    BotSessionTokenRegistry, SCOPE_BOT_CONNECTOR_OFFER, SCOPE_BOT_ITEM_READ, SCOPE_BOT_ITEM_WRITE,
-    SCOPE_BOT_MEMORY_READ, SCOPE_BOT_MEMORY_WRITE, SCOPE_BOT_TOPOLOGY_READ,
-    SCOPE_BOT_WORKER_CONTROL, SCOPE_BOT_WORKER_DISPATCH, SCOPE_BOT_WORKER_READ,
-    SCOPE_BOT_WORKER_SELF_INSPECT, bot_v2_tool_schemas_for_caller, call_bot_v2_tool,
-    is_bot_v2_tool,
+use crate::{
+    bot_mcp_tools::{
+        BotMcpCallerClaims, BotMcpCallerRole, BotMcpToolsContext, BotMcpToolsHost,
+        BotSessionTokenRegistry, SCOPE_BOT_AUTOMATION_READ, SCOPE_BOT_AUTOMATION_WRITE,
+        SCOPE_BOT_CONNECTOR_OFFER, SCOPE_BOT_ITEM_READ, SCOPE_BOT_ITEM_WRITE,
+        SCOPE_BOT_MEMORY_READ, SCOPE_BOT_MEMORY_WRITE, SCOPE_BOT_TOPOLOGY_READ,
+        SCOPE_BOT_WORKER_CONTROL, SCOPE_BOT_WORKER_DISPATCH, SCOPE_BOT_WORKER_READ,
+        SCOPE_BOT_WORKER_SELF_INSPECT, bot_v2_tool_schemas_for_caller, call_bot_v2_tool,
+        is_bot_v2_tool,
+    },
+    browser_mcp_tools::{
+        BrowserMcpToolsHost, browser_tool_schemas_for_service, call_browser_mcp_tool,
+    },
 };
 
 static GLOBAL_BOT_TOOLS_HOST: OnceLock<BotMcpToolsHost> = OnceLock::new();
 static GLOBAL_BOT_SESSION_TOKENS: OnceLock<Arc<BotSessionTokenRegistry>> = OnceLock::new();
+static GLOBAL_BROWSER_TOOLS_HOST: OnceLock<BrowserMcpToolsHost> = OnceLock::new();
+
+/// Returns the process-wide late-bound [`BrowserMcpToolsHost`] shared with the product MCP gateway.
+pub fn global_browser_mcp_tools_host() -> BrowserMcpToolsHost {
+    GLOBAL_BROWSER_TOOLS_HOST
+        .get_or_init(BrowserMcpToolsHost::default)
+        .clone()
+}
+
+/// Attaches the Host's native [`browser_host::BrowserService`] to the product MCP gateway.
+pub async fn attach_product_mcp_browser_service(service: Arc<browser_host::BrowserService>) {
+    global_browser_mcp_tools_host().attach(service).await;
+}
 
 /// Returns the process-wide late-bound [`BotMcpToolsHost`] shared with the product MCP gateway.
 pub fn global_bot_mcp_tools_host() -> BotMcpToolsHost {
@@ -95,6 +114,7 @@ struct GatewayState {
     orchestration: Option<Arc<OrchestrationService>>,
     bot_tools: BotMcpToolsHost,
     bot_sessions: Arc<BotSessionTokenRegistry>,
+    browser_tools: BrowserMcpToolsHost,
     secret_vault: Arc<SecretVault>,
 }
 
@@ -210,8 +230,49 @@ async fn start_product_mcp_gateway_full(
         orchestration,
         bot_tools,
         bot_sessions,
+        browser_tools: global_browser_mcp_tools_host(),
         secret_vault,
     };
+    spawn_product_mcp_router(listener_tcp, state, base)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn start_product_mcp_gateway_with_isolated_browser(
+    listener: Arc<DelegationListener>,
+    tokens: Arc<TokenRegistry>,
+    gate: Arc<OfficialMcpRuntime>,
+    sessions: Arc<dyn ProductMcpSessionLookup>,
+    command_host: ProductMcpCommandHost,
+    orchestration: Option<Arc<OrchestrationService>>,
+    bot_tools: BotMcpToolsHost,
+    bot_sessions: Arc<BotSessionTokenRegistry>,
+    browser_tools: BrowserMcpToolsHost,
+) -> Result<String, std::io::Error> {
+    let listener_tcp = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener_tcp.local_addr()?;
+    let base = format!("http://{addr}");
+    gate.set_http_base(Some(base.clone()));
+    let state = GatewayState {
+        listener,
+        tokens,
+        gate,
+        sessions,
+        command_host,
+        orchestration,
+        bot_tools,
+        bot_sessions,
+        browser_tools,
+        secret_vault: Arc::new(SecretVault::new()),
+    };
+    spawn_product_mcp_router(listener_tcp, state, base)
+}
+
+fn spawn_product_mcp_router(
+    listener_tcp: TcpListener,
+    state: GatewayState,
+    base: String,
+) -> Result<String, std::io::Error> {
     let app = Router::new()
         .route("/mcp", post(mcp_jsonrpc))
         .route("/internal/companion", post(companion))
@@ -329,6 +390,8 @@ pub fn bot_coordinator_scopes() -> BTreeSet<String> {
         SCOPE_BOT_CONNECTOR_OFFER,
         SCOPE_BOT_MEMORY_READ,
         SCOPE_BOT_MEMORY_WRITE,
+        SCOPE_BOT_AUTOMATION_READ,
+        SCOPE_BOT_AUTOMATION_WRITE,
         "workspace.read",
         "project.read",
         "delegation.read",
@@ -655,6 +718,13 @@ fn resolve_authenticated_bot_claims(
     Ok(None)
 }
 
+fn bot_worker_has_browser_grant(claims: &BotMcpCallerClaims) -> bool {
+    claims
+        .worker_connector_grants
+        .iter()
+        .any(|grant| grant.eq_ignore_ascii_case("browser"))
+}
+
 fn default_permissions_for_bot_role(role: BotMcpCallerRole) -> TokenPermissions {
     match role {
         BotMcpCallerRole::Coordinator => bot_coordinator_token_permissions(),
@@ -724,7 +794,14 @@ async fn mcp_jsonrpc(
                         .into_response();
                 }
             };
-            let tools = if let Some(claims) = bot_claims {
+            let allow_browser = match bot_claims.as_ref() {
+                None => true,
+                Some(claims) => {
+                    claims.role == BotMcpCallerRole::Coordinator
+                        || bot_worker_has_browser_grant(claims)
+                }
+            };
+            let mut tools = if let Some(claims) = bot_claims {
                 let permissions = state
                     .tokens
                     .permissions(bearer)
@@ -734,6 +811,11 @@ async fn mcp_jsonrpc(
             } else {
                 orchestration_tool_schemas()
             };
+            if allow_browser
+                && let Some(browser) = state.browser_tools.service().await
+            {
+                tools.extend(browser_tool_schemas_for_service(&browser));
+            }
             return jsonrpc_ok(
                 id,
                 json!({
@@ -803,6 +885,38 @@ async fn mcp_jsonrpc(
                 .into_response();
         }
     };
+
+    if delegation_proto::is_browser_tool(tool_name) {
+        if let Some(claims) = bot_claims.as_ref()
+            && claims.role == BotMcpCallerRole::Worker
+            && !bot_worker_has_browser_grant(claims)
+        {
+            let payload = json!({
+                "error_code": "forbidden",
+                "message": "Bot Worker session does not have the 'browser' connector grant required to invoke built-in browser tools",
+            });
+            let text =
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            return jsonrpc_ok(
+                id,
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": payload,
+                    "isError": true,
+                }),
+            );
+        }
+        let browser = state
+            .browser_tools
+            .service()
+            .await
+            .unwrap_or_else(|| Arc::new(browser_host::BrowserService::unavailable()));
+        let conv_id = (!ctx.caller_conversation_id.is_nil()).then_some(ctx.caller_conversation_id);
+        let outcome =
+            call_browser_mcp_tool(&browser, &state.secret_vault, conv_id, tool_name, arguments)
+                .await;
+        return jsonrpc_ok(id, outcome);
+    }
 
     if is_bot_v2_tool(tool_name) {
         let Some(mut claims) = bot_claims else {
@@ -1691,6 +1805,8 @@ mod mcp_http_tests {
             SCOPE_BOT_CONNECTOR_OFFER,
             SCOPE_BOT_MEMORY_READ,
             SCOPE_BOT_MEMORY_WRITE,
+            SCOPE_BOT_AUTOMATION_READ,
+            SCOPE_BOT_AUTOMATION_WRITE,
             "workspace.read",
             "project.read",
             "delegation.read",
@@ -1725,6 +1841,8 @@ mod mcp_http_tests {
             SCOPE_BOT_WORKER_CONTROL,
             SCOPE_BOT_CONNECTOR_OFFER,
             SCOPE_BOT_MEMORY_WRITE,
+            SCOPE_BOT_AUTOMATION_READ,
+            SCOPE_BOT_AUTOMATION_WRITE,
             "plugin.write",
             "workspace.write",
             "delegation.cancel",
@@ -1799,7 +1917,7 @@ mod mcp_http_tests {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        // 1. Coordinator tools/list exposes all 14 Bot v2 tools.
+        // 1. Coordinator tools/list exposes all 18 Bot v2 tools.
         let coord_list: Value = client
             .post(format!("{base}/mcp"))
             .bearer_auth(coord_token)
@@ -1816,10 +1934,18 @@ mod mcp_http_tests {
             .await
             .unwrap();
         let coord_tools = coord_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(coord_tools.len(), 14);
+        assert_eq!(coord_tools.len(), 18);
         assert!(coord_tools.iter().any(|t| t["name"] == "bot_item_create"));
         assert!(coord_tools.iter().any(|t| t["name"] == "worker_dispatch"));
         assert!(coord_tools.iter().any(|t| t["name"] == "connector_offer"));
+        assert!(
+            coord_tools
+                .iter()
+                .any(|t| t["name"] == "google_setup_control")
+        );
+        assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_list"));
+        assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_upsert"));
+        assert!(coord_tools.iter().any(|t| t["name"] == "bot_automation_delete"));
 
         // 2. Coordinator creates an item and dispatches a worker via /mcp.
         let created: Value = client
@@ -2377,5 +2503,293 @@ mod mcp_http_tests {
             .await
             .unwrap();
         assert_eq!(bad_token_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn browser_mcp_tools_exposed_globally_and_gated_for_workers_and_settings() {
+        use async_trait::async_trait;
+        use browser_host::{BrowserBounds, BrowserHostError, BrowserService, BrowserSettings, NativeTabs};
+
+        struct StubNative;
+        #[async_trait]
+        impl NativeTabs for StubNative {
+            async fn open(&self, _: &str, _: &str, _: &BrowserBounds, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn navigate(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn close(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn set_bounds(&self, _: &str, _: &BrowserBounds) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn eval(&self, _: &str, _: &str) -> Result<String, BrowserHostError> {
+                Ok(r#"{"generation":"1.0.1.abc","title":"Demo","url":"https://example.com/","viewport":{"width":1280,"height":800,"dpr":1.0},"tree":"- button \"OK\" [ref=e1]","refsCount":1,"truncated":false}"#.to_owned())
+            }
+            async fn current_url(&self, _: &str) -> Result<String, BrowserHostError> {
+                Ok("https://example.com/".to_owned())
+            }
+            async fn go_back(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn go_forward(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn reload(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn set_zoom(&self, _: &str, _: f64) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn open_devtools(&self, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn set_device(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+            async fn inject(&self, _: &str, _: &str) -> Result<(), BrowserHostError> { Ok(()) }
+        }
+
+        let browser = Arc::new(BrowserService::new(Arc::new(StubNative), true));
+        let browser_host = BrowserMcpToolsHost::default();
+        browser_host.attach(browser.clone()).await;
+
+        let gate = Arc::new(OfficialMcpRuntime::default());
+        gate.publish_binding(plugins::OfficialMcpBinding {
+            plugin_id: "host.superagent".into(),
+            binary_id: "dimo-mcp".into(),
+            product: "superagent".into(),
+            features: 0,
+            token: "workspace-product-token".into(),
+        });
+
+        let tokens = Arc::new(TokenRegistry::new());
+        let bot_sessions = Arc::new(BotSessionTokenRegistry::new());
+
+        let coord_token = "browser-test-coord-token";
+        let coord_conv = Uuid::new_v4();
+        tokens.register_product_token(
+            coord_token.into(),
+            TokenEntry {
+                parent_connection_id: "conn-coord".into(),
+                parent_conversation_id: coord_conv,
+                working_root: PathBuf::from("/tmp/coord"),
+            },
+            bot_coordinator_token_permissions(),
+            "bot-coordinator",
+        );
+        bot_sessions.register_token(coord_token, BotMcpCallerClaims::coordinator("bot-1"));
+
+        let worker_denied_token = "browser-test-worker-denied";
+        let worker_denied_conv = Uuid::new_v4();
+        tokens.register_product_token(
+            worker_denied_token.into(),
+            TokenEntry {
+                parent_connection_id: "conn-w1".into(),
+                parent_conversation_id: worker_denied_conv,
+                working_root: PathBuf::from("/tmp/w1"),
+            },
+            bot_worker_token_permissions(),
+            "bot-worker",
+        );
+        bot_sessions.register_token(
+            worker_denied_token,
+            BotMcpCallerClaims::worker("bot-1", "wrun-1", vec!["github".into()]),
+        );
+
+        let worker_allowed_token = "browser-test-worker-allowed";
+        let worker_allowed_conv = Uuid::new_v4();
+        tokens.register_product_token(
+            worker_allowed_token.into(),
+            TokenEntry {
+                parent_connection_id: "conn-w2".into(),
+                parent_conversation_id: worker_allowed_conv,
+                working_root: PathBuf::from("/tmp/w2"),
+            },
+            bot_worker_token_permissions(),
+            "bot-worker",
+        );
+        bot_sessions.register_token(
+            worker_allowed_token,
+            BotMcpCallerClaims::worker("bot-1", "wrun-2", vec!["browser".into()]),
+        );
+
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(NullSpawner),
+            Arc::new(NullDepth),
+            Arc::new(NullStatus),
+            Arc::new(NullMeta),
+            Arc::new(NullEmitter),
+            DelegationConfig::default(),
+        ));
+        let listener = Arc::new(DelegationListener::new(
+            broker,
+            tokens.clone(),
+            Arc::new(NullParent),
+        ));
+        let base = start_product_mcp_gateway_with_isolated_browser(
+            listener,
+            tokens,
+            gate,
+            Arc::new(NullLookup),
+            ProductMcpCommandHost::default(),
+            None,
+            BotMcpToolsHost::default(),
+            bot_sessions,
+            browser_host,
+        )
+        .await
+        .expect("start gateway");
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Ordinary Workspace session sees and calls browser tools.
+        let ws_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("workspace-product-token")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ws_tools = ws_list["result"]["tools"].as_array().expect("tools");
+        assert!(ws_tools.iter().any(|t| t["name"] == "browser_open_tab"));
+        assert!(ws_tools.iter().any(|t| t["name"] == "browser_snapshot"));
+
+        let ws_open: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("workspace-product-token")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "browser_open_tab", "arguments": { "url": "https://example.com/", "waitForLoad": false } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ws_open["result"]["isError"], false);
+
+        let ws_snap: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("workspace-product-token")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "browser_snapshot", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ws_snap["result"]["isError"], false);
+
+        // 2. Bot Coordinator sees and calls browser_list_tabs.
+        let coord_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            coord_list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"] == "browser_list_tabs")
+        );
+        let coord_tabs: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(coord_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "browser_list_tabs", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(coord_tabs["result"]["isError"], false);
+
+        // 3. Bot Worker without 'browser' grant cannot see or call browser tools.
+        let w_denied_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_denied_token)
+            .json(&json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !w_denied_list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"] == "browser_list_tabs")
+        );
+        let w_denied_call: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_denied_token)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": { "name": "browser_list_tabs", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(w_denied_call["result"]["isError"], true);
+        assert_eq!(
+            w_denied_call["result"]["structuredContent"]["error_code"],
+            "forbidden"
+        );
+
+        // 4. Bot Worker with 'browser' grant sees and calls browser_list_tabs.
+        let w_allowed_list: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(worker_allowed_token)
+            .json(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            w_allowed_list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"] == "browser_list_tabs")
+        );
+
+        // 5. Disabling toolsEnabled immediately hides all browser_* tools.
+        let disabled = BrowserSettings {
+            tools_enabled: false,
+            ..Default::default()
+        };
+        browser.apply_settings(disabled);
+        let after_disable: Value = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("workspace-product-token")
+            .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !after_disable["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"].as_str().unwrap_or_default().starts_with("browser_"))
+        );
     }
 }

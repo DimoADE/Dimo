@@ -388,4 +388,111 @@ describe('TurnErrorCard', () => {
     );
     expect(screen.queryByRole('button', { name: '手动重试' })).toBeNull();
   });
+
+  it('renders dedicated session_busy copy with reload + retry, no rebind, and no quota bar', () => {
+    render(
+      <TurnErrorCard
+        error={err({
+          kind: 'session_load_failed',
+          code: 'session_busy',
+          message: 'thread-store conflict: already has an active writer',
+          plan_usage: {
+            planType: null,
+            credits: null,
+            windows: [
+              {
+                id: 'primary',
+                usedPercent: 0,
+                windowMinutes: 300,
+                resetsAtMs: null,
+              },
+            ],
+          },
+        })}
+        onReload={vi.fn()}
+        onRebind={vi.fn()}
+        onRetry={vi.fn()}
+        placement="composer"
+      />
+    );
+
+    expect(screen.getByText('会话正被外部客户端占用')).toBeInTheDocument();
+    expect(screen.getByText(/本地会话写锁冲突/)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /重新加载会话/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '手动重试' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新绑定/ })).toBeNull();
+    expect(screen.queryByText(/额度窗口已用/)).toBeNull();
+  });
+
+  it('only renders plan usage aside for rate-limit and billing/quota errors', () => {
+    const planUsage = {
+      planType: null,
+      credits: null,
+      windows: [
+        {
+          id: 'primary',
+          usedPercent: 0,
+          windowMinutes: 300,
+          resetsAtMs: null,
+        },
+      ],
+    };
+    const { rerender } = render(
+      <TurnErrorCard
+        error={err({
+          kind: 'service_error',
+          code: 'internal_error',
+          plan_usage: planUsage,
+        })}
+        placement="composer"
+      />
+    );
+    expect(screen.queryByText(/额度窗口已用/)).toBeNull();
+
+    rerender(
+      <TurnErrorCard
+        error={err({
+          kind: 'rate_limited',
+          code: 'rate_limited',
+          plan_usage: planUsage,
+        })}
+        placement="composer"
+      />
+    );
+    expect(screen.getByText(/额度窗口已用 0%/)).toBeInTheDocument();
+  });
+
+  it('dismisses the banner only when reload succeeds', async () => {
+    const onDismiss = vi.fn();
+    const onReloadFail = vi.fn().mockResolvedValue(false);
+    const { rerender } = render(
+      <TurnErrorCard
+        error={err({ kind: 'service_error', code: 'internal_error' })}
+        onReload={onReloadFail}
+        onDismiss={onDismiss}
+        placement="composer"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /重新加载会话/ }));
+    await waitFor(() => expect(onReloadFail).toHaveBeenCalledTimes(1));
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    const onReloadOk = vi.fn().mockResolvedValue(true);
+    rerender(
+      <TurnErrorCard
+        error={err({ kind: 'service_error', code: 'internal_error' })}
+        onReload={onReloadOk}
+        onDismiss={onDismiss}
+        placement="composer"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /重新加载会话/ }));
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1));
+  });
 });

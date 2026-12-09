@@ -232,6 +232,8 @@ impl ConversationSessionService {
                     operation_id: None,
                     collaboration_origin: payload.collaboration_origin,
                     provider_instance_id: payload.provider_instance_id,
+                    visibility: payload.visibility,
+                    internal_event_kind: payload.internal_event_kind,
                 },
                 origin.as_str(),
             )
@@ -474,6 +476,8 @@ pub(super) fn start_turn_input_payload(
         internal_prompt_contributions: input.internal_prompt_contributions.clone(),
         collaboration_origin: input.collaboration_origin.clone(),
         provider_instance_id: input.provider_instance_id.clone(),
+        visibility: input.visibility,
+        internal_event_kind: input.internal_event_kind.clone(),
     })
 }
 

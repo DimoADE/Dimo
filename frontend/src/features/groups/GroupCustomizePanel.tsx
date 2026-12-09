@@ -6,6 +6,7 @@ import {
 } from '@astryxdesign/core/SegmentedControl';
 import { Check, Play, Plus } from 'lucide-react';
 import type { BotRecord, GroupMemberRole } from 'shared/types';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
@@ -23,7 +24,10 @@ import {
   useBotAvatarVersion,
 } from '@/features/bots/api/botAvatarStore';
 import { BotConnectorsTab } from '@/features/bots/connectors';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
+  MemberBotAvatar,
+  getBotNameColor,
+} from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 import {
@@ -44,6 +48,7 @@ export function GroupCustomizePanel({
   availableBots,
 }: GroupCustomizePanelProps) {
   const { t } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const avatarVersion = useBotAvatarVersion();
   const updateGroup = useUpdateGlobalGroup();
 
@@ -220,7 +225,10 @@ export function GroupCustomizePanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-8 pt-16"
+      className={cn(
+        'h-full overflow-y-auto px-4 pb-8',
+        inCanvasHeader ? 'pt-4' : 'pt-16'
+      )}
       data-testid="group-customize-panel"
     >
       <div
@@ -410,6 +418,7 @@ export function GroupCustomizePanel({
                       displayName,
                       avatarVersion
                     );
+                    const nameColor = getBotNameColor(avatar);
                     const isLeader = membership.botId === currentLeaderId;
 
                     return (
@@ -426,7 +435,10 @@ export function GroupCustomizePanel({
                             animated={false}
                             className="h-7 w-7 shrink-0"
                           />
-                          <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                          <span
+                            className="min-w-0 truncate text-sm font-medium text-foreground"
+                            style={nameColor ? { color: nameColor } : undefined}
+                          >
                             {displayName}
                           </span>
                         </div>
@@ -497,31 +509,42 @@ export function GroupCustomizePanel({
                       aria-label={t('groups.members.addBotAria')}
                       className="flex max-h-60 flex-col gap-0.5 overflow-y-auto"
                     >
-                      {unassignedBots.map((bot) => (
-                        <button
-                          key={bot.id}
-                          type="button"
-                          role="option"
-                          aria-selected={false}
-                          data-testid={`group-members-add-option-${bot.id}`}
-                          disabled={updateGroup.isPending}
-                          onClick={() => handleAddMember(bot.id)}
-                          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:bg-[var(--surface-control-hover)] focus-visible:outline-none disabled:opacity-50"
-                        >
-                          <MemberBotAvatar
-                            config={getBotAvatar(
-                              bot.id,
-                              bot.name,
-                              avatarVersion
-                            )}
-                            animated={false}
-                            className="h-6 w-6 shrink-0"
-                          />
-                          <span className="min-w-0 flex-1 truncate">
-                            {bot.name}
-                          </span>
-                        </button>
-                      ))}
+                      {unassignedBots.map((bot) => {
+                        const botAvatar = getBotAvatar(
+                          bot.id,
+                          bot.name,
+                          avatarVersion
+                        );
+                        const botNameColor = getBotNameColor(botAvatar);
+                        return (
+                          <button
+                            key={bot.id}
+                            type="button"
+                            role="option"
+                            aria-selected={false}
+                            data-testid={`group-members-add-option-${bot.id}`}
+                            disabled={updateGroup.isPending}
+                            onClick={() => handleAddMember(bot.id)}
+                            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-[var(--surface-control-hover)] focus-visible:bg-[var(--surface-control-hover)] focus-visible:outline-none disabled:opacity-50"
+                          >
+                            <MemberBotAvatar
+                              config={botAvatar}
+                              animated={false}
+                              className="h-6 w-6 shrink-0"
+                            />
+                            <span
+                              className="min-w-0 flex-1 truncate"
+                              style={
+                                botNameColor
+                                  ? { color: botNameColor }
+                                  : undefined
+                              }
+                            >
+                              {bot.name}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </PopoverContent>
                 </Popover>

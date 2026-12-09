@@ -234,6 +234,7 @@ pub fn host_application_core(
         agent_management_runtime,
         delegation_broker,
         None,
+        None,
         false,
     )
     .0
@@ -259,6 +260,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
     terminal_bridges: Arc<TerminalBridgeRegistry>,
     agent_management_runtime: Arc<AgentManagementRuntimeState>,
     delegation_broker: Option<Arc<delegation::DelegationBroker>>,
+    browser_service: Option<Arc<browser_host::BrowserService>>,
     bots: Option<crate::bot_runtime::BotRuntime>,
     allow_loopback_outbox: bool,
 ) -> (
@@ -341,7 +343,10 @@ pub(crate) fn host_application_core_with_outbox_policy(
         ),
         conversations: conversations.clone(),
         deployment,
+        data_dir: bot_data_dir,
         runtime_root,
+        browser_service: browser_service
+            .unwrap_or_else(|| Arc::new(browser_host::BrowserService::unavailable())),
         worker_runtime,
         events,
         terminal_bridges,
@@ -441,6 +446,8 @@ async fn dispatch_rate_limit_auto_resume(
             operation_id: Some(uuid::Uuid::new_v4()),
             collaboration_origin: None,
             provider_instance_id: None,
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         })
         .await;
 }

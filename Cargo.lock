@@ -2763,7 +2763,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64",
- "browser-host",
  "dimo-plugin-sdk",
  "dirs",
  "flate2",

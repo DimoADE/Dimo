@@ -139,8 +139,8 @@ export function useTimelineContextSync({
   ) => Promise<boolean>;
   handleRetryLatestTurn: (() => Promise<boolean>) | undefined;
   handleCancelRuntimeRequest: () => Promise<void>;
-  conversationReconnectAndReload: () => Promise<void>;
-  conversationRebindSession: () => Promise<void>;
+  conversationReconnectAndReload: () => Promise<boolean | void>;
+  conversationRebindSession: () => Promise<boolean | void>;
   searchParams: URLSearchParams;
   setSearchParams: SetURLSearchParams;
 }) {

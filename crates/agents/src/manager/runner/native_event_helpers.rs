@@ -45,6 +45,10 @@ fn is_service_unavailable_signal(lower: &str) -> bool {
 }
 
 pub(in crate::manager) fn classify_native_turn_error(message: String) -> AgentError {
+    if super::super::protocol::is_session_busy_error_message(&message) {
+        return AgentError::SessionBusy(message);
+    }
+
     if crate::skills::is_codex_skills_traversal_limit_error(&message) {
         let enriched =
             crate::skills::enrich_codex_skills_traversal_error(&message, &[]).unwrap_or(message);

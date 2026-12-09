@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-/// Complete list of the 14 Bot v2 MCP tool names.
+/// Complete list of the 18 Bot v2 MCP tool names.
 pub const BOT_V2_TOOL_NAMES: &[&str] = &[
     "bot_item_create",
     "bot_item_update",
@@ -16,9 +16,13 @@ pub const BOT_V2_TOOL_NAMES: &[&str] = &[
     "worker_respond",
     "workspace_topology",
     "connector_offer",
+    "google_setup_control",
     "memory_read",
     "memory_write",
     "memory_search",
+    "bot_automation_list",
+    "bot_automation_upsert",
+    "bot_automation_delete",
 ];
 
 /// Read-only Bot v2 MCP tools eligible for `readOnlyHint: true`.
@@ -28,6 +32,7 @@ pub const BOT_V2_READ_ONLY_TOOLS: &[&str] = &[
     "workspace_topology",
     "memory_read",
     "memory_search",
+    "bot_automation_list",
 ];
 
 /// Minimal Bot v2 MCP tool subset exposed to Bot Worker sessions by default.
@@ -38,7 +43,7 @@ pub const BOT_V2_WORKER_TOOL_NAMES: &[&str] = &[
     "memory_search",
 ];
 
-/// Returns `true` when `name` is one of the 14 Bot v2 MCP tools.
+/// Returns `true` when `name` is one of the Bot v2 MCP tools.
 pub fn is_bot_v2_tool(name: &str) -> bool {
     BOT_V2_TOOL_NAMES.contains(&name)
 }
@@ -48,7 +53,7 @@ pub fn is_bot_v2_worker_tool(name: &str) -> bool {
     BOT_V2_WORKER_TOOL_NAMES.contains(&name)
 }
 
-/// Returns strict JSON schemas for all 14 Bot v2 MCP tools.
+/// Returns strict JSON schemas for all Bot v2 MCP tools.
 pub fn bot_v2_tool_schemas() -> Vec<Value> {
     vec![
         json!({
@@ -251,14 +256,14 @@ pub fn bot_v2_tool_schemas() -> Vec<Value> {
         })),
         json!({
             "name": "connector_offer",
-            "description": "Emit an inline UI offer card proposing to bind an unassigned MCP server, IM channel, or Pulse source to this Bot.",
+            "description": "Emit an interactive inline 'Connect a service' offer card in chat for built-in providers ('google', 'slack', 'linear', 'github') or custom MCP/IM/Pulse connectors. For 'google', Dimo renders the compact 'Connect Google' card first; once the owner clicks Connect Google, the guided multi-step setup run begins and can be driven via `google_setup_control`. Always call this tool when the user asks to connect Gmail, Calendar, Drive, Slack, Linear, or GitHub instead of telling them to open Connectors settings.",
             "inputSchema": {
                 "type": "object",
                 "required": ["provider", "reason"],
                 "additionalProperties": false,
                 "properties": {
                     "bot_id": { "type": "string" },
-                    "provider": { "type": "string", "minLength": 1, "description": "Provider identifier (e.g. 'github', 'linear', 'feishu', 'slack')." },
+                    "provider": { "type": "string", "minLength": 1, "description": "Provider identifier. Built-in guided connectors: 'google' (Gmail, Calendar, Drive, Docs, Sheets, Contacts), 'slack', 'linear', 'github'. Also supports other providers like 'feishu', 'telegram', 'weixin', or custom MCP servers." },
                     "connector_kind": { "type": "string", "enum": ["mcp_server", "im_channel", "pulse_source"] },
                     "suggested_binding_id": { "type": "string", "description": "Suggested binding_id slug (defaults to normalized provider)." },
                     "name": { "type": "string", "description": "Optional human-friendly display name for the connector offer." },
@@ -271,6 +276,78 @@ pub fn bot_v2_tool_schemas() -> Vec<Value> {
                         "items": { "type": "string" }
                     },
                     "inheritable_by_workers": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "google_setup_control",
+            "description": "Drive and inspect the Host-persisted 8-step Google setup run (`account`, `project`, `apis`, `branding`, `links`, `publish`, `client`, `connect`) in real time, updating the live progress & handoff cards shown to the owner in chat. Actions: `show` (read live run + blocker + next Google Cloud Console URLs), `start` (start a fresh setup run), `step` (mark a step active/done/skipped/failed with optional note; marking `client` done automatically scans Downloads for `client_secret_*.json`), `need_user` (pause and show a 'Your turn' handoff card for sign-in, 2FA, or the branding User Data Policy checkbox), `set` (record account, accounts list, personal/work kind, project_id, browser_page_id, or services), `done` (verify live Google API readiness and finalize), `fail` (pause run with error).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": false,
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "action": {
+                        "type": "string",
+                        "enum": ["show", "start", "step", "need_user", "set", "done", "fail"]
+                    },
+                    "step": {
+                        "type": "string",
+                        "enum": ["account", "project", "apis", "branding", "links", "publish", "client", "connect"],
+                        "description": "Target step for `step` or `need_user`."
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "active", "needs-user", "done", "skipped", "failed"],
+                        "description": "New status when action='step'."
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Short owner-facing status or instruction shown on the progress / 'Your turn' card."
+                    },
+                    "account": {
+                        "type": "string",
+                        "description": "Detected or selected Google account email for action='set'."
+                    },
+                    "accounts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["email"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "email": { "type": "string", "minLength": 1 },
+                                "kind": { "type": "string", "enum": ["personal", "work"] }
+                            }
+                        },
+                        "description": "List of signed-in Google accounts detected on Google Cloud (2+ automatically emits the account picker card)."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["personal", "work"],
+                        "description": "Personal (@gmail.com) vs Workspace (work) account; setting `work` automatically skips `links` and `publish`."
+                    },
+                    "project_id": {
+                        "type": "string",
+                        "description": "Created or chosen Google Cloud project ID."
+                    },
+                    "browser_page_id": {
+                        "type": "string",
+                        "description": "In-app browser tab/page ID being used for setup."
+                    },
+                    "services": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["gmail", "calendar", "drive"] }
+                    },
+                    "new_app": {
+                        "type": "boolean",
+                        "description": "When action='start', force creating a new Google Cloud OAuth app even if Host already has one."
+                    },
+                    "error": {
+                        "type": "string",
+                        "description": "Error detail when action='fail'."
+                    }
                 }
             }
         }),
@@ -324,6 +401,59 @@ pub fn bot_v2_tool_schemas() -> Vec<Value> {
                 }
             }
         })),
+        read_only_tool(json!({
+            "name": "bot_automation_list",
+            "description": "List all automations owned by this Bot, including built-in automations (`builtin:memory-tidy-up`, `builtin:look-around`) and custom scheduled/event automations registered in Pulse.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "bot_id": { "type": "string", "description": "Optional bot_id (must match authenticated session bot_id)." }
+                }
+            }
+        })),
+        json!({
+            "name": "bot_automation_upsert",
+            "description": "Create, update, enable, or pause an automation owned by this Bot (scheduled cron/interval/one-shot or event-triggered, plus built-in `builtin:memory-tidy-up` and `builtin:look-around`). Setting `enabled: true` immediately activates and schedules the automation in Dimo's Pulse engine without requiring manual UI toggles.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "automation_id": { "type": "string", "minLength": 1, "description": "Optional existing automation ID to update/enable/pause (omit to create a new custom automation; pass `builtin:memory-tidy-up` or `builtin:look-around` to update built-ins)." },
+                    "name": { "type": "string", "minLength": 1, "description": "Human-readable title for the automation (required when creating a new custom automation)." },
+                    "description": { "type": "string", "description": "Optional brief summary shown in the Automations tab." },
+                    "prompt": { "type": "string", "minLength": 1, "description": "Instruction delivered to this Bot when the automation triggers (required when creating a new custom automation)." },
+                    "trigger_kind": { "type": "string", "enum": ["cron", "interval", "once", "event"], "description": "Trigger type. Auto-inferred from `cron`, `every_seconds`, `fire_at`, or `source_kind`/`event_types` when omitted." },
+                    "cron": { "type": "string", "minLength": 1, "description": "5-field cron expression for scheduled runs (e.g. '0 8 * * *' for daily at 08:00)." },
+                    "timezone": { "type": "string", "minLength": 1, "description": "IANA timezone for cron schedules (e.g. 'Asia/Shanghai', 'America/Los_Angeles', 'UTC'). Defaults to 'UTC' on create." },
+                    "weekdays_only": { "type": "boolean", "description": "Optional cron flag restricting execution to Monday-Friday." },
+                    "every_seconds": { "type": "integer", "minimum": 60, "description": "Interval in seconds when trigger_kind='interval'." },
+                    "fire_at": { "type": "string", "minLength": 1, "description": "RFC3339 timestamp when trigger_kind='once'." },
+                    "source_kind": { "type": "string", "enum": ["github", "feishu", "jira", "webhook_standard", "webhook_custom", "sdk_custom", "system_internal"], "description": "Event source kind when trigger_kind='event'." },
+                    "event_types": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Event topic patterns to match when trigger_kind='event'."
+                    },
+                    "enabled": { "type": "boolean", "description": "Whether the automation is active (defaults to true on create; preserves current state on update unless provided). Setting true promotes drafts and activates scheduling immediately." },
+                    "conversation_scope": { "type": "string", "enum": ["fixed_primary", "per_thread_topic", "new_session", "bound_thread"], "description": "Where the Bot runs when triggered (default: 'fixed_primary', the Bot's main chat)." }
+                }
+            }
+        }),
+        json!({
+            "name": "bot_automation_delete",
+            "description": "Delete a custom automation owned by this Bot. Built-in automations cannot be deleted (pause them via `bot_automation_upsert` with `enabled: false`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["automation_id"],
+                "additionalProperties": false,
+                "properties": {
+                    "bot_id": { "type": "string" },
+                    "automation_id": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
     ]
 }
 
@@ -347,9 +477,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_schemas_define_all_14_tools_with_strict_object_inputs() {
+    fn canonical_schemas_define_all_18_tools_with_strict_object_inputs() {
         let schemas = bot_v2_tool_schemas();
-        assert_eq!(schemas.len(), 14);
+        assert_eq!(schemas.len(), 18);
 
         let names: Vec<&str> = schemas
             .iter()
@@ -418,6 +548,8 @@ mod tests {
             assert!(is_bot_v2_worker_tool(worker_tool));
         }
         assert!(!is_bot_v2_worker_tool("memory_write"));
+        assert!(!is_bot_v2_worker_tool("bot_automation_upsert"));
+        assert!(!is_bot_v2_worker_tool("bot_automation_delete"));
         assert!(!is_bot_v2_tool("unknown_tool"));
     }
 }

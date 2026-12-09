@@ -14,6 +14,10 @@ export function loadAppearanceSettings() {
   return import('@/pages/settings/AppearanceSettings');
 }
 
+export function loadBrowserSettings() {
+  return import('@/pages/settings/BrowserSettings');
+}
+
 export function loadChatChannelSettings() {
   return import('@/pages/settings/ChatChannelSettings');
 }
@@ -97,6 +101,7 @@ const SETTINGS_PATH_LOADERS: Record<string, () => Promise<unknown>> = {
   '/settings/version-control': loadVersionControlSettings,
   '/settings/projects': loadProjectsSettings,
   '/settings/worktrees': loadWorktreeSettings,
+  '/settings/browser': loadBrowserSettings,
   '/settings/chat-channels': loadChatChannelSettings,
   '/settings/web-service': loadWebServiceSettings,
   '/settings/remote-client': loadWebServiceSettings,

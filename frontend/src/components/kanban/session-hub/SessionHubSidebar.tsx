@@ -1174,6 +1174,7 @@ export function SessionHubSidebar({
 
           <ScrollArea
             className="min-h-0 min-w-0 flex-1"
+            hideScrollbar
             onContextMenu={(event) => {
               openSurfaceMenu(
                 event,

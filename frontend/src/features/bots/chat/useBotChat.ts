@@ -41,8 +41,12 @@ interface RawTurnErrorEntry extends BotChatTurnError {
 }
 
 const PRIVATE_BOOTSTRAP_PREFIX = '<dimo-private-bootstrap>';
+const INTERNAL_EVENT_PREFIX = '<dimo-internal-event>';
+const LEGACY_GOOGLE_SETUP_WAKE_PREFIX = '[Google Setup]';
+const LEGACY_NEEDS_YOU_RESOLVED_PREFIX = '[NeedsYou Resolved]';
 
 const TERMINAL_TURN_PHASES = new Set([
+  'settled',
   'completed',
   'failed',
   'cancelled',
@@ -56,8 +60,14 @@ function isTerminalTurnPhase(phase: string | null | undefined): boolean {
   return TERMINAL_TURN_PHASES.has(phase.trim().toLowerCase());
 }
 
-function isPrivateBootstrapMessage(text: string): boolean {
-  return text.trimStart().startsWith(PRIVATE_BOOTSTRAP_PREFIX);
+function isHiddenInternalUserPrompt(text: string): boolean {
+  const trimmed = text.trimStart();
+  return (
+    trimmed.startsWith(PRIVATE_BOOTSTRAP_PREFIX) ||
+    trimmed.startsWith(INTERNAL_EVENT_PREFIX) ||
+    trimmed.startsWith(LEGACY_GOOGLE_SETUP_WAKE_PREFIX) ||
+    trimmed.startsWith(LEGACY_NEEDS_YOU_RESOLVED_PREFIX)
+  );
 }
 
 const TERMINAL_TOOL_STATUSES = new Set([
@@ -162,7 +172,7 @@ function extractTurnMessages(
   if (turn.role === 'system') return [];
   if (turn.role === 'user') {
     const text = extractUserBlocksText(turn.blocks);
-    if (!text || isPrivateBootstrapMessage(text)) return [];
+    if (!text || isHiddenInternalUserPrompt(text)) return [];
     return [
       {
         id: turn.id,

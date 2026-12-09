@@ -657,7 +657,10 @@ describe('Bot v2 Workbench End-to-End Integration', () => {
     await user.click(
       within(shell).getByRole('radio', { name: 'Connectors' })
     );
-    expect(await screen.findByText('MCP Tools')).toBeInTheDocument();
+    const connectorsSection = await screen.findByTestId(
+      'bot-connectors-mcp-section'
+    );
+    expect(within(connectorsSection).getByText('Connectors')).toBeInTheDocument();
     expect(screen.getByText('Messaging Channels')).toBeInTheDocument();
 
     // Clicking avatar returns to conversation and collapses capsule

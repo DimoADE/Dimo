@@ -141,6 +141,8 @@
   },
   "turnErrorCard": {
     "reloadSession": "重新加载会话",
+    "sessionRestored": "会话已恢复",
+    "sessionRebound": "已重新绑定会话",
     "newConversation": "新对话",
     "rebindSession": "重新绑定会话",
     "copyDetails": "复制详情",
@@ -154,6 +156,8 @@
     "sessionResumeUnsupportedDetail": "该 Agent 无法恢复历史会话。点击「重新绑定会话」将以全新上下文继续，可见历史仍会保留。",
     "sessionLoadFailedTitle": "无法加载 Agent 会话",
     "sessionLoadFailedDetail": "恢复历史会话失败。可点击「重新绑定会话」新建连接继续，或展开详情查看原因。",
+    "sessionBusyTitle": "会话正被外部客户端占用",
+    "sessionBusyDetail": "本地会话写锁冲突：另一个客户端或窗口（例如官方 Codex CLI/Desktop）正在占用同一会话。请先关闭占用端，再点击「重新加载会话」。",
     "idleTimeoutTitle": "Agent 长时间无响应",
     "idleTimeoutDetail": "Agent 长时间未返回内容，已自动结束本回合。请检查网络、代理设置或登录状态后重试。",
     "idleTimeoutDetailWithSeconds": "Agent 超过 {{seconds}} 秒未返回内容，已自动结束本回合。请检查网络、代理设置或登录状态后重试。",

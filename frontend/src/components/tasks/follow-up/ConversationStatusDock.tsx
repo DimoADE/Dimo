@@ -57,12 +57,17 @@ export function ConversationStatusDock({
   const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
   const runNoticeAction = (
     key: string,
-    action: (() => void | Promise<unknown>) | undefined
+    action: (() => void | Promise<unknown>) | undefined,
+    onSuccess?: () => void
   ) => {
     if (!action || pendingActionKey === key) return;
     setPendingActionKey(key);
     try {
       void Promise.resolve(action())
+        .then((result) => {
+          if (result === false) return;
+          onSuccess?.();
+        })
         .catch((error: unknown) => {
           toast.error(getErrorMessage(error));
         })
@@ -294,7 +299,14 @@ export function ConversationStatusDock({
                       className="composer-status-action"
                       disabled={pendingActionKey === `${notice.id}:reload`}
                       onClick={() =>
-                        runNoticeAction(`${notice.id}:reload`, notice.onReload)
+                        runNoticeAction(
+                          `${notice.id}:reload`,
+                          notice.onReload,
+                          () => {
+                            dismissNotice(notice);
+                            toast.success(t('turnErrorCard.sessionRestored'));
+                          }
+                        )
                       }
                     >
                       <RefreshCw
@@ -330,7 +342,14 @@ export function ConversationStatusDock({
                       className="composer-status-action"
                       disabled={pendingActionKey === `${notice.id}:rebind`}
                       onClick={() =>
-                        runNoticeAction(`${notice.id}:rebind`, notice.onRebind)
+                        runNoticeAction(
+                          `${notice.id}:rebind`,
+                          notice.onRebind,
+                          () => {
+                            dismissNotice(notice);
+                            toast.success(t('turnErrorCard.sessionRebound'));
+                          }
+                        )
                       }
                     >
                       <RefreshCw

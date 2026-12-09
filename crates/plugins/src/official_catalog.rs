@@ -23,7 +23,6 @@ const CATALOG_JSON: &str = include_str!("../../../dimo-plugin.json");
 pub const MONOREPO_OFFICIAL_PLUGIN_DIRS: &[(&str, &str)] = &[
     ("plugin-development", "dimo.plugin-development"),
     ("session-enhance", "dimo.session-enhance"),
-    ("browser", "dimo.browser"),
     ("office", "dimo.office"),
     ("workflow-creator", "dimo.workflow-creator"),
     ("science", "dimo.science"),
@@ -266,11 +265,17 @@ mod tests {
         let catalog = official_plugin_catalog();
         assert_eq!(catalog.marketplace.origin, "https://dimo-ai.com");
         assert!(
+            !catalog
+                .official
+                .iter()
+                .any(|plugin| plugin.id == "dimo.browser")
+        );
+        assert!(
             catalog
                 .official
                 .iter()
-                .any(|plugin| plugin.id == "dimo.browser"
-                    && plugin.repository.contains("Dimo-plugin-browser"))
+                .any(|plugin| plugin.id == "dimo.office"
+                    && plugin.repository.contains("Dimo-plugin-office"))
         );
         assert!(
             !catalog
@@ -278,7 +283,8 @@ mod tests {
                 .iter()
                 .any(|plugin| plugin.id == "dimo.open-connector")
         );
-        assert!(official_plugin_record("browser").is_some());
+        assert!(official_plugin_record("browser").is_none());
+        assert!(official_plugin_record("office").is_some());
         assert_eq!(
             official_plugin_category("dimo.session-enhance"),
             Some("ai-enhancement")

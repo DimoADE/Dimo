@@ -11,12 +11,10 @@ export const FEATURED_OFFICIAL_PRIORITY_IDS = [
   'dimo.science',
   'dimo-plugin-computer-use',
   'dimo.workflow-creator',
-  'dimo.browser',
   'dimo.session-enhance',
 ] as const;
 
 export const OFFICIAL_PLUGIN_I18N_KEY = {
-  'dimo.browser': 'browser',
   'dimo.office': 'office',
   'dimo.workflow-creator': 'workflowCreator',
   'dimo.session-enhance': 'sessionEnhance',
@@ -64,13 +62,11 @@ const OFFICIAL_PLUGIN_CATEGORY_BY_KEY: Record<
   sessionEnhance: 'ai-enhancement',
   computerUse: 'ai-enhancement',
   voiceInput: 'ai-enhancement',
-  browser: 'utilities',
   office: 'aigc',
   workflowCreator: 'aigc',
 };
 
 const BARE_OFFICIAL_ID_TO_KEY: Record<string, OfficialPluginI18nKey> = {
-  browser: 'browser',
   office: 'office',
   'workflow-creator': 'workflowCreator',
   'session-enhance': 'sessionEnhance',

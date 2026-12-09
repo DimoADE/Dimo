@@ -50,7 +50,6 @@ type SurfaceQueueState = {
 };
 
 const liveSurfaces = new Map<string, LiveBrowserSurface>();
-const surfacePlugins = new Map<string, string>();
 const surfaceQueues = new Map<string, SurfaceQueueState>();
 const closedTabIds = new Set<string>();
 
@@ -84,14 +83,11 @@ export function markBrowserTabOpen(tabId: string): void {
 export function rememberBrowserSurface(
   key: string,
   surface: LiveBrowserSurface,
-  pluginId?: string
+  _legacyPluginId?: string
 ): void {
   if (!key || !surface.tabId) return;
   markBrowserTabOpen(surface.tabId);
   liveSurfaces.set(key, surface);
-  if (pluginId) {
-    surfacePlugins.set(key, pluginId);
-  }
 }
 
 export function recallBrowserSurface(
@@ -102,12 +98,10 @@ export function recallBrowserSurface(
 
 export function forgetBrowserSurface(key: string): void {
   liveSurfaces.delete(key);
-  surfacePlugins.delete(key);
 }
 
 export function clearAllBrowserSurfaces(): void {
   liveSurfaces.clear();
-  surfacePlugins.clear();
   surfaceQueues.clear();
   closedTabIds.clear();
 }
@@ -298,20 +292,15 @@ export function closeRemovedDockviewBrowserPanel(
   const surface = liveSurfaces.get(key);
   if (!surface) return false;
 
-  const pluginId = surfacePlugins.get(key);
   forgetBrowserSurface(key);
 
-  const dispatch: BrowserDispatchFn | null =
+  const dispatch: BrowserDispatchFn =
     dispatchOverride ??
-    (pluginId
-      ? (operation, input = {}) =>
-          backendCall<unknown>('plugin_invoke_contribution', {
-            pluginId,
-            handler: 'browser.dispatch',
-            input: { operation, input },
-          })
-      : null);
-  if (!dispatch) return false;
+    ((operation, input = {}) =>
+      backendCall<unknown>('browser.dispatch', {
+        operation,
+        input,
+      }));
   closeBrowserTabOnce(dispatch, surface.tabId);
   return true;
 }

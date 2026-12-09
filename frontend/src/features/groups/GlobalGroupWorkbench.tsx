@@ -7,6 +7,7 @@ import {
 } from '@astryxdesign/core/SegmentedControl';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import {
   AstryxSelect,
   type AstryxSelectOption,
@@ -72,13 +73,13 @@ export function GlobalGroupWorkbench({
   sectionNonce,
   availableBots: providedBots,
   onSelectGroupId,
-  onSelectItem,
   onNavigateToBot,
   onOpenWorkspaceConversation,
   compact = false,
   hideSidebar = false,
 }: GlobalGroupWorkbenchProps) {
   const { t } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   useBotHostEvents();
   const avatarVersion = useBotAvatarVersion();
 
@@ -319,7 +320,7 @@ export function GlobalGroupWorkbench({
                 <GroupAvatar
                   avatars={groupHeaderAvatars}
                   tagHue={groupTagHue}
-                  size={28}
+                  size={inCanvasHeader ? 22 : 28}
                 />
               }
               activeSection={activeSection}
@@ -351,7 +352,9 @@ export function GlobalGroupWorkbench({
             </div>
 
             {activeSection === 'tasks' && (
-              <div className="relative h-full overflow-y-auto px-4 pb-8 pt-16">
+              <div
+                className={`relative h-full overflow-y-auto px-4 pb-8 ${inCanvasHeader ? 'pt-4' : 'pt-16'}`}
+              >
                 <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-3">
                   <div
                     data-testid="group-tasks-header"
@@ -399,7 +402,6 @@ export function GlobalGroupWorkbench({
                       groupId={groupDetail.group.id}
                       memberships={groupDetail.memberships}
                       availableBots={availableBots}
-                      onSelectItem={onSelectItem}
                       onOpenConversation={handleOpenWorkerTimeline}
                       onWorkerHandedOver={handleWorkerHandedOver}
                     />
@@ -409,7 +411,9 @@ export function GlobalGroupWorkbench({
             )}
 
             {activeSection === 'files' && (
-              <div className="flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4 pt-16">
+              <div
+                className={`flex h-full min-h-0 flex-col overflow-hidden px-4 pb-4 ${inCanvasHeader ? 'pt-4' : 'pt-16'}`}
+              >
                 <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col gap-3">
                   <GroupCharterPanel
                     groupId={groupDetail.group.id}

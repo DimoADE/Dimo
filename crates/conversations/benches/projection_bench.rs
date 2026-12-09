@@ -88,6 +88,8 @@ fn build_turn_events(conversation_id: Uuid, turn_index: usize) -> Vec<BatchConve
     let user_ev = ConversationEvent::UserTurnCreated {
         blocks: vec![ConversationInputBlock::Text { text: user_text }],
         workflow_refs: Vec::new(),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     };
     let user_json = serde_json::to_string(&user_ev).expect("serialize user_ev");
 
@@ -224,6 +226,8 @@ async fn bench_append_batch_10_deltas(db: &DBService, iterations: usize) {
             text: "Stream 10-delta batches".into(),
         }],
         workflow_refs: Vec::new(),
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     };
     ConversationEventAppender::append(
         pool,

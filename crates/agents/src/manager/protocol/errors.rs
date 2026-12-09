@@ -529,7 +529,9 @@ pub(in crate::manager) fn format_acp_prompt_error(
             message = format!("{message}. Recent stderr: {trimmed}");
         }
     }
-    let code = if is_prompt_session_lost_error_message(&message) {
+    let code = if is_session_busy_error_message(&message) {
+        Some("session_busy".to_string())
+    } else if is_prompt_session_lost_error_message(&message) {
         Some("agent_connection_lost".to_string())
     } else if is_incomplete_tool_call_acp_error(error) {
         Some("incomplete_tool_call".to_string())
@@ -543,6 +545,14 @@ pub(in crate::manager) fn format_acp_prompt_error(
         code,
         raw: error.data.clone(),
     }
+}
+
+pub(in crate::manager) fn is_session_busy_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("already has an active writer")
+        || lower.contains("thread-store conflict")
+        || lower.contains("thread-writer-locks")
+        || is_session_contention_error(message)
 }
 
 /// Classify a real `session/load` failure into a semantic reason so the UI can
@@ -576,10 +586,7 @@ pub(in crate::manager) fn classify_session_load_failure_fragments(
             recovery_command: archived_recovery_command(message, failed_sid),
         });
     }
-    if message.contains("already has an active writer") {
-        return Some(SessionLoadFailureReason::SessionBusy);
-    }
-    if is_session_contention_error(message) {
+    if is_session_busy_error_message(message) {
         return Some(SessionLoadFailureReason::SessionBusy);
     }
     const UNRECOVERABLE: &[&str] = &["process exited", "session has ended", "Session not found"];

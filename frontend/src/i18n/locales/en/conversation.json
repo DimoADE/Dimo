@@ -141,6 +141,8 @@
   },
   "turnErrorCard": {
     "reloadSession": "Reload session",
+    "sessionRestored": "Session restored",
+    "sessionRebound": "Session rebound",
     "newConversation": "New conversation",
     "rebindSession": "Rebind session",
     "copyDetails": "Copy details",
@@ -154,6 +156,8 @@
     "sessionResumeUnsupportedDetail": "This agent cannot restore the previous session. Click Rebind session to start fresh while keeping visible history.",
     "sessionLoadFailedTitle": "Couldn't load Agent session",
     "sessionLoadFailedDetail": "Failed to restore the previous session. Click Rebind session to continue, or open details to inspect the error.",
+    "sessionBusyTitle": "Session in use by another client",
+    "sessionBusyDetail": "Local session write-lock conflict: another client or window (such as Codex CLI/Desktop) is writing to this session. Close the other client, then click Reload session.",
     "idleTimeoutTitle": "Agent timed out",
     "idleTimeoutDetail": "The agent stopped responding, so this turn was ended automatically. Check your network, proxy, or sign-in status and try again.",
     "idleTimeoutDetailWithSeconds": "The agent returned nothing for {{seconds}}s, so this turn was ended automatically. Check your network, proxy, or sign-in status and try again.",

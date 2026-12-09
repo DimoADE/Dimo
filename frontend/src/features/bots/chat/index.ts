@@ -23,6 +23,10 @@ export {
   type ConnectorOfferCardProps,
 } from './ConnectorOfferCard';
 export {
+  GuidedConnectorSetupCard,
+  type GuidedConnectorSetupCardProps,
+} from './GuidedConnectorSetupCard';
+export {
   extractMessagesFromConversationDetail,
   useBotChat,
   type UseBotChatResult,

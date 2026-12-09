@@ -24,7 +24,7 @@ import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
-import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
+import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import { usePluginHostContributions } from '@/hooks/usePluginHostContributions';
 import { requestCreateAgentSessionInExecutionArea } from '@/lib/requestCreateSession';
 import {
@@ -144,7 +144,7 @@ export function useCanvasNodeContextMenu({
     system?.config,
     system?.environment?.os_type
   );
-  const browser = findHostBrowserContribution(pluginPanels);
+  const browser = resolveHostBrowserContribution(pluginPanels);
 
   const labels: WorkspaceTabMenuLabels = useMemo(
     () => ({

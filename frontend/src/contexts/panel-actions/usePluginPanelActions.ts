@@ -9,7 +9,7 @@ import {
   shouldOpenContributedPanel,
 } from '@/lib/hostSurfaceIds';
 import { useBackendTransport } from '@/lib/transport';
-import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
+import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import { applyBrowserHostEvent } from '@/features/host-browser/browserChromeStore';
 import { BROWSER_HOST_EVENT } from '@/features/host-browser/browserHostEvent';
 import {
@@ -118,10 +118,9 @@ export function usePluginPanelActions(core: DockviewCore) {
   const openWebPreview = useCallback(
     (url?: string | null) => {
       if (!canOpenWebPreview) return;
-      const browserPanel = findHostBrowserContribution(pluginPanels);
-      if (!browserPanel) return;
+      const browserPanel = resolveHostBrowserContribution(pluginPanels);
       const metadata = contributionMetadata(browserPanel);
-      const icon = typeof metadata.icon === 'string' ? metadata.icon : null;
+      const icon = typeof metadata.icon === 'string' ? metadata.icon : 'globe';
       openPluginPanel({
         title: browserPanel.label,
         pluginId: browserPanel.pluginId,
@@ -193,8 +192,7 @@ export function usePluginPanelActions(core: DockviewCore) {
           return;
         }
       }
-      const browser = findHostBrowserContribution(pluginPanelsRef.current);
-      if (!browser) return;
+      const browser = resolveHostBrowserContribution(pluginPanelsRef.current);
       const metadata = contributionMetadata(browser);
       openPluginPanelRef.current({
         title: browser.label,
@@ -246,8 +244,7 @@ export function usePluginPanelActions(core: DockviewCore) {
     if (!apiRef.current || !open) return;
     const queued = pendingBrowserOpensRef.current.splice(0);
     if (queued.length === 0) return;
-    const browser = findHostBrowserContribution(pluginPanels);
-    if (!browser) return;
+    const browser = resolveHostBrowserContribution(pluginPanels);
     const metadata = contributionMetadata(browser);
     for (const request of queued) {
       open({
@@ -266,5 +263,6 @@ export function usePluginPanelActions(core: DockviewCore) {
   return {
     openPluginPanel,
     openWebPreview,
+    canOpenWebPreview,
   };
 }

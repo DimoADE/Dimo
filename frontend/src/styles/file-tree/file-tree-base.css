@@ -294,6 +294,13 @@
   padding-right: 2px;
   padding-top: 2px;
   min-height: 0;
+  scrollbar-width: none;
+}
+
+.file-tree-list::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .file-tree-search-summary,

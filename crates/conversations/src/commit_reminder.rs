@@ -187,6 +187,8 @@ pub async fn start_commit_reminder_if_needed(
                 operation_id: None,
                 collaboration_origin: None,
                 provider_instance_id: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             COMMIT_REMINDER_ORIGIN,
         )

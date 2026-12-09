@@ -220,6 +220,24 @@ describe('useBotHostEvents', () => {
     });
     expect(onConnectorOffer).toHaveBeenCalledWith(offer);
 
+    // 3b. Group-scoped connector offer must NOT fire DM onConnectorOffer callback
+    act(() => {
+      listener?.({
+        kind: 'bot_connector_offer_emitted',
+        groupId: 'group-1',
+        offer: {
+          ...offer,
+          offerId: 'offer-group-only',
+          origin: {
+            kind: 'group_chat',
+            botId: 'bot-1',
+            groupId: 'group-1',
+          },
+        },
+      });
+    });
+    expect(onConnectorOffer).toHaveBeenCalledTimes(1);
+
     // 4. Deleting a bot removes it immediately from cached list AND cached group memberships
     queryClient.setQueryData(['group_v2', 'detail', 'group-1'], {
       group: {
@@ -264,10 +282,10 @@ describe('useBotHostEvents', () => {
       'bot-1',
     ]);
 
-    // Zero polling intervals scheduled, and unlisten cleans up on unmount
+    // Zero polling intervals scheduled, and both channel listeners clean up on unmount
     expect(setIntervalSpy).not.toHaveBeenCalled();
     unmount();
-    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(unlisten).toHaveBeenCalledTimes(2);
     setIntervalSpy.mockRestore();
   });
 });

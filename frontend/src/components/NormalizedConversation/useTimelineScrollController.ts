@@ -1133,12 +1133,18 @@ export function useTimelineScrollController({
       });
 
       const applyGeometry = () => {
-        list.style.height = `${nextListHeight}px`;
+        const nextHeightCss = `${nextListHeight}px`;
+        if (list.style.height !== nextHeightCss) {
+          list.style.height = nextHeightCss;
+        }
         if (win && mountedWindowStart !== undefined) {
-          win.style.transform = getVirtualWindowTranslateY(
+          const nextTransform = getVirtualWindowTranslateY(
             mountedWindowStart,
             liveScrollMargin
           );
+          if (win.style.transform !== nextTransform) {
+            win.style.transform = nextTransform;
+          }
         }
 
         if (!widthChanged) return;
@@ -1203,6 +1209,12 @@ export function useTimelineScrollController({
     };
 
     const observer = new ResizeObserver((entries) => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
       updateScrollMargin();
       const nextHeight = container.clientHeight;
       const prevHeight = observedViewportHeightRef.current;
@@ -1234,7 +1246,6 @@ export function useTimelineScrollController({
       }
     });
     observer.observe(container);
-    observer.observe(list);
     if (win) observer.observe(win);
     return () => observer.disconnect();
   }, [

@@ -855,6 +855,8 @@ impl TurnLauncherPort for ServerTurnLauncher {
                         operation_id: None,
                         collaboration_origin: None,
                         provider_instance_id: None,
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                     conversations::commit_reminder::AUTOMATION_ORIGIN,
                 )

@@ -12,6 +12,7 @@ const {
   openOrFocusPanel,
   openTerminalEditorTab,
   openPluginPanel,
+  openWebPreview,
   openWelcomeTab,
   runInEditorGroup,
   usePluginHostContributions,
@@ -25,6 +26,7 @@ const {
   openOrFocusPanel: vi.fn(),
   openTerminalEditorTab: vi.fn(),
   openPluginPanel: vi.fn(),
+  openWebPreview: vi.fn(),
   openWelcomeTab: vi.fn(),
   runInEditorGroup: vi.fn((_groupId: string, action: () => void) => action()),
   usePluginHostContributions: vi.fn((): unknown[] => []),
@@ -46,6 +48,7 @@ vi.mock('@/contexts/PanelActionsContext', () => ({
     openOrFocusPanel,
     openTerminalEditorTab,
     openPluginPanel,
+    openWebPreview,
     openWelcomeTab,
     runInEditorGroup,
   }),
@@ -437,14 +440,7 @@ describe('WorkspaceTabAddMenu', () => {
     expect(browserItems).toHaveLength(1);
 
     fireEvent.click(browserItems[0]!);
-    expect(openPluginPanel).toHaveBeenCalledWith({
-      title: '浏览器',
-      pluginId: 'dimo.browser',
-      contributionId: 'browser',
-      icon: 'globe',
-      multiInstance: true,
-      instance: 'new',
-    });
+    expect(openWebPreview).toHaveBeenCalledTimes(1);
   });
 
   it('renders the tab add button on B and C tab groups, but not on Zone A or bottom groups', () => {

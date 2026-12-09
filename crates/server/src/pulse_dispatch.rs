@@ -73,7 +73,7 @@ pub(crate) use crate::host::events::BOT_V2_HOST_EVENT;
 use crate::{
     COLLABORATION_SPACE_CHANGED_EVENT,
     delegation_runtime::{
-        BotSessionIdentity, register_bot_coordinator_session, with_bot_session_mcp_scope,
+        BotSessionIdentity, register_bot_coordinator_session_with_origin, with_bot_session_mcp_scope,
     },
     domains::ServerApplicationDomains,
 };
@@ -380,6 +380,8 @@ impl ServerApplicationDomains {
                         file_refs: Vec::new(),
                         internal_prompt_contributions: Vec::new(),
                         collaboration_origin: None,
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                     principal: json!({
                         "source": "pulse_session_dispatch",
@@ -1005,12 +1007,27 @@ impl ServerApplicationDomains {
                     continue;
                 }
 
-                match self
-                    .bots
-                    .send_bot_chat_message(&bot.id, &claimed.combined_prompt, "pulse_bot_mailbox")
-                    .await
-                {
-                    Ok(_sent) => {
+                let dm_origin = api_types::bot_v2::BotInteractionOrigin::bot_dm(
+                    bot.id.clone(),
+                    enqueued_dm_conv_id.clone(),
+                );
+                let mut queued_turn = crate::bot_turn_queue::QueuedBotTurn::internal_event(
+                    dm_origin,
+                    if enqueued_dm_conv_id.is_some() {
+                        crate::bot_turn_queue::TurnPriority::UserMessage
+                    } else {
+                        crate::bot_turn_queue::TurnPriority::ScheduledAutomation
+                    },
+                    None,
+                    "pulse_automation",
+                    claimed.combined_prompt.clone(),
+                    "pulse_bot_mailbox",
+                );
+                if enqueued_dm_conv_id.is_some() {
+                    queued_turn.kind = crate::bot_turn_queue::QueuedTurnKind::UserMessage;
+                }
+                match self.bots.turn_queue().enqueue_and_wait(queued_turn).await {
+                    Ok(()) => {
                         let _ = store.complete_bot_turn(&claimed.primary.id).await;
                         drained += 1;
                         continue;
@@ -1020,7 +1037,7 @@ impl ServerApplicationDomains {
                             crate::chat_inbound::cancel_im_conv_reply_route(dm_conv_id);
                         }
                         let _ = store.fail_bot_turn(&claimed.primary.id).await;
-                        return Err(err.to_string());
+                        return Err(err.reason);
                     }
                 }
             }
@@ -1112,6 +1129,8 @@ impl ServerApplicationDomains {
                         file_refs: Vec::new(),
                         internal_prompt_contributions: Vec::new(),
                         collaboration_origin: None,
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                     principal: json!({
                         "source": "pulse_bot_mailbox",
@@ -1241,7 +1260,17 @@ impl ServerApplicationDomains {
             .unwrap_or_default();
         let bot_home_path = Some(PathBuf::from(&bot.home_path));
 
-        register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
+        register_bot_coordinator_session_with_origin(
+            conv_uuid,
+            bot.id.clone(),
+            bot_home_path.clone(),
+            api_types::bot_v2::BotInteractionOrigin::group_chat(
+                bot.id.clone(),
+                group_id.to_string(),
+                None,
+                Some(ensured.conversation_id.clone()),
+            ),
+        );
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
         let origin = CollaborationSpaceOrigin {
@@ -1279,6 +1308,8 @@ impl ServerApplicationDomains {
                     file_refs: Vec::new(),
                     internal_prompt_contributions: Vec::new(),
                     collaboration_origin: Some(origin),
+                    visibility: agents::ConversationInputVisibility::User,
+                    internal_event_kind: None,
                 },
                 principal: json!({
                     "source": principal_source,

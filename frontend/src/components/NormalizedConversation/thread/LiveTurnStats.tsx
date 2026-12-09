@@ -15,7 +15,15 @@ export function LiveTurnStats({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const interval = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const interval = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      setNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(interval);
   }, []);
 

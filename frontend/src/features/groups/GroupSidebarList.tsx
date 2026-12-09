@@ -96,7 +96,10 @@ export function GroupSidebarList({
         </div>
       )}
 
-      <div className="collaboration-space-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+      <div
+        className="collaboration-space-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto"
+        data-overlay-scrollbar="off"
+      >
         {isLoading ? (
           <p className="py-6 text-center text-xs text-muted-foreground">
             {t('groups.loading')}

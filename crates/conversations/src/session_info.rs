@@ -466,7 +466,12 @@ async fn try_load_compact_transcript(
                 continue;
             };
             match event {
-                ConversationEvent::UserTurnCreated { blocks, .. } => {
+                ConversationEvent::UserTurnCreated {
+                    blocks, visibility, ..
+                } => {
+                    if visibility == agents::ConversationInputVisibility::InternalEvent {
+                        continue;
+                    }
                     let content = blocks
                         .into_iter()
                         .filter_map(|block| match block {
@@ -1125,6 +1130,8 @@ mod tests {
                     text: "first".to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
         )
         .await;
@@ -1263,6 +1270,8 @@ mod tests {
                     text: "first question".to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
         )
         .await;
@@ -1285,6 +1294,8 @@ mod tests {
                     text: "second question".to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
         )
         .await;

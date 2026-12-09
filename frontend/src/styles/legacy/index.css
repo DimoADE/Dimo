@@ -6363,6 +6363,16 @@ html.dark {
     max-width: 100%;
   }
 
+  .workspace-session-list-scroll {
+    scrollbar-width: none;
+  }
+
+  .workspace-session-list-scroll::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
   .session-hub-list-body {
     min-width: 0;
     max-width: 100%;

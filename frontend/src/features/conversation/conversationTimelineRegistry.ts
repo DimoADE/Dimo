@@ -135,8 +135,8 @@ export type ConversationTimelineView = {
   removeOptimisticTurn: (turnId: string) => void;
   refresh: () => void;
   resetAndReload: () => Promise<void>;
-  reconnectAndReload: () => Promise<void>;
-  rebindAndReload: () => Promise<void>;
+  reconnectAndReload: () => Promise<boolean>;
+  rebindAndReload: () => Promise<boolean>;
   cancel: (reason?: string) => Promise<void>;
   respondPermission: (
     permissionId: string,
@@ -253,8 +253,8 @@ const EMPTY_VIEW: ConversationTimelineView = {
   removeOptimisticTurn: () => undefined,
   refresh: () => undefined,
   resetAndReload: () => Promise.resolve(),
-  reconnectAndReload: () => Promise.resolve(),
-  rebindAndReload: () => Promise.resolve(),
+  reconnectAndReload: () => Promise.resolve(false),
+  rebindAndReload: () => Promise.resolve(false),
   cancel: () => Promise.resolve(),
   respondPermission: () => Promise.resolve(),
   respondQuestion: () => Promise.resolve(),
@@ -1485,9 +1485,9 @@ async function reestablishAndReload(
   fetchControls: (
     conversationId: string
   ) => Promise<AgentSessionControlsSnapshot>
-): Promise<void> {
+): Promise<boolean> {
   const slot = slots.get(conversationId);
-  if (!slot?.controller) return;
+  if (!slot?.controller) return false;
   if (slot.connectionId) {
     (slot.retiredConnectionIds ??= new Set()).add(slot.connectionId);
     slot.connectionId = undefined;
@@ -1533,7 +1533,7 @@ async function reestablishAndReload(
         setSlotConnecting(current, false);
         notify(conversationId);
       }
-      return;
+      return false;
     }
     dispatch({
       type: 'session_controls_hydrated',
@@ -1547,6 +1547,7 @@ async function reestablishAndReload(
     startKeepalive(conversationId, current);
     if (current.controller)
       await loadDetail(conversationId, current.controller);
+    return true;
   } catch (error: unknown) {
     const current = slots.get(conversationId);
     const sameReestablish =
@@ -1574,23 +1575,24 @@ async function reestablishAndReload(
         setSlotConnecting(current, false);
         notify(conversationId);
       }
-      return;
+      return false;
     }
     setSlotConnecting(current, false);
     current.bindReady = false;
     notify(conversationId);
     report(conversationId, error);
+    return false;
   }
 }
 
-async function reconnectAndReload(conversationId: string): Promise<void> {
-  await reestablishAndReload(conversationId, (id) =>
+async function reconnectAndReload(conversationId: string): Promise<boolean> {
+  return reestablishAndReload(conversationId, (id) =>
     conversationApi.ensureSessionControls(id, { reload: true })
   );
 }
 
-async function rebindAndReload(conversationId: string): Promise<void> {
-  await reestablishAndReload(conversationId, (id) =>
+async function rebindAndReload(conversationId: string): Promise<boolean> {
+  return reestablishAndReload(conversationId, (id) =>
     conversationApi.rebindSession(id)
   );
 }

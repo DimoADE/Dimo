@@ -6,24 +6,32 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    str::FromStr,
     sync::{Arc, Mutex, RwLock as StdRwLock},
     time::{Duration, Instant},
 };
 
 use agents::{
     AgentId, AgentSessionConfigOverride, AgentSessionControlsSnapshot, CollaborationSpaceOrigin,
-    ContentBlock, ConversationFileRef, ConversationInputPayload, ConversationTimelineRow,
-    MessageTurn, TimelineRow, TurnRole,
+    ContentBlock, ConversationFileRef, ConversationInputPayload, ConversationInputVisibility,
+    ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole,
     engine::{EngineRegistry, EngineRuntimePreference},
 };
 use api_types::{
     AgentLifecycleState,
     bot_v2::{
-        BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary,
+        BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary, BotConnectorOffer,
         BotConnectorOfferDecisionResult, BotConnectorOfferRecord, BotHomeFileContent,
-        BotHomeFileEntry, BotHostEvent, BotItemStatus, BotMigrationStatusResult, BotRecord,
+        BotHomeFileEntry, BotHostEvent, BotInteractionOrigin, BotItemStatus,
+        BotMigrationStatusResult, BotRecord,
         BotStatus, BotWorkerCompletionWake, BotWorkerRunRecord, BotWorkerStatus,
-        BotWorktreeStrategy, ConnectorBindingKind, ConnectorOwnerKind, GroupCharterContent,
+        BotWorktreeStrategy, ConnectorBindingKind, ConnectorOAuthStartRequest,
+        ConnectorOAuthStartResponse, ConnectorOwnerKind, ConnectorSetupStartResponse,
+        GROUP_INTERNAL_EVENT_SENDER, GoogleAccountKind, GoogleSetupAccountOption, GoogleSetupActor,
+        GoogleSetupAnswerRequest, GoogleSetupCardKind, GoogleSetupImportKeyRequest,
+        GoogleSetupImportKeyResponse, GoogleSetupMode, GoogleSetupRunRecord, GoogleSetupRunState,
+        GoogleSetupSnapshot, GoogleSetupStartOAuthRequest, GoogleSetupStartRequest,
+        GoogleSetupStep, GoogleSetupStepStatus, GoogleSetupStopRequest, GroupCharterContent,
         GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
         GroupChatSessionEnsureResult, GroupGovernanceMode, GroupMemberUsageSummary,
         GroupSpaceV2Record, GroupUsageSummary, MemoryTidyRunRecord, UpdateBotItemRequest,
@@ -103,10 +111,24 @@ use uuid::Uuid;
 use crate::{
     bot_mcp_relay::{BotMcpRelayState, BotRelayTokenRegistry},
     bot_mcp_tools::BotMcpToolsContext,
+    bot_reply_router,
+    bot_turn_queue::BotTurnQueue,
+    connector_oauth::{
+        ConnectorOAuthManager, load_host_google_client, probe_google_services_readiness,
+        resolve_valid_provider_credentials, save_host_google_client,
+    },
+    connector_providers::BuiltinConnectorProvider,
     delegation_runtime::{
         BotPreambleDeps, BotSessionIdentity, attach_bot_v2_preamble_deps, attach_bot_v2_relay,
-        register_bot_coordinator_session, register_bot_worker_session, unregister_bot_session,
-        with_bot_session_mcp_scope,
+        register_bot_coordinator_session, register_bot_coordinator_session_with_origin,
+        register_bot_worker_session, unregister_bot_session, with_bot_session_mcp_scope,
+    },
+    google_setup_run::{
+        advance_to_next_step, apply_account_kind, apply_imported_client_key, apply_owner_answer,
+        apply_readiness_outcome, bump_revision, console_url_for_step, current_active_step,
+        derive_blocker, emit_card, find_downloaded_google_client_key, infer_account_kind,
+        new_google_setup_run, normalize_google_services, parse_google_client_json, step_entry_mut,
+        user_downloads_dir,
     },
     host::{
         events::{BOT_V2_HOST_EVENT, HostEventBus},
@@ -127,6 +149,7 @@ const GROUP_ACTIVE_SESSION_KEY_PREFIX: &str = "group_active_session:";
 const GROUP_RR_CURSOR_KEY_PREFIX: &str = "group_rr_cursor:";
 const WORKER_WAKE_KEY_PREFIX: &str = "worker_wake:";
 const CONNECTOR_OFFERS_KEY_PREFIX: &str = "connector_offers:";
+const GOOGLE_SETUP_RUN_KEY_PREFIX: &str = "bot_v2.google_setup_run.";
 const ITEM_RECONCILE_RETRY_ATTEMPTS: usize = 4;
 const LAST_MESSAGE_PREVIEW_MAX_CHARS: usize = 140;
 const SESSION_AUTO_TITLE_MAX_CHARS: usize = 48;
@@ -138,6 +161,15 @@ const REMOTE_WORKER_MAX_CONSECUTIVE_ERRORS: u32 = 6;
 
 pub const BOOTSTRAP_GREETING_PREFIX: &str = "<dimo-private-bootstrap>";
 pub const BOOTSTRAP_GREETING_SUFFIX: &str = "</dimo-private-bootstrap>";
+const LEGACY_GOOGLE_SETUP_WAKE_PREFIX: &str = "[Google Setup]";
+const LEGACY_NEEDS_YOU_RESOLVED_PREFIX: &str = "[NeedsYou Resolved]";
+
+pub fn is_hidden_internal_user_prompt(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with(BOOTSTRAP_GREETING_PREFIX)
+        || trimmed.starts_with(LEGACY_GOOGLE_SETUP_WAKE_PREFIX)
+        || trimmed.starts_with(LEGACY_NEEDS_YOU_RESOLVED_PREFIX)
+}
 
 fn short_prefix(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
@@ -1343,6 +1375,8 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                     file_refs: Vec::new(),
                     internal_prompt_contributions: Vec::new(),
                     collaboration_origin: None,
+                    visibility: ConversationInputVisibility::User,
+                    internal_event_kind: None,
                 },
                 principal: json!({
                     "source": "bot_v2_worker_dispatch",
@@ -1680,6 +1714,8 @@ impl WorkerExecutionAdapter for ServerWorkerExecutionAdapter {
                 file_refs: Vec::new(),
                 internal_prompt_contributions: Vec::new(),
                 collaboration_origin: None,
+                visibility: ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             principal: json!({ "source": "bot_v2_worker_steer" }),
         })
@@ -2302,6 +2338,7 @@ pub struct BotRuntime {
     pub workers: Arc<DefaultBotWorkerOrchestrator>,
     pub memory: Arc<DefaultBotMemoryService>,
     pub connectors: Arc<DefaultBotConnectorService>,
+    pub connector_oauth: Arc<ConnectorOAuthManager>,
     pub groups: Arc<DefaultGroupSpaceV2Service>,
     pub migrator: Arc<DefaultBotV2Migrator>,
     pub relay_tokens: Arc<BotRelayTokenRegistry>,
@@ -2318,8 +2355,10 @@ pub struct BotRuntime {
     watchers: Arc<Mutex<HashMap<String, BotHomeWatcher>>>,
     group_round_cursors: Arc<Mutex<HashMap<String, usize>>>,
     active_group_rounds: Arc<AsyncRwLock<HashMap<String, ActiveGroupRoundState>>>,
+    pending_group_wake_turns: Arc<Mutex<Vec<bot_reply_router::PendingGroupWakeTurn>>>,
     chat_ensure_lock: Arc<AsyncMutex<()>>,
     event_bridge_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    turn_queue: BotTurnQueue,
 }
 
 impl BotRuntime {
@@ -2483,6 +2522,7 @@ impl BotRuntime {
             vault.clone(),
             event_tx.clone(),
         ));
+        let connector_oauth = Arc::new(ConnectorOAuthManager::new(connectors.clone()));
         let groups = Arc::new(
             DefaultGroupSpaceV2Service::with_groups_root(pool.clone(), groups_root.clone())
                 .with_event_broadcaster(event_tx.clone()),
@@ -2508,12 +2548,13 @@ impl BotRuntime {
         let bridge_handle =
             spawn_bot_event_bridge(event_tx.subscribe(), events, connectors.clone());
 
-        Ok(Self {
+        let runtime = Self {
             homes,
             items,
             workers,
             memory,
             connectors,
+            connector_oauth: connector_oauth.clone(),
             groups,
             migrator,
             relay_tokens,
@@ -2530,9 +2571,72 @@ impl BotRuntime {
             watchers: Arc::new(Mutex::new(HashMap::new())),
             group_round_cursors: Arc::new(Mutex::new(HashMap::new())),
             active_group_rounds: Arc::new(AsyncRwLock::new(HashMap::new())),
+            pending_group_wake_turns: Arc::new(Mutex::new(Vec::new())),
             chat_ensure_lock: Arc::new(AsyncMutex::new(())),
             event_bridge_task: Arc::new(Mutex::new(bridge_handle)),
-        })
+            turn_queue: BotTurnQueue::default(),
+        };
+
+        let mut runtime_for_queue = runtime.clone();
+        runtime_for_queue.turn_queue = runtime.turn_queue.downgrade();
+        let runtime_for_queue_fail = runtime_for_queue.clone();
+        runtime.turn_queue.attach_handlers(
+            Arc::new(move |turn| {
+                let rt = runtime_for_queue.clone();
+                Box::pin(async move { bot_reply_router::dispatch_queued_turn(&rt, &turn).await })
+            }),
+            Arc::new(move |turn, err| {
+                bot_reply_router::emit_internal_wake_failed(&runtime_for_queue_fail, turn, err);
+            }),
+        );
+
+        let runtime_for_cleanup = runtime.clone();
+        connector_oauth.set_offer_cleanup_hook(Arc::new(move |bot_id: String, offer_id: String| {
+            let rt = runtime_for_cleanup.clone();
+            Box::pin(async move {
+                if let Ok(Some(removed)) = rt.remove_connector_offer(&bot_id, &offer_id).await {
+                    let provider_id = removed
+                        .provider
+                        .as_deref()
+                        .or(removed.suggested_binding_id.as_deref())
+                        .unwrap_or(&removed.name);
+                    // Google OAuth has its own dedicated completion hook (`on_google_oauth_completed`).
+                    if !provider_id.eq_ignore_ascii_case("google") {
+                        let binding_id = removed
+                            .suggested_binding_id
+                            .as_deref()
+                            .unwrap_or(provider_id);
+                        bot_reply_router::enqueue_connector_offer_accepted_wake(
+                            &rt,
+                            &removed,
+                            binding_id,
+                        );
+                    }
+                }
+            })
+        }));
+
+        let runtime_for_google = runtime.clone();
+        connector_oauth.set_google_oauth_complete_hook(Arc::new(
+            move |bot_id: String, outcome: Result<(String, Vec<String>), String>| {
+                let rt = runtime_for_google.clone();
+                Box::pin(async move {
+                    rt.on_google_oauth_completed(&bot_id, outcome).await;
+                })
+            },
+        ));
+
+        Ok(runtime)
+    }
+
+    /// Returns the per-lane serial turn queue attached to this runtime.
+    pub fn turn_queue(&self) -> &BotTurnQueue {
+        &self.turn_queue
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     /// Updates the fallback global default coding agent (synced from user `config.executor_profile.executor`).
@@ -2972,10 +3076,16 @@ impl BotRuntime {
         .await
         .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
 
-        register_bot_coordinator_session(
+        register_bot_coordinator_session_with_origin(
             conv_uuid,
             bot.id.clone(),
             Some(PathBuf::from(&bot.home_path)),
+            BotInteractionOrigin::group_chat(
+                bot.id.clone(),
+                group_id.to_string(),
+                session_id.map(ToOwned::to_owned),
+                Some(conv_id_str.clone()),
+            ),
         );
 
         Ok(BotChatEnsureResult {
@@ -3110,6 +3220,31 @@ impl BotRuntime {
             file_refs,
             principal_source,
             false,
+            ConversationInputVisibility::User,
+            None,
+        )
+        .await
+    }
+
+    /// Sends a protocol-level silent internal event wake into a Bot's 1v1 DM Coordinator session.
+    pub(crate) async fn send_bot_dm_internal_wake(
+        &self,
+        bot_id: &str,
+        content: &str,
+        event_kind: &str,
+        principal_source: &str,
+    ) -> BotResult<BotChatSendResult> {
+        let bot = self.homes.get_bot(bot_id).await?;
+        self.send_bot_chat_message_inner(
+            &bot,
+            None,
+            content,
+            Vec::new(),
+            Vec::new(),
+            principal_source,
+            false,
+            ConversationInputVisibility::InternalEvent,
+            Some(event_kind.to_string()),
         )
         .await
     }
@@ -3124,6 +3259,8 @@ impl BotRuntime {
         file_refs: Vec<ConversationFileRef>,
         principal_source: &str,
         skip_skill_sync: bool,
+        visibility: ConversationInputVisibility,
+        internal_event_kind: Option<String>,
     ) -> BotResult<BotChatSendResult> {
         let trimmed = content.trim();
         if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
@@ -3194,6 +3331,8 @@ impl BotRuntime {
                     file_refs,
                     internal_prompt_contributions: Vec::new(),
                     collaboration_origin: None,
+                    visibility,
+                    internal_event_kind,
                 },
                 principal: json!({
                     "source": principal_source,
@@ -3211,7 +3350,10 @@ impl BotRuntime {
             .unwrap_or(submission.input.id)
             .to_string();
 
-        if !trimmed.is_empty() && !trimmed.starts_with(BOOTSTRAP_GREETING_PREFIX) {
+        if visibility != ConversationInputVisibility::InternalEvent
+            && !trimmed.is_empty()
+            && !trimmed.starts_with(BOOTSTRAP_GREETING_PREFIX)
+        {
             let default_title = format!("{} Coordinator", bot.name);
             let current_name = session.name.as_deref().map(str::trim).unwrap_or("");
             if (current_name.is_empty() || current_name == default_title)
@@ -3353,6 +3495,8 @@ impl BotRuntime {
                 Vec::new(),
                 "bot_v2_bootstrap_greeting",
                 true,
+                ConversationInputVisibility::InternalEvent,
+                Some("bootstrap".to_string()),
             )
             .await
         {
@@ -3378,6 +3522,140 @@ impl BotRuntime {
         file_refs: Vec<ConversationFileRef>,
         origin: CollaborationSpaceOrigin,
         principal_source: &str,
+    ) -> BotResult<DispatchedGroupTurn> {
+        self.send_bot_group_chat_turn_inner(
+            group_id,
+            session_id,
+            bot_id,
+            prompt,
+            display_text,
+            images,
+            file_refs,
+            origin,
+            principal_source,
+            ConversationInputVisibility::User,
+            None,
+        )
+        .await
+    }
+
+    /// Dispatches a silent protocol-level internal wake directly to a member Bot inside
+    /// `group_id` and records a hidden `group_chat_messages_v2` row (`is_internal_event = true`)
+    /// so the Bot's reply renders live inside the originating group thread without any user bubble.
+    pub(crate) async fn send_bot_group_chat_internal_wake(
+        &self,
+        group_id: &str,
+        session_id: Option<&str>,
+        bot_id: &str,
+        prompt: &str,
+        event_kind: &str,
+        principal_source: &str,
+    ) -> BotResult<GroupChatDispatchedTurn> {
+        let active_session = self.resolve_active_group_session(group_id).await?;
+        let requested_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let effective_extra_session = match requested_sid {
+            Some(sid) => {
+                let is_primary = if sid == active_session.id {
+                    active_session.is_primary
+                } else {
+                    GroupChatSessionV2Db::get_by_id(&self.pool, sid)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|row| row.is_primary)
+                };
+                if is_primary {
+                    None
+                } else {
+                    Some(sid.to_string())
+                }
+            }
+            None => (!active_session.is_primary).then(|| active_session.id.clone()),
+        };
+        let persisted_session_id = effective_extra_session
+            .clone()
+            .unwrap_or_else(|| active_session.id.clone());
+
+        let collab_origin = CollaborationSpaceOrigin {
+            space_id: group_id.to_string(),
+            thread_kind: "group".to_string(),
+            sender_kind: "system".to_string(),
+            sender_nickname: "Dimo".to_string(),
+            sender_conversation_id: None,
+            sender_member_id: None,
+        };
+        let dispatched = self
+            .send_bot_group_chat_turn_inner(
+                group_id,
+                effective_extra_session.as_deref(),
+                bot_id,
+                prompt,
+                None,
+                Vec::new(),
+                Vec::new(),
+                collab_origin,
+                principal_source,
+                ConversationInputVisibility::InternalEvent,
+                Some(event_kind.to_string()),
+            )
+            .await?;
+
+        let turn = GroupChatDispatchedTurn {
+            bot_id: dispatched.result.bot_id,
+            conversation_id: dispatched.result.conversation_id,
+            turn_id: dispatched.result.turn_id,
+        };
+        let message_id = Uuid::new_v4().to_string();
+        GroupChatMessageV2Db::insert(
+            &self.pool,
+            NewGroupChatMessageV2Row {
+                id: message_id.clone(),
+                group_id: group_id.to_string(),
+                session_id: Some(persisted_session_id.clone()),
+                sender_name: Some(GROUP_INTERNAL_EVENT_SENDER.to_string()),
+                content: String::new(),
+                routed_bot_ids: vec![bot_id.to_string()],
+                dispatched_turns: vec![turn.clone()],
+            },
+        )
+        .await
+        .map_err(BotError::from)?;
+        if let Some(queued_input_id) = dispatched.queued_input_id
+            && let Ok(conv_uuid) = Uuid::parse_str(turn.conversation_id.trim())
+        {
+            let mut pending = self
+                .pending_group_wake_turns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.push(bot_reply_router::PendingGroupWakeTurn {
+                group_id: group_id.to_string(),
+                message_id,
+                bot_id: bot_id.to_string(),
+                conversation_id: conv_uuid,
+                queued_input_id,
+            });
+        }
+        let _ = GroupChatSessionV2Db::touch_updated_at(&self.pool, &persisted_session_id).await;
+        self.emit_event(BotHostEvent::GroupSpaceChanged {
+            group_id: group_id.to_string(),
+        });
+        Ok(turn)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_bot_group_chat_turn_inner(
+        &self,
+        group_id: &str,
+        session_id: Option<&str>,
+        bot_id: &str,
+        prompt: &str,
+        display_text: Option<String>,
+        images: Vec<String>,
+        file_refs: Vec<ConversationFileRef>,
+        origin: CollaborationSpaceOrigin,
+        principal_source: &str,
+        visibility: ConversationInputVisibility,
+        internal_event_kind: Option<String>,
     ) -> BotResult<DispatchedGroupTurn> {
         let trimmed = prompt.trim();
         if trimmed.is_empty() && images.is_empty() && file_refs.is_empty() {
@@ -3448,7 +3726,17 @@ impl BotRuntime {
             );
         }
 
-        register_bot_coordinator_session(conv_uuid, bot.id.clone(), bot_home_path.clone());
+        register_bot_coordinator_session_with_origin(
+            conv_uuid,
+            bot.id.clone(),
+            bot_home_path.clone(),
+            BotInteractionOrigin::group_chat(
+                bot.id.clone(),
+                group_id.to_string(),
+                session_id.map(ToOwned::to_owned),
+                Some(ensured.conversation_id.clone()),
+            ),
+        );
 
         let identity = BotSessionIdentity::coordinator(bot.id.clone(), bot_home_path);
         let port = ConversationSessionExecutionPort::new(self.conversations.clone());
@@ -3473,6 +3761,8 @@ impl BotRuntime {
                     file_refs,
                     internal_prompt_contributions: Vec::new(),
                     collaboration_origin: Some(origin),
+                    visibility,
+                    internal_event_kind,
                 },
                 principal: json!({
                     "source": principal_source,
@@ -5161,6 +5451,17 @@ impl BotRuntime {
     /// Advances an active sequential `GroupRoundScheduler` cycle when a tracked group Bot
     /// turn finishes (completed, `[PASS]` skipped, failed, or bot-to-bot `@mention` handoff).
     pub(crate) async fn handle_group_round_after_turn_event(&self, event: &AfterTurnEvent) {
+        let reconciled_groups = bot_reply_router::reconcile_pending_group_wake_turns(
+            &self.pool,
+            &self.pending_group_wake_turns,
+            event.conversation_id,
+            event.turn_id,
+        )
+        .await;
+        for gid in reconciled_groups {
+            self.emit_event(BotHostEvent::GroupSpaceChanged { group_id: gid });
+        }
+
         let matched = {
             let rounds = self.active_group_rounds.read().await;
             rounds.iter().find_map(|(group_id, state)| {
@@ -5215,6 +5516,23 @@ impl BotRuntime {
             return;
         }
 
+        let mut turns_changed = false;
+        if let Some(queued_id) = completed_slot.queued_input_id {
+            let queued_id_str = queued_id.to_string();
+            let resolved_turn_id = event.turn_id.to_string();
+            if queued_id_str != resolved_turn_id {
+                for dispatched in &mut state.dispatched_turns {
+                    if dispatched.bot_id == completed_slot.bot_id
+                        && dispatched.conversation_id == completed_slot.conversation_id.to_string()
+                        && dispatched.turn_id == queued_id_str
+                    {
+                        dispatched.turn_id = resolved_turn_id.clone();
+                        turns_changed = true;
+                    }
+                }
+            }
+        }
+
         let prev_cursor = state.scheduler.round_robin_cursor();
         let advance_result = if succeeded {
             if let Some(ref reply) = reply_text {
@@ -5259,15 +5577,32 @@ impl BotRuntime {
                     %error,
                     "failed to advance GroupRoundScheduler; cleaning up active round"
                 );
+                let persisted_on_err = if turns_changed {
+                    Some((
+                        state.message_id.clone(),
+                        state.routed_bot_ids.clone(),
+                        state.dispatched_turns.clone(),
+                    ))
+                } else {
+                    None
+                };
                 rounds.remove(&group_id);
                 drop(rounds);
+                if let Some((message_id, routed_bot_ids, dispatched_turns)) = persisted_on_err {
+                    let _ = update_group_chat_message_turns(
+                        &self.pool,
+                        &message_id,
+                        &routed_bot_ids,
+                        &dispatched_turns,
+                    )
+                    .await;
+                }
                 self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
                 return;
             }
         };
 
         let mut should_remove = false;
-        let mut turns_changed = false;
 
         if matches!(
             self.groups.get_group(&group_id).await,
@@ -5517,42 +5852,15 @@ impl BotRuntime {
         Ok(removed)
     }
 
-    /// Wakes the Bot Coordinator after the user resolves a `NeedsYou` gate on a `BotItem`.
+    /// Wakes the Bot Coordinator in its originating room (`GroupChat` when `item.group_id` is set,
+    /// otherwise 1v1 DM) after the user resolves a `NeedsYou` gate on a `BotItem`.
     pub async fn on_needs_you_resolved(
         &self,
         item: &api_types::bot_v2::BotItemRecord,
         decision: &str,
         note: Option<&str>,
     ) {
-        let note_line = note
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| format!("\n- User note: {v}"))
-            .unwrap_or_default();
-        let prompt = format!(
-            "[NeedsYou Resolved]\n\
-             - item_id: {}\n\
-             - title: {}\n\
-             - decision: {}\n\
-             - new_status: {}{}\n\n\
-             Resume or finalize this item accordingly.",
-            item.id,
-            item.title,
-            decision.trim(),
-            item.status.as_str(),
-            note_line
-        );
-        if let Err(error) = self
-            .send_bot_chat_message(&item.bot_id, &prompt, "bot_v2_needs_you_resolved")
-            .await
-        {
-            tracing::warn!(
-                bot_id = %item.bot_id,
-                item_id = %item.id,
-                %error,
-                "failed to wake bot coordinator after NeedsYou resolution"
-            );
-        }
+        bot_reply_router::route_needs_you_resolved(self, item, decision, note).await;
     }
 
     /// Deletes all polymorphic `bot_connector_bindings` owned by a Bot or GroupSpace.
@@ -5645,14 +5953,212 @@ impl BotRuntime {
     /// `bot_v2.connector_offers_list` and accepted/dismissed via `bot_v2.connector_offer_decide`.
     pub async fn persist_connector_offer(
         &self,
-        offer: BotConnectorOfferRecord,
+        mut offer: BotConnectorOfferRecord,
     ) -> BotResult<BotConnectorOfferRecord> {
         let _ = self.homes.get_bot(&offer.bot_id).await?;
+        let candidate_provider = offer
+            .provider
+            .as_deref()
+            .or(offer.suggested_binding_id.as_deref())
+            .unwrap_or(&offer.name);
+        let mut guided_provider: Option<BuiltinConnectorProvider> = None;
+        if offer.connector_kind == ConnectorBindingKind::McpServer
+            && let Some(builtin) = BuiltinConnectorProvider::parse(candidate_provider)
+            && !offer
+                .suggested_config
+                .as_ref()
+                .is_some_and(mcp_config_has_transport)
+            && let Ok(redirect_uri) = self.connector_oauth.ensure_redirect_uri().await
+        {
+            guided_provider = Some(builtin);
+            let mut map = match offer.suggested_config.take() {
+                Some(Value::Object(existing)) => existing,
+                _ => serde_json::Map::new(),
+            };
+            map.insert("guidedWizard".to_string(), Value::Bool(true));
+            map.insert(
+                "provider".to_string(),
+                Value::String(builtin.as_str().to_string()),
+            );
+            map.insert("redirectUri".to_string(), Value::String(redirect_uri));
+            offer.suggested_config = Some(Value::Object(map));
+            if offer.provider.is_none() {
+                offer.provider = Some(builtin.as_str().to_string());
+            }
+        }
+        let incoming_group_id = offer
+            .origin
+            .as_ref()
+            .and_then(|o| o.effective_group_id())
+            .map(ToOwned::to_owned);
         let mut offers = self.list_connector_offers(&offer.bot_id).await?;
-        offers.retain(|existing| existing.offer_id != offer.offer_id);
+        offers.retain(|existing| {
+            if existing.offer_id == offer.offer_id {
+                return false;
+            }
+            if let Some(target_provider) = guided_provider {
+                let same_provider = existing
+                    .provider
+                    .as_deref()
+                    .and_then(BuiltinConnectorProvider::parse)
+                    == Some(target_provider);
+                let is_guided = existing
+                    .suggested_config
+                    .as_ref()
+                    .and_then(|c| c.get("guidedWizard"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let same_room = existing
+                    .origin
+                    .as_ref()
+                    .and_then(|o| o.effective_group_id())
+                    == incoming_group_id.as_deref();
+                if same_provider && is_guided && same_room {
+                    return false;
+                }
+            }
+            true
+        });
         offers.push(offer.clone());
         self.save_connector_offers(&offer.bot_id, &offers).await?;
         Ok(offer)
+    }
+
+    /// Removes a pending connector offer after OAuth / direct token completion and returns the
+    /// removed record (if any) so callers can route completion wakes back to `offer.origin`.
+    pub async fn remove_connector_offer(
+        &self,
+        bot_id: &str,
+        offer_id: &str,
+    ) -> BotResult<Option<BotConnectorOfferRecord>> {
+        let trimmed_offer_id = offer_id.trim();
+        if trimmed_offer_id.is_empty() {
+            return Ok(None);
+        }
+        let mut offers = self.list_connector_offers(bot_id).await?;
+        let removed = offers
+            .iter()
+            .find(|existing| existing.offer_id == trimmed_offer_id)
+            .cloned();
+        let removed_group_id = removed
+            .as_ref()
+            .and_then(|existing| existing.origin.as_ref())
+            .and_then(|o| o.effective_group_id())
+            .map(ToOwned::to_owned);
+        let before = offers.len();
+        offers.retain(|existing| existing.offer_id != trimmed_offer_id);
+        if offers.len() != before {
+            self.save_connector_offers(bot_id, &offers).await?;
+            self.emit_event(BotHostEvent::BotChanged {
+                bot_id: bot_id.to_string(),
+            });
+            if let Some(group_id) = removed_group_id {
+                self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Starts the Orca-style 3-step guided setup wizard for a built-in provider (`google`, `slack`,
+    /// `linear`, `github`), pre-warming the local loopback OAuth callback server and persisting
+    /// an inline chat offer card for `bot_id`.
+    pub async fn start_guided_connector_setup(
+        &self,
+        bot_id: &str,
+        provider_raw: &str,
+        reason: Option<&str>,
+        origin: Option<BotInteractionOrigin>,
+    ) -> BotResult<ConnectorSetupStartResponse> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        let provider = BuiltinConnectorProvider::parse(provider_raw).ok_or_else(|| {
+            BotError::InvalidInput(format!(
+                "unsupported guided connector provider `{provider_raw}` (supported: google, slack, linear, github)"
+            ))
+        })?;
+        let redirect_uri = self.connector_oauth.ensure_redirect_uri().await?;
+        let offer_id = Uuid::new_v4().to_string();
+        let summary = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("Connect {} to this assistant", provider.display_name()));
+
+        let resolved_origin =
+            origin.unwrap_or_else(|| BotInteractionOrigin::bot_dm(bot_id.to_string(), None));
+        let origin_group_id = resolved_origin
+            .effective_group_id()
+            .map(ToOwned::to_owned);
+
+        let offer_record = BotConnectorOfferRecord {
+            offer_id: offer_id.clone(),
+            bot_id: bot_id.to_string(),
+            connector_kind: ConnectorBindingKind::McpServer,
+            name: provider.display_name().to_string(),
+            summary: summary.clone(),
+            suggested_config: Some(json!({
+                "guidedWizard": true,
+                "provider": provider.as_str(),
+                "redirectUri": redirect_uri.clone(),
+            })),
+            created_at: Utc::now().to_rfc3339(),
+            provider: Some(provider.as_str().to_string()),
+            suggested_binding_id: Some(provider.as_str().to_string()),
+            suggested_account_id: None,
+            suggested_allowed_tools: vec!["*".to_string()],
+            inheritable_by_workers: false,
+            origin: Some(resolved_origin.clone()),
+        };
+
+        // Persist and replace any stale pending guided wizard offer for the same provider and room.
+        let offer_record = self.persist_connector_offer(offer_record).await?;
+
+        self.emit_event(BotHostEvent::BotConnectorOfferEmitted {
+            offer: BotConnectorOffer {
+                offer_id,
+                bot_id: bot_id.to_string(),
+                provider: provider.as_str().to_string(),
+                connector_kind: ConnectorBindingKind::McpServer,
+                suggested_binding_id: provider.as_str().to_string(),
+                reason: summary,
+                suggested_account_id: None,
+                suggested_allowed_tools: vec!["*".to_string()],
+                inheritable_by_workers: false,
+                origin: Some(resolved_origin),
+            },
+            group_id: origin_group_id.clone(),
+        });
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: bot_id.to_string(),
+        });
+        if let Some(group_id) = origin_group_id {
+            self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+        }
+
+        Ok(ConnectorSetupStartResponse {
+            offer: offer_record,
+            redirect_uri,
+        })
+    }
+
+    /// Lists pending persisted connector offers scoped to a room (`group_id = None` returns 1v1 DM
+    /// and legacy unscoped offers; `group_id = Some(gid)` returns only offers originating in `gid`).
+    pub async fn list_connector_offers_for_scope(
+        &self,
+        bot_id: &str,
+        group_id: Option<&str>,
+    ) -> BotResult<Vec<BotConnectorOfferRecord>> {
+        let target_group = group_id.map(str::trim).filter(|g| !g.is_empty());
+        let offers = self.list_connector_offers(bot_id).await?;
+        Ok(offers
+            .into_iter()
+            .filter(|offer| {
+                let offer_group = offer.origin.as_ref().and_then(|o| o.effective_group_id());
+                match target_group {
+                    Some(gid) => offer_group == Some(gid),
+                    None => offer_group.is_none(),
+                }
+            })
+            .collect())
     }
 
     /// Lists all pending persisted connector offers for `bot_id`.
@@ -5706,6 +6212,1073 @@ impl BotRuntime {
         Ok(())
     }
 
+    async fn load_google_setup_run(&self, bot_id: &str) -> BotResult<Option<GoogleSetupRunRecord>> {
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let key = format!("{GOOGLE_SETUP_RUN_KEY_PREFIX}{bot_id}");
+        let Some(mapping) = get_migration_mapping(&self.pool, MigrationEntityKind::Run, &key)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?
+        else {
+            return Ok(None);
+        };
+        let run = mapping
+            .metadata_json
+            .get("run")
+            .cloned()
+            .and_then(|val| serde_json::from_value::<GoogleSetupRunRecord>(val).ok());
+        Ok(run)
+    }
+
+    async fn save_google_setup_run(&self, run: &GoogleSetupRunRecord) -> BotResult<()> {
+        ensure_migration_state_table(&self.pool)
+            .await
+            .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        let key = format!("{GOOGLE_SETUP_RUN_KEY_PREFIX}{}", run.bot_id);
+        let metadata = json!({
+            "kind": "bot_google_setup_run",
+            "run": run,
+        });
+        upsert_migration_mapping(
+            &self.pool,
+            MigrationEntityKind::Run,
+            &key,
+            &run.bot_id,
+            None,
+            &metadata,
+        )
+        .await
+        .map_err(|err| BotError::Internal(anyhow::anyhow!(err)))?;
+        Ok(())
+    }
+
+    fn emit_google_setup_updated(&self, run: &GoogleSetupRunRecord) {
+        let group_id = run
+            .origin
+            .as_ref()
+            .and_then(|o| o.effective_group_id())
+            .map(ToOwned::to_owned);
+        self.emit_event(BotHostEvent::BotGoogleSetupUpdated {
+            bot_id: run.bot_id.clone(),
+            group_id: group_id.clone(),
+            run_id: Some(run.id.clone()),
+            revision: run.revision,
+        });
+        self.emit_event(BotHostEvent::BotChanged {
+            bot_id: run.bot_id.clone(),
+        });
+        if let Some(gid) = group_id {
+            self.emit_event(BotHostEvent::GroupSpaceChanged { group_id: gid });
+        }
+    }
+
+    fn spawn_google_setup_bot_wake(
+        &self,
+        origin: Option<&BotInteractionOrigin>,
+        bot_id: &str,
+        message: String,
+    ) {
+        bot_reply_router::enqueue_google_setup_wake(self, origin, bot_id, message);
+    }
+
+    async fn resolve_google_connection_info(
+        &self,
+        bot_id: &str,
+    ) -> (Option<String>, Option<String>, Vec<String>, Option<String>) {
+        let accounts = self
+            .connectors
+            .list_accounts(Some("google"))
+            .await
+            .unwrap_or_default();
+        let host_connected_email = accounts
+            .iter()
+            .find(|acc| acc.status == api_types::bot_v2::ConnectorAccountStatus::Active)
+            .map(|acc| acc.label.clone());
+
+        let bindings = self
+            .connectors
+            .list_bindings(ConnectorOwnerKind::Bot, bot_id)
+            .await
+            .unwrap_or_default();
+        let google_binding = bindings.into_iter().find(|b| {
+            let cfg_provider = b
+                .config_json
+                .get("provider")
+                .or_else(|| b.config_json.get("builtin_provider"))
+                .and_then(Value::as_str);
+            b.enabled
+                && (b.binding_id.eq_ignore_ascii_case("google")
+                    || cfg_provider.is_some_and(|p| p.eq_ignore_ascii_case("google")))
+        });
+
+        let Some(binding) = google_binding else {
+            return (host_connected_email, None, Vec::new(), None);
+        };
+        let bot_account_id = binding.account_id.clone();
+        let bot_connected_email = bot_account_id
+            .as_deref()
+            .and_then(|aid| accounts.iter().find(|acc| acc.id == aid))
+            .map(|acc| acc.label.clone())
+            .or_else(|| host_connected_email.clone());
+        let bot_connected_services = binding
+            .config_json
+            .get("selectedServices")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        (
+            host_connected_email,
+            bot_connected_email,
+            bot_connected_services,
+            bot_account_id,
+        )
+    }
+
+    async fn build_google_setup_snapshot(
+        &self,
+        bot_id: &str,
+        mut run: Option<GoogleSetupRunRecord>,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let host_client = load_host_google_client(&self.vault).await.unwrap_or(None);
+        if let (Some(r), Some(client)) = (run.as_mut(), host_client.as_ref())
+            && !r.has_client_key
+            && r.state != GoogleSetupRunState::Cancelled
+        {
+            r.has_client_key = true;
+            if r.client_id.is_none() {
+                r.client_id = Some(client.client_id.clone());
+            }
+            if r.client_project_id.is_none() {
+                r.client_project_id = client.project_id.clone();
+            }
+        }
+        let (host_connected_email, bot_connected_email, bot_connected_services, _) =
+            self.resolve_google_connection_info(bot_id).await;
+        let redirect_uri = self
+            .connector_oauth
+            .ensure_redirect_uri()
+            .await
+            .unwrap_or_else(|_| {
+                format!(
+                    "http://127.0.0.1:{}/oauth/callback",
+                    crate::connector_oauth::PREFERRED_OAUTH_LOOPBACK_PORT
+                )
+            });
+        let blocker = run.as_ref().and_then(derive_blocker);
+        Ok(GoogleSetupSnapshot {
+            bot_id: bot_id.to_string(),
+            run,
+            blocker,
+            has_host_client: host_client.is_some(),
+            host_client_project_id: host_client.and_then(|c| c.project_id),
+            host_connected_email,
+            bot_connected_email,
+            bot_connected_services,
+            redirect_uri,
+        })
+    }
+
+    fn google_setup_next_urls(run: Option<&GoogleSetupRunRecord>) -> Value {
+        let project_id = run.and_then(|r| r.project_id.as_deref());
+        let services: Vec<String> = run
+            .map(|r| r.services.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| vec!["gmail".to_string()]);
+        json!({
+            "account": console_url_for_step(GoogleSetupStep::Account, project_id, &services),
+            "project": console_url_for_step(GoogleSetupStep::Project, project_id, &services),
+            "apis": console_url_for_step(GoogleSetupStep::Apis, project_id, &services),
+            "branding": console_url_for_step(GoogleSetupStep::Branding, project_id, &services),
+            "links": console_url_for_step(GoogleSetupStep::Links, project_id, &services),
+            "publish": console_url_for_step(GoogleSetupStep::Publish, project_id, &services),
+            "client": console_url_for_step(GoogleSetupStep::Client, project_id, &services),
+            "connect": console_url_for_step(GoogleSetupStep::Connect, project_id, &services),
+        })
+    }
+
+    /// Returns the current Google setup snapshot for `bot_id`.
+    pub async fn google_setup_get(&self, bot_id: &str) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        let run = self.load_google_setup_run(bot_id).await?;
+        self.build_google_setup_snapshot(bot_id, run).await
+    }
+
+    /// Returns the Google setup snapshot filtered to the requested room scope (`group_id = None`
+    /// hides group-originated runs from the Bot's 1v1 DM timeline).
+    pub async fn google_setup_get_for_scope(
+        &self,
+        bot_id: &str,
+        group_id: Option<&str>,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        let target_group = group_id.map(str::trim).filter(|g| !g.is_empty());
+        let run = self.load_google_setup_run(bot_id).await?.filter(|r| {
+            let run_group = r.origin.as_ref().and_then(|o| o.effective_group_id());
+            match target_group {
+                Some(gid) => run_group == Some(gid),
+                None => run_group.is_none(),
+            }
+        });
+        self.build_google_setup_snapshot(bot_id, run).await
+    }
+
+    /// Starts (or resumes) the Orca-aligned Google setup run for `bot_id`.
+    pub async fn google_setup_start(
+        &self,
+        request: GoogleSetupStartRequest,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(&request.bot_id).await?;
+        let new_app = request.new_app.unwrap_or(false);
+        let existing_client = load_host_google_client(&self.vault).await.unwrap_or(None);
+
+        // Inherit room origin from request, or from the linked connector offer if present.
+        let mut resolved_origin = request.origin.clone();
+        if resolved_origin.is_none()
+            && let Some(ref oid) = request.offer_id
+            && let Ok(offers) = self.list_connector_offers(&request.bot_id).await
+        {
+            resolved_origin = offers
+                .into_iter()
+                .find(|o| o.offer_id == *oid)
+                .and_then(|o| o.origin);
+        }
+
+        if !new_app
+            && request.services.is_none()
+            && let Some(mut existing) = self.load_google_setup_run(&request.bot_id).await?
+            && existing.state == GoogleSetupRunState::Running
+        {
+            let mut changed = false;
+            let mut previous_group_id: Option<String> = None;
+            if request.offer_id.is_some() && existing.offer_id.is_none() {
+                existing.offer_id = request.offer_id.clone();
+                changed = true;
+            }
+            if resolved_origin.is_some() && existing.origin != resolved_origin {
+                previous_group_id = existing
+                    .origin
+                    .as_ref()
+                    .and_then(|o| o.effective_group_id())
+                    .map(ToOwned::to_owned);
+                existing.origin = resolved_origin.clone();
+                changed = true;
+            }
+            if changed {
+                let now = Utc::now().to_rfc3339();
+                bump_revision(&mut existing, &now);
+                self.save_google_setup_run(&existing).await?;
+                self.emit_google_setup_updated(&existing);
+                if let Some(prev_gid) = previous_group_id
+                    && existing.origin.as_ref().and_then(|o| o.effective_group_id())
+                        != Some(prev_gid.as_str())
+                {
+                    self.emit_event(BotHostEvent::GroupSpaceChanged { group_id: prev_gid });
+                }
+            }
+            return self
+                .build_google_setup_snapshot(&request.bot_id, Some(existing))
+                .await;
+        }
+
+        let mut run = new_google_setup_run(
+            &request.bot_id,
+            request.offer_id,
+            existing_client.as_ref(),
+            new_app,
+            request.services.as_deref(),
+        );
+        run.origin = resolved_origin
+            .or_else(|| Some(BotInteractionOrigin::bot_dm(request.bot_id.clone(), None)));
+        self.save_google_setup_run(&run).await?;
+        self.emit_google_setup_updated(&run);
+        self.build_google_setup_snapshot(&request.bot_id, Some(run))
+            .await
+    }
+
+    /// Applies an owner card answer (`path`, `services`, `account`, `step`, `progress`, `connect`).
+    pub async fn google_setup_answer(
+        &self,
+        request: GoogleSetupAnswerRequest,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(&request.bot_id).await?;
+        let mut run = match self.load_google_setup_run(&request.bot_id).await? {
+            Some(existing) => existing,
+            None => {
+                let existing_client = load_host_google_client(&self.vault).await.unwrap_or(None);
+                new_google_setup_run(
+                    &request.bot_id,
+                    None,
+                    existing_client.as_ref(),
+                    false,
+                    None,
+                )
+            }
+        };
+
+        let mut outcome = apply_owner_answer(&mut run, &request.card, &request.values, request.step)
+            .map_err(BotError::InvalidInput)?;
+
+        if outcome.should_dismiss_offer
+            && let Some(offer_id) = run.offer_id.clone()
+        {
+            let _ = self.remove_connector_offer(&request.bot_id, &offer_id).await;
+        }
+
+        if outcome.should_scan_downloads {
+            let since = DateTime::parse_from_rfc3339(&run.created_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc));
+            let scanned = user_downloads_dir().and_then(|dir| {
+                find_downloaded_google_client_key(&dir, since, run.project_id.as_deref())
+            });
+            if let Some((_path, key)) = scanned {
+                save_host_google_client(&self.vault, &key).await?;
+                let import_outcome = apply_imported_client_key(&mut run, &key, false);
+                outcome.bot_wake_message = import_outcome.bot_wake_message;
+            } else {
+                let now = Utc::now().to_rfc3339();
+                run.key_missed = true;
+                if let Some(client) = step_entry_mut(&mut run, GoogleSetupStep::Client) {
+                    client.status = GoogleSetupStepStatus::NeedsUser;
+                    client.note = Some(
+                        "No client_secret_*.json found in Downloads yet. Click \"Import key file\" to pick it manually."
+                            .to_string(),
+                    );
+                }
+                emit_card(&mut run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Client), &now);
+                bump_revision(&mut run, &now);
+            }
+        }
+
+        self.save_google_setup_run(&run).await?;
+        self.emit_google_setup_updated(&run);
+
+        if outcome.should_check_readiness {
+            return self.google_setup_check_readiness(&request.bot_id).await;
+        }
+
+        if let Some(wake) = outcome.bot_wake_message {
+            self.spawn_google_setup_bot_wake(run.origin.as_ref(), &request.bot_id, wake);
+        }
+
+        self.build_google_setup_snapshot(&request.bot_id, Some(run))
+            .await
+    }
+
+    /// Stops an active Google setup run cleanly and notifies the Bot Coordinator to halt browser actions.
+    pub async fn google_setup_stop(
+        &self,
+        request: GoogleSetupStopRequest,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(&request.bot_id).await?;
+        let Some(mut run) = self.load_google_setup_run(&request.bot_id).await? else {
+            return self.build_google_setup_snapshot(&request.bot_id, None).await;
+        };
+        if let Some(expected_id) = request.run_id.as_deref()
+            && !expected_id.trim().is_empty()
+            && run.id != expected_id.trim()
+        {
+            return self
+                .build_google_setup_snapshot(&request.bot_id, Some(run))
+                .await;
+        }
+        let now = Utc::now().to_rfc3339();
+        run.state = GoogleSetupRunState::Cancelled;
+        run.person_step = None;
+        emit_card(&mut run, GoogleSetupCardKind::Progress, None, &now);
+        bump_revision(&mut run, &now);
+        self.save_google_setup_run(&run).await?;
+        self.emit_google_setup_updated(&run);
+        self.spawn_google_setup_bot_wake(
+            run.origin.as_ref(),
+            &request.bot_id,
+            "[Google Setup] Owner clicked \"Stop setup\". Halt any Google Cloud browser actions immediately."
+                .to_string(),
+        );
+        self.build_google_setup_snapshot(&request.bot_id, Some(run))
+            .await
+    }
+
+    /// Imports a Google OAuth `client_secret_*.json` (from uploaded text or auto-scanned from `~/Downloads`),
+    /// saves it strictly in Host Vault, updates the active setup run, and returns the updated snapshot.
+    pub async fn google_setup_import_key(
+        &self,
+        request: GoogleSetupImportKeyRequest,
+    ) -> BotResult<GoogleSetupImportKeyResponse> {
+        let _ = self.homes.get_bot(&request.bot_id).await?;
+        let mut run = match self.load_google_setup_run(&request.bot_id).await? {
+            Some(existing) => existing,
+            None => new_google_setup_run(&request.bot_id, None, None, true, None),
+        };
+
+        let parsed_result: Result<(Option<String>, crate::google_setup_run::ParsedGoogleClientKey), String> =
+            if let Some(raw_json) = request
+                .json_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parse_google_client_json(raw_json).map(|key| (None, key))
+            } else if request.scan_downloads.unwrap_or(true) {
+                let since = DateTime::parse_from_rfc3339(&run.created_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc));
+                match user_downloads_dir().and_then(|dir| {
+                    find_downloaded_google_client_key(&dir, since, run.project_id.as_deref())
+                }) {
+                    Some((path, key)) => Ok((
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(ToOwned::to_owned),
+                        key,
+                    )),
+                    None => Err(
+                        "No recent Google OAuth client_secret_*.json file found in Downloads."
+                            .to_string(),
+                    ),
+                }
+            } else {
+                Err("Please select a Google OAuth client_secret_*.json file.".to_string())
+            };
+
+        match parsed_result {
+            Ok((source_file, key)) => {
+                save_host_google_client(&self.vault, &key).await?;
+                let from_path_shortcut = !run.answers.contains_key("path")
+                    || run
+                        .answers
+                        .get("path")
+                        .and_then(|a| a.values.first())
+                        .is_some_and(|v| v == "import");
+                let outcome = apply_imported_client_key(&mut run, &key, from_path_shortcut);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                if let Some(wake) = outcome.bot_wake_message {
+                    self.spawn_google_setup_bot_wake(run.origin.as_ref(), &request.bot_id, wake);
+                }
+                let snapshot = self
+                    .build_google_setup_snapshot(&request.bot_id, Some(run))
+                    .await?;
+                Ok(GoogleSetupImportKeyResponse {
+                    imported: true,
+                    client_id: Some(key.client_id),
+                    project_id: key.project_id,
+                    source_file,
+                    error: None,
+                    snapshot,
+                })
+            }
+            Err(err_msg) => {
+                let now = Utc::now().to_rfc3339();
+                run.key_missed = true;
+                bump_revision(&mut run, &now);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                let snapshot = self
+                    .build_google_setup_snapshot(&request.bot_id, Some(run))
+                    .await?;
+                Ok(GoogleSetupImportKeyResponse {
+                    imported: false,
+                    client_id: None,
+                    project_id: None,
+                    source_file: None,
+                    error: Some(err_msg),
+                    snapshot,
+                })
+            }
+        }
+    }
+
+    /// Starts the local loopback Google OAuth 2.0 flow using the Host Vault Google client key
+    /// and optional `login_hint` so the user clicks a single "Sign in with Google" button.
+    pub async fn google_setup_start_oauth(
+        &self,
+        request: GoogleSetupStartOAuthRequest,
+    ) -> BotResult<ConnectorOAuthStartResponse> {
+        let _ = self.homes.get_bot(&request.bot_id).await?;
+        let client = load_host_google_client(&self.vault)
+            .await?
+            .ok_or_else(|| {
+                BotError::InvalidInput(
+                    "No Google OAuth client key is saved yet. Import or create a Desktop App OAuth key first."
+                        .to_string(),
+                )
+            })?;
+
+        let run = self.load_google_setup_run(&request.bot_id).await?;
+        let selected_services = request
+            .services
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                run.as_ref()
+                    .map(|r| r.services.clone())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| vec!["gmail".to_string()]);
+        let login_hint = request
+            .login_hint
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| run.as_ref().and_then(|r| r.account.clone()));
+        let offer_id = request
+            .offer_id
+            .or_else(|| run.as_ref().and_then(|r| r.offer_id.clone()));
+
+        self.connector_oauth
+            .start_oauth_with_hint(
+                ConnectorOAuthStartRequest {
+                    bot_id: request.bot_id,
+                    provider: "google".to_string(),
+                    client_id: client.client_id,
+                    client_secret: Some(client.client_secret),
+                    selected_services,
+                    offer_id,
+                    inheritable_by_workers: Some(false),
+                    custom_redirect_uri: None,
+                },
+                login_hint.as_deref(),
+            )
+            .await
+    }
+
+    /// Probes live Google REST endpoints for every selected service (+ Contacts), updates
+    /// the active `GoogleSetupRun` readiness & blocker state, and promotes to `Done` when ready.
+    pub async fn google_setup_check_readiness(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<GoogleSetupSnapshot> {
+        let _ = self.homes.get_bot(bot_id).await?;
+        let Some(mut run) = self.load_google_setup_run(bot_id).await? else {
+            return self.build_google_setup_snapshot(bot_id, None).await;
+        };
+
+        let (_, bot_connected_email, _, bot_account_id) =
+            self.resolve_google_connection_info(bot_id).await;
+        let Some(account_id) = bot_account_id else {
+            return self
+                .build_google_setup_snapshot(bot_id, Some(run))
+                .await;
+        };
+
+        let (readiness, key_gone_error) = match resolve_valid_provider_credentials(
+            &self.pool,
+            &self.vault,
+            self.connector_oauth.http_client(),
+            &account_id,
+        )
+        .await
+        {
+            Ok(creds) => {
+                let probes = probe_google_services_readiness(
+                    self.connector_oauth.http_client(),
+                    &creds,
+                    &run.services,
+                    run.project_id.as_deref(),
+                )
+                .await;
+                (probes, None)
+            }
+            Err(err) => {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("invalid_client")
+                    || lower.contains("deleted_client")
+                    || lower.contains("oauth client was not found")
+                {
+                    (Vec::new(), Some(err))
+                } else {
+                    let services = if run.services.is_empty() {
+                        vec!["gmail".to_string()]
+                    } else {
+                        run.services.clone()
+                    };
+                    let probes = services
+                        .into_iter()
+                        .map(|service| api_types::bot_v2::GoogleServiceReadiness {
+                            service,
+                            state: api_types::bot_v2::GoogleServiceReadinessState::SignedOut,
+                            detail: Some(err.clone()),
+                            enable_url: None,
+                        })
+                        .collect();
+                    (probes, None)
+                }
+            }
+        };
+
+        let signed_in_email = bot_connected_email.or_else(|| run.connected_email.clone());
+        let outcome = apply_readiness_outcome(
+            &mut run,
+            signed_in_email,
+            readiness,
+            key_gone_error,
+        );
+        if outcome.should_dismiss_offer
+            && let Some(offer_id) = run.offer_id.clone()
+        {
+            let _ = self.remove_connector_offer(bot_id, &offer_id).await;
+        }
+        self.save_google_setup_run(&run).await?;
+        self.emit_google_setup_updated(&run);
+        if let Some(wake) = outcome.bot_wake_message {
+            self.spawn_google_setup_bot_wake(run.origin.as_ref(), bot_id, wake);
+        }
+        self.build_google_setup_snapshot(bot_id, Some(run)).await
+    }
+
+    /// Invoked automatically by `ConnectorOAuthManager` when a Google OAuth loopback callback settles.
+    pub async fn on_google_oauth_completed(
+        &self,
+        bot_id: &str,
+        result: Result<(String, Vec<String>), String>,
+    ) {
+        let Ok(Some(mut run)) = self.load_google_setup_run(bot_id).await else {
+            self.emit_event(BotHostEvent::BotChanged {
+                bot_id: bot_id.to_string(),
+            });
+            return;
+        };
+
+        match result {
+            Ok((email, services)) => {
+                let now = Utc::now().to_rfc3339();
+                run.connected_email = Some(email);
+                if run.services.is_empty() && !services.is_empty() {
+                    run.services = normalize_google_services(&services);
+                }
+                run.last_error = None;
+                bump_revision(&mut run, &now);
+                let _ = self.save_google_setup_run(&run).await;
+                let _ = self.google_setup_check_readiness(bot_id).await;
+            }
+            Err(err) => {
+                let now = Utc::now().to_rfc3339();
+                run.last_error = Some(err);
+                if let Some(connect) = step_entry_mut(&mut run, GoogleSetupStep::Connect) {
+                    connect.status = GoogleSetupStepStatus::NeedsUser;
+                }
+                emit_card(&mut run, GoogleSetupCardKind::Connect, None, &now);
+                bump_revision(&mut run, &now);
+                let _ = self.save_google_setup_run(&run).await;
+                self.emit_google_setup_updated(&run);
+            }
+        }
+    }
+
+    /// Executes the Coordinator MCP tool `google_setup_control` (`show|start|step|need_user|set|done|fail`).
+    pub async fn google_setup_bot_control(
+        &self,
+        bot_id: &str,
+        origin: Option<BotInteractionOrigin>,
+        args: &Value,
+    ) -> BotResult<Value> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BotError::InvalidInput("`action` is required".to_string()))?;
+
+        let caller_group_id = origin
+            .as_ref()
+            .and_then(|o| o.effective_group_id())
+            .map(ToOwned::to_owned);
+        let ensure_run_scope = |run: &GoogleSetupRunRecord| -> BotResult<()> {
+            if origin.is_some() {
+                let run_group = run.origin.as_ref().and_then(|o| o.effective_group_id());
+                if run_group != caller_group_id.as_deref() {
+                    return Err(BotError::InvalidInput(
+                        "Active Google setup run belongs to a different room; call `google_setup_control(action='start')` in this room first."
+                            .to_string(),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        match action.as_str() {
+            "show" => {
+                let snapshot = self
+                    .google_setup_get_for_scope(bot_id, caller_group_id.as_deref())
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "show",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            "start" => {
+                let new_app = args.get("newApp").and_then(Value::as_bool);
+                let services = args.get("services").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                });
+                let snapshot = self
+                    .google_setup_start(GoogleSetupStartRequest {
+                        bot_id: bot_id.to_string(),
+                        offer_id: None,
+                        new_app,
+                        services,
+                        origin,
+                    })
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "start",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            "step" => {
+                let mut run = self.load_google_setup_run(bot_id).await?.ok_or_else(|| {
+                    BotError::InvalidInput(
+                        "No active Google setup run. Call `google_setup_control(action='start')` or wait for the owner to click Connect Google."
+                            .to_string(),
+                    )
+                })?;
+                ensure_run_scope(&run)?;
+                let step_raw = args
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BotError::InvalidInput("`step` is required for action='step'".to_string()))?;
+                let step = GoogleSetupStep::from_str(step_raw).map_err(BotError::InvalidInput)?;
+                let status_raw = args
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .ok_or_else(|| {
+                        BotError::InvalidInput("`status` is required for action='step'".to_string())
+                    })?;
+                let note = args
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let by = match args
+                    .get("by")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("owner") => GoogleSetupActor::Owner,
+                    _ => GoogleSetupActor::Bot,
+                };
+                let now = Utc::now().to_rfc3339();
+
+                // Auto-import downloaded client_secret_*.json when marking `client` done.
+                if step == GoogleSetupStep::Client && status_raw == "done" && !run.has_client_key {
+                    let since = DateTime::parse_from_rfc3339(&run.created_at)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc));
+                    let scanned = user_downloads_dir().and_then(|dir| {
+                        find_downloaded_google_client_key(&dir, since, run.project_id.as_deref())
+                    });
+                    if let Some((path, key)) = scanned {
+                        save_host_google_client(&self.vault, &key).await?;
+                        let _ = apply_imported_client_key(&mut run, &key, false);
+                        self.save_google_setup_run(&run).await?;
+                        self.emit_google_setup_updated(&run);
+                        let snapshot = self
+                            .build_google_setup_snapshot(bot_id, Some(run))
+                            .await?;
+                        let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                        return Ok(json!({
+                            "ok": true,
+                            "action": "step",
+                            "importedClientKey": true,
+                            "sourceFile": path.file_name().and_then(|n| n.to_str()),
+                            "snapshot": snapshot,
+                            "nextUrls": next_urls,
+                            "note": "Downloaded OAuth client JSON was automatically imported into Host Vault and the Step 3 Sign-in card is now displayed."
+                        }));
+                    } else {
+                        run.key_missed = true;
+                        if let Some(entry) = step_entry_mut(&mut run, GoogleSetupStep::Client) {
+                            entry.status = GoogleSetupStepStatus::NeedsUser;
+                            entry.note = Some(
+                                "Could not find downloaded client_secret_*.json in Downloads. Please click \"Import key file\" on the card."
+                                    .to_string(),
+                            );
+                        }
+                        emit_card(&mut run, GoogleSetupCardKind::Step, Some(GoogleSetupStep::Client), &now);
+                        bump_revision(&mut run, &now);
+                        self.save_google_setup_run(&run).await?;
+                        self.emit_google_setup_updated(&run);
+                        let snapshot = self
+                            .build_google_setup_snapshot(bot_id, Some(run))
+                            .await?;
+                        let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                        return Ok(json!({
+                            "ok": false,
+                            "action": "step",
+                            "importedClientKey": false,
+                            "snapshot": snapshot,
+                            "nextUrls": next_urls,
+                            "note": "No downloaded client_secret_*.json found in ~/Downloads yet. Do NOT read or snapshot the secret modal; ask the owner to download the JSON or click \"Import key file\" on the card."
+                        }));
+                    }
+                }
+
+                let new_status = match status_raw.as_str() {
+                    "active" => GoogleSetupStepStatus::Active,
+                    "done" => GoogleSetupStepStatus::Done,
+                    "skipped" => GoogleSetupStepStatus::Skipped,
+                    "failed" => GoogleSetupStepStatus::Failed,
+                    other => {
+                        return Err(BotError::InvalidInput(format!(
+                            "invalid step status `{other}` (expected active|done|skipped|failed)"
+                        )));
+                    }
+                };
+                if let Some(entry) = step_entry_mut(&mut run, step) {
+                    entry.status = new_status;
+                    entry.note = note;
+                    if matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped) {
+                        entry.by = Some(by);
+                        entry.at = Some(now.clone());
+                    }
+                }
+                if run.person_step == Some(step)
+                    && matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped)
+                {
+                    run.person_step = None;
+                }
+                if matches!(new_status, GoogleSetupStepStatus::Done | GoogleSetupStepStatus::Skipped)
+                    && step != GoogleSetupStep::Connect
+                {
+                    advance_to_next_step(&mut run, &now);
+                }
+                emit_card(&mut run, GoogleSetupCardKind::Progress, None, &now);
+                bump_revision(&mut run, &now);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                let snapshot = self
+                    .build_google_setup_snapshot(bot_id, Some(run))
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "step",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            "need_user" => {
+                let mut run = self.load_google_setup_run(bot_id).await?.ok_or_else(|| {
+                    BotError::InvalidInput("No active Google setup run.".to_string())
+                })?;
+                ensure_run_scope(&run)?;
+                let step_raw = args
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        BotError::InvalidInput("`step` is required for action='need_user'".to_string())
+                    })?;
+                let step = GoogleSetupStep::from_str(step_raw).map_err(BotError::InvalidInput)?;
+                let note = args
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let now = Utc::now().to_rfc3339();
+                run.person_step = Some(step);
+                if let Some(entry) = step_entry_mut(&mut run, step) {
+                    entry.status = GoogleSetupStepStatus::NeedsUser;
+                    if note.is_some() {
+                        entry.note = note;
+                    }
+                }
+                emit_card(&mut run, GoogleSetupCardKind::Step, Some(step), &now);
+                bump_revision(&mut run, &now);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                let snapshot = self
+                    .build_google_setup_snapshot(bot_id, Some(run))
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "need_user",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            "set" => {
+                let mut run = self.load_google_setup_run(bot_id).await?.ok_or_else(|| {
+                    BotError::InvalidInput("No active Google setup run.".to_string())
+                })?;
+                ensure_run_scope(&run)?;
+                let now = Utc::now().to_rfc3339();
+                if let Some(mode_raw) = args.get("mode").and_then(Value::as_str) {
+                    run.mode = GoogleSetupMode::from_str(mode_raw).map_err(BotError::InvalidInput)?;
+                }
+                if let Some(account_raw) = args
+                    .get("account")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    run.account = Some(account_raw.to_string());
+                    if args.get("kind").is_none() {
+                        let inferred = infer_account_kind(account_raw);
+                        apply_account_kind(&mut run, inferred, &now);
+                    }
+                }
+                if let Some(kind_raw) = args.get("kind").and_then(Value::as_str) {
+                    let kind = match kind_raw.trim().to_ascii_lowercase().as_str() {
+                        "personal" => GoogleAccountKind::Personal,
+                        "work" => GoogleAccountKind::Work,
+                        other => {
+                            return Err(BotError::InvalidInput(format!(
+                                "invalid account kind `{other}` (expected personal|work)"
+                            )));
+                        }
+                    };
+                    apply_account_kind(&mut run, kind, &now);
+                }
+                if let Some(accounts_arr) = args.get("accounts").and_then(Value::as_array) {
+                    let parsed: Vec<GoogleSetupAccountOption> = accounts_arr
+                        .iter()
+                        .filter_map(|item| {
+                            let email = item
+                                .get("email")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?
+                                .to_string();
+                            let kind = item
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .and_then(|k| match k.trim().to_ascii_lowercase().as_str() {
+                                    "personal" => Some(GoogleAccountKind::Personal),
+                                    "work" => Some(GoogleAccountKind::Work),
+                                    _ => None,
+                                })
+                                .or_else(|| Some(infer_account_kind(&email)));
+                            Some(GoogleSetupAccountOption { email, kind })
+                        })
+                        .collect();
+                    if !parsed.is_empty() {
+                        run.accounts = parsed;
+                        if run.accounts.len() >= 2 && run.account.is_none() {
+                            emit_card(&mut run, GoogleSetupCardKind::Account, None, &now);
+                        }
+                    }
+                }
+                if let Some(services_arr) = args.get("services").and_then(Value::as_array) {
+                    let raw_services: Vec<String> = services_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if !raw_services.is_empty() {
+                        run.services = normalize_google_services(&raw_services);
+                    }
+                }
+                if let Some(project_id) = args
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    run.project_id = Some(project_id.to_string());
+                }
+                if let Some(page_id) = args
+                    .get("browserPageId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    run.browser_page_id = Some(page_id.to_string());
+                }
+                bump_revision(&mut run, &now);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                let snapshot = self
+                    .build_google_setup_snapshot(bot_id, Some(run))
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "set",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            "done" => {
+                let snapshot = self.google_setup_check_readiness(bot_id).await?;
+                let is_done = snapshot
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| r.state == GoogleSetupRunState::Done);
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": is_done,
+                    "action": "done",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                    "note": if is_done {
+                        "Google readiness check passed. The Connected card is now shown."
+                    } else {
+                        "Google is not ready yet; inspect `snapshot.blocker` and help the owner resolve it."
+                    }
+                }))
+            }
+            "fail" => {
+                let mut run = self.load_google_setup_run(bot_id).await?.ok_or_else(|| {
+                    BotError::InvalidInput("No active Google setup run.".to_string())
+                })?;
+                ensure_run_scope(&run)?;
+                let reason = args
+                    .get("reason")
+                    .or_else(|| args.get("note"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Setup paused due to an error.")
+                    .to_string();
+                let now = Utc::now().to_rfc3339();
+                run.state = GoogleSetupRunState::Failed;
+                run.last_error = Some(reason.clone());
+                run.person_step = None;
+                if let Some(active) = current_active_step(&run)
+                    && let Some(entry) = step_entry_mut(&mut run, active)
+                {
+                    entry.status = GoogleSetupStepStatus::Failed;
+                    entry.note = Some(reason);
+                }
+                emit_card(&mut run, GoogleSetupCardKind::Progress, None, &now);
+                bump_revision(&mut run, &now);
+                self.save_google_setup_run(&run).await?;
+                self.emit_google_setup_updated(&run);
+                let snapshot = self
+                    .build_google_setup_snapshot(bot_id, Some(run))
+                    .await?;
+                let next_urls = Self::google_setup_next_urls(snapshot.run.as_ref());
+                Ok(json!({
+                    "ok": true,
+                    "action": "fail",
+                    "snapshot": snapshot,
+                    "nextUrls": next_urls,
+                }))
+            }
+            other => Err(BotError::InvalidInput(format!(
+                "unsupported google_setup_control action `{other}` (expected show|start|step|need_user|set|done|fail)"
+            ))),
+        }
+    }
+
     /// Accepts or dismisses a persisted [`BotConnectorOfferRecord`].
     ///
     /// - On `dismiss`: removes the offer from persisted storage without creating a binding.
@@ -5749,11 +7322,19 @@ impl BotRuntime {
 
         if normalized_decision == "dismiss" {
             if let Some(idx) = existing_idx {
-                offers.remove(idx);
+                let removed = offers.remove(idx);
                 self.save_connector_offers(bot_id, &offers).await?;
                 self.emit_event(BotHostEvent::BotChanged {
                     bot_id: bot_id.to_string(),
                 });
+                if let Some(group_id) = removed
+                    .origin
+                    .as_ref()
+                    .and_then(|o| o.effective_group_id())
+                    .map(ToOwned::to_owned)
+                {
+                    self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+                }
             }
             return Ok(BotConnectorOfferDecisionResult {
                 offer_id: trimmed_offer_id.to_string(),
@@ -5922,6 +7503,21 @@ impl BotRuntime {
         self.emit_event(BotHostEvent::BotChanged {
             bot_id: bot_id.to_string(),
         });
+        if let Some(ref offer) = stored_offer {
+            if let Some(group_id) = offer
+                .origin
+                .as_ref()
+                .and_then(|o| o.effective_group_id())
+                .map(ToOwned::to_owned)
+            {
+                self.emit_event(BotHostEvent::GroupSpaceChanged { group_id });
+            }
+            bot_reply_router::enqueue_connector_offer_accepted_wake(
+                self,
+                offer,
+                &binding.binding_id,
+            );
+        }
 
         Ok(BotConnectorOfferDecisionResult {
             offer_id: trimmed_offer_id.to_string(),
@@ -6184,6 +7780,7 @@ impl BotRuntime {
         &self,
         events: Arc<HostEventBus>,
         relay_base_url: Option<String>,
+        pulse_engine: Option<Arc<pulse::PulseEngine>>,
     ) {
         let runtime_for_offers = self.clone();
         let offer_persister: crate::bot_mcp_tools::ConnectorOfferPersister =
@@ -6195,18 +7792,33 @@ impl BotRuntime {
                 })
             });
 
-        let mcp_context = Arc::new(
-            BotMcpToolsContext::new(
-                self.homes.clone() as Arc<dyn BotHomeService>,
-                self.items.clone() as Arc<dyn BotItemService>,
-                self.workers.clone() as Arc<dyn BotWorkerOrchestrator>,
-                self.memory.clone() as Arc<dyn BotMemoryService>,
-                self.connectors.clone() as Arc<dyn BotConnectorService>,
-            )
-            .with_events(events)
-            .with_relay_tokens(self.relay_tokens.clone())
-            .with_offer_persister(offer_persister),
+        let runtime_for_google_setup = self.clone();
+        let google_setup_controller: crate::bot_mcp_tools::GoogleSetupController = Arc::new(
+            move |bot_id: String, origin: Option<BotInteractionOrigin>, args: Value| {
+                let runtime = runtime_for_google_setup.clone();
+                Box::pin(async move {
+                    runtime
+                        .google_setup_bot_control(&bot_id, origin, &args)
+                        .await
+                })
+            },
         );
+
+        let mut mcp_context_builder = BotMcpToolsContext::new(
+            self.homes.clone() as Arc<dyn BotHomeService>,
+            self.items.clone() as Arc<dyn BotItemService>,
+            self.workers.clone() as Arc<dyn BotWorkerOrchestrator>,
+            self.memory.clone() as Arc<dyn BotMemoryService>,
+            self.connectors.clone() as Arc<dyn BotConnectorService>,
+        )
+        .with_events(events)
+        .with_relay_tokens(self.relay_tokens.clone())
+        .with_offer_persister(offer_persister)
+        .with_google_setup_controller(google_setup_controller);
+        if let Some(engine) = pulse_engine {
+            mcp_context_builder = mcp_context_builder.with_pulse_engine(engine);
+        }
+        let mcp_context = Arc::new(mcp_context_builder);
         crate::product_mcp::attach_product_mcp_bot_tools(mcp_context).await;
 
         let preamble_deps = Arc::new(BotPreambleDeps {
@@ -6246,7 +7858,13 @@ fn mcp_config_has_transport(config: &Value) -> bool {
         .and_then(Value::as_str)
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
-    has_http_endpoint || has_stdio_command
+    let has_builtin_provider = config
+        .get("transport")
+        .or_else(|| config.get("type"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|t| matches!(t.as_str(), "builtin_provider" | "native_provider" | "builtin"));
+    has_http_endpoint || has_stdio_command || has_builtin_provider
 }
 
 fn collect_home_entries_recursive(
@@ -6737,18 +8355,19 @@ async fn settle_worker_run(
                 summary_or_err.as_deref(),
                 &all_workers,
             );
-            if let Err(error) = runtime
-                .send_bot_chat_message(&worker.bot_id, &wake_prompt, "bot_v2_worker_settled")
+            let parent_group_id = items
+                .get_item(&worker.item_id)
                 .await
-            {
-                tracing::warn!(
-                    bot_id = %worker.bot_id,
-                    item_id = %worker.item_id,
-                    worker_run_id = %worker.id,
-                    %error,
-                    "failed to wake bot coordinator after worker settlement"
-                );
-            }
+                .ok()
+                .and_then(|item| item.group_id);
+            bot_reply_router::route_worker_settled_wake(
+                runtime,
+                &worker.bot_id,
+                &worker.item_id,
+                parent_group_id.as_deref(),
+                wake_prompt,
+            )
+            .await;
         }
     }
 }
@@ -7482,8 +9101,7 @@ async fn extract_latest_conversation_message_preview_with_limit(
             continue;
         }
         let joined = text_parts.join(" ");
-        if turn.role == TurnRole::User && joined.trim_start().starts_with(BOOTSTRAP_GREETING_PREFIX)
-        {
+        if turn.role == TurnRole::User && is_hidden_internal_user_prompt(&joined) {
             continue;
         }
         if let Some(preview) = format_single_line_preview(&joined, max_chars) {
@@ -9168,6 +10786,7 @@ pub(crate) mod test_support {
             suggested_allowed_tools: vec!["list_issues".to_string()],
             inheritable_by_workers: true,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            origin: None,
         };
         harness
             .bots
@@ -9266,6 +10885,7 @@ pub(crate) mod test_support {
             suggested_allowed_tools: vec![],
             inheritable_by_workers: false,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            origin: None,
         };
         harness
             .bots
@@ -9322,6 +10942,7 @@ pub(crate) mod test_support {
             suggested_allowed_tools: vec![],
             inheritable_by_workers: false,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            origin: None,
         };
         harness
             .bots
@@ -9364,6 +10985,7 @@ pub(crate) mod test_support {
             suggested_allowed_tools: vec![],
             inheritable_by_workers: false,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            origin: None,
         };
         harness
             .bots

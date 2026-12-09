@@ -488,6 +488,17 @@ export function readMcpTransportLabel(
   configJson: JsonValue | undefined
 ): string | null {
   const cfg = asObject(configJson);
+  const rawTransport =
+    typeof cfg.transport === 'string'
+      ? cfg.transport.trim().toLowerCase()
+      : '';
+  if (
+    rawTransport === 'builtin_provider' ||
+    rawTransport === 'native_provider' ||
+    rawTransport === 'builtin'
+  ) {
+    return 'native';
+  }
   return resolveMcpTransport(cfg, null);
 }
 

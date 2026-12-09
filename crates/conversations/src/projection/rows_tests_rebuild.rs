@@ -209,6 +209,8 @@ async fn conversation_timeline_projection_folds_messages_and_errors() {
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -317,6 +319,8 @@ async fn rebuild_projection_matches_incremental_and_repopulates_tables() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -524,6 +528,8 @@ async fn truncate_to_turn_ordinal_drops_target_turn_and_tail() {
                 text: "first".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -576,6 +582,8 @@ async fn truncate_to_turn_ordinal_drops_target_turn_and_tail() {
                 text: "second".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -710,6 +718,8 @@ async fn usage_occupancy_and_plan_status_replace_the_turn_block() {
                 text: "do work".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -817,6 +827,8 @@ async fn turn_less_late_updates_attach_to_the_latest_turn() {
                 text: "late".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )

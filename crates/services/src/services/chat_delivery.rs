@@ -855,9 +855,14 @@ pub fn build_conversation_rich(
                 "🆕 Conversation created"
             })
         }
-        ConversationEvent::UserTurnCreated { blocks, .. } => {
+        ConversationEvent::UserTurnCreated {
+            blocks, visibility, ..
+        } => {
             let extracted = user_turn_text(blocks);
-            let body = if include_prompt_text && !extracted.is_empty() {
+            let body = if include_prompt_text
+                && *visibility != agents::ConversationInputVisibility::InternalEvent
+                && !extracted.is_empty()
+            {
                 extracted
             } else if zh {
                 "智能体开始执行任务。".to_string()
@@ -1149,6 +1154,8 @@ mod im_secret_tests {
             conversation_event_key(&ConversationEvent::UserTurnCreated {
                 blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
                 workflow_refs: Vec::new(),
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             }),
             Some("prompt_started")
         );

@@ -1,8 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotRecord, WorkspaceTopologySnapshot } from 'shared/types';
+import { CanvasPanelHeaderSlotContext } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import i18n from '@/i18n';
 import {
   BackendTransportProvider,
@@ -462,6 +469,89 @@ describe('BotSidebarList & BotWorkbenchShell', () => {
     expect(screen.getByTestId('narrow-capsule-status-pill')).toHaveClass(
       'bot-glass-capsule-status-pill'
     );
+  });
+
+  it('portals FloatingGlassCapsule into the canvas node header slot expanded by default and keeps it open across outside clicks', () => {
+    const onSelectSection = vi.fn();
+    const headerSlot = document.createElement('div');
+    headerSlot.setAttribute('data-testid', 'canvas-space-header-slot');
+    document.body.appendChild(headerSlot);
+
+    try {
+      const { rerender } = render(
+        <CanvasPanelHeaderSlotContext.Provider value={headerSlot}>
+          <FloatingGlassCapsule
+            title="安娜"
+            avatar={<span data-testid="header-avatar" />}
+            activeSection={null}
+            onSelectSection={onSelectSection}
+            testId="canvas-bot-capsule"
+          />
+        </CanvasPanelHeaderSlotContext.Provider>
+      );
+
+      const capsule = within(headerSlot).getByTestId('canvas-bot-capsule');
+      expect(capsule).toHaveAttribute('data-placement', 'header');
+      expect(capsule).toHaveAttribute('data-expanded', 'true');
+      expect(capsule).toHaveClass('is-in-header', 'nodrag', 'nopan');
+      expect(
+        within(headerSlot).getByTestId('canvas-bot-capsule-tab-tasks')
+      ).toBeInTheDocument();
+      expect(
+        within(headerSlot).getByTestId('canvas-bot-capsule-tab-customize')
+      ).toBeInTheDocument();
+
+      // Clicking outside in chat must not collapse the header capsule.
+      fireEvent.mouseDown(document.body);
+      expect(capsule).toHaveAttribute('data-expanded', 'true');
+
+      // Selecting and deselecting a tab keeps the header capsule expanded.
+      fireEvent.click(
+        within(headerSlot).getByTestId('canvas-bot-capsule-tab-tasks')
+      );
+      expect(onSelectSection).toHaveBeenCalledWith('tasks');
+
+      rerender(
+        <CanvasPanelHeaderSlotContext.Provider value={headerSlot}>
+          <FloatingGlassCapsule
+            title="安娜"
+            avatar={<span data-testid="header-avatar" />}
+            activeSection="tasks"
+            onSelectSection={onSelectSection}
+            testId="canvas-bot-capsule"
+          />
+        </CanvasPanelHeaderSlotContext.Provider>
+      );
+      fireEvent.click(
+        within(headerSlot).getByTestId('canvas-bot-capsule-tab-tasks')
+      );
+      expect(onSelectSection).toHaveBeenLastCalledWith(null);
+
+      rerender(
+        <CanvasPanelHeaderSlotContext.Provider value={headerSlot}>
+          <FloatingGlassCapsule
+            title="安娜"
+            avatar={<span data-testid="header-avatar" />}
+            activeSection={null}
+            onSelectSection={onSelectSection}
+            testId="canvas-bot-capsule"
+          />
+        </CanvasPanelHeaderSlotContext.Provider>
+      );
+      expect(capsule).toHaveAttribute('data-expanded', 'true');
+
+      // Explicit avatar click while in chat toggles collapse/expand.
+      fireEvent.click(
+        within(headerSlot).getByTestId('canvas-bot-capsule-trigger')
+      );
+      expect(capsule).toHaveAttribute('data-expanded', 'false');
+      fireEvent.click(
+        within(headerSlot).getByTestId('canvas-bot-capsule-trigger')
+      );
+      expect(capsule).toHaveAttribute('data-expanded', 'true');
+    } finally {
+      headerSlot.remove();
+    }
   });
 
   it('DeleteBotDialog warns with affected group list when bot belongs to groups and prunes caches on confirm', async () => {

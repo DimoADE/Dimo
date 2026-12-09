@@ -352,6 +352,8 @@ impl ConversationSessionService {
                 operation_id: None,
                 collaboration_origin: None,
                 provider_instance_id: session.provider_instance_id,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             },
             crate::commit_reminder::USER_ORIGIN,
         )

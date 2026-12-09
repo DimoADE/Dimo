@@ -356,13 +356,17 @@ async fn ensure_import_turn(
     }
     let new_turn_id = Uuid::new_v4();
     let text_preview = match event {
-        ConversationEvent::UserTurnCreated { blocks, .. } => blocks.iter().find_map(|block| {
-            if let ConversationInputBlock::Text { text } = block {
-                Some(text.as_str())
-            } else {
-                None
-            }
-        }),
+        ConversationEvent::UserTurnCreated {
+            blocks, visibility, ..
+        } if *visibility != agents::ConversationInputVisibility::InternalEvent => {
+            blocks.iter().find_map(|block| {
+                if let ConversationInputBlock::Text { text } = block {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+        }
         _ => None,
     };
     ConversationTurnRecord::create_pending(
@@ -544,6 +548,8 @@ mod tests {
                     text: "hello".to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
         )
         .await;
@@ -672,6 +678,8 @@ mod tests {
                     text: "second".to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
         )
         .await;

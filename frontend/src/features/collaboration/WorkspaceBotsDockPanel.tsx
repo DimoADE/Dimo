@@ -148,6 +148,7 @@ import {
   DEFAULT_MASTER_BOT_AVATAR,
   MemberBotAvatar,
   MemberBotAvatarPicker,
+  getBotNameColor,
 } from '@/features/collaboration/MemberBotAvatar';
 import {
   DEFAULT_MASTER_BOT_NAME,
@@ -2050,7 +2051,16 @@ export default function WorkspaceBotsDockPanel() {
               </span>
               <span className="collaboration-member-title-group">
                 <span className="collaboration-contact-name-line">
-                  <span className="collaboration-member-name">{bot.name}</span>
+                  <span
+                    className="collaboration-member-name"
+                    style={
+                      getBotNameColor(avatar)
+                        ? { color: getBotNameColor(avatar) }
+                        : undefined
+                    }
+                  >
+                    {bot.name}
+                  </span>
                   {hasChildSessions ? (
                     <span
                       className="collaboration-session-count-badge"
@@ -2334,7 +2344,14 @@ export default function WorkspaceBotsDockPanel() {
                 </span>
               ) : null}
             </span>
-            <span className="collaboration-supervisor-name">
+            <span
+              className="collaboration-supervisor-name"
+              style={
+                getBotNameColor(supAvatar)
+                  ? { color: getBotNameColor(supAvatar) }
+                  : undefined
+              }
+            >
               {supervisorBot.name}
             </span>
           </button>
@@ -2584,7 +2601,10 @@ export default function WorkspaceBotsDockPanel() {
 
           {renderSupervisorSlot()}
 
-          <div className="collaboration-space-list">
+          <div
+            className="collaboration-space-list"
+            data-overlay-scrollbar="off"
+          >
             {loadingBots && loadingGroups ? (
               <p className="px-2 py-3 text-xs text-muted-foreground">
                 {t('sidebar.loading')}

@@ -75,6 +75,7 @@ export interface PanelActions {
     options?: { title?: string | null }
   ) => void;
   openWebPreview: (url?: string | null) => void;
+  canOpenWebPreview?: boolean;
   openDirectoryExplorer: (
     dirPath: string,
     options?: OpenDirectoryExplorerOptions

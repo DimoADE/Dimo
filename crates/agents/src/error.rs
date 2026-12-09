@@ -24,6 +24,8 @@ pub enum AgentError {
     AuthenticationRequired(String),
     #[error("agent session could not be loaded")]
     SessionLoadFailed(crate::SessionLoadFailureReason),
+    #[error("{0}")]
+    SessionBusy(String),
     #[error("ACP session is not bound on this connection")]
     AcpSessionNotBound,
     #[error("{0}")]
@@ -42,6 +44,7 @@ impl AgentError {
         match self {
             Self::AuthenticationRequired(_) => Some("auth_required"),
             Self::SessionLoadFailed(reason) => Some(reason.code()),
+            Self::SessionBusy(_) => Some("session_busy"),
             Self::AcpSessionNotBound => Some("acp_session_not_bound"),
             Self::PiProjectTrustRequired(_) => Some("pi_project_trust_required"),
             Self::NotInstalled(_) => Some("agent_not_installed"),
@@ -105,5 +108,14 @@ mod tests {
             !AgentError::Runtime("ACP handshake timed out after 5s. No stderr captured.".into())
                 .is_connection_death()
         );
+    }
+
+    #[test]
+    fn session_busy_is_a_turn_failure_code() {
+        let error = AgentError::SessionBusy(
+            "thread-store conflict: already has an active writer".into(),
+        );
+        assert_eq!(error.turn_failure_code(), Some("session_busy"));
+        assert!(error.to_string().contains("already has an active writer"));
     }
 }

@@ -7,6 +7,7 @@ import {
   loadAccountSettings,
   loadAgentSettings,
   loadAppearanceSettings,
+  loadBrowserSettings,
   loadChatChannelSettings,
   loadEditorSettings,
   loadGeneralSettings,
@@ -49,6 +50,7 @@ const AppearanceSettings = lazyNamed(
   loadAppearanceSettings,
   'AppearanceSettings'
 );
+const BrowserSettings = lazyNamed(loadBrowserSettings, 'BrowserSettings');
 const ChatChannelSettings = lazyNamed(
   loadChatChannelSettings,
   'ChatChannelSettings'
@@ -127,6 +129,7 @@ export function SettingsAppRoutes() {
           <Route path="version-control" element={<VersionControlSettings />} />
           <Route path="projects" element={<ProjectsSettings />} />
           <Route path="worktrees" element={<WorktreeSettings />} />
+          <Route path="browser" element={<BrowserSettings />} />
           <Route path="chat-channels" element={<ChatChannelSettings />} />
           <Route path="plugins" element={<Navigate to="/plugins" replace />} />
           <Route path="web-service" element={<WebServiceSettings />} />

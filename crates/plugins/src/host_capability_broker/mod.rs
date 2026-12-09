@@ -53,7 +53,6 @@ pub struct HostCapabilityBroker {
     bind_prompts: Arc<crate::ProviderBindPrompts>,
     conversations: Arc<dyn crate::PluginConversationHost>,
     collaboration: Arc<dyn crate::CollaborationHost>,
-    browser: Arc<browser_host::BrowserService>,
     http_client: reqwest::Client,
     settings_saved: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     artifacts: Mutex<HashMap<String, preview::ArtifactAuthorization>>,
@@ -128,7 +127,6 @@ impl HostCapabilityBroker {
             bind_prompts,
             conversations: Arc::new(crate::UnavailablePluginConversationHost),
             collaboration: Arc::new(crate::UnavailableCollaborationHost),
-            browser: Arc::new(browser_host::BrowserService::unavailable()),
             http_client,
             settings_saved: std::sync::Mutex::new(None),
             artifacts: Mutex::new(HashMap::new()),
@@ -170,15 +168,6 @@ impl HostCapabilityBroker {
             .publish_event(topic, event_type, payload)
             .await
             .map_err(|error| broker_error("events_publish_failed", error))
-    }
-
-    pub fn with_browser_host(mut self, browser: Arc<browser_host::BrowserService>) -> Self {
-        self.browser = browser;
-        self
-    }
-
-    pub async fn reset_browser_host(&self) {
-        self.browser.reset_local_data().await;
     }
 
     pub fn with_conversation_host(
@@ -317,9 +306,6 @@ impl crate::CapabilityBroker for HostCapabilityBroker {
                 .call(plugin_id, capability, operation, input)
                 .await
                 .map_err(|error| broker_error(error.code(), error)),
-            "browser" => browser_host::dispatch(&self.browser, plugin_id, operation, input)
-                .await
-                .map_err(|error| broker_error(error.code(), error.message())),
             "artifact" if operation == "readText" || operation == "writeText" => Err(broker_error(
                 "artifact_not_found",
                 "Artifact text is only available on an editor surface session",

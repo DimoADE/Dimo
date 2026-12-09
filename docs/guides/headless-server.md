@@ -107,6 +107,6 @@ Builds production `frontend/dist` and release `dimo-server`, boots against an is
 
 ### Plugins, Runtime Locks & Preview Leases
 
-- **Runtime Lock Failures (e.g., `dimo.office` / `dimo.browser` / `dimo.session-enhance`)**: Plugins declaring `depends/runtimes/*.json` require HTTPS downloads matching their pinned `sha256` and a passing bounded `--version` probe before their Activation Generation can publish. Behind corporate proxies or offline hosts, pre-populate or verify outbound GitHub Release access and inspect `/plugins/<id>` diagnostics.
+- **Runtime Lock Failures (e.g., `dimo.office` / `dimo.session-enhance`)**: Plugins declaring `depends/runtimes/*.json` require HTTPS downloads matching their pinned `sha256` and a passing bounded `--version` probe before their Activation Generation can publish. Behind corporate proxies or offline hosts, pre-populate or verify outbound GitHub Release access and inspect `/plugins/<id>` diagnostics.
 - **Preview Stopped Responding**: `ArtifactPreviewLease` instances (such as `officecli watch`) shut down automatically after `idleTimeoutMinutes` or when the last preview tab closes; reopening the file acquires a fresh lease.
 - **Redacted Diagnostics**: Host logs and diagnostic bundles scrub bearer tokens, pairing secrets, and Model Provider API keys by design.

@@ -22,6 +22,15 @@ import { SessionControlsFields } from '@/components/sessions/SessionControlsFiel
 import { AgentSessionControlsErrorCard } from '@/components/sessions/SessionCreationStatusCard';
 import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
 import {
+  advertisedSessionConfigValues,
+  presentableSessionConfigOptions,
+  resolvedConfigOptionChoices,
+  sanitizeDependentConfigValues,
+  selectConfigOptionValue,
+  visibleSessionConfigOptions,
+} from '@/components/tasks/follow-up/SessionConfigOptionSelectors';
+import { SessionSettingsSummary } from '@/components/tasks/follow-up/SessionSettingsSummary';
+import {
   AstryxSelect,
   type AstryxSelectOption,
 } from '@/components/ui/astryx-select';
@@ -76,6 +85,8 @@ export function CustomRoleSessionControls({
   onValues,
   onCatalogChange,
   reloadToken = 0,
+  presentation = 'fields',
+  dropdownSide = 'bottom',
 }: {
   agentId: string;
   modeId: string;
@@ -84,6 +95,8 @@ export function CustomRoleSessionControls({
   onValues: (values: Record<string, string>) => void;
   onCatalogChange?: (catalog: AgentSessionControlsSnapshot | null) => void;
   reloadToken?: number;
+  presentation?: 'fields' | 'summary';
+  dropdownSide?: 'top' | 'bottom';
 }) {
   const normalizedAgentId = normalizeAgentType(agentId);
   const [catalog, setCatalog] = useState<AgentSessionControlsSnapshot | null>(
@@ -194,8 +207,72 @@ export function CustomRoleSessionControls({
     );
   }
 
-  const hasModes = (catalog.modes ?? []).length > 0;
-  const hasOptions = (catalog.config_options ?? []).length > 0;
+  const catalogModes = catalog.modes ?? [];
+  const catalogConfigOptions = catalog.config_options ?? [];
+
+  if (presentation === 'summary') {
+    const visibleOptions = visibleSessionConfigOptions(catalogConfigOptions);
+    const presentableOptions = presentableSessionConfigOptions(
+      visibleOptions,
+      catalogModes
+    );
+    const advertisedValues = advertisedSessionConfigValues(visibleOptions);
+    const sanitizedValues = sanitizeDependentConfigValues(visibleOptions, {
+      ...advertisedValues,
+      ...values,
+    });
+    const presentableKeys = new Set(
+      presentableOptions.map((option) => option.key)
+    );
+    const configOverrides = Object.fromEntries(
+      Object.entries(sanitizedValues).filter(([key]) =>
+        presentableKeys.has(key)
+      )
+    );
+    const hasSummaryControls =
+      catalogModes.length > 0 ||
+      presentableOptions.some(
+        (option) =>
+          typeof option.value === 'boolean' ||
+          resolvedConfigOptionChoices(option, visibleOptions, sanitizedValues)
+            .length > 1
+      );
+
+    if (!hasSummaryControls) {
+      return (
+        <div className="custom-role-session-fallback flex h-8 items-center rounded-[var(--radius)] border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-2.5 text-xs text-muted-foreground">
+          {i18n.t('panels:ui.multiAgent.defaultSessionSettings')}
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <SessionSettingsSummary
+          key={normalizedAgentId}
+          sessionModes={{
+            current: catalog.current_mode ?? null,
+            modes: catalogModes,
+          }}
+          options={visibleOptions}
+          selectedMode={modeId || null}
+          pending={configOverrides}
+          onSelectMode={onModeId}
+          onSelectConfigOption={(key, value) => {
+            onValues(
+              selectConfigOptionValue(visibleOptions, values, key, value)
+            );
+          }}
+          providerInstanceConfig={null}
+          dropdownSide={dropdownSide}
+          showPermissionInSummary
+        />
+      </div>
+    );
+  }
+
+  const hasModes = catalogModes.length > 0;
+  const hasOptions = catalogConfigOptions.length > 0;
   if (!hasModes && !hasOptions) {
     return (
       <div className="custom-role-session-fallback flex h-8 items-center rounded-[var(--radius)] border border-[var(--border-subtle)] bg-[var(--surface-control-solid)] px-2.5 text-xs text-muted-foreground">
@@ -207,9 +284,9 @@ export function CustomRoleSessionControls({
   return (
     <SessionControlsFields
       key={normalizedAgentId}
-      modes={catalog.modes ?? []}
+      modes={catalogModes}
       currentModeId={catalog.current_mode ?? null}
-      configOptions={catalog.config_options ?? []}
+      configOptions={catalogConfigOptions}
       selectedModeId={modeId || null}
       pendingConfigValues={values}
       onSelectMode={onModeId}
@@ -219,6 +296,7 @@ export function CustomRoleSessionControls({
         else delete next[key];
         onValues(next);
       }}
+      dropdownSide={dropdownSide}
     />
   );
 }

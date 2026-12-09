@@ -28,24 +28,15 @@ export function BrowserEvalConfirm() {
     getEvalRequest
   );
 
-  const answer = useCallback(
-    (requestId: string, allow: boolean) => {
-      const pluginId = pending?.pluginId?.trim();
-      setEvalRequest(null);
-      if (!pluginId) return;
-      void backendCall('plugin_invoke_contribution', {
-        pluginId,
-        handler: 'browser.dispatch',
-        input: {
-          operation: 'eval.decide',
-          input: { requestId, allow },
-        },
-      }).catch(() => {
-        /* timeout on the host is already a refusal */
-      });
-    },
-    [pending?.pluginId]
-  );
+  const answer = useCallback((requestId: string, allow: boolean) => {
+    setEvalRequest(null);
+    void backendCall('browser.dispatch', {
+      operation: 'eval.decide',
+      input: { requestId, allow },
+    }).catch(() => {
+      /* timeout on the host is already a refusal */
+    });
+  }, []);
 
   useEffect(() => {
     if (!pending) return undefined;

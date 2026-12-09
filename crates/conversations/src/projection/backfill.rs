@@ -784,6 +784,8 @@ async fn synthesize_legacy_events_on_connection(
                     ConversationEvent::UserTurnCreated {
                         blocks,
                         workflow_refs: Vec::new(),
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                 ));
             }
@@ -1508,6 +1510,8 @@ mod tests {
                         text: "Codex prompt three".to_string(),
                     }],
                     workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
                 },
             ),
             (

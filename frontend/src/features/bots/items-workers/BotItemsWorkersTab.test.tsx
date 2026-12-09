@@ -129,12 +129,8 @@ const PAUSED_WORKER: BotWorkerRunRecord = {
 };
 
 describe('BotItemsWorkersTab (Worker session list)', () => {
-  it('optimistically resolves Needs You approvals inline above the Worker session list', async () => {
+  it('strictly shows dispatched Worker sessions and excludes NeedsYou and bare standalone BotItems', async () => {
     await i18n.changeLanguage('en');
-    let resolveDeferred!: (value: BotItemRecord) => void;
-    const resolvePromise = new Promise<BotItemRecord>((resolve) => {
-      resolveDeferred = resolve;
-    });
 
     const call = vi.fn(async (command: string) => {
       if (command === 'bot_v2.items_list') {
@@ -144,7 +140,6 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
         };
       }
       if (command === 'bot_v2.workspace_topology') return TOPOLOGY;
-      if (command === 'bot_v2.item_resolve_needs_you') return resolvePromise;
       return [];
     });
 
@@ -168,40 +163,13 @@ describe('BotItemsWorkersTab (Worker session list)', () => {
       </HotkeysProvider>
     );
 
-    const needsYouCard = await screen.findByTestId(
-      'worker-needs-you-item-needs'
-    );
     expect(
-      within(needsYouCard).getByText('Approve database migration')
+      await screen.findByTestId('worker-session-row-worker-run-1')
     ).toBeInTheDocument();
-
-    fireEvent.change(within(needsYouCard).getByLabelText(/resolution note/i), {
-      target: { value: 'Looks safe on staging' },
-    });
-    fireEvent.click(
-      within(needsYouCard).getByRole('button', { name: /^approve$/i })
-    );
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('worker-needs-you-item-needs')).toBeNull();
-    });
-
-    expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
-      request: {
-        itemId: 'item-needs',
-        expectedVersion: 4,
-        decision: 'approve',
-        note: 'Looks safe on staging',
-        responsePayload: { answer: 'Looks safe on staging' },
-      },
-    });
-
-    resolveDeferred({
-      ...NEEDS_YOU_ITEM,
-      status: 'working',
-      needsYouReason: null,
-      version: 5,
-    });
+    expect(screen.queryByTestId('worker-needs-you-item-needs')).toBeNull();
+    expect(
+      screen.queryByTestId('bot-standalone-item-item-needs')
+    ).toBeNull();
   });
 
   it('renders full-style WorkerSessionRow cards with task title, Host, Project, Worktree, and actions', async () => {

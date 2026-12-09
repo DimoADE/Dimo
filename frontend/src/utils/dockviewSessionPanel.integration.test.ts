@@ -415,13 +415,9 @@ describe('empty tab bar prevention', () => {
 
     api.removePanel(closedPanel);
 
-    expect(backendSpy).toHaveBeenCalledWith('plugin_invoke_contribution', {
-      pluginId: 'dimo.browser',
-      handler: 'browser.dispatch',
-      input: {
-        operation: 'tab.close',
-        input: { tabId: 'tab-bg-close' },
-      },
+    expect(backendSpy).toHaveBeenCalledWith('browser.dispatch', {
+      operation: 'tab.close',
+      input: { tabId: 'tab-bg-close' },
     });
     expect(lifetime.recallBrowserSurface(closedKey)).toBeUndefined();
 

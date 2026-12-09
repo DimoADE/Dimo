@@ -1597,7 +1597,7 @@ export type ConversationEvent = { "kind": "conversation_created", title: string 
  * same Conversation (Codeg `continues_from`). UI history stays one
  * chain; the live binding is the new id.
  */
-continues_from?: string | null, } | { "kind": "agent_binding_recovery_failed", reason: string, } | { "kind": "agent_binding_load_failed", reason: SessionLoadFailureReason, } | { "kind": "agent_connection_status_changed", status: ConversationAgentConnectionStatus, message?: string | null, bound: boolean, } | { "kind": "request_activity_changed", activity: RequestActivity, } | { "kind": "user_turn_created", blocks: Array<ConversationInputBlock>, workflow_refs?: Array<ConversationWorkflowRef>, } | { "kind": "user_turn_queued" } | { "kind": "user_turn_started" } | { "kind": "assistant_text_delta", text: string, message_id?: string | null, } | { "kind": "assistant_reasoning_delta", text: string, message_id?: string | null, } | { "kind": "assistant_content_appended", block: ContentBlock, message_id?: string | null, } | { "kind": "plan_updated", entries: Array<ConversationPlanEntry>, } | { "kind": "tool_call_upsert", tool_call: ConversationToolCallPatch, } | { "kind": "permission_requested", request: ConversationPermissionRequest, } | { "kind": "permission_responded", permission_id: string, response: ConversationPermissionResponse, } | { "kind": "question_requested", request: ConversationQuestionRequest, } | { "kind": "question_responded", question_id: string, response: ConversationQuestionResponse, } | { "kind": "feedback_requested", request: ConversationFeedbackRequest, } | { "kind": "feedback_submitted", feedback_id: string, response: ConversationFeedbackResponse, } | { "kind": "terminal_updated", terminal: ConversationTerminalPatch, } | { "kind": "usage_updated", usage: ConversationUsage, } | { "kind": "file_change_summary_updated", summary: ConversationFileChangeSummary, } | { "kind": "artifact_revision_recorded", artifact: ConversationArtifactReference, } | { "kind": "artifact_preview_opened", preview: ConversationArtifactPreviewReference, } | { "kind": "artifact_preview_closed", preview: ConversationArtifactPreviewReference, } | { "kind": "artifact_preview_failed", artifact_id: string, provider_id: string, message: string, } | { "kind": "turn_blocked", reason: TurnBlockedReason, } | { "kind": "turn_completed", stop_reason?: string | null, } | { "kind": "turn_failed", error: ConversationError, } | { "kind": "turn_cancelled", reason?: string | null, } | { "kind": "turn_interrupted", reason?: string | null, } | { "kind": "session_mode_updated", current: string | null, modes: Array<AgentSessionMode>, } | { "kind": "session_config_options_updated", options: Array<AgentSessionConfigOption>, } | { "kind": "session_config_stale", stale: boolean, reason?: string | null, } | { "kind": "prompt_capabilities_updated", capabilities: AgentPromptCapabilities, } | { "kind": "available_commands_updated", commands: Array<AgentAvailableCommand>, } | { "kind": "agent_session_info_updated", patch: JsonValue, } | { "kind": "delegation_started", delegation: ConversationDelegation, } | { "kind": "delegation_completed", delegation_id: string, result: ConversationDelegationResult, } | { "kind": "raw_diagnostic_recorded", label: string, payload?: JsonValue | null, } | { "kind": "announcements_updated", generation: bigint, notices: Array<ConversationSessionNotice>, } | { "kind": "session_goal_updated", goal?: JsonValue | null, actions?: Array<string> | null, } | { "kind": "async_tasks_updated", tasks: Array<AsyncTaskRecord>, } | { "kind": "prompt_suggestion_updated", suggestion?: string | null, };
+continues_from?: string | null, } | { "kind": "agent_binding_recovery_failed", reason: string, } | { "kind": "agent_binding_load_failed", reason: SessionLoadFailureReason, } | { "kind": "agent_connection_status_changed", status: ConversationAgentConnectionStatus, message?: string | null, bound: boolean, } | { "kind": "request_activity_changed", activity: RequestActivity, } | { "kind": "user_turn_created", blocks: Array<ConversationInputBlock>, workflow_refs?: Array<ConversationWorkflowRef>, visibility: ConversationInputVisibility, internal_event_kind?: string | null, } | { "kind": "user_turn_queued" } | { "kind": "user_turn_started" } | { "kind": "assistant_text_delta", text: string, message_id?: string | null, } | { "kind": "assistant_reasoning_delta", text: string, message_id?: string | null, } | { "kind": "assistant_content_appended", block: ContentBlock, message_id?: string | null, } | { "kind": "plan_updated", entries: Array<ConversationPlanEntry>, } | { "kind": "tool_call_upsert", tool_call: ConversationToolCallPatch, } | { "kind": "permission_requested", request: ConversationPermissionRequest, } | { "kind": "permission_responded", permission_id: string, response: ConversationPermissionResponse, } | { "kind": "question_requested", request: ConversationQuestionRequest, } | { "kind": "question_responded", question_id: string, response: ConversationQuestionResponse, } | { "kind": "feedback_requested", request: ConversationFeedbackRequest, } | { "kind": "feedback_submitted", feedback_id: string, response: ConversationFeedbackResponse, } | { "kind": "terminal_updated", terminal: ConversationTerminalPatch, } | { "kind": "usage_updated", usage: ConversationUsage, } | { "kind": "file_change_summary_updated", summary: ConversationFileChangeSummary, } | { "kind": "artifact_revision_recorded", artifact: ConversationArtifactReference, } | { "kind": "artifact_preview_opened", preview: ConversationArtifactPreviewReference, } | { "kind": "artifact_preview_closed", preview: ConversationArtifactPreviewReference, } | { "kind": "artifact_preview_failed", artifact_id: string, provider_id: string, message: string, } | { "kind": "turn_blocked", reason: TurnBlockedReason, } | { "kind": "turn_completed", stop_reason?: string | null, } | { "kind": "turn_failed", error: ConversationError, } | { "kind": "turn_cancelled", reason?: string | null, } | { "kind": "turn_interrupted", reason?: string | null, } | { "kind": "session_mode_updated", current: string | null, modes: Array<AgentSessionMode>, } | { "kind": "session_config_options_updated", options: Array<AgentSessionConfigOption>, } | { "kind": "session_config_stale", stale: boolean, reason?: string | null, } | { "kind": "prompt_capabilities_updated", capabilities: AgentPromptCapabilities, } | { "kind": "available_commands_updated", commands: Array<AgentAvailableCommand>, } | { "kind": "agent_session_info_updated", patch: JsonValue, } | { "kind": "delegation_started", delegation: ConversationDelegation, } | { "kind": "delegation_completed", delegation_id: string, result: ConversationDelegationResult, } | { "kind": "raw_diagnostic_recorded", label: string, payload?: JsonValue | null, } | { "kind": "announcements_updated", generation: bigint, notices: Array<ConversationSessionNotice>, } | { "kind": "session_goal_updated", goal?: JsonValue | null, actions?: Array<string> | null, } | { "kind": "async_tasks_updated", tasks: Array<AsyncTaskRecord>, } | { "kind": "prompt_suggestion_updated", suggestion?: string | null, };
 
 export type ConversationEventEnvelope = { id: string, conversation_id: string, turn_id?: string | null, sequence: bigint, source: string, event: ConversationEvent, created_at: string, };
 
@@ -2243,7 +2243,16 @@ collaborationOrigin?: CollaborationSpaceOrigin | null,
 /**
  * Selected provider instance (`provider_instances.instance_id`) for multi-instance routing.
  */
-providerInstanceId?: string, };
+providerInstanceId?: string,
+/**
+ * Whether this input renders a user bubble in the timeline or is a silent internal wake.
+ */
+visibility?: ConversationInputVisibility,
+/**
+ * Structured discriminator for `visibility == InternalEvent` (e.g. `google_setup_wake`,
+ * `needs_you_resolved`, `worker_settled`, `pulse_automation`, `bootstrap`).
+ */
+internalEventKind?: string, };
 
 export type ConversationInputStatus = "queued" | "scheduled" | "claimed" | "dispatched" | "cancelled";
 
@@ -2591,13 +2600,13 @@ export type BotAutomationRecord = { id: string, botId: string, kind: string, nam
 
 export type BotConnectorBindingRecord = { id: string, ownerKind: ConnectorOwnerKind, ownerId: string, bindingId: string, connectorKind: ConnectorBindingKind, accountId: string | null, configJson: JsonValue, allowedTools: Array<string>, inheritableByWorkers: boolean, whoCanAsk: WhoCanAskConfig | null, enabled: boolean, createdAt: string, updatedAt: string, };
 
-export type BotConnectorOffer = { offerId: string, botId: string, provider: string, connectorKind: ConnectorBindingKind, suggestedBindingId: string, reason: string, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, };
+export type BotConnectorOffer = { offerId: string, botId: string, provider: string, connectorKind: ConnectorBindingKind, suggestedBindingId: string, reason: string, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, origin?: BotInteractionOrigin | null, };
 
 export type BotHomeFileContent = { relativePath: string, content: string, sha256: string, sizeBytes: number, };
 
 export type BotHomeFileEntry = { relativePath: string, isDir: boolean, sizeBytes: number, modifiedAt: string | null, sha256: string | null, };
 
-export type BotHostEvent = { "kind": "bot_changed", botId: string, } | { "kind": "bot_deleted", botId: string, } | { "kind": "bot_home_file_changed", botId: string, relativePath: string, } | { "kind": "bot_item_changed", botId: string, groupId: string | null, itemId: string, status: BotItemStatus, version: number, } | { "kind": "bot_worker_updated", botId: string, itemId: string, workerRunId: string, status: BotWorkerStatus, progressPhase: string | null, } | { "kind": "bot_connector_offer_emitted", offer: BotConnectorOffer, } | { "kind": "bot_connector_bindings_changed", ownerKind: ConnectorOwnerKind, ownerId: string, } | { "kind": "bot_memory_tidy_updated", botId: string, runId: string, status: MemoryTidyRunStatus, } | { "kind": "group_space_changed", groupId: string, };
+export type BotHostEvent = { "kind": "bot_changed", botId: string, } | { "kind": "bot_deleted", botId: string, } | { "kind": "bot_home_file_changed", botId: string, relativePath: string, } | { "kind": "bot_item_changed", botId: string, groupId: string | null, itemId: string, status: BotItemStatus, version: number, } | { "kind": "bot_worker_updated", botId: string, itemId: string, workerRunId: string, status: BotWorkerStatus, progressPhase: string | null, } | { "kind": "bot_connector_offer_emitted", offer: BotConnectorOffer, groupId?: string | null, } | { "kind": "bot_connector_bindings_changed", ownerKind: ConnectorOwnerKind, ownerId: string, } | { "kind": "bot_google_setup_updated", botId: string, groupId?: string | null, runId: string | null, revision: number, } | { "kind": "bot_memory_tidy_updated", botId: string, runId: string, status: MemoryTidyRunStatus, } | { "kind": "group_space_changed", groupId: string, } | { "kind": "internal_wake_failed", botId: string, groupId?: string | null, conversationId?: string | null, eventKind: string, reason: string, retryable: boolean, };
 
 export type BotItemPriority = "low" | "normal" | "high" | "urgent";
 
@@ -2685,13 +2694,19 @@ export type GroupChatSendResult = { groupId: string, messageId?: string | null, 
 
 export type BotChatSessionSummary = { conversationId: string, name: string | null, agentId?: string | null, status?: string | null, isActive: boolean, isPrimary: boolean, createdAt: string, updatedAt: string, messageCount: number, };
 
-export type GroupChatMessageRecord = { id: string, groupId: string, senderName: string | null, content: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, createdAt: string, };
+export type GroupChatMessageRecord = { id: string, groupId: string, senderName: string | null, content: string, routedBotIds: Array<string>, dispatchedTurns: Array<GroupChatDispatchedTurn>, createdAt: string,
+/**
+ * `true` when this group row represents a silent internal event wake (e.g. Google Setup,
+ * NeedsYou resolution, or Worker settlement) whose dispatched Bot reply renders directly
+ * in the group thread without showing a synthetic user bubble.
+ */
+isInternalEvent: boolean, };
 
 export type ContextUsageCategory = { name: string, tokens: bigint, deferred?: boolean, };
 
 export type BotConnectorOfferDecisionResult = { offerId: string, botId: string, decision: string, binding: BotConnectorBindingRecord | null, needsConfiguration: boolean, };
 
-export type BotConnectorOfferRecord = { offerId: string, botId: string, connectorKind: ConnectorBindingKind, name: string, summary: string, suggestedConfig: Record<string, unknown> | null, createdAt: string, provider: string | null, suggestedBindingId: string | null, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, };
+export type BotConnectorOfferRecord = { offerId: string, botId: string, connectorKind: ConnectorBindingKind, name: string, summary: string, suggestedConfig: Record<string, unknown> | null, createdAt: string, provider: string | null, suggestedBindingId: string | null, suggestedAccountId: string | null, suggestedAllowedTools: Array<string>, inheritableByWorkers: boolean, origin?: BotInteractionOrigin | null, };
 
 export type GroupMemberUsageSummary = { botId: string, botName: string, conversationId: string | null, inputTokens: number, outputTokens: number, totalTokens: number, cacheReadTokens: number, cacheWriteTokens: number, turnCount: number, };
 
@@ -2757,3 +2772,75 @@ keep_unmerged_branches_on_cleanup: boolean, };
 export type WorkspaceRepoMemberStatus = { repo_id: string, source_project_id?: string | null, display_name: string, member_dir_name: string, worktree_path: string, primary_repo_path: string, branch: string, target_branch: string, is_primary: boolean, exists: boolean, changed_files: number, untracked_files: number, conflict_files: number, ahead: number, behind: number, has_uncommitted_changes: boolean, has_unmerged_commits: boolean, };
 
 export type WorkspaceReposChanged = { workspace_id: string, project_id?: string | null, repo_id?: string | null, };
+
+export type ConnectorOAuthSessionStatus = "pending" | "completed" | "failed" | "expired";
+
+export type ConnectorOAuthStartRequest = { botId: string, offerId?: string, provider: string, clientId: string, clientSecret?: string, selectedServices: Array<string>, inheritableByWorkers?: boolean, customRedirectUri?: string, };
+
+export type ConnectorOAuthStartResponse = { sessionId: string, provider: string, authorizeUrl: string, redirectUri: string, expiresAt: string, };
+
+export type ConnectorOAuthStatusResponse = { sessionId: string, provider: string, status: ConnectorOAuthSessionStatus, accountLabel: string | null, binding: BotConnectorBindingRecord | null, error: string | null, };
+
+export type ConnectorSetupStartRequest = { botId: string, provider: string, reason?: string, origin?: BotInteractionOrigin | null, };
+
+export type ConnectorSetupStartResponse = { offer: BotConnectorOfferRecord, redirectUri: string, };
+
+export type ConnectorTokenConnectRequest = { botId: string, offerId?: string, provider: string, token: string, selectedServices: Array<string>, inheritableByWorkers?: boolean, };
+
+export type ConnectorTokenConnectResponse = { provider: string, accountLabel: string, binding: BotConnectorBindingRecord, };
+
+export type GoogleAccountKind = "personal" | "work";
+
+export type GoogleServiceReadiness = { service: string, state: GoogleServiceReadinessState, detail: string | null, enableUrl: string | null, };
+
+export type GoogleServiceReadinessState = "ready" | "not-enabled" | "needs-permission" | "admin-blocked" | "signed-out" | "check-failed";
+
+export type GoogleSetupAccountOption = { email: string, kind: GoogleAccountKind | null, };
+
+export type GoogleSetupActor = "bot" | "owner";
+
+export type GoogleSetupAnswerRecord = { values: Array<string>, at: string, };
+
+export type GoogleSetupAnswerRequest = { botId: string, card: string, values: Array<string>, step?: GoogleSetupStep, };
+
+export type GoogleSetupBlocker = { kind: GoogleSetupBlockerKind, step: GoogleSetupStep | null, detail: string | null, signedInEmail: string | null, wantedEmail: string | null, missingServices: Array<string>, disabledApis: Array<string>, enableUrl: string | null, clientId: string | null, actions: Array<GoogleSetupBlockerActionKind>, };
+
+export type GoogleSetupBlockerActionKind = "resume" | "start-over" | "redo-client" | "import-key" | "keep-account" | "sign-in-wanted" | "sign-in-again" | "allow-services" | "continue-without" | "open-api" | "recheck" | "copy-admin";
+
+export type GoogleSetupBlockerKind = "stopped" | "paused" | "needs-user" | "no-key" | "key-gone" | "key-other-project" | "other-account" | "signed-out" | "needs-permission" | "api-off" | "admin-blocked" | "check-failed";
+
+export type GoogleSetupCardEntry = { cardId: string, runId: string, kind: GoogleSetupCardKind, step: GoogleSetupStep | null, copy: number, createdAt: string, };
+
+export type GoogleSetupCardKind = "path" | "account" | "services" | "progress" | "step" | "connect" | "connected";
+
+export type GoogleSetupImportKeyRequest = { botId: string, jsonText?: string, scanDownloads?: boolean, };
+
+export type GoogleSetupImportKeyResponse = { imported: boolean, clientId: string | null, projectId: string | null, sourceFile: string | null, error: string | null, snapshot: GoogleSetupSnapshot, };
+
+export type GoogleSetupMode = "unchosen" | "do-it-for-me" | "guide-here" | "guide-browser";
+
+export type GoogleSetupRunRecord = { id: string, botId: string, offerId: string | null, state: GoogleSetupRunState, mode: GoogleSetupMode, personStep: GoogleSetupStep | null, steps: Array<GoogleSetupStepEntry>, account: string | null, accounts: Array<GoogleSetupAccountOption>, kind: GoogleAccountKind | null, services: Array<string>, projectId: string | null, browserPageId: string | null, hasClientKey: boolean, clientId: string | null, clientProjectId: string | null, keyMissed: boolean, connectedEmail: string | null, readiness: Array<GoogleServiceReadiness>, answers: { [key in string]?: GoogleSetupAnswerRecord }, cards: Array<GoogleSetupCardEntry>, lastError: string | null, revision: number, createdAt: string, updatedAt: string, origin?: BotInteractionOrigin | null, };
+
+export type GoogleSetupRunState = "running" | "done" | "failed" | "cancelled";
+
+export type GoogleSetupSnapshot = { botId: string, run: GoogleSetupRunRecord | null, blocker: GoogleSetupBlocker | null, hasHostClient: boolean, hostClientProjectId: string | null, hostConnectedEmail: string | null, botConnectedEmail: string | null, botConnectedServices: Array<string>, redirectUri: string, };
+
+export type GoogleSetupStartOAuthRequest = { botId: string, services?: Array<string>, loginHint?: string, offerId?: string, };
+
+export type GoogleSetupStartRequest = { botId: string, offerId?: string, newApp?: boolean, services?: Array<string>, origin?: BotInteractionOrigin | null, };
+
+export type GoogleSetupStep = "account" | "project" | "apis" | "branding" | "links" | "publish" | "client" | "connect";
+
+export type GoogleSetupStepEntry = { step: GoogleSetupStep, status: GoogleSetupStepStatus, by: GoogleSetupActor | null, at: string | null, note: string | null, };
+
+export type GoogleSetupStepStatus = "pending" | "active" | "needs-user" | "done" | "skipped" | "failed";
+
+export type GoogleSetupStopRequest = { botId: string, runId?: string, };
+
+export type BotInteractionOrigin = { kind: BotInteractionOriginKind, botId: string, groupId?: string | null, groupSessionId?: string | null, conversationId?: string | null, };
+
+export type BotInteractionOriginKind = "bot_dm" | "group_chat";
+
+export type ConversationInputVisibility = "user" | "internal_event";
+
+export type GroupInteractiveCardsSnapshot = { groupId: string, offers: Array<BotConnectorOfferRecord>, googleSetupSnapshots: Array<GoogleSetupSnapshot>, needsYouItems: Array<BotItemRecord>, };

@@ -108,7 +108,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
     openLogs,
     openNotes,
   } = sessionAndGeneralActions;
-  const { openPluginPanel, openWebPreview } = pluginActions;
+  const { openPluginPanel, openWebPreview, canOpenWebPreview } = pluginActions;
   const {
     openFilePreview,
     renameFilePreviews,
@@ -129,6 +129,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
       renameFilePreviews,
       openImagePreview,
       openWebPreview,
+      canOpenWebPreview,
       openDirectoryExplorer,
       revealInFileTree,
       openDiffPreview,
@@ -192,6 +193,7 @@ export function PanelActionsProvider({ children }: { children: ReactNode }) {
     renameFilePreviews,
     openImagePreview,
     openWebPreview,
+    canOpenWebPreview,
     openDirectoryExplorer,
     revealInFileTree,
     openLogs,

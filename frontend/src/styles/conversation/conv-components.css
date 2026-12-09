@@ -496,25 +496,14 @@
   z-index: -1;
   background: linear-gradient(
     to top,
-    color-mix(in srgb, var(--surface-content) 82%, transparent) 0%,
-    color-mix(in srgb, var(--surface-content) 68%, transparent) 56%,
+    color-mix(in srgb, var(--surface-content) 94%, transparent) 0%,
+    color-mix(in srgb, var(--surface-content) 76%, transparent) 56%,
     color-mix(in srgb, var(--surface-content) 0%, transparent) 100%
-  );
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  mask-image: linear-gradient(to top, #000 0%, #000 56%, transparent 100%);
-  -webkit-mask-image: linear-gradient(
-    to top,
-    #000 0%,
-    #000 56%,
-    transparent 100%
   );
 }
 
 .conversation-floating-composer-dock .composer-shell {
-  background: color-mix(in srgb, var(--surface-composer) 86%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--surface-composer) 96%, transparent);
 }
 
 .dark .conversation-floating-composer-dock .composer-shell {

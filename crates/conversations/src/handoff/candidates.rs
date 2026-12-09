@@ -438,7 +438,12 @@ fn reconstruct_untruncated_texts_from_events(
             continue;
         };
         match event {
-            ConversationEvent::UserTurnCreated { blocks, .. } => {
+            ConversationEvent::UserTurnCreated {
+                blocks, visibility, ..
+            } => {
+                if visibility == agents::ConversationInputVisibility::InternalEvent {
+                    continue;
+                }
                 let texts: Vec<String> = blocks
                     .into_iter()
                     .filter_map(|b| match b {

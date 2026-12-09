@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BotItemRecord, BotRecord } from 'shared/types';
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import { SessionQuota } from '@/components/panels/session-details/SessionQuota';
 import { Button } from '@/components/ui/button';
 import {
@@ -188,6 +189,7 @@ export function GroupDetailsPanel({
   onJumpToChat,
 }: GroupDetailsPanelProps) {
   const { t, i18n } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   useBotAvatarVersion();
   const usageSummaryQuery = useGroupUsageSummary(detail.group.id);
   const chatSessionsQuery = useGroupChatSessions(detail.group.id);
@@ -269,7 +271,10 @@ export function GroupDetailsPanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-8 pt-16"
+      className={cn(
+        'h-full overflow-y-auto px-4 pb-8',
+        inCanvasHeader ? 'pt-4' : 'pt-16'
+      )}
       data-testid="group-details-panel"
     >
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">

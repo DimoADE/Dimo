@@ -909,6 +909,8 @@ impl ServerApplicationDomains {
                 queued_input_claim: None,
                 operation_id: Some(Uuid::new_v4()),
                 collaboration_origin: None,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             })
             .await
             .map_err(|error| ApplicationError::bad_request(error.to_string()))?;

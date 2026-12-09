@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import type { BotRecord, GroupGovernanceMode } from 'shared/types';
+import type { BotRecord } from 'shared/types';
 import { useWorkspaceStageCreationHost } from '@/components/layout/workspaceStageCreationHost';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,7 +14,10 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { MemberBotAvatar } from '@/features/collaboration/MemberBotAvatar';
+import {
+  MemberBotAvatar,
+  getBotNameColor,
+} from '@/features/collaboration/MemberBotAvatar';
 import '@/features/collaboration/collaboration.css';
 import {
   SPACE_TAG_PRESETS,
@@ -23,11 +26,9 @@ import {
   useBotAvatarVersion,
   useSupervisorBotId,
 } from '@/features/bots/api/botAvatarStore';
-import { BotOptionSelect } from '@/features/bots/shell/BotOptionSelect';
 import { DISMISS_COLLABORATION_CREATE_OVERLAY_EVENT } from '@/lib/requestCreateSession';
 import { cn } from '@/lib/utils';
 import {
-  GOVERNANCE_MODE_OPTIONS,
   useCreateGlobalGroup,
   type GroupMemberAssignment,
   type GroupSpaceV2Detail,
@@ -57,9 +58,6 @@ export function CreateGroupDialog({
   const supervisorBotId = useSupervisorBotId();
 
   const [name, setName] = useState('');
-  const [governanceMode, setGovernanceMode] =
-    useState<GroupGovernanceMode>('lead_coordinated');
-  const [charterMarkdown, setCharterMarkdown] = useState('');
   const [tagColorId, setTagColorId] = useState('');
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
   const [designatedLeadBotId, setDesignatedLeadBotId] = useState<string | null>(
@@ -70,8 +68,6 @@ export function CreateGroupDialog({
   useEffect(() => {
     if (!open) return;
     setName('');
-    setGovernanceMode('lead_coordinated');
-    setCharterMarkdown('');
     setTagColorId('');
     setSelectedBotIds([]);
     setDesignatedLeadBotId(null);
@@ -114,16 +110,7 @@ export function CreateGroupDialog({
     (bot) => !selectedBotIds.includes(bot.id)
   );
 
-  const selectedGovernanceOption =
-    GOVERNANCE_MODE_OPTIONS.find((opt) => opt.value === governanceMode) ??
-    GOVERNANCE_MODE_OPTIONS[0];
-
-  const primaryRole =
-    governanceMode === 'supervisor_led' ? 'supervisor' : 'lead';
-  const primaryRoleLabel =
-    governanceMode === 'supervisor_led'
-      ? t('groups.members.role.supervisor')
-      : t('groups.members.role.lead');
+  const primaryRoleLabel = t('groups.members.role.lead');
 
   const effectiveLeadBotId =
     designatedLeadBotId && selectedBotIds.includes(designatedLeadBotId)
@@ -161,16 +148,15 @@ export function CreateGroupDialog({
 
     const members: GroupMemberAssignment[] = selectedBotIds.map((botId) => ({
       botId,
-      role: botId === effectiveLeadBotId ? primaryRole : 'member',
+      role: botId === effectiveLeadBotId ? 'lead' : 'member',
     }));
 
     try {
-      const trimmedCharter = charterMarkdown.trim();
       const detail = await createGroup.mutateAsync({
         name: trimmedName,
         slug: null,
-        governanceMode,
-        charterMarkdown: trimmedCharter || null,
+        governanceMode: 'lead_coordinated',
+        charterMarkdown: null,
         tagHue: tagColorId || null,
         members,
       });
@@ -220,44 +206,6 @@ export function CreateGroupDialog({
               placeholder={t('groups.createDialog.namePlaceholder')}
               className="h-8 px-2.5 text-[13px]"
               autoFocus
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="create-group-governance">
-              {t('groups.governance.modeLabel')}
-            </Label>
-            <BotOptionSelect<GroupGovernanceMode>
-              id="create-group-governance"
-              ariaLabel={t('groups.governance.modeLabel')}
-              value={governanceMode}
-              options={GOVERNANCE_MODE_OPTIONS.map((opt) => ({
-                value: opt.value,
-                label: t(opt.labelKey as never),
-              }))}
-              onChange={setGovernanceMode}
-            />
-            <p
-              className="text-[11px] leading-snug text-muted-foreground"
-              data-testid="create-group-governance-description"
-            >
-              {t(selectedGovernanceOption.descriptionKey as never)}
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="create-group-charter">
-              {t('groups.charter.title', { defaultValue: 'GROUP.md Charter' })}
-            </Label>
-            <textarea
-              id="create-group-charter"
-              rows={2}
-              value={charterMarkdown}
-              onChange={(e) => setCharterMarkdown(e.target.value)}
-              placeholder={t('groups.charter.placeholder', {
-                defaultValue: 'Optional shared goal and operating rules...',
-              })}
-              className="raised-control w-full resize-y rounded-md border border-[var(--color-border-emphasized,hsl(var(--input)))] bg-[var(--color-background-surface,var(--surface-raised-control))] px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--color-accent,hsl(var(--primary)))] focus-visible:outline-none"
             />
           </div>
 
@@ -317,6 +265,8 @@ export function CreateGroupDialog({
                   {selectedBotIds.map((botId) => {
                     const bot = activeAvailableBots.find((b) => b.id === botId);
                     const displayName = bot?.name ?? botId;
+                    const avatar = getBotAvatar(botId, displayName);
+                    const nameColor = getBotNameColor(avatar);
                     const isLead = botId === effectiveLeadBotId;
                     const canPromote = selectedBotIds.length > 1 && !isLead;
 
@@ -344,20 +294,32 @@ export function CreateGroupDialog({
                             onClick={() => setDesignatedLeadBotId(botId)}
                           >
                             <MemberBotAvatar
-                              config={getBotAvatar(botId, displayName)}
+                              config={avatar}
                               animated={false}
                               className="h-3.5 w-3.5 shrink-0"
                             />
-                            <span>{displayName}</span>
+                            <span
+                              style={
+                                nameColor ? { color: nameColor } : undefined
+                              }
+                            >
+                              {displayName}
+                            </span>
                           </button>
                         ) : (
                           <span className="inline-flex items-center gap-1.5">
                             <MemberBotAvatar
-                              config={getBotAvatar(botId, displayName)}
+                              config={avatar}
                               animated={false}
                               className="h-3.5 w-3.5 shrink-0"
                             />
-                            <span>{displayName}</span>
+                            <span
+                              style={
+                                nameColor ? { color: nameColor } : undefined
+                              }
+                            >
+                              {displayName}
+                            </span>
                           </span>
                         )}
                         {isLead ? (
@@ -423,24 +385,31 @@ export function CreateGroupDialog({
                     : t('groups.members.noAvailableBots')}
                 </p>
               ) : (
-                unassignedBots.map((bot) => (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    className="collaboration-create-bot-row"
-                    aria-label={bot.name}
-                    onClick={() => handleAddBot(bot.id)}
-                  >
-                    <MemberBotAvatar
-                      config={getBotAvatar(bot.id, bot.name)}
-                      animated={false}
-                      className="h-7 w-7 shrink-0"
-                    />
-                    <span className="collaboration-create-bot-name">
-                      {bot.name}
-                    </span>
-                  </button>
-                ))
+                unassignedBots.map((bot) => {
+                  const avatar = getBotAvatar(bot.id, bot.name);
+                  const nameColor = getBotNameColor(avatar);
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      className="collaboration-create-bot-row"
+                      aria-label={bot.name}
+                      onClick={() => handleAddBot(bot.id)}
+                    >
+                      <MemberBotAvatar
+                        config={avatar}
+                        animated={false}
+                        className="h-7 w-7 shrink-0"
+                      />
+                      <span
+                        className="collaboration-create-bot-name"
+                        style={nameColor ? { color: nameColor } : undefined}
+                      >
+                        {bot.name}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

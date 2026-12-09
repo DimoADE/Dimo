@@ -14,6 +14,7 @@ import {
 } from './addressSuggestions';
 import { BrowserFindBar } from './BrowserFindBar';
 import { BROWSER_HOST_EVENT } from './browserHostEvent';
+import { BUILTIN_BROWSER_PLUGIN_ID } from './hostBrowserEngine';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
 import { useBrowserPrefs } from './browserPrefsStore';
 import { BrowserDownloadBar, BrowserNoticeBar } from './BrowserStatusLayer';
@@ -39,7 +40,7 @@ import { useBrowserUserData } from './panel/useBrowserUserData';
 export { elementChipLabel, tabStateClearsLoading } from './panel/browserHelpers';
 
 export function HostBrowserPanel({
-  pluginId,
+  pluginId = BUILTIN_BROWSER_PLUGIN_ID,
   panelVisible,
   surfaceHost = 'dockview',
   requestedUrl,
@@ -98,13 +99,12 @@ export function HostBrowserPanel({
 
   const dispatch = useCallback<BrowserDispatchFn>(
     async (operation, input = {}) => {
-      return backendCall<unknown>('plugin_invoke_contribution', {
-        pluginId,
-        handler: 'browser.dispatch',
-        input: { operation, input },
+      return backendCall<unknown>('browser.dispatch', {
+        operation,
+        input,
       });
     },
-    [pluginId]
+    []
   );
   const dispatchRef = useRef<BrowserDispatchFn>(dispatch);
   dispatchRef.current = dispatch;

@@ -1222,7 +1222,6 @@ fn monorepo_official_v2_plugins_in_plugins_dir_are_valid() {
     for (dir_name, expected_id) in [
         ("plugin-development", "dimo.plugin-development"),
         ("session-enhance", "dimo.session-enhance"),
-        ("browser", "dimo.browser"),
         ("office", "dimo.office"),
         ("workflow-creator", "dimo.workflow-creator"),
         ("science", "dimo.science"),

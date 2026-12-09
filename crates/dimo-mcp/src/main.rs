@@ -37,7 +37,7 @@ use delegation_proto::{
     BrokerCommitFeedbackRequest, BrokerFeedbackRequest, BrokerMessage, BrokerRequest,
     BrokerSecretRequest, BrokerSessionCancelRequest, BrokerSessionRequest,
     BrokerSessionSendRequest, BrokerSessionWaitRequest, BrokerStatusRequest, bot_v2_tool_schemas,
-    is_bot_v2_tool, is_bot_v2_worker_tool,
+    browser_tool_schemas, is_bot_v2_tool, is_bot_v2_worker_tool, is_browser_tool,
 };
 use exposure::ExposureMode;
 pub(crate) use render::render_result;
@@ -77,6 +77,7 @@ struct CompanionFeatures {
     space: bool,
     pulse: bool,
     workflow: bool,
+    browser: bool,
     bot_coordinator: bool,
     bot_worker: bool,
 }
@@ -122,6 +123,7 @@ impl CompanionFeatures {
                 space: false,
                 pulse: false,
                 workflow: false,
+                browser: false,
                 bot_coordinator: false,
                 bot_worker: false,
             },
@@ -137,6 +139,7 @@ impl CompanionFeatures {
                     space: has("space"),
                     pulse: has("pulse") || has("automation"),
                     workflow: has("workflow"),
+                    browser: has("browser"),
                     bot_coordinator: has("bot-coordinator") || has("bot-v2"),
                     bot_worker: has("bot-worker"),
                 }
@@ -166,6 +169,7 @@ impl CompanionFeatures {
                 (self.collaboration && self.space) || self.bot_coordinator || self.bot_worker
             }
             "memory_write" => (self.collaboration && self.space) || self.bot_coordinator,
+            other if is_browser_tool(other) => self.browser,
             other if is_bot_v2_tool(other) => {
                 self.bot_coordinator || (self.bot_worker && is_bot_v2_worker_tool(other))
             }
@@ -224,6 +228,26 @@ fn request_id_seed(request_id: Option<&Value>) -> String {
         return number.to_string();
     }
     String::new()
+}
+
+fn apply_product_feature_defaults(product: &str, features: &mut CompanionFeatures) {
+    match product {
+        "pulse" => features.pulse = true,
+        "workflow" => features.workflow = true,
+        "superagent" => {
+            features.pulse = true;
+            features.workflow = true;
+            features.browser = true;
+        }
+        "bot-coordinator" => {
+            features.bot_coordinator = true;
+            features.browser = true;
+        }
+        "bot-worker" => {
+            features.bot_worker = true;
+        }
+        _ => {}
+    }
 }
 
 fn collaboration_needs_operation_id(name: &str, arguments: &Value) -> bool {
@@ -323,21 +347,7 @@ fn parse_args() -> Result<Args, String> {
 
     let resolved_product = product.unwrap_or_else(|| "delegation".to_string());
     let mut parsed_features = CompanionFeatures::parse(features.as_deref());
-    match resolved_product.as_str() {
-        "pulse" => parsed_features.pulse = true,
-        "workflow" => parsed_features.workflow = true,
-        "superagent" => {
-            parsed_features.pulse = true;
-            parsed_features.workflow = true;
-        }
-        "bot-coordinator" => {
-            parsed_features.bot_coordinator = true;
-        }
-        "bot-worker" => {
-            parsed_features.bot_worker = true;
-        }
-        _ => {}
-    }
+    apply_product_feature_defaults(&resolved_product, &mut parsed_features);
 
     Ok(Args {
         parent_connection_id: parent_connection_id.unwrap_or_default(),
@@ -361,6 +371,9 @@ fn enabled_tools(features: &CompanionFeatures) -> Vec<Value> {
     let mut all: Vec<Value> = Vec::new();
     if features.is_bot_v2_mode() {
         all.extend(bot_v2_tool_schemas());
+    }
+    if features.browser {
+        all.extend(browser_tool_schemas(true));
     }
     let embedded: Vec<Value> =
         serde_json::from_str(TOOL_SCHEMA).expect("embedded tool schema is valid");
@@ -443,23 +456,20 @@ struct Companion {
 
 impl Companion {
     fn new(mut args: Args) -> Self {
-        match args.product.as_str() {
-            "pulse" => args.features.pulse = true,
-            "workflow" => args.features.workflow = true,
-            "superagent" => {
-                args.features.pulse = true;
-                args.features.workflow = true;
-            }
-            _ => {}
-        }
+        apply_product_feature_defaults(&args.product, &mut args.features);
         let all_tools = enabled_tools(&args.features);
-        let tools = exposure::advertised_tools(&all_tools, args.exposure_mode);
+        let effective_exposure_mode = if args.features.is_bot_v2_mode() {
+            ExposureMode::Full
+        } else {
+            args.exposure_mode
+        };
+        let tools = exposure::advertised_tools(&all_tools, effective_exposure_mode);
         Self {
             parent_connection_id: args.parent_connection_id,
             socket_path: args.socket_path,
             token: args.token,
             features: args.features,
-            exposure_mode: args.exposure_mode,
+            exposure_mode: effective_exposure_mode,
             all_tools,
             tools,
             server_url: args.server_url,
@@ -770,7 +780,7 @@ impl Companion {
             return;
         }
         if is_orchestration_tool(&name) || self.should_proxy_to_mcp_http(&name) {
-            self.run_orchestration_call(id, &name, arguments, meta, &stdout)
+            self.run_orchestration_call(id, &name, arguments, meta, &stdout, &inflight)
                 .await;
             return;
         }
@@ -1079,6 +1089,9 @@ impl Companion {
     }
 
     fn should_proxy_to_mcp_http(&self, name: &str) -> bool {
+        if is_browser_tool(name) {
+            return true;
+        }
         if !is_bot_v2_tool(name) {
             return false;
         }
@@ -1099,6 +1112,7 @@ impl Companion {
         arguments: Value,
         meta: Option<Value>,
         stdout: &Arc<Mutex<W>>,
+        inflight: &Arc<Inflight>,
     ) {
         let Some(server_url) = self.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
             write_opt(
@@ -1116,7 +1130,25 @@ impl Companion {
             .then_some(self.token.as_str())
             .or(self.server_token.as_deref());
         let tool_use_id = parent_tool_use_id(meta.as_ref());
-        match client::call_mcp_http(
+
+        let key = id_key(&id);
+        let cancel_rx = if let Some(ref k) = key {
+            let (tx, rx) = oneshot::channel();
+            inflight
+                .insert(
+                    k.clone(),
+                    InflightEntry {
+                        external_handle: None,
+                        cancel: tx,
+                    },
+                )
+                .await;
+            Some(rx)
+        } else {
+            None
+        };
+
+        let call_fut = client::call_mcp_http(
             server_url,
             bearer,
             self.conversation_id.as_deref(),
@@ -1124,9 +1156,27 @@ impl Companion {
             name,
             &arguments,
             &tool_use_id,
-        )
-        .await
-        {
+        );
+
+        let call_outcome = match cancel_rx {
+            Some(rx) => {
+                tokio::select! {
+                    res = call_fut => Some(res),
+                    _ = rx => None,
+                }
+            }
+            None => Some(call_fut.await),
+        };
+
+        if let Some(ref k) = key {
+            let _ = inflight.take(k).await;
+        }
+
+        let Some(res) = call_outcome else {
+            return;
+        };
+
+        match res {
             Ok(result) => {
                 write_opt(
                     stdout,
@@ -2153,7 +2203,7 @@ mod bot_v2_proxy_tests {
     use super::*;
 
     #[test]
-    fn bot_coordinator_feature_exposes_all_14_bot_v2_tools_with_read_only_hints() {
+    fn bot_coordinator_feature_exposes_all_18_bot_v2_tools_with_read_only_hints() {
         let features = CompanionFeatures::parse(Some("bot-coordinator"));
         let tools = enabled_tools(&features);
         let names: Vec<&str> = tools
@@ -2174,9 +2224,13 @@ mod bot_v2_proxy_tests {
                 "worker_respond",
                 "workspace_topology",
                 "connector_offer",
+                "google_setup_control",
                 "memory_read",
                 "memory_write",
                 "memory_search",
+                "bot_automation_list",
+                "bot_automation_upsert",
+                "bot_automation_delete",
             ]
         );
         for ro in [
@@ -2185,6 +2239,7 @@ mod bot_v2_proxy_tests {
             "workspace_topology",
             "memory_read",
             "memory_search",
+            "bot_automation_list",
         ] {
             let tool = tools.iter().find(|t| t["name"] == ro).expect("ro tool");
             assert_eq!(tool["annotations"]["readOnlyHint"], true, "{ro}");
@@ -2205,6 +2260,34 @@ mod bot_v2_proxy_tests {
         for tool in &tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
+    }
+
+    #[test]
+    fn bot_coordinator_always_advertises_tools_directly_even_with_deferred_proxy_flag() {
+        let companion = Companion::new(Args {
+            parent_connection_id: "conn-codex-bot".into(),
+            socket_path: String::new(),
+            token: "tok-bot".into(),
+            features: CompanionFeatures::parse(Some("bot-coordinator,feedback,ask")),
+            server_url: Some("http://127.0.0.1:41234".into()),
+            server_token: None,
+            conversation_id: None,
+            workspace_root: None,
+            product: "bot-coordinator".into(),
+            exposure_mode: ExposureMode::DeferredProxy,
+        });
+        assert_eq!(companion.exposure_mode, ExposureMode::Full);
+        let advertised: Vec<&str> = companion
+            .tools
+            .iter()
+            .map(|t| t["name"].as_str().expect("tool name"))
+            .collect();
+        assert!(advertised.contains(&"connector_offer"));
+        assert!(advertised.contains(&"bot_automation_list"));
+        assert!(advertised.contains(&"bot_automation_upsert"));
+        assert!(advertised.contains(&"bot_automation_delete"));
+        assert!(!advertised.contains(&"tool_search"));
+        assert!(!advertised.contains(&"tool_call"));
     }
 
     #[test]
@@ -2255,6 +2338,9 @@ mod bot_v2_proxy_tests {
             "memory_read",
             "memory_write",
             "memory_search",
+            "bot_automation_list",
+            "bot_automation_upsert",
+            "bot_automation_delete",
         ] {
             assert!(
                 bot_companion.should_proxy_to_mcp_http(name),

@@ -74,12 +74,15 @@ export default function PluginDockviewPanel(props: IDockviewPanelProps) {
     isWorkspaceSurfaceActive(workspaceId, sessionId, activeTab);
 
   if (
-    pluginId &&
-    isHostBrowserEngine(pluginId, item ? contributionMetadata(item) : null)
+    isHostBrowserEngine(
+      pluginId,
+      item ? contributionMetadata(item) : null,
+      contributionId
+    )
   ) {
     return (
       <HostBrowserPanel
-        pluginId={pluginId}
+        pluginId={pluginId || undefined}
         panelVisible={panelVisible}
         surfaceHost={surfaceHost}
         requestedUrl={params.requestedUrl}

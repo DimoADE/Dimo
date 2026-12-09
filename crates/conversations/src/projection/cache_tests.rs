@@ -118,6 +118,8 @@ async fn cached_row_projector_recovers_after_truncate_to_turn_ordinal() {
                 text: "first".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -171,6 +173,8 @@ async fn cached_row_projector_recovers_after_truncate_to_turn_ordinal() {
                 text: "second".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -234,6 +238,8 @@ async fn cached_row_projector_recovers_after_truncate_to_turn_ordinal() {
                 text: "second retry".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -267,6 +273,8 @@ async fn write_projector_cache_miss_recovers_single_turn_losslessly_across_split
                 text: "check status".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -446,6 +454,8 @@ async fn row_ops_text_deltas_append_and_terminal_upserts_full_row() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -562,6 +572,8 @@ async fn each_turns_stream_stays_on_its_own_assistant_row() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "A".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -601,6 +613,8 @@ async fn each_turns_stream_stays_on_its_own_assistant_row() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "B".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -707,6 +721,8 @@ async fn incremental_projector_skips_turn_reemission_on_non_turn_events_and_coal
                 text: "investigate memory".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -889,6 +905,8 @@ async fn tool_update_after_text_patches_only_the_changed_blocks() {
                 text: "look".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -990,6 +1008,8 @@ async fn usage_before_the_first_block_is_still_pushed_live() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1069,6 +1089,8 @@ async fn projector_strips_internal_messages_across_streaming_deltas_and_emits_ca
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1141,6 +1163,8 @@ async fn projector_handles_multibyte_utf8_streaming_deltas_without_panicking() {
                 text: "你好".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1255,6 +1279,8 @@ async fn stale_snapshot_with_recovering_notice_self_heals_on_persisted_side_rows
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1391,6 +1417,8 @@ async fn lightweight_snapshot_hydration_preserves_denied_tool_calls() {
                 text: "run dangerous tool".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )

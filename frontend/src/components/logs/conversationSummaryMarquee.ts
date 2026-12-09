@@ -32,37 +32,48 @@ export function conversationSummaryLabel(
   return label instanceof HTMLElement ? label : null;
 }
 
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+function measureTextWidthWithCanvas(
+  text: string,
+  font: string
+): number | null {
+  if (cachedMeasureCtx === undefined) {
+    try {
+      const canvas = document.createElement('canvas');
+      cachedMeasureCtx = canvas.getContext('2d');
+    } catch {
+      cachedMeasureCtx = null;
+    }
+  }
+  if (!cachedMeasureCtx) return null;
+  cachedMeasureCtx.font = font;
+  return cachedMeasureCtx.measureText(text).width;
+}
+
 export function measureSummaryOverflow(label: HTMLElement): number {
   const text = label.textContent ?? '';
   if (text.length === 0) return 0;
+  const clientWidth = label.clientWidth;
+  if (clientWidth <= 0) return 0;
+  const isShifted = Boolean(
+    label.dataset.summaryShift && label.dataset.summaryShift !== '0px'
+  );
+  if (!isShifted) {
+    return label.scrollWidth - clientWidth;
+  }
   const view = label.ownerDocument.defaultView;
   if (!view) return 0;
   const computed = view.getComputedStyle(label);
-  const probe = label.ownerDocument.createElement('span');
-  probe.textContent = text;
-  probe.setAttribute('aria-hidden', 'true');
-  probe.style.position = 'fixed';
-  probe.style.left = '-9999px';
-  probe.style.top = '0';
-  probe.style.visibility = 'hidden';
-  probe.style.whiteSpace = 'nowrap';
-  probe.style.font = computed.font;
-  probe.style.letterSpacing = computed.letterSpacing;
-  probe.style.wordSpacing = computed.wordSpacing;
-  const host = label.ownerDocument.body ?? label;
-  host.appendChild(probe);
-  const textWidth = probe.offsetWidth;
-  probe.remove();
-  const padding =
-    Number.parseFloat(computed.paddingLeft) +
-    Number.parseFloat(computed.paddingRight);
-  const innerWidth =
-    label.clientWidth - (Number.isFinite(padding) ? padding : 0);
-  if (textWidth > 0) return textWidth - innerWidth;
-  if (label.dataset.summaryShift && label.dataset.summaryShift !== '0px') {
-    return 0;
+  const measured = measureTextWidthWithCanvas(text, computed.font);
+  if (measured != null && measured > 0) {
+    const padding =
+      Number.parseFloat(computed.paddingLeft) +
+      Number.parseFloat(computed.paddingRight);
+    const innerWidth = clientWidth - (Number.isFinite(padding) ? padding : 0);
+    return measured - innerWidth;
   }
-  return label.scrollWidth - label.clientWidth;
+  return 0;
 }
 
 function prefersReducedMarquee(label: HTMLElement): boolean {
@@ -123,25 +134,60 @@ function syncOverflowMarker(label: HTMLElement): number {
   return overflow;
 }
 
+function isRootVisible(root: HTMLElement): boolean {
+  if (
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'hidden'
+  ) {
+    return false;
+  }
+  return root.clientWidth > 0 && root.clientHeight > 0;
+}
+
 export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
   const labels = new Set<HTMLElement>();
+  const pendingResizeLabels = new Set<HTMLElement>();
   let active: HTMLElement | null = null;
+  let resizeFrame = 0;
 
-  const resize = new ResizeObserver((entries) => {
-    for (const entry of entries) {
-      const label = entry.target;
-      if (!(label instanceof HTMLElement) || !labels.has(label)) continue;
+  const flushPendingResizes = () => {
+    resizeFrame = 0;
+    if (!isRootVisible(root)) {
+      pendingResizeLabels.clear();
+      return;
+    }
+    for (const label of pendingResizeLabels) {
+      if (!label.isConnected || !labels.has(label)) continue;
       const overflow = syncOverflowMarker(label);
       if (label === active) {
         shiftText(label, overflow, !prefersReducedMarquee(label));
       }
     }
+    pendingResizeLabels.clear();
+  };
+
+  const resize = new ResizeObserver((entries) => {
+    if (!isRootVisible(root)) return;
+    for (const entry of entries) {
+      const label = entry.target;
+      if (label instanceof HTMLElement && labels.has(label)) {
+        pendingResizeLabels.add(label);
+      }
+    }
+    if (pendingResizeLabels.size === 0 || resizeFrame !== 0) return;
+    const view = root.ownerDocument.defaultView;
+    if (!view) {
+      flushPendingResizes();
+      return;
+    }
+    resizeFrame = view.requestAnimationFrame(flushPendingResizes);
   });
 
   const forgetDisconnected = () => {
     for (const label of labels) {
       if (label.isConnected) continue;
       labels.delete(label);
+      pendingResizeLabels.delete(label);
       resize.unobserve(label);
       marqueeAnimations.get(label)?.cancel();
       marqueeAnimations.delete(label);
@@ -158,16 +204,10 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
 
   const scan = () => {
     forgetDisconnected();
+    if (!isRootVisible(root)) return;
     root.querySelectorAll(SUMMARY_LABEL_SELECTOR).forEach((node) => {
       if (node instanceof HTMLElement) watch(node);
     });
-  };
-
-  const syncLabel = (label: HTMLElement) => {
-    const overflow = syncOverflowMarker(label);
-    if (label === active) {
-      shiftText(label, overflow, !prefersReducedMarquee(label));
-    }
   };
 
   const play = (target: EventTarget | null) => {
@@ -201,7 +241,7 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
 
   let scanFrame = 0;
   const scheduleScan = () => {
-    if (scanFrame !== 0) return;
+    if (scanFrame !== 0 || !isRootVisible(root)) return;
     const view = root.ownerDocument.defaultView;
     if (!view) {
       scan();
@@ -215,24 +255,38 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
 
   scan();
   const mutations = new MutationObserver((records) => {
-    let structureChanged = false;
+    if (!isRootVisible(root)) return;
+    let shouldScan = false;
     for (const record of records) {
-      if (record.type === 'childList') {
-        structureChanged = true;
-        if (record.target instanceof HTMLElement && labels.has(record.target)) {
-          syncLabel(record.target);
-        }
-        continue;
+      if (record.type !== 'childList') continue;
+      if (record.target instanceof HTMLElement && labels.has(record.target)) {
+        pendingResizeLabels.add(record.target);
       }
-      const parent = record.target.parentElement;
-      if (parent && labels.has(parent)) syncLabel(parent);
+      if (!shouldScan) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement) {
+            shouldScan = true;
+            break;
+          }
+        }
+      }
+      if (!shouldScan && record.removedNodes.length > 0 && labels.size > 0) {
+        shouldScan = true;
+      }
     }
-    if (structureChanged) scheduleScan();
+    if (pendingResizeLabels.size > 0 && resizeFrame === 0) {
+      const view = root.ownerDocument.defaultView;
+      if (view) {
+        resizeFrame = view.requestAnimationFrame(flushPendingResizes);
+      } else {
+        flushPendingResizes();
+      }
+    }
+    if (shouldScan) scheduleScan();
   });
   mutations.observe(root, {
     childList: true,
     subtree: true,
-    characterData: true,
   });
   root.addEventListener('pointerover', onOver);
   root.addEventListener('pointerout', onOut);
@@ -242,8 +296,12 @@ export function bindConversationSummaryMarquee(root: HTMLElement): () => void {
   return () => {
     mutations.disconnect();
     resize.disconnect();
+    pendingResizeLabels.clear();
     if (scanFrame !== 0) {
       root.ownerDocument.defaultView?.cancelAnimationFrame(scanFrame);
+    }
+    if (resizeFrame !== 0) {
+      root.ownerDocument.defaultView?.cancelAnimationFrame(resizeFrame);
     }
     root.removeEventListener('pointerover', onOver);
     root.removeEventListener('pointerout', onOut);

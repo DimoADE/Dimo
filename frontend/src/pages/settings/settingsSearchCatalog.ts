@@ -45,6 +45,9 @@ const PAGES = {
   worktrees: page('worktrees', '/settings/worktrees', {
     capability: 'application.call',
   }),
+  browser: page('browser', '/settings/browser', {
+    capability: 'application.call',
+  }),
   chatChannels: page('chatChannels', '/settings/chat-channels', {
     capability: 'application.call',
   }),

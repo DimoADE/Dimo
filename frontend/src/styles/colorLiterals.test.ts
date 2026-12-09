@@ -54,6 +54,7 @@ const LITERAL_COLOR_OWNERS: Record<string, true | readonly string[]> = {
   'components/onboarding/hero/AgentMark.tsx': true,
   'components/onboarding/hero/EquationIcons.tsx': true,
   'components/previews/imagePreviewAnnotations.ts': true,
+  'features/bots/connectors/GuidedConnectorIcons.tsx': true,
   'features/collaboration/GroupAvatar.tsx': true,
   'features/collaboration/MemberBotAvatar.tsx': true,
   'lib/theme/builtinThemes.ts': true,

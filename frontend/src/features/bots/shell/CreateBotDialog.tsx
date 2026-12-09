@@ -376,20 +376,45 @@ export function CreateBotDialog({
                 className="h-8 px-2.5 text-[13px]"
               />
             )}
-          </div>
-
-          {selectedAgentId.trim() ? (
-            <div
-              className="space-y-1.5"
-              data-testid="create-bot-session-config"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <Label>{t('capsule.customizeSessionConfig')}</Label>
+            {selectedAgentId.trim() ? (
+              <div
+                className="flex items-center justify-between gap-2 pt-0.5"
+                data-testid="create-bot-session-config"
+              >
+                <div className="min-w-0 flex-1">
+                  <CustomRoleSessionControls
+                    key={normalizedSelectedAgentId}
+                    agentId={selectedAgentId}
+                    modeId={sessionModeId}
+                    values={sessionConfigValues}
+                    presentation="summary"
+                    dropdownSide="bottom"
+                    onModeId={(nextMode) => {
+                      userEditedModeRef.current = true;
+                      setSessionModeId(nextMode);
+                    }}
+                    onValues={(nextValues) => {
+                      for (const key of Object.keys(nextValues)) {
+                        if (nextValues[key] !== sessionConfigValues[key]) {
+                          userEditedConfigKeysRef.current.add(key);
+                        }
+                      }
+                      for (const key of Object.keys(sessionConfigValues)) {
+                        if (!(key in nextValues)) {
+                          userEditedConfigKeysRef.current.add(key);
+                        }
+                      }
+                      setSessionConfigValues(nextValues);
+                    }}
+                    onCatalogChange={setSessionCatalog}
+                    reloadToken={sessionCatalogReloadToken}
+                  />
+                </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="h-6 w-6"
+                  className="h-6 w-6 shrink-0"
                   aria-label={t('capsule.customizeRefreshSessionConfig')}
                   onClick={() =>
                     setSessionCatalogReloadToken((count) => count + 1)
@@ -398,33 +423,8 @@ export function CreateBotDialog({
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 </Button>
               </div>
-              <CustomRoleSessionControls
-                key={normalizedSelectedAgentId}
-                agentId={selectedAgentId}
-                modeId={sessionModeId}
-                values={sessionConfigValues}
-                onModeId={(nextMode) => {
-                  userEditedModeRef.current = true;
-                  setSessionModeId(nextMode);
-                }}
-                onValues={(nextValues) => {
-                  for (const key of Object.keys(nextValues)) {
-                    if (nextValues[key] !== sessionConfigValues[key]) {
-                      userEditedConfigKeysRef.current.add(key);
-                    }
-                  }
-                  for (const key of Object.keys(sessionConfigValues)) {
-                    if (!(key in nextValues)) {
-                      userEditedConfigKeysRef.current.add(key);
-                    }
-                  }
-                  setSessionConfigValues(nextValues);
-                }}
-                onCatalogChange={setSessionCatalog}
-                reloadToken={sessionCatalogReloadToken}
-              />
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           <div className="space-y-1.5">
             <Label htmlFor="bot-create-soul">{t('createDialog.soulLabel')}</Label>

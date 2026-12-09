@@ -6,13 +6,6 @@
   },
   "official": [
     {
-      "id": "dimo.browser",
-      "publisher": "dimo",
-      "repository": "https://github.com/DimoADE/Dimo-plugin-browser",
-      "category": "utilities",
-      "summary": "Built-in browser tabs with saved cookies, page handoff, and optional agent tools."
-    },
-    {
       "id": "dimo.office",
       "publisher": "dimo",
       "repository": "https://github.com/DimoADE/Dimo-plugin-office",

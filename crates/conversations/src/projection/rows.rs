@@ -418,6 +418,13 @@ impl ProjectionFold {
                     AGENT_SESSION_CONNECT_ERROR_NOTICE_ROW_ID,
                     record.sequence,
                 );
+                side_row_turns.remove(AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID);
+                remove_side_row(
+                    side_rows,
+                    deleted_rows,
+                    AGENT_BINDING_LOAD_FAILURE_NOTICE_ROW_ID,
+                    record.sequence,
+                );
             }
             ConversationEvent::AgentConnectionStatusChanged { status, bound, .. } => match status {
                 ConversationAgentConnectionStatus::Connecting

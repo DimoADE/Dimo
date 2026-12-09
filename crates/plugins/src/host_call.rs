@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -20,6 +20,7 @@ use crate::{CapabilityBroker, WorkerHostError};
 pub const HOST_CALL_URL_ENV: &str = "DIMO_HOST_CALL_URL";
 pub const HOST_CALL_TOKEN_ENV: &str = "DIMO_HOST_CALL_TOKEN";
 pub const HOST_CALL_PLUGIN_ID_ENV: &str = "DIMO_PLUGIN_ID";
+pub const HOST_CALL_STATE_FILE_ENV: &str = "DIMO_HOST_CALL_STATE_FILE";
 
 static PROCESS: OnceLock<Arc<PluginHostCall>> = OnceLock::new();
 
@@ -28,6 +29,7 @@ pub struct PluginHostCallContext {
     pub url: String,
     pub token: String,
     pub plugin_id: String,
+    pub state_file: Option<PathBuf>,
 }
 
 struct IssuedToken {
@@ -39,10 +41,14 @@ struct IssuedToken {
 ///
 /// Agent-spawned MCP has no Worker stdio. Host injects a URL and bearer token
 /// into every non-host-family plugin MCP spec; the token is bound to one plugin.
+/// When `state_dir` is configured, Host also writes a per-plugin state file so
+/// long-lived stdio MCP processes can self-heal across `dimo-server` restarts
+/// when the loopback port or bearer token rotates.
 pub struct PluginHostCall {
     broker: Arc<dyn CapabilityBroker>,
     tokens: Mutex<HashMap<String, IssuedToken>>,
     endpoint: OnceLock<String>,
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -53,12 +59,76 @@ struct HostCallBody {
     input: Value,
 }
 
+fn host_call_state_file_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
+    let safe_id: String = plugin_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    state_dir.join(format!("{safe_id}.json"))
+}
+
+fn write_host_call_state_file(
+    path: &Path,
+    url: &str,
+    token: &str,
+    plugin_id: &str,
+    generation: u64,
+) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        tracing::warn!(%error, path = %parent.display(), "could not create plugin host-call state dir");
+        return;
+    }
+    let payload = json!({
+        "url": url,
+        "token": token,
+        "pluginId": plugin_id,
+        "generation": generation,
+        "pid": std::process::id(),
+    });
+    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
+        return;
+    };
+    let tmp_path = path.with_extension(format!("json.tmp.{}", Uuid::new_v4()));
+    if let Err(error) = std::fs::write(&tmp_path, &bytes) {
+        tracing::warn!(%error, path = %tmp_path.display(), "could not write plugin host-call state file");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(error) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        tracing::warn!(%error, path = %path.display(), "could not commit plugin host-call state file");
+    }
+}
+
 impl PluginHostCall {
     pub fn new(broker: Arc<dyn CapabilityBroker>) -> Arc<Self> {
         Arc::new(Self {
             broker,
             tokens: Mutex::new(HashMap::new()),
             endpoint: OnceLock::new(),
+            state_dir: None,
+        })
+    }
+
+    pub fn with_state_dir(broker: Arc<dyn CapabilityBroker>, state_dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            broker,
+            tokens: Mutex::new(HashMap::new()),
+            endpoint: OnceLock::new(),
+            state_dir: Some(state_dir),
         })
     }
 
@@ -118,10 +188,16 @@ impl PluginHostCall {
             },
         );
         drop(tokens);
+        let state_file = self.state_dir.as_ref().map(|dir| {
+            let path = host_call_state_file_path(dir, plugin_id);
+            write_host_call_state_file(&path, &url, &token, plugin_id, generation);
+            path
+        });
         Ok(PluginHostCallContext {
             url,
             token,
             plugin_id: plugin_id.to_owned(),
+            state_file,
         })
     }
 
@@ -130,6 +206,10 @@ impl PluginHostCall {
             .lock()
             .expect("host.call tokens")
             .retain(|_, issued| issued.plugin_id != plugin_id);
+        if let Some(dir) = &self.state_dir {
+            let path = host_call_state_file_path(dir, plugin_id);
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn lookup(&self, token: &str) -> Option<IssuedToken> {
@@ -216,6 +296,12 @@ pub fn attach_host_call_env(spec: &mut Value, ctx: &PluginHostCallContext, cwd: 
         map.insert(HOST_CALL_URL_ENV.to_owned(), json!(ctx.url));
         map.insert(HOST_CALL_TOKEN_ENV.to_owned(), json!(ctx.token));
         map.insert(HOST_CALL_PLUGIN_ID_ENV.to_owned(), json!(ctx.plugin_id));
+        if let Some(state_file) = &ctx.state_file {
+            map.insert(
+                HOST_CALL_STATE_FILE_ENV.to_owned(),
+                json!(spawnable_fs_path(state_file)),
+            );
+        }
     }
     if let Some(cwd) = cwd {
         object.insert("cwd".to_owned(), json!(spawnable_fs_path(cwd)));
@@ -347,6 +433,7 @@ mod tests {
                 url: "http://127.0.0.1:9/host-call".into(),
                 token: "tok".into(),
                 plugin_id: "example.tools".into(),
+                state_file: Some(PathBuf::from("/data/plugins/host-call/example.tools.json")),
             },
             Some(Path::new("/plugins/example.tools")),
         );
@@ -357,6 +444,10 @@ mod tests {
         );
         assert_eq!(spec["env"][HOST_CALL_TOKEN_ENV], "tok");
         assert_eq!(spec["env"][HOST_CALL_PLUGIN_ID_ENV], "example.tools");
+        assert_eq!(
+            spec["env"][HOST_CALL_STATE_FILE_ENV],
+            "/data/plugins/host-call/example.tools.json"
+        );
         assert_eq!(spec["cwd"], "/plugins/example.tools");
         let encoded = spec.to_string();
         assert!(!encoded.contains("dimo.browser"));
@@ -559,5 +650,48 @@ mod tests {
         )
         .await;
         assert_eq!(revoked_status, 403);
+    }
+
+    #[tokio::test]
+    async fn state_dir_writes_updates_and_removes_host_call_state_file() {
+        let dir = tempfile::tempdir().expect("state dir");
+        let broker = Arc::new(RecordingBroker {
+            calls: Mutex::new(Vec::new()),
+        });
+        let gateway = PluginHostCall::with_state_dir(broker, dir.path().to_path_buf())
+            .bind_loopback()
+            .await
+            .expect("listen");
+
+        let first = gateway.issue("example.tools", 1).expect("first");
+        let state_path = first.state_file.clone().expect("state file");
+        assert!(state_path.is_file());
+        let first_payload: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read first"))
+                .expect("json");
+        assert_eq!(first_payload["url"], first.url);
+        assert_eq!(first_payload["token"], first.token);
+        assert_eq!(first_payload["pluginId"], "example.tools");
+        assert_eq!(first_payload["generation"], 1);
+
+        let second = gateway.issue("example.tools", 2).expect("second");
+        assert_eq!(second.state_file.as_ref(), Some(&state_path));
+        let second_payload: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read second"))
+                .expect("json");
+        assert_eq!(second_payload["url"], second.url);
+        assert_eq!(second_payload["token"], second.token);
+        assert_eq!(second_payload["generation"], 2);
+        let (status, body) = post_host_call(
+            second_payload["url"].as_str().expect("url"),
+            second_payload["token"].as_str().expect("token"),
+            r#"{"capability":"host","operation":"ping"}"#,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["generation"], 2);
+
+        gateway.revoke_plugin("example.tools");
+        assert!(!state_path.exists());
     }
 }

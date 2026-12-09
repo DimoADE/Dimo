@@ -126,6 +126,12 @@ export const SETTINGS_NAV_GROUPS: Omit<SettingsNavGroup, 'id'>[] = [
         icon: GitFork,
         capability: 'application.call',
       },
+      {
+        path: '/settings/browser',
+        labelKey: 'browser',
+        icon: Globe,
+        capability: 'application.call',
+      },
     ],
   },
   {

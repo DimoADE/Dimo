@@ -502,6 +502,10 @@ impl ConversationInputControl {
             });
             views.extend(delayed);
         }
+        // Protocol-level internal event wakes must never surface in user-facing queued-input lists.
+        views.retain(|item| {
+            item.payload.visibility != agents::ConversationInputVisibility::InternalEvent
+        });
         Ok(views)
     }
 
@@ -1074,6 +1078,15 @@ fn parse_delayed_payload(
         .or_else(|| val.get("providerInstanceId"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
+    let visibility = val
+        .get("visibility")
+        .and_then(|v| serde_json::from_value::<agents::ConversationInputVisibility>(v.clone()).ok())
+        .unwrap_or(agents::ConversationInputVisibility::User);
+    let internal_event_kind = val
+        .get("internal_event_kind")
+        .or_else(|| val.get("internalEventKind"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
     Ok(ConversationInputPayload {
         continuation_policy: None,
         expected_binding_revision: None,
@@ -1090,6 +1103,8 @@ fn parse_delayed_payload(
         internal_prompt_contributions: Vec::new(),
         collaboration_origin: None,
         provider_instance_id,
+        visibility,
+        internal_event_kind,
     })
 }
 

@@ -5,6 +5,7 @@ import {
   Bot,
   FileDiff,
   GitFork,
+  Globe,
   House,
   Info,
   Plus,
@@ -62,6 +63,8 @@ export function WorkspaceTabAddMenu({
     openOrFocusPanel,
     openTerminalEditorTab,
     openPluginPanel,
+    openWebPreview,
+    canOpenWebPreview = true,
     openWelcomeTab,
     runInEditorGroup,
   } = usePanelActionsContext();
@@ -166,20 +169,18 @@ export function WorkspaceTabAddMenu({
     for (const item of pluginPanels) {
       if (item.id === 'workflow-studio') continue;
       const metadata = contributionMetadata(item);
+      if (isHostBrowserEngine(item.pluginId, metadata, item.id)) continue;
       const icon = typeof metadata.icon === 'string' ? metadata.icon : null;
       const key = `${item.pluginId}:${item.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const label = isHostBrowserEngine(item.pluginId, metadata)
-        ? browserLabel
-        : item.label;
       items.push({
         key,
-        label,
+        label: item.label,
         icon: contributionIconComponent(icon, Puzzle),
         onSelect: () =>
           openPluginPanel({
-            title: label,
+            title: item.label,
             pluginId: item.pluginId,
             contributionId: item.id,
             icon,
@@ -194,6 +195,7 @@ export function WorkspaceTabAddMenu({
       const pluginId = panel.pluginId ?? 'plugin';
       const rawId = stripPluginPrefix(pluginId, panel.id);
       if (rawId === 'workflow-studio') continue;
+      if (isHostBrowserEngine(pluginId, null, rawId)) continue;
       const key = `${pluginId}:${rawId}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -229,6 +231,7 @@ export function WorkspaceTabAddMenu({
           ? stripPluginPrefix(pluginId, opens.id)
           : rawId;
       if (contributionId === 'workflow-studio') continue;
+      if (isHostBrowserEngine(pluginId, null, contributionId)) continue;
       const key = `${pluginId}:${rawId}`;
       const targetKey = `${pluginId}:${contributionId}`;
       if (seen.has(key) || seen.has(targetKey)) continue;
@@ -275,6 +278,7 @@ export function WorkspaceTabAddMenu({
           ? stripPluginPrefix(item.pluginId, opens.id)
           : item.id;
       if (contributionId === 'workflow-studio') continue;
+      if (isHostBrowserEngine(item.pluginId, metadata, contributionId)) continue;
       const key = `${item.pluginId}:${item.id}`;
       const targetKey = `${item.pluginId}:${contributionId}`;
       if (seen.has(key) || seen.has(targetKey)) {
@@ -300,7 +304,6 @@ export function WorkspaceTabAddMenu({
 
     return items;
   }, [
-    browserLabel,
     openPluginPanel,
     pluginPanels,
     railSections,
@@ -343,6 +346,14 @@ export function WorkspaceTabAddMenu({
           <House />
           {t('panelRegistry.welcome')}
         </DropdownMenuItem>
+        {canOpenWebPreview ? (
+          <DropdownMenuItem
+            onSelect={() => runInThisGroup(() => openWebPreview())}
+          >
+            <Globe />
+            {browserLabel}
+          </DropdownMenuItem>
+        ) : null}
         {canOpenNotes ? (
           <DropdownMenuItem onSelect={() => runInThisGroup(openNotes)}>
             <StickyNote />

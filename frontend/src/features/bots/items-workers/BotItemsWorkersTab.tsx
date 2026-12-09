@@ -1,20 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Layers, X } from 'lucide-react';
+import { Layers } from 'lucide-react';
 import type { BotItemRecord, BotWorkerRunRecord } from 'shared/types';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { cn } from '@/lib/utils';
 import {
   useBotItemsQuery,
   useBotTopologyQuery,
   useCancelWorkerMutation,
   useHandOverWorkerMutation,
-  useUpdateBotItemMutation,
   type WorkerHandOverResult,
 } from '../api';
-import { NeedsYouResolutionCard } from './NeedsYouResolutionCard';
 import { WorkerInspectorDrawer } from './WorkerInspectorDrawer';
 import { WorkerSessionRow } from './WorkerSessionRow';
 
@@ -28,7 +23,6 @@ export type BotItemsStatusFilter =
 
 export interface BotItemsWorkersTabProps {
   botId: string;
-  botName?: string;
   initialFilter?: BotItemsStatusFilter;
   selectedItemId?: string | null;
   nowMs?: number;
@@ -61,7 +55,6 @@ export function BotItemsWorkersTab({
   const { t } = useTranslation('bots');
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
   const [pendingWorkerId, setPendingWorkerId] = useState<string | null>(null);
-  const [pendingItemId, setPendingItemId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,34 +66,12 @@ export function BotItemsWorkersTab({
   const topologyQuery = useBotTopologyQuery();
   const cancelMutation = useCancelWorkerMutation();
   const handOverMutation = useHandOverWorkerMutation();
-  const updateItemMutation = useUpdateBotItemMutation();
 
   const entries = useMemo(() => {
     const raw = itemsQuery.data ?? [];
     if (initialFilter === 'all') return raw;
     return raw.filter((entry) => entry.item.status === initialFilter);
   }, [initialFilter, itemsQuery.data]);
-
-  const needsYouItems = useMemo(
-    () =>
-      entries
-        .map((entry) => entry.item)
-        .filter((item) => item.status === 'needs_you'),
-    [entries]
-  );
-
-  const standaloneItems = useMemo(
-    () =>
-      entries
-        .filter(
-          (entry) =>
-            entry.workers.length === 0 &&
-            entry.item.status !== 'needs_you' &&
-            entry.item.status !== 'dismissed'
-        )
-        .map((entry) => entry.item),
-    [entries]
-  );
 
   const workerSessions = useMemo<WorkerSessionEntry[]>(() => {
     const list: WorkerSessionEntry[] = [];
@@ -171,34 +142,6 @@ export function BotItemsWorkersTab({
     }
   };
 
-  const handleUpdateStandaloneItem = async (
-    item: BotItemRecord,
-    nextStatus: 'done' | 'dismissed'
-  ) => {
-    setActionError(null);
-    setPendingItemId(item.id);
-    try {
-      await updateItemMutation.mutateAsync({
-        itemId: item.id,
-        expectedVersion: item.version,
-        title: null,
-        summary: null,
-        status: nextStatus,
-        priority: null,
-        needsYouReason: null,
-        needsYouPayload: null,
-        waitingUntil: null,
-        waitingEventTopic: null,
-      });
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t('items.updateError')
-      );
-    } finally {
-      setPendingItemId(null);
-    }
-  };
-
   return (
     <div
       className="relative flex min-h-full flex-1 flex-col gap-3"
@@ -213,110 +156,19 @@ export function BotItemsWorkersTab({
         </div>
       )}
 
-      {needsYouItems.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {needsYouItems.map((item) => (
-            <div
-              key={item.id}
-              data-testid={`worker-needs-you-${item.id}`}
-              className={cn(
-                'settings-surface flex flex-col gap-2 rounded-lg p-3',
-                selectedItemId === item.id &&
-                  'ring-1 ring-[var(--accent-primary)]'
-              )}
-            >
-              <div className="text-xs font-semibold text-foreground">
-                {item.title}
-              </div>
-              <NeedsYouResolutionCard item={item} />
-            </div>
-          ))}
-        </div>
-      )}
-
-      {standaloneItems.length > 0 && (
-        <div
-          role="list"
-          aria-label={t('items.listAria')}
-          className="flex flex-col gap-1.5"
-        >
-          {standaloneItems.map((item) => {
-            const busy = pendingItemId === item.id;
-            return (
-              <div
-                key={item.id}
-                role="listitem"
-                data-testid={`bot-standalone-item-${item.id}`}
-                className={cn(
-                  'settings-surface flex items-center justify-between gap-2 rounded-lg px-3 py-2.5',
-                  selectedItemId === item.id &&
-                    'ring-1 ring-[var(--accent-primary)]'
-                )}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-xs font-medium text-foreground">
-                      {item.title}
-                    </span>
-                    <Badge variant="outline" className="text-2xs">
-                      {t(`items.status.${item.status}`)}
-                    </Badge>
-                  </div>
-                  {item.summary ? (
-                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
-                      {item.summary}
-                    </p>
-                  ) : null}
-                </div>
-                {item.status !== 'done' ? (
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={busy}
-                      aria-label={t('items.status.done')}
-                      onClick={() =>
-                        void handleUpdateStandaloneItem(item, 'done')
-                      }
-                    >
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={busy}
-                      aria-label={t('items.status.dismissed')}
-                      onClick={() =>
-                        void handleUpdateStandaloneItem(item, 'dismissed')
-                      }
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       {itemsQuery.isLoading ? (
         <div className="settings-surface rounded-lg p-6 text-center text-xs text-muted-foreground">
           {t('items.loading')}
         </div>
       ) : workerSessions.length === 0 ? (
-        needsYouItems.length === 0 && standaloneItems.length === 0 ? (
-          <div className="settings-surface rounded-lg p-6">
-            <EmptyState
-              size="compact"
-              icon={<Layers />}
-              title={t('workers.emptyTitle')}
-              description={t('workers.emptyHint')}
-            />
-          </div>
-        ) : null
+        <div className="settings-surface rounded-lg p-6">
+          <EmptyState
+            size="compact"
+            icon={<Layers />}
+            title={t('workers.emptyTitle')}
+            description={t('workers.emptyHint')}
+          />
+        </div>
       ) : (
         <div
           role="list"

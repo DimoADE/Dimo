@@ -1002,6 +1002,8 @@ mod tests {
                 text: "Hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         };
         append_ev(
             pool,

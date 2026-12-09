@@ -1,4 +1,4 @@
-//! Bot v2 MCP tool family (14 tools) with strict role/scope and cross-bot isolation
+//! Bot v2 MCP tool family (18 tools) with strict role/scope and cross-bot isolation
 //! (ADR-0094, ADR-0095, ADR-0096, `docs/specs/dimo-bot-v2.md`).
 
 use std::{
@@ -8,11 +8,18 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use api_types::bot_v2::{
-    BotConnectorOffer, BotConnectorOfferRecord, BotHostEvent, BotItemPriority, BotItemSourceKind,
-    BotItemStatus, BotWorkerCompletionWake, BotWorktreeStrategy, ConnectorAccountStatus,
-    ConnectorBindingKind, ConnectorOwnerKind, CreateBotItemRequest, DispatchWorkerRequest,
-    UpdateBotItemRequest,
+use api_types::{
+    bot_v2::{
+        BotConnectorOffer, BotConnectorOfferRecord, BotHostEvent, BotInteractionOrigin,
+        BotItemPriority, BotItemSourceKind, BotItemStatus, BotWorkerCompletionWake,
+        BotWorktreeStrategy, ConnectorAccountStatus, ConnectorBindingKind, ConnectorOwnerKind,
+        CreateBotItemRequest, DispatchWorkerRequest, UpdateBotItemRequest,
+    },
+    pulse::{
+        BotConversationScope, BotMailboxPolicy, EventSourceKind, GateFilterAst, MandateOrigin,
+        PresetOrchestratorKind, PulseEvalMode, PulseRuleSpec, PulseRuleView, PulseTargetSpec,
+        PulseTaskKind, PulseTaskLifecycleState, PulseTaskMeta, PulseTemporalSpec,
+    },
 };
 use bots::{
     BotConnectorService, BotError, BotHomeService, BotItemService, BotMemoryService,
@@ -20,11 +27,13 @@ use bots::{
     home::{MEMORY_ARCHIVE_FILE, MEMORY_FILE, MEMORY_JOURNAL_DIR, MEMORY_TOPICS_DIR, SOUL_FILE},
     items::BotItemListQuery,
     memory::{
-        BotMemoryStore, MEMORY_HARD_LINE_CAP, MEMORY_SOFT_LINE_CAP, MemorySearchHit, ReaddGuard,
+        BUILTIN_LOOK_AROUND_ID, BUILTIN_MEMORY_TIDY_UP_ID, BotMemoryStore, MEMORY_HARD_LINE_CAP,
+        MEMORY_SOFT_LINE_CAP, MemorySearchHit, ReaddGuard, UpdateBotAutomationPatch,
         fence_memory_for_prompt, validate_safe_slug,
     },
 };
 use chrono::Utc;
+use db::models::pulse::ensure_pulse_schema;
 use delegation::{TokenPermissions, mode_limit::OrchestrationModeLimit};
 use serde_json::{Value, json};
 use tokio::sync::RwLock as AsyncRwLock;
@@ -50,6 +59,8 @@ pub const SCOPE_BOT_TOPOLOGY_READ: &str = "bot.topology.read";
 pub const SCOPE_BOT_CONNECTOR_OFFER: &str = "bot.connector.offer";
 pub const SCOPE_BOT_MEMORY_READ: &str = "bot.memory.read";
 pub const SCOPE_BOT_MEMORY_WRITE: &str = "bot.memory.write";
+pub const SCOPE_BOT_AUTOMATION_READ: &str = "bot.automation.read";
+pub const SCOPE_BOT_AUTOMATION_WRITE: &str = "bot.automation.write";
 
 /// Returns the required scope string for a Bot v2 MCP tool.
 pub fn required_scope_for_bot_tool(tool_name: &str) -> Option<&'static str> {
@@ -60,9 +71,11 @@ pub fn required_scope_for_bot_tool(tool_name: &str) -> Option<&'static str> {
         "worker_inspect" => Some(SCOPE_BOT_WORKER_READ),
         "worker_steer" | "worker_cancel" | "worker_respond" => Some(SCOPE_BOT_WORKER_CONTROL),
         "workspace_topology" => Some(SCOPE_BOT_TOPOLOGY_READ),
-        "connector_offer" => Some(SCOPE_BOT_CONNECTOR_OFFER),
+        "connector_offer" | "google_setup_control" => Some(SCOPE_BOT_CONNECTOR_OFFER),
         "memory_read" | "memory_search" => Some(SCOPE_BOT_MEMORY_READ),
         "memory_write" => Some(SCOPE_BOT_MEMORY_WRITE),
+        "bot_automation_list" => Some(SCOPE_BOT_AUTOMATION_READ),
+        "bot_automation_upsert" | "bot_automation_delete" => Some(SCOPE_BOT_AUTOMATION_WRITE),
         _ => None,
     }
 }
@@ -86,6 +99,8 @@ pub struct BotMcpCallerClaims {
     pub allow_worker_fanout: bool,
     pub worker_connector_grants: Vec<String>,
     pub mode_limit: OrchestrationModeLimit,
+    /// Authoritative room/surface origin (`BotDm` or `GroupChat`) of the active session.
+    pub origin: Option<BotInteractionOrigin>,
 }
 
 impl BotMcpCallerClaims {
@@ -97,6 +112,7 @@ impl BotMcpCallerClaims {
             allow_worker_fanout: true,
             worker_connector_grants: Vec::new(),
             mode_limit: OrchestrationModeLimit::default(),
+            origin: None,
         }
     }
 
@@ -112,6 +128,7 @@ impl BotMcpCallerClaims {
             allow_worker_fanout: false,
             worker_connector_grants,
             mode_limit: OrchestrationModeLimit::approval_required(),
+            origin: None,
         }
     }
 
@@ -122,6 +139,11 @@ impl BotMcpCallerClaims {
 
     pub fn with_mode_limit(mut self, mode_limit: OrchestrationModeLimit) -> Self {
         self.mode_limit = mode_limit;
+        self
+    }
+
+    pub fn with_origin(mut self, origin: BotInteractionOrigin) -> Self {
+        self.origin = Some(origin);
         self
     }
 
@@ -136,6 +158,7 @@ impl BotMcpCallerClaims {
 pub struct BotSessionTokenRegistry {
     by_token: RwLock<HashMap<String, BotMcpCallerClaims>>,
     by_conversation: RwLock<HashMap<Uuid, BotMcpCallerClaims>>,
+    by_conversation_tokens: RwLock<HashMap<Uuid, Vec<String>>>,
 }
 
 impl BotSessionTokenRegistry {
@@ -144,8 +167,19 @@ impl BotSessionTokenRegistry {
     }
 
     pub fn register_token(&self, token: impl Into<String>, claims: BotMcpCallerClaims) {
+        let token = token.into();
+        let conv_id = claims
+            .origin
+            .as_ref()
+            .and_then(|o| o.conversation_id.as_deref())
+            .and_then(|raw| Uuid::parse_str(raw.trim()).ok());
         if let Ok(mut guard) = self.by_token.write() {
-            guard.insert(token.into(), claims);
+            guard.insert(token.clone(), claims);
+        }
+        if let Some(conv_id) = conv_id
+            && let Ok(mut index) = self.by_conversation_tokens.write()
+        {
+            index.entry(conv_id).or_default().push(token);
         }
     }
 
@@ -177,6 +211,14 @@ impl BotSessionTokenRegistry {
         if let Ok(mut guard) = self.by_conversation.write() {
             guard.remove(&conversation_id);
         }
+        if let Ok(mut index) = self.by_conversation_tokens.write()
+            && let Some(tokens) = index.remove(&conversation_id)
+            && let Ok(mut by_token) = self.by_token.write()
+        {
+            for token in tokens {
+                by_token.remove(&token);
+            }
+        }
     }
 }
 
@@ -193,7 +235,21 @@ pub type ConnectorOfferPersister = Arc<
         + Sync,
 >;
 
-/// Service bundle delegating all 14 Bot v2 MCP tools to `crates/bots` domain traits.
+/// Optional async controller invoked by `google_setup_control` to drive the Host-persisted
+/// Google setup run state machine.
+pub type GoogleSetupController = Arc<
+    dyn Fn(
+            String,
+            Option<BotInteractionOrigin>,
+            Value,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, BotError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Service bundle delegating all 18 Bot v2 MCP tools to `crates/bots` domain traits
+/// and `PulseEngine`.
 #[derive(Clone)]
 pub struct BotMcpToolsContext {
     pub homes: Arc<dyn BotHomeService>,
@@ -201,9 +257,11 @@ pub struct BotMcpToolsContext {
     pub workers: Arc<dyn BotWorkerOrchestrator>,
     pub memory: Arc<dyn BotMemoryService>,
     pub connectors: Arc<dyn BotConnectorService>,
+    pub pulse_engine: Option<Arc<pulse::PulseEngine>>,
     pub events: Option<Arc<crate::HostEventBus>>,
     pub offer_sink: Option<ConnectorOfferSink>,
     pub offer_persister: Option<ConnectorOfferPersister>,
+    pub google_setup_controller: Option<GoogleSetupController>,
     pub relay_tokens: Option<Arc<crate::bot_mcp_relay::BotRelayTokenRegistry>>,
 }
 
@@ -221,11 +279,18 @@ impl BotMcpToolsContext {
             workers,
             memory,
             connectors,
+            pulse_engine: None,
             events: None,
             offer_sink: None,
             offer_persister: None,
+            google_setup_controller: None,
             relay_tokens: None,
         }
+    }
+
+    pub fn with_pulse_engine(mut self, pulse_engine: Arc<pulse::PulseEngine>) -> Self {
+        self.pulse_engine = Some(pulse_engine);
+        self
     }
 
     pub fn with_events(mut self, events: Arc<crate::HostEventBus>) -> Self {
@@ -240,6 +305,11 @@ impl BotMcpToolsContext {
 
     pub fn with_offer_persister(mut self, persister: ConnectorOfferPersister) -> Self {
         self.offer_persister = Some(persister);
+        self
+    }
+
+    pub fn with_google_setup_controller(mut self, controller: GoogleSetupController) -> Self {
+        self.google_setup_controller = Some(controller);
         self
     }
 
@@ -368,10 +438,10 @@ pub fn authorize_bot_v2_tool(
                     "bot worker sessions cannot invoke coordinator-only tool `{tool_name}`"
                 )));
             }
-            "connector_offer" => {
-                return Err(BotMcpToolError::Forbidden(
-                    "bot worker sessions cannot invoke `connector_offer`".to_string(),
-                ));
+            "connector_offer" | "google_setup_control" => {
+                return Err(BotMcpToolError::Forbidden(format!(
+                    "bot worker sessions cannot invoke `{tool_name}`"
+                )));
             }
             "worker_steer" | "worker_cancel" | "worker_respond" => {
                 return Err(BotMcpToolError::Forbidden(format!(
@@ -382,6 +452,11 @@ pub fn authorize_bot_v2_tool(
                 return Err(BotMcpToolError::Forbidden(
                     "bot worker sessions cannot mutate bot memory directly".to_string(),
                 ));
+            }
+            "bot_automation_list" | "bot_automation_upsert" | "bot_automation_delete" => {
+                return Err(BotMcpToolError::Forbidden(format!(
+                    "bot worker sessions cannot invoke coordinator-only automation tool `{tool_name}`"
+                )));
             }
             "worker_dispatch" | "worker_batch_dispatch" => {
                 if !claims.allow_worker_fanout {
@@ -442,7 +517,7 @@ pub fn bot_v2_tool_schemas_for_caller(
         .collect()
 }
 
-/// Executes one of the 14 Bot v2 MCP tools after enforcing role, scope, and
+/// Executes one of the 18 Bot v2 MCP tools after enforcing role, scope, and
 /// cross-bot ownership invariants.
 pub async fn call_bot_v2_tool(
     ctx: &BotMcpToolsContext,
@@ -467,9 +542,13 @@ pub async fn call_bot_v2_tool(
         "worker_respond" => handle_worker_respond(ctx, claims, &arguments).await,
         "workspace_topology" => handle_workspace_topology(ctx, &arguments).await,
         "connector_offer" => handle_connector_offer(ctx, claims, &arguments).await,
+        "google_setup_control" => handle_google_setup_control(ctx, claims, &arguments).await,
         "memory_read" => handle_memory_read(ctx, claims, &arguments).await,
         "memory_write" => handle_memory_write(ctx, claims, &arguments).await,
         "memory_search" => handle_memory_search(ctx, claims, &arguments).await,
+        "bot_automation_list" => handle_bot_automation_list(ctx, claims).await,
+        "bot_automation_upsert" => handle_bot_automation_upsert(ctx, claims, &arguments).await,
+        "bot_automation_delete" => handle_bot_automation_delete(ctx, claims, &arguments).await,
         other => Err(BotMcpToolError::InvalidInput(format!(
             "unknown Bot v2 tool `{other}`"
         ))),
@@ -557,11 +636,21 @@ async fn handle_bot_item_create(
         None => BotItemSourceKind::User,
     };
 
+    let inherited_group_id = optional_non_empty_str(args, "group_id")
+        .map(str::to_string)
+        .or_else(|| {
+            claims
+                .origin
+                .as_ref()
+                .and_then(|o| o.effective_group_id())
+                .map(str::to_string)
+        });
+
     let item = ctx
         .items
         .create_item(CreateBotItemRequest {
             bot_id: claims.bot_id.clone(),
-            group_id: optional_non_empty_str(args, "group_id").map(str::to_string),
+            group_id: inherited_group_id,
             parent_item_id: optional_non_empty_str(args, "parent_item_id").map(str::to_string),
             title,
             summary,
@@ -735,8 +824,10 @@ async fn parse_and_validate_dispatch_request(
         }
     };
 
-    // Verify requested connector grants are visible to this Bot (Bot-owned or active Group-owned
-    // MCP bindings, with Bot-overrides-Group precedence), enabled, and marked inheritable.
+    // Verify requested connector grants are visible to this Bot (built-in `"browser"` or
+    // Bot-owned / active Group-owned MCP bindings, with Bot-overrides-Group precedence),
+    // enabled, and marked inheritable.
+    let mut connector_grants = connector_grants;
     if !connector_grants.is_empty() {
         let bot_bindings = ctx
             .connectors
@@ -746,7 +837,11 @@ async fn parse_and_validate_dispatch_request(
             .connectors
             .list_authorized_mcp_bindings(&claims.bot_id, false, &[])
             .await?;
-        for grant in &connector_grants {
+        for grant in &mut connector_grants {
+            if grant.eq_ignore_ascii_case("browser") {
+                *grant = "browser".to_string();
+                continue;
+            }
             let matching = bot_bindings
                 .iter()
                 .find(|binding| binding.binding_id == *grant)
@@ -1041,7 +1136,7 @@ async fn handle_connector_offer(
                 .map(|acct| acct.id.clone())
         });
 
-    let suggested_config = args
+    let mut suggested_config = args
         .get("suggested_config")
         .or_else(|| args.get("suggestedConfig"))
         .filter(|v| !v.is_null())
@@ -1051,20 +1146,60 @@ async fn handle_connector_offer(
                 .or_else(|| optional_non_empty_str(args, "endpointUrl"))
                 .map(|url| json!({ "endpointUrl": url }))
         });
+    let has_custom_transport = suggested_config.as_ref().is_some_and(|cfg| {
+        ["endpoint", "endpointUrl", "endpoint_url", "url", "command"].iter().any(|key| {
+            cfg.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    });
+    let guided_builtin = if connector_kind == ConnectorBindingKind::McpServer
+        && !has_custom_transport
+    {
+        crate::connector_providers::BuiltinConnectorProvider::parse(&provider)
+    } else {
+        None
+    };
+    if let Some(builtin) = guided_builtin {
+        let mut map = match suggested_config.take() {
+            Some(Value::Object(existing)) => existing,
+            _ => serde_json::Map::new(),
+        };
+        map.insert("guidedWizard".to_string(), Value::Bool(true));
+        map.insert("stageZero".to_string(), Value::Bool(true));
+        map.insert(
+            "provider".to_string(),
+            Value::String(builtin.as_str().to_string()),
+        );
+        suggested_config = Some(Value::Object(map));
+    }
     let display_name = optional_non_empty_str(args, "name")
         .map(str::to_string)
+        .or_else(|| guided_builtin.map(|b| b.display_name().to_string()))
         .unwrap_or_else(|| suggested_binding_id.clone());
+
+    let origin = claims
+        .origin
+        .clone()
+        .or_else(|| Some(BotInteractionOrigin::bot_dm(claims.bot_id.clone(), None)));
+    let origin_group_id = origin
+        .as_ref()
+        .and_then(|o| o.effective_group_id())
+        .map(str::to_string);
 
     let offer = BotConnectorOffer {
         offer_id: Uuid::new_v4().to_string(),
         bot_id: claims.bot_id.clone(),
-        provider: provider.clone(),
+        provider: guided_builtin
+            .map(|b| b.as_str().to_string())
+            .unwrap_or_else(|| provider.clone()),
         connector_kind,
         suggested_binding_id: suggested_binding_id.clone(),
         reason: reason.clone(),
         suggested_account_id: suggested_account_id.clone(),
         suggested_allowed_tools: suggested_allowed_tools.clone(),
         inheritable_by_workers,
+        origin: origin.clone(),
     };
 
     let offer_record = BotConnectorOfferRecord {
@@ -1075,11 +1210,12 @@ async fn handle_connector_offer(
         summary: reason,
         suggested_config,
         created_at: Utc::now().to_rfc3339(),
-        provider: Some(provider),
+        provider: Some(offer.provider.clone()),
         suggested_binding_id: Some(suggested_binding_id),
         suggested_account_id,
         suggested_allowed_tools,
         inheritable_by_workers,
+        origin,
     };
 
     if let Some(persister) = &ctx.offer_persister {
@@ -1091,20 +1227,64 @@ async fn handle_connector_offer(
             BOT_V2_HOST_EVENT,
             BotHostEvent::BotConnectorOfferEmitted {
                 offer: offer.clone(),
+                group_id: origin_group_id.clone(),
             },
         );
+        if let Some(group_id) = origin_group_id {
+            events.emit(BOT_V2_HOST_EVENT, BotHostEvent::GroupSpaceChanged { group_id });
+        }
     }
     if let Some(sink) = &ctx.offer_sink {
         sink(offer.clone());
     }
 
+    let message = if let Some(builtin) = guided_builtin {
+        if already_bound {
+            format!(
+                "{} is already connected, and a 'Connect {}' service card is now displayed inline in chat so the owner can add access or switch accounts. Keep your reply brief; do NOT tell the owner to open Connectors settings or paste credentials in chat.",
+                builtin.display_name(),
+                builtin.display_name()
+            )
+        } else if builtin == crate::connector_providers::BuiltinConnectorProvider::Google {
+            "A 'Connect Google' service offer card is now displayed inline in chat. Keep your reply concise: tell the owner the connection card is ready and wait for them to click 'Connect Google' (once they pick a setup mode and services, Dimo will notify you to drive the run via `google_setup_control`). Do NOT tell them to open Connectors settings or paste credentials in chat.".to_string()
+        } else {
+            format!(
+                "A 'Connect {}' service offer card is now displayed inline in chat. Keep your reply concise: tell the owner the connection card is ready; do NOT tell them to open Connectors settings or paste credentials in chat.",
+                builtin.display_name()
+            )
+        }
+    } else {
+        format!(
+            "An inline connector offer card for `{}` is now displayed in this chat.",
+            offer.provider
+        )
+    };
+
     Ok(json!({
         "emitted": true,
+        "guidedWizard": guided_builtin.is_some(),
         "alreadyBound": already_bound,
+        "message": message,
         "offer": offer,
         "offerRecord": offer_record,
         "availableAccounts": accounts,
     }))
+}
+
+async fn handle_google_setup_control(
+    ctx: &BotMcpToolsContext,
+    claims: &BotMcpCallerClaims,
+    args: &Value,
+) -> Result<Value, BotMcpToolError> {
+    let action = required_non_empty_str(args, "action")?;
+    let Some(controller) = ctx.google_setup_controller.as_ref() else {
+        return Err(BotMcpToolError::Internal(format!(
+            "google_setup_control (`{action}`) is unavailable because BotRuntime setup controller is not attached"
+        )));
+    };
+    controller(claims.bot_id.clone(), claims.origin.clone(), args.clone())
+        .await
+        .map_err(BotMcpToolError::from)
 }
 
 fn normalize_provider_slug(provider: &str) -> Result<String, BotMcpToolError> {
@@ -1757,6 +1937,665 @@ async fn search_via_snapshot(
     Ok(hits)
 }
 
+const BUILTIN_USAGE_LIMIT_RESUME_ID: &str = "builtin:usage-limit-resume";
+
+fn normalize_builtin_automation_id<'a>(raw: &str, bot_id: &str) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed == BUILTIN_MEMORY_TIDY_UP_ID
+        || trimmed == "memory-tidy-up"
+        || trimmed == format!("{BUILTIN_MEMORY_TIDY_UP_ID}:{bot_id}")
+    {
+        return Some(BUILTIN_MEMORY_TIDY_UP_ID);
+    }
+    if trimmed == BUILTIN_LOOK_AROUND_ID
+        || trimmed == "look-around"
+        || trimmed == format!("{BUILTIN_LOOK_AROUND_ID}:{bot_id}")
+    {
+        return Some(BUILTIN_LOOK_AROUND_ID);
+    }
+    None
+}
+
+fn is_builtin_pulse_rule(rule: &PulseRuleView) -> bool {
+    let bound_template = rule
+        .spec
+        .task_meta
+        .as_ref()
+        .and_then(|meta| meta.bound_rule_template_id.as_deref())
+        .map(str::trim);
+    for builtin in [
+        BUILTIN_MEMORY_TIDY_UP_ID,
+        BUILTIN_LOOK_AROUND_ID,
+        BUILTIN_USAGE_LIMIT_RESUME_ID,
+    ] {
+        if bound_template == Some(builtin)
+            || rule.id == builtin
+            || rule.id.starts_with(&format!("{builtin}:"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn rule_targets_bot(rule: &PulseRuleView, bot_id: &str) -> bool {
+    rule.spec.targets.iter().any(|target| {
+        matches!(
+            target,
+            PulseTargetSpec::Bot { member_id, .. } if member_id == bot_id
+        )
+    })
+}
+
+fn rule_belongs_exclusively_to_bot(rule: &PulseRuleView, bot_id: &str) -> bool {
+    !rule.spec.targets.is_empty()
+        && rule.spec.targets.iter().all(|target| {
+            matches!(
+                target,
+                PulseTargetSpec::Bot { member_id, .. } if member_id == bot_id
+            )
+        })
+}
+
+fn parse_event_source_kind(raw: &str) -> Result<EventSourceKind, BotMcpToolError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "github" => Ok(EventSourceKind::Github),
+        "feishu" => Ok(EventSourceKind::Feishu),
+        "jira" => Ok(EventSourceKind::Jira),
+        "webhook_standard" => Ok(EventSourceKind::WebhookStandard),
+        "webhook_custom" => Ok(EventSourceKind::WebhookCustom),
+        "sdk_custom" => Ok(EventSourceKind::SdkCustom),
+        "system_internal" => Ok(EventSourceKind::SystemInternal),
+        other => Err(BotMcpToolError::InvalidInput(format!(
+            "unsupported `source_kind` `{other}`"
+        ))),
+    }
+}
+
+fn default_event_type_for_source_kind(kind: EventSourceKind) -> &'static str {
+    match kind {
+        EventSourceKind::TimeCron => "time.cron.tick",
+        EventSourceKind::TimeOnce => "time.once.fired",
+        EventSourceKind::TimeInterval => "time.interval.tick",
+        EventSourceKind::TimeSla => "time.sla.breached",
+        EventSourceKind::Github => "github.pull_request.opened",
+        EventSourceKind::Feishu => "feishu.im.message.receive_v1",
+        EventSourceKind::Jira => "jira.issue.created",
+        EventSourceKind::WebhookStandard | EventSourceKind::WebhookCustom => "webhook.event",
+        EventSourceKind::SdkCustom => "custom.event",
+        EventSourceKind::SystemInternal => "system.task.completed",
+    }
+}
+
+fn parse_conversation_scope(raw: &str) -> Result<BotConversationScope, BotMcpToolError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fixed_primary" => Ok(BotConversationScope::FixedPrimary),
+        "per_thread_topic" => Ok(BotConversationScope::PerThreadTopic),
+        "new_session" => Ok(BotConversationScope::NewSession),
+        "bound_thread" => Ok(BotConversationScope::BoundThread),
+        other => Err(BotMcpToolError::InvalidInput(format!(
+            "unsupported `conversation_scope` `{other}`"
+        ))),
+    }
+}
+
+fn format_custom_automation_view(rule: &PulseRuleView, bot_id: &str) -> Value {
+    let prompt = rule.spec.targets.iter().find_map(|target| match target {
+        PulseTargetSpec::Bot {
+            member_id,
+            prompt_template,
+            ..
+        } if member_id == bot_id => Some(prompt_template.clone()),
+        _ => None,
+    });
+    let conversation_scope = rule.spec.targets.iter().find_map(|target| match target {
+        PulseTargetSpec::Bot {
+            member_id,
+            conversation_scope,
+            ..
+        } if member_id == bot_id => Some(*conversation_scope),
+        _ => None,
+    });
+    let trigger_kind = match &rule.spec.temporal {
+        Some(PulseTemporalSpec::Cron { .. }) => "cron",
+        Some(PulseTemporalSpec::Interval { .. }) => "interval",
+        Some(PulseTemporalSpec::Once { .. }) => "once",
+        Some(PulseTemporalSpec::InactivitySla { .. }) => "inactivity_sla",
+        None => "event",
+    };
+
+    json!({
+        "id": rule.id,
+        "name": rule.spec.name,
+        "description": rule.spec.description,
+        "kind": if rule.spec.temporal.is_some() { "schedule" } else { "event" },
+        "triggerKind": trigger_kind,
+        "enabled": rule.enabled,
+        "draftOnly": rule.draft_only,
+        "evalMode": rule.spec.eval_mode,
+        "temporal": rule.spec.temporal,
+        "filter": rule.spec.filter,
+        "prompt": prompt,
+        "conversationScope": conversation_scope,
+        "nextFireAt": rule.next_fire_at,
+        "matchedCount": rule.matched_count,
+        "lastRunAt": rule.spec.task_meta.as_ref().and_then(|m| m.last_run_at.as_deref()),
+        "updatedAt": rule.updated_at,
+    })
+}
+
+fn emit_automation_changed_events(ctx: &BotMcpToolsContext, bot_id: &str) {
+    if let Some(events) = &ctx.events {
+        events.emit(
+            crate::pulse_runtime::PULSE_DECK_CHANGED_EVENT,
+            json!({ "updatedAt": Utc::now().to_rfc3339() }),
+        );
+        events.emit(
+            BOT_V2_HOST_EVENT,
+            BotHostEvent::BotChanged {
+                bot_id: bot_id.to_string(),
+            },
+        );
+    }
+}
+
+async fn ensure_pulse_engine_ready(
+    ctx: &BotMcpToolsContext,
+) -> Result<&Arc<pulse::PulseEngine>, BotMcpToolError> {
+    let engine = ctx.pulse_engine.as_ref().ok_or_else(|| {
+        BotMcpToolError::Internal(
+            "Pulse automation engine is not attached to Bot MCP tools".to_string(),
+        )
+    })?;
+    ensure_pulse_schema(engine.store().pool())
+        .await
+        .map_err(|err| BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}")))?;
+    Ok(engine)
+}
+
+async fn handle_bot_automation_list(
+    ctx: &BotMcpToolsContext,
+    claims: &BotMcpCallerClaims,
+) -> Result<Value, BotMcpToolError> {
+    let builtins = ctx.memory.list_automations(&claims.bot_id).await?;
+    let mut custom_views = Vec::new();
+    if let Some(engine) = &ctx.pulse_engine {
+        ensure_pulse_schema(engine.store().pool())
+            .await
+            .map_err(|err| {
+                BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}"))
+            })?;
+        let rules = engine
+            .store()
+            .list_rules(None)
+            .await
+            .map_err(|err| BotMcpToolError::Internal(format!("failed to list pulse rules: {err}")))?;
+        for rule in rules {
+            if !is_builtin_pulse_rule(&rule) && rule_targets_bot(&rule, &claims.bot_id) {
+                custom_views.push(format_custom_automation_view(&rule, &claims.bot_id));
+            }
+        }
+    }
+
+    Ok(json!({
+        "botId": claims.bot_id,
+        "builtinAutomations": builtins,
+        "automations": custom_views,
+    }))
+}
+
+async fn handle_bot_automation_upsert(
+    ctx: &BotMcpToolsContext,
+    claims: &BotMcpCallerClaims,
+    args: &Value,
+) -> Result<Value, BotMcpToolError> {
+    let requested_id = optional_non_empty_str(args, "automation_id").map(str::to_string);
+    let requested_enabled = args.get("enabled").and_then(Value::as_bool);
+    let requested_cron = optional_non_empty_str(args, "cron").map(str::to_string);
+
+    // Case 1: Built-in Bot Home automation (`builtin:memory-tidy-up` / `builtin:look-around`).
+    if let Some(ref raw_id) = requested_id
+        && let Some(builtin_id) = normalize_builtin_automation_id(raw_id, &claims.bot_id)
+    {
+        let updated = ctx
+            .memory
+            .update_automation(
+                &claims.bot_id,
+                builtin_id,
+                UpdateBotAutomationPatch {
+                    enabled: requested_enabled,
+                    schedule: requested_cron.map(Some),
+                    model_id: None,
+                    config_json: None,
+                },
+            )
+            .await?;
+
+        if let Some(engine) = &ctx.pulse_engine {
+            ensure_pulse_schema(engine.store().pool())
+                .await
+                .map_err(|err| {
+                    BotMcpToolError::Internal(format!("failed to ensure pulse schema: {err}"))
+                })?;
+            let all = ctx.memory.list_automations(&claims.bot_id).await?;
+            let tidy = all.iter().find(|item| item.kind == BUILTIN_MEMORY_TIDY_UP_ID);
+            let look_around = all.iter().find(|item| item.kind == BUILTIN_LOOK_AROUND_ID);
+            crate::pulse_runtime::sync_bot_builtin_automations_with(
+                engine,
+                &claims.bot_id,
+                tidy,
+                look_around,
+                Utc::now(),
+            )
+            .await
+            .map_err(|err| BotMcpToolError::InvalidInput(err.to_string()))?;
+        }
+
+        emit_automation_changed_events(ctx, &claims.bot_id);
+        return Ok(json!({
+            "builtin": true,
+            "automation": updated,
+        }));
+    }
+
+    // Case 2: Custom Pulse automation scoped strictly to this Bot.
+    let engine = ensure_pulse_engine_ready(ctx).await?;
+    let existing_rule = if let Some(ref rule_id) = requested_id {
+        let found = engine
+            .store()
+            .get_rule(rule_id)
+            .await
+            .map_err(|err| BotMcpToolError::Internal(format!("failed to load pulse rule: {err}")))?;
+        if let Some(ref rule) = found {
+            if is_builtin_pulse_rule(rule) {
+                return Err(BotMcpToolError::InvalidInput(format!(
+                    "automation `{rule_id}` is a host-managed built-in rule; pass `builtin:memory-tidy-up` or `builtin:look-around`"
+                )));
+            }
+            if !rule_belongs_exclusively_to_bot(rule, &claims.bot_id) {
+                return Err(BotMcpToolError::Forbidden(format!(
+                    "cross-bot access denied: automation `{rule_id}` does not belong exclusively to bot `{}`",
+                    claims.bot_id
+                )));
+            }
+        }
+        found
+    } else {
+        None
+    };
+
+    let requested_name = optional_non_empty_str(args, "name").map(str::to_string);
+    let requested_description = optional_non_empty_str(args, "description").map(str::to_string);
+    let requested_prompt = optional_non_empty_str(args, "prompt").map(str::to_string);
+    let requested_trigger_kind = optional_non_empty_str(args, "trigger_kind");
+    let requested_timezone = optional_non_empty_str(args, "timezone").map(str::to_string);
+    let requested_weekdays_only = args.get("weekdays_only").and_then(Value::as_bool);
+    let requested_every_seconds = args
+        .get("every_seconds")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let requested_fire_at = optional_non_empty_str(args, "fire_at").map(str::to_string);
+    let requested_source_kind = optional_non_empty_str(args, "source_kind");
+    let requested_event_types: Option<Vec<String>> = args
+        .get("event_types")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        });
+    let requested_scope = match optional_non_empty_str(args, "conversation_scope") {
+        Some(raw) => Some(parse_conversation_scope(raw)?),
+        None => None,
+    };
+
+    let has_trigger_patch = requested_trigger_kind.is_some()
+        || requested_cron.is_some()
+        || requested_timezone.is_some()
+        || requested_weekdays_only.is_some()
+        || requested_every_seconds.is_some()
+        || requested_fire_at.is_some()
+        || requested_source_kind.is_some()
+        || requested_event_types.is_some();
+
+    let (enabled, mut spec, webhook_route_id) = if let Some(existing) = existing_rule {
+        let next_enabled = requested_enabled.unwrap_or(existing.enabled);
+        let mut spec = existing.spec;
+        if let Some(name) = requested_name {
+            spec.name = name;
+        }
+        if let Some(desc) = requested_description {
+            spec.description = Some(desc);
+        }
+        for target in &mut spec.targets {
+            if let PulseTargetSpec::Bot {
+                prompt_template,
+                conversation_scope,
+                ..
+            } = target
+            {
+                if let Some(ref prompt) = requested_prompt {
+                    *prompt_template = prompt.clone();
+                }
+                if let Some(scope) = requested_scope {
+                    *conversation_scope = scope;
+                }
+            }
+        }
+        if has_trigger_patch {
+            apply_trigger_update(
+                &mut spec,
+                requested_trigger_kind,
+                requested_cron.as_deref(),
+                requested_timezone.as_deref(),
+                requested_weekdays_only,
+                requested_every_seconds,
+                requested_fire_at.as_deref(),
+                requested_source_kind,
+                requested_event_types.as_deref(),
+            )?;
+        }
+        spec.eval_mode = if next_enabled {
+            PulseEvalMode::Auto
+        } else {
+            PulseEvalMode::Off
+        };
+        if let Some(meta) = spec.task_meta.as_mut() {
+            meta.lifecycle_state = Some(if next_enabled {
+                PulseTaskLifecycleState::Published
+            } else {
+                PulseTaskLifecycleState::Editing
+            });
+        }
+        (next_enabled, spec, existing.webhook_route_id)
+    } else {
+        let name = requested_name.ok_or_else(|| {
+            BotMcpToolError::InvalidInput(
+                "`name` is required when creating a new custom automation".to_string(),
+            )
+        })?;
+        let prompt = requested_prompt.ok_or_else(|| {
+            BotMcpToolError::InvalidInput(
+                "`prompt` is required when creating a new custom automation".to_string(),
+            )
+        })?;
+        let next_enabled = requested_enabled.unwrap_or(true);
+        let mut spec = PulseRuleSpec {
+            name,
+            description: requested_description,
+            project_id: None,
+            workspace_id: None,
+            eval_mode: if next_enabled {
+                PulseEvalMode::Auto
+            } else {
+                PulseEvalMode::Off
+            },
+            orchestrator: PresetOrchestratorKind::DirectReflex,
+            filter: GateFilterAst::default(),
+            temporal: None,
+            debounce_ms: 0,
+            claim_exclusive: false,
+            targets: vec![PulseTargetSpec::Bot {
+                member_id: claims.bot_id.clone(),
+                conversation_scope: requested_scope.unwrap_or(BotConversationScope::FixedPrimary),
+                mailbox_policy: BotMailboxPolicy::FifoSerial,
+                subscribe_thread: false,
+                prompt_template: prompt,
+                thread_id: None,
+            }],
+            callback: None,
+            task_meta: Some(PulseTaskMeta {
+                task_kind: Some(PulseTaskKind::FastTask),
+                lifecycle_state: Some(if next_enabled {
+                    PulseTaskLifecycleState::Published
+                } else {
+                    PulseTaskLifecycleState::Editing
+                }),
+                ..Default::default()
+            }),
+        };
+        apply_trigger_update(
+            &mut spec,
+            requested_trigger_kind,
+            requested_cron.as_deref(),
+            requested_timezone.as_deref(),
+            requested_weekdays_only,
+            requested_every_seconds,
+            requested_fire_at.as_deref(),
+            requested_source_kind,
+            requested_event_types.as_deref(),
+        )?;
+        (next_enabled, spec, None)
+    };
+
+    // Ensure `eval_mode` stays consistent with `enabled` and rule is live (never stuck in draftOnly).
+    spec.eval_mode = if enabled {
+        PulseEvalMode::Auto
+    } else {
+        PulseEvalMode::Off
+    };
+
+    let saved = engine
+        .save_rule_with_draft(
+            requested_id,
+            enabled,
+            false,
+            MandateOrigin::ExplicitHuman,
+            spec,
+            webhook_route_id,
+            Utc::now(),
+        )
+        .await
+        .map_err(|err| BotMcpToolError::InvalidInput(err.to_string()))?;
+
+    if !saved.enabled {
+        engine.disarm_rule_sla(&saved.id);
+    }
+
+    emit_automation_changed_events(ctx, &claims.bot_id);
+
+    Ok(json!({
+        "builtin": false,
+        "automation": format_custom_automation_view(&saved, &claims.bot_id),
+        "rule": saved,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_trigger_update(
+    spec: &mut PulseRuleSpec,
+    requested_trigger_kind: Option<&str>,
+    cron: Option<&str>,
+    timezone: Option<&str>,
+    weekdays_only: Option<bool>,
+    every_seconds: Option<u32>,
+    fire_at: Option<&str>,
+    source_kind: Option<&str>,
+    event_types: Option<&[String]>,
+) -> Result<(), BotMcpToolError> {
+    let inferred_kind = requested_trigger_kind
+        .map(str::to_ascii_lowercase)
+        .or_else(|| {
+            if cron.is_some() || timezone.is_some() || weekdays_only.is_some() {
+                Some("cron".to_string())
+            } else if every_seconds.is_some() {
+                Some("interval".to_string())
+            } else if fire_at.is_some() {
+                Some("once".to_string())
+            } else if source_kind.is_some() || event_types.is_some() {
+                Some("event".to_string())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            BotMcpToolError::InvalidInput(
+                "specify a trigger (`cron`, `every_seconds`, `fire_at`, or `source_kind` + `event_types`)"
+                    .to_string(),
+            )
+        })?;
+
+    match inferred_kind.as_str() {
+        "cron" => {
+            let (prev_expr, prev_tz, prev_weekdays) = match &spec.temporal {
+                Some(PulseTemporalSpec::Cron {
+                    expression,
+                    timezone,
+                    weekdays_only,
+                    ..
+                }) => (
+                    Some(expression.clone()),
+                    Some(timezone.clone()),
+                    *weekdays_only,
+                ),
+                _ => (None, None, false),
+            };
+            let expression = cron
+                .map(str::to_string)
+                .or(prev_expr)
+                .ok_or_else(|| {
+                    BotMcpToolError::InvalidInput(
+                        "`cron` expression is required for cron automations (e.g. '0 8 * * *')"
+                            .to_string(),
+                    )
+                })?;
+            let tz = timezone
+                .map(str::to_string)
+                .or(prev_tz)
+                .unwrap_or_else(|| "UTC".to_string());
+            spec.temporal = Some(PulseTemporalSpec::Cron {
+                expression,
+                timezone: tz,
+                weekdays_only: weekdays_only.unwrap_or(prev_weekdays),
+                catch_up_once: true,
+            });
+            spec.filter.source_kinds = vec![EventSourceKind::TimeCron];
+            spec.filter.event_types = vec![default_event_type_for_source_kind(EventSourceKind::TimeCron).to_string()];
+        }
+        "interval" => {
+            let prev_secs = match &spec.temporal {
+                Some(PulseTemporalSpec::Interval { every_seconds, .. }) => Some(*every_seconds),
+                _ => None,
+            };
+            let secs = every_seconds.or(prev_secs).ok_or_else(|| {
+                BotMcpToolError::InvalidInput(
+                    "`every_seconds` (>= 60) is required for interval automations".to_string(),
+                )
+            })?;
+            if secs < 60 {
+                return Err(BotMcpToolError::InvalidInput(
+                    "`every_seconds` must be at least 60".to_string(),
+                ));
+            }
+            spec.temporal = Some(PulseTemporalSpec::Interval {
+                every_seconds: secs,
+                skip_if_busy: true,
+            });
+            spec.filter.source_kinds = vec![EventSourceKind::TimeInterval];
+            spec.filter.event_types =
+                vec![default_event_type_for_source_kind(EventSourceKind::TimeInterval).to_string()];
+        }
+        "once" => {
+            let prev_fire_at = match &spec.temporal {
+                Some(PulseTemporalSpec::Once { fire_at }) => Some(fire_at.clone()),
+                _ => None,
+            };
+            let target_fire_at = fire_at
+                .map(str::to_string)
+                .or(prev_fire_at)
+                .ok_or_else(|| {
+                    BotMcpToolError::InvalidInput(
+                        "`fire_at` (RFC3339 timestamp) is required for one-shot automations"
+                            .to_string(),
+                    )
+                })?;
+            spec.temporal = Some(PulseTemporalSpec::Once {
+                fire_at: target_fire_at,
+            });
+            spec.filter.source_kinds = vec![EventSourceKind::TimeOnce];
+            spec.filter.event_types =
+                vec![default_event_type_for_source_kind(EventSourceKind::TimeOnce).to_string()];
+        }
+        "event" => {
+            let kind = match source_kind {
+                Some(raw) => parse_event_source_kind(raw)?,
+                None => spec
+                    .filter
+                    .source_kinds
+                    .first()
+                    .copied()
+                    .unwrap_or(EventSourceKind::WebhookStandard),
+            };
+            let resolved_events = match event_types {
+                Some(list) if !list.is_empty() => list.to_vec(),
+                _ if !spec.filter.event_types.is_empty() => spec.filter.event_types.clone(),
+                _ => vec![default_event_type_for_source_kind(kind).to_string()],
+            };
+            spec.temporal = None;
+            spec.filter.source_kinds = vec![kind];
+            spec.filter.event_types = resolved_events;
+        }
+        other => {
+            return Err(BotMcpToolError::InvalidInput(format!(
+                "unsupported `trigger_kind` `{other}` (expected 'cron', 'interval', 'once', or 'event')"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn handle_bot_automation_delete(
+    ctx: &BotMcpToolsContext,
+    claims: &BotMcpCallerClaims,
+    args: &Value,
+) -> Result<Value, BotMcpToolError> {
+    let automation_id = required_non_empty_str(args, "automation_id")?;
+    if normalize_builtin_automation_id(automation_id, &claims.bot_id).is_some() {
+        return Err(BotMcpToolError::InvalidInput(
+            "built-in automations cannot be deleted; disable them with `bot_automation_upsert(enabled: false)`"
+                .to_string(),
+        ));
+    }
+
+    let engine = ensure_pulse_engine_ready(ctx).await?;
+    let existing = engine
+        .store()
+        .get_rule(automation_id)
+        .await
+        .map_err(|err| BotMcpToolError::Internal(format!("failed to load pulse rule: {err}")))?
+        .ok_or_else(|| BotMcpToolError::NotFound(format!("automation `{automation_id}`")))?;
+
+    if is_builtin_pulse_rule(&existing) {
+        return Err(BotMcpToolError::InvalidInput(
+            "built-in automations cannot be deleted; disable them with `bot_automation_upsert(enabled: false)`"
+                .to_string(),
+        ));
+    }
+    if !rule_belongs_exclusively_to_bot(&existing, &claims.bot_id) {
+        return Err(BotMcpToolError::Forbidden(format!(
+            "cross-bot access denied: automation `{automation_id}` does not belong exclusively to bot `{}`",
+            claims.bot_id
+        )));
+    }
+
+    let deleted = engine
+        .store()
+        .delete_rule(automation_id)
+        .await
+        .map_err(|err| BotMcpToolError::Internal(format!("failed to delete pulse rule: {err}")))?;
+    engine.disarm_rule_sla(automation_id);
+    emit_automation_changed_events(ctx, &claims.bot_id);
+
+    Ok(json!({
+        "deleted": deleted,
+        "automationId": automation_id,
+    }))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::str::FromStr;
@@ -1886,6 +2725,7 @@ pub(crate) mod tests {
             adapter.clone(),
         ));
         let memory = Arc::new(DefaultBotMemoryService::with_noop_model(pool.clone()));
+        let pulse_engine = Arc::new(pulse::PulseEngine::new(pool.clone()));
         let vault = Arc::new(MemoryVault::new());
         let connectors = Arc::new(DefaultBotConnectorService::new(pool, vault));
 
@@ -1935,6 +2775,7 @@ pub(crate) mod tests {
         let offers = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink_offers = offers.clone();
         let ctx = BotMcpToolsContext::new(homes, item_service, workers, memory, connectors)
+            .with_pulse_engine(pulse_engine)
             .with_offer_sink(Arc::new(move |offer| {
                 sink_offers.lock().unwrap().push(offer);
             }));
@@ -1950,10 +2791,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn exposes_all_14_bot_v2_tool_schemas_with_strict_definitions() {
+    fn exposes_all_18_bot_v2_tool_schemas_with_strict_definitions() {
         let schemas = bot_v2_tool_schemas();
         assert_eq!(schemas, delegation_proto::bot_v2_tool_schemas());
-        assert_eq!(schemas.len(), 14);
+        assert_eq!(schemas.len(), 18);
         let names: Vec<&str> = schemas
             .iter()
             .map(|schema| schema["name"].as_str().expect("tool name"))
@@ -2237,9 +3078,47 @@ pub(crate) mod tests {
         .await
         .expect("connector_offer");
         assert_eq!(offer_res["emitted"], true);
+        assert_eq!(offer_res["guidedWizard"], true);
         assert_eq!(offer_res["alreadyBound"], false);
         assert_eq!(offer_res["offer"]["suggestedBindingId"], "linear");
+        assert_eq!(
+            offer_res["offerRecord"]["suggestedConfig"]["guidedWizard"],
+            true
+        );
+        assert_eq!(
+            offer_res["offerRecord"]["suggestedConfig"]["provider"],
+            "linear"
+        );
+        assert!(
+            offer_res["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("service offer card")
+        );
         assert_eq!(fx.offers.lock().unwrap().len(), 1);
+
+        let google_offer = call_bot_v2_tool(
+            &fx.ctx,
+            &claims,
+            &perms,
+            &scopes,
+            "connector_offer",
+            json!({
+                "provider": "google",
+                "connector_kind": "mcp_server",
+                "reason": "Connect Gmail and Calendar"
+            }),
+        )
+        .await
+        .expect("google connector_offer");
+        assert_eq!(google_offer["emitted"], true);
+        assert_eq!(google_offer["guidedWizard"], true);
+        assert_eq!(google_offer["offerRecord"]["name"], "Google");
+        assert_eq!(
+            google_offer["offerRecord"]["suggestedConfig"]["provider"],
+            "google"
+        );
+        assert_eq!(fx.offers.lock().unwrap().len(), 2);
 
         // 3. memory_read respects prompt-injection data fence
         let read = call_bot_v2_tool(
@@ -2655,5 +3534,259 @@ pub(crate) mod tests {
                 "lost concurrent memory_write entry #{idx}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn bot_automation_lifecycle_enables_promotes_drafts_and_isolates_bots() {
+        let fx = setup_fixture().await;
+        let claims_a = BotMcpCallerClaims::coordinator(&fx.bot_a.id);
+        let claims_b = BotMcpCallerClaims::coordinator(&fx.bot_b.id);
+        let worker_a = BotMcpCallerClaims::worker(&fx.bot_a.id, "worker-auto-1", Vec::new());
+        let coord_perms = bot_coordinator_token_permissions();
+        let coord_scopes = bot_coordinator_scopes();
+        let worker_perms = bot_worker_token_permissions();
+        let worker_scopes = bot_worker_scopes();
+
+        // 1. Create and immediately enable a daily Asia/Shanghai cron automation.
+        let created = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({
+                "name": "Gmail 每日晨报",
+                "description": "每天早上 8 点汇总过去 24 小时重要邮件",
+                "trigger_kind": "cron",
+                "cron": "0 8 * * *",
+                "timezone": "Asia/Shanghai",
+                "prompt": "读取过去 24 小时的 Gmail 邮件并输出重要邮件、待回复事项和截止时间。",
+                "enabled": true
+            }),
+        )
+        .await
+        .expect("create daily cron automation");
+        assert_eq!(created["builtin"], false);
+        assert_eq!(created["automation"]["enabled"], true);
+        assert_eq!(created["automation"]["draftOnly"], false);
+        assert_eq!(created["automation"]["evalMode"], "auto");
+        assert_eq!(created["automation"]["triggerKind"], "cron");
+        assert!(
+            created["automation"]["nextFireAt"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "enabled cron rule should schedule nextFireAt"
+        );
+        let rule_id = created["automation"]["id"]
+            .as_str()
+            .expect("rule id")
+            .to_string();
+
+        // 2. List automations for bot_a sees the new rule and built-ins; bot_b does not.
+        let list_a = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_list",
+            json!({}),
+        )
+        .await
+        .expect("list bot_a automations");
+        let custom_a = list_a["automations"].as_array().expect("automations array");
+        assert_eq!(custom_a.len(), 1);
+        assert_eq!(custom_a[0]["id"], rule_id);
+        assert_eq!(custom_a[0]["enabled"], true);
+
+        let list_b = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_b,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_list",
+            json!({}),
+        )
+        .await
+        .expect("list bot_b automations");
+        assert!(list_b["automations"].as_array().unwrap().is_empty());
+
+        // 3. Pause then re-enable the automation.
+        let paused = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({ "automation_id": rule_id, "enabled": false }),
+        )
+        .await
+        .expect("pause automation");
+        assert_eq!(paused["automation"]["enabled"], false);
+        assert_eq!(paused["automation"]["evalMode"], "off");
+
+        let resumed = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({ "automation_id": rule_id, "enabled": true }),
+        )
+        .await
+        .expect("resume automation");
+        assert_eq!(resumed["automation"]["enabled"], true);
+        assert_eq!(resumed["automation"]["draftOnly"], false);
+        assert_eq!(resumed["automation"]["evalMode"], "auto");
+
+        // 4. Promote an existing draft-only Pulse rule owned by bot_a to enabled + live.
+        let engine = fx.ctx.pulse_engine.as_ref().expect("pulse engine");
+        let draft_spec = PulseRuleSpec {
+            name: "Draft Briefing".into(),
+            description: None,
+            project_id: None,
+            workspace_id: None,
+            eval_mode: PulseEvalMode::Off,
+            orchestrator: PresetOrchestratorKind::DirectReflex,
+            filter: GateFilterAst {
+                source_kinds: vec![EventSourceKind::TimeCron],
+                event_types: vec!["time.cron.tick".into()],
+                ..Default::default()
+            },
+            temporal: Some(PulseTemporalSpec::Cron {
+                expression: "0 9 * * *".into(),
+                timezone: "Asia/Shanghai".into(),
+                weekdays_only: true,
+                catch_up_once: false,
+            }),
+            debounce_ms: 0,
+            claim_exclusive: false,
+            targets: vec![PulseTargetSpec::Bot {
+                member_id: fx.bot_a.id.clone(),
+                conversation_scope: BotConversationScope::FixedPrimary,
+                mailbox_policy: BotMailboxPolicy::FifoSerial,
+                subscribe_thread: false,
+                prompt_template: "Send briefing".into(),
+                thread_id: None,
+            }],
+            callback: None,
+            task_meta: None,
+        };
+        let draft_rule = engine
+            .save_rule_with_draft(
+                None,
+                false,
+                true,
+                MandateOrigin::TrustedInternal,
+                draft_spec,
+                None,
+                Utc::now(),
+            )
+            .await
+            .expect("save draft rule");
+        assert!(draft_rule.draft_only);
+        assert!(!draft_rule.enabled);
+
+        let promoted = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({ "automation_id": draft_rule.id, "enabled": true }),
+        )
+        .await
+        .expect("promote draft rule");
+        assert_eq!(promoted["automation"]["enabled"], true);
+        assert_eq!(promoted["automation"]["draftOnly"], false);
+        assert_eq!(promoted["automation"]["evalMode"], "auto");
+
+        // 5. Update built-in `builtin:look-around` automation and sync to Pulse.
+        let builtin_updated = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({
+                "automation_id": "builtin:look-around",
+                "enabled": true,
+                "cron": "0 */2 * * *"
+            }),
+        )
+        .await
+        .expect("update builtin look-around");
+        assert_eq!(builtin_updated["builtin"], true);
+        assert_eq!(builtin_updated["automation"]["enabled"], true);
+
+        // Built-in automations cannot be deleted.
+        let builtin_del = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_delete",
+            json!({ "automation_id": "builtin:look-around" }),
+        )
+        .await
+        .expect_err("builtin automation delete must fail");
+        assert_eq!(builtin_del.code(), "invalid_input");
+
+        // 6. Cross-bot isolation: bot_b cannot update or delete bot_a's automation.
+        let cross_update = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_b,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_upsert",
+            json!({ "automation_id": rule_id, "enabled": false }),
+        )
+        .await
+        .expect_err("bot_b must not mutate bot_a automation");
+        assert_eq!(cross_update.code(), "forbidden");
+
+        let cross_delete = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_b,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_delete",
+            json!({ "automation_id": rule_id }),
+        )
+        .await
+        .expect_err("bot_b must not delete bot_a automation");
+        assert_eq!(cross_delete.code(), "forbidden");
+
+        // 7. Worker role is denied automation list/upsert/delete.
+        for tool in [
+            "bot_automation_list",
+            "bot_automation_upsert",
+            "bot_automation_delete",
+        ] {
+            let denied = call_bot_v2_tool(
+                &fx.ctx,
+                &worker_a,
+                &worker_perms,
+                &worker_scopes,
+                tool,
+                json!({}),
+            )
+            .await
+            .expect_err("worker must be denied automation tools");
+            assert_eq!(denied.code(), "forbidden", "{tool}");
+        }
+
+        // 8. Owner bot_a deletes its custom automation cleanly.
+        let deleted = call_bot_v2_tool(
+            &fx.ctx,
+            &claims_a,
+            &coord_perms,
+            &coord_scopes,
+            "bot_automation_delete",
+            json!({ "automation_id": rule_id }),
+        )
+        .await
+        .expect("delete custom automation");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["automationId"], rule_id);
     }
 }

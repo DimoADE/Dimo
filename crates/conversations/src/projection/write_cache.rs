@@ -517,7 +517,11 @@ pub(crate) async fn apply_and_persist_incremental_with_dirty_on_conn(
     let mut seeded_first_turn_id = None;
     if state.turn_ordinals.is_empty()
         && !state.fold.turns.is_empty()
-        && !state.fold.turns.values().any(|t| !t.user.blocks.is_empty())
+        && !state
+            .fold
+            .turns
+            .values()
+            .any(|t| !t.user.blocks.is_empty() || t.is_internal_event)
     {
         state
             .fold

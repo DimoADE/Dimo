@@ -153,6 +153,8 @@ impl DefaultBotMemoryService {
 
 const DEFAULT_TIDY_RECENT_TURNS_LIMIT: usize = 30;
 const BOOTSTRAP_GREETING_MARKER: &str = "<dimo-private-bootstrap>";
+const LEGACY_GOOGLE_SETUP_MARKER: &str = "[Google Setup]";
+const LEGACY_NEEDS_YOU_RESOLVED_MARKER: &str = "[NeedsYou Resolved]";
 
 async fn resolve_active_coordinator_conversation_id(
     pool: &SqlitePool,
@@ -224,8 +226,14 @@ fn parse_timeline_turn_snippet(row_json: &str) -> Option<ConversationTurnSnippet
         return None;
     }
     let content = parts.join("\n");
-    if content.trim_start().starts_with(BOOTSTRAP_GREETING_MARKER) {
-        return None;
+    if matches!(role, TurnRole::User) {
+        let trimmed_content = content.trim_start();
+        if trimmed_content.starts_with(BOOTSTRAP_GREETING_MARKER)
+            || trimmed_content.starts_with(LEGACY_GOOGLE_SETUP_MARKER)
+            || trimmed_content.starts_with(LEGACY_NEEDS_YOU_RESOLVED_MARKER)
+        {
+            return None;
+        }
     }
     let timestamp = turn
         .get("completed_at")

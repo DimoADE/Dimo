@@ -22,6 +22,7 @@ import type {
 } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { useOptionalUserSystem } from '@/components/ConfigProvider';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
 import { advertisedSessionConfigValues } from '@/components/tasks/follow-up/SessionConfigOptionSelectors';
 import { Button } from '@/components/ui/button';
@@ -110,6 +111,7 @@ export interface BotCustomizePanelProps {
   isUpdatingStatus?: boolean;
   onStatusChange: (status: BotStatus) => void;
   onOpenDelete: () => void;
+  onJumpToChat?: () => void;
   renderConnectors?: () => React.ReactNode;
 }
 
@@ -118,9 +120,11 @@ export function BotCustomizePanel({
   isUpdatingStatus = false,
   onStatusChange,
   onOpenDelete,
+  onJumpToChat,
   renderConnectors,
 }: BotCustomizePanelProps) {
   const { t } = useTranslation('bots');
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   const optionalUserSystem = useOptionalUserSystem();
@@ -502,7 +506,10 @@ export function BotCustomizePanel({
 
   return (
     <div
-      className="h-full overflow-y-auto px-4 pb-8 pt-16"
+      className={cn(
+        'h-full overflow-y-auto px-4 pb-8',
+        inCanvasHeader ? 'pt-4' : 'pt-16'
+      )}
       data-testid="bot-customize-panel"
     >
       <div
@@ -885,6 +892,7 @@ export function BotCustomizePanel({
                 botId={bot.id}
                 botName={bot.name}
                 ownerKind="bot"
+                onJumpToChat={onJumpToChat}
               />
             )}
           </section>

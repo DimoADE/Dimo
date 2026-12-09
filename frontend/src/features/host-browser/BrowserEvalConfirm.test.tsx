@@ -40,7 +40,6 @@ describe('BrowserEvalConfirm', () => {
     setEvalRequest({
       requestId: 'r1',
       tabId: 't1',
-      pluginId: 'example.browser',
       origin: 'https://example.com',
       title: 'Example',
       code: 'return 1',
@@ -54,13 +53,9 @@ describe('BrowserEvalConfirm', () => {
 
     await user.click(screen.getByRole('button', { name: '允许' }));
 
-    expect(backendCall).toHaveBeenCalledWith('plugin_invoke_contribution', {
-      pluginId: 'example.browser',
-      handler: 'browser.dispatch',
-      input: {
-        operation: 'eval.decide',
-        input: { requestId: 'r1', allow: true },
-      },
+    expect(backendCall).toHaveBeenCalledWith('browser.dispatch', {
+      operation: 'eval.decide',
+      input: { requestId: 'r1', allow: true },
     });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });

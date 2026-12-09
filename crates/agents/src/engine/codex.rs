@@ -1631,6 +1631,7 @@ impl NativeEngineDriver for CodexNativeDriver {
 /// into the Codex `app-server` `config.mcp_servers` schema:
 /// - Streamable HTTP/SSE servers use `url` + `http_headers` (NOT `headers`), with no `type`.
 /// - Stdio servers use `command` + optional `args`/`env`/`cwd`, with no `type`.
+///
 /// Passing `headers` or foreign `type` fields raw causes Codex to omit `Authorization`
 /// on Bot loopback HTTP MCP relays (401 + OAuth discovery/startup stall).
 pub(crate) fn serialize_codex_session_mcp(mcp_servers: &Value) -> Option<Value> {

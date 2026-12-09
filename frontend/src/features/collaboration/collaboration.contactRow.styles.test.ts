@@ -254,6 +254,13 @@ describe('collaboration contact row chrome', () => {
     const spaceList = declarationsFor('.collaboration-space-list');
     expect(spaceList['margin-right']?.value).toBe('-0.5rem');
     expect(spaceList['padding-right']?.value).toBe('0.5rem');
+    expect(spaceList['scrollbar-width']?.value).toBe('none');
+
+    const spaceListScrollbar = declarationsFor(
+      '.collaboration-space-list::-webkit-scrollbar'
+    );
+    expect(spaceListScrollbar.display?.value).toBe('none');
+    expect(spaceListScrollbar.width?.value).toBe('0');
   });
 
   it('sizes contact row timestamps to content so bot names do not truncate early', () => {

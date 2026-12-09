@@ -99,6 +99,8 @@ pub fn tool_group(name: &str) -> &'static str {
         | "request_approval"
         | "memory_search"
         | "memory_write" => "space",
+        other if delegation_proto::is_bot_v2_tool(other) => "bot",
+        other if delegation_proto::is_browser_tool(other) => "browser",
         other if pulse::is_pulse_tool(other) => "pulse",
         other if workflow::is_workflow_tool(other) => "workflow",
         _ => "general",
@@ -128,12 +130,17 @@ const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "worker_inspect",
     "workspace_topology",
     "memory_read",
+    "bot_automation_list",
     "pulse_catalog_inspect",
     "pulse_rule_dry_run",
     "workflow_source_read",
     "workflow_validate",
     "workflow_catalog",
     "workflow_run_inspect",
+    "browser_list_tabs",
+    "browser_snapshot",
+    "browser_console_messages",
+    "browser_screenshot",
     TOOL_SEARCH_NAME,
 ];
 
@@ -176,7 +183,7 @@ pub fn ensure_tool_annotations(mut tool: Value) -> Value {
 pub fn tool_search_schema() -> Value {
     json!({
         "name": TOOL_SEARCH_NAME,
-        "description": "Search all enabled Dimo MCP tools by keyword or group (orchestration, feedback, sessions, collaboration, space, pulse, workflow) to discover deferred tools with their bounded inputSchema and annotations. Invoke any discovered tool with `tool_call`.",
+        "description": "Search all enabled Dimo MCP tools by keyword or group (orchestration, feedback, sessions, collaboration, space, bot, browser, pulse, workflow) to discover deferred tools with their bounded inputSchema and annotations. Invoke any discovered tool with `tool_call`.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -193,6 +200,8 @@ pub fn tool_search_schema() -> Value {
                         "sessions",
                         "collaboration",
                         "space",
+                        "bot",
+                        "browser",
                         "pulse",
                         "workflow"
                     ],

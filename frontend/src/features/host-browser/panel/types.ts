@@ -97,7 +97,7 @@ export interface HostBrowserPanelApi {
 }
 
 export interface HostBrowserPanelProps {
-  pluginId: string;
+  pluginId?: string;
   panelVisible: boolean;
   surfaceHost?: BrowserSurfaceHost;
   requestedUrl?: string | null;

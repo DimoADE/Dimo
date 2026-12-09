@@ -792,6 +792,71 @@ pub struct BotConnectorBindingRecord {
     pub updated_at: String,
 }
 
+/// Room/surface origin where a Bot interaction (card, setup wizard, NeedsYou gate, or wake) began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum BotInteractionOriginKind {
+    BotDm,
+    GroupChat,
+}
+
+/// Explicit origin context binding a Bot tool action, inline card, or wake back to the
+/// exact 1v1 DM or GroupSpace room where it originated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BotInteractionOrigin {
+    pub kind: BotInteractionOriginKind,
+    pub bot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub group_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub conversation_id: Option<String>,
+}
+
+impl BotInteractionOrigin {
+    pub fn bot_dm(bot_id: impl Into<String>, conversation_id: Option<String>) -> Self {
+        Self {
+            kind: BotInteractionOriginKind::BotDm,
+            bot_id: bot_id.into(),
+            group_id: None,
+            group_session_id: None,
+            conversation_id,
+        }
+    }
+
+    pub fn group_chat(
+        bot_id: impl Into<String>,
+        group_id: impl Into<String>,
+        group_session_id: Option<String>,
+        conversation_id: Option<String>,
+    ) -> Self {
+        Self {
+            kind: BotInteractionOriginKind::GroupChat,
+            bot_id: bot_id.into(),
+            group_id: Some(group_id.into()),
+            group_session_id,
+            conversation_id,
+        }
+    }
+
+    pub fn effective_group_id(&self) -> Option<&str> {
+        if self.kind != BotInteractionOriginKind::GroupChat {
+            return None;
+        }
+        self.group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+}
+
 /// Inline UI offer emitted by `connector_offer` proposing to bind a connector to a Bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -809,6 +874,9 @@ pub struct BotConnectorOffer {
     pub suggested_allowed_tools: Vec<String>,
     #[serde(default)]
     pub inheritable_by_workers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
 }
 
 /// Outcome status of a `builtin:memory-tidy-up` run (ADR-0096).
@@ -1130,11 +1198,26 @@ pub enum BotHostEvent {
         progress_phase: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    BotConnectorOfferEmitted { offer: BotConnectorOffer },
+    BotConnectorOfferEmitted {
+        offer: BotConnectorOffer,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        group_id: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     BotConnectorBindingsChanged {
         owner_kind: ConnectorOwnerKind,
         owner_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    BotGoogleSetupUpdated {
+        bot_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        group_id: Option<String>,
+        run_id: Option<String>,
+        #[ts(type = "number")]
+        revision: u64,
     },
     #[serde(rename_all = "camelCase")]
     BotMemoryTidyUpdated {
@@ -1144,6 +1227,19 @@ pub enum BotHostEvent {
     },
     #[serde(rename_all = "camelCase")]
     GroupSpaceChanged { group_id: String },
+    #[serde(rename_all = "camelCase")]
+    InternalWakeFailed {
+        bot_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        group_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        conversation_id: Option<String>,
+        event_kind: String,
+        reason: String,
+        retryable: bool,
+    },
 }
 
 /// Result returned by `bot_v2.chat_ensure`.
@@ -1256,7 +1352,16 @@ pub struct GroupChatMessageRecord {
     #[serde(default)]
     pub dispatched_turns: Vec<GroupChatDispatchedTurn>,
     pub created_at: String,
+    /// `true` when this group row represents a silent internal event wake (e.g. Google Setup,
+    /// NeedsYou resolution, or Worker settlement) whose dispatched Bot reply renders directly
+    /// in the group thread without showing a synthetic user bubble.
+    #[serde(default)]
+    pub is_internal_event: bool,
 }
+
+/// Sentinel `sender_name` persisted on `group_chat_messages_v2` rows created by silent
+/// group-scoped internal event wakes.
+pub const GROUP_INTERNAL_EVENT_SENDER: &str = "__dimo_internal_event__";
 
 /// Result returned by `group_v2.charter_read` and `group_v2.charter_write`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1291,6 +1396,9 @@ pub struct BotConnectorOfferRecord {
     pub suggested_allowed_tools: Vec<String>,
     #[serde(default)]
     pub inheritable_by_workers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
 }
 
 /// Result returned by `bot_v2.connector_offer_decide`.
@@ -1348,6 +1456,623 @@ pub struct GroupUsageSummary {
     pub total_tokens: u64,
     #[serde(default)]
     pub members: Vec<GroupMemberUsageSummary>,
+}
+
+/// Lifecycle state of a local loopback OAuth flow for a Bot connector (`google`, `slack`, `linear`, `github`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename_all = "snake_case")]
+pub enum ConnectorOAuthSessionStatus {
+    Pending,
+    Completed,
+    Failed,
+    Expired,
+}
+
+/// Request payload for `bot_v2.connector_setup_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorSetupStartRequest {
+    pub bot_id: String,
+    pub provider: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
+}
+
+/// Response returned by `bot_v2.connector_setup_start`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorSetupStartResponse {
+    pub offer: BotConnectorOfferRecord,
+    pub redirect_uri: String,
+}
+
+/// Request payload for `bot_v2.connector_oauth_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorOAuthStartRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offer_id: Option<String>,
+    pub provider: String,
+    pub client_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub selected_services: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub inheritable_by_workers: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub custom_redirect_uri: Option<String>,
+}
+
+/// Response returned by `bot_v2.connector_oauth_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorOAuthStartResponse {
+    pub session_id: String,
+    pub provider: String,
+    pub authorize_url: String,
+    pub redirect_uri: String,
+    pub expires_at: String,
+}
+
+/// Response returned by `bot_v2.connector_oauth_status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorOAuthStatusResponse {
+    pub session_id: String,
+    pub provider: String,
+    pub status: ConnectorOAuthSessionStatus,
+    #[serde(default)]
+    pub account_label: Option<String>,
+    #[serde(default)]
+    pub binding: Option<BotConnectorBindingRecord>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Request payload for `bot_v2.connector_token_connect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorTokenConnectRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offer_id: Option<String>,
+    pub provider: String,
+    pub token: String,
+    #[serde(default)]
+    pub selected_services: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub inheritable_by_workers: Option<bool>,
+}
+
+/// Response returned by `bot_v2.connector_token_connect`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct ConnectorTokenConnectResponse {
+    pub provider: String,
+    pub account_label: String,
+    pub binding: BotConnectorBindingRecord,
+}
+
+/// Setup mode chosen by the owner for Orca-aligned Google connector setup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupMode {
+    #[default]
+    Unchosen,
+    DoItForMe,
+    GuideHere,
+    GuideBrowser,
+}
+
+impl GoogleSetupMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchosen => "unchosen",
+            Self::DoItForMe => "do-it-for-me",
+            Self::GuideHere => "guide-here",
+            Self::GuideBrowser => "guide-browser",
+        }
+    }
+}
+
+impl FromStr for GoogleSetupMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "unchosen" => Ok(Self::Unchosen),
+            "do-it-for-me" | "do_it_for_me" | "assist" => Ok(Self::DoItForMe),
+            "guide-here" | "guide_here" | "guide_in_app" => Ok(Self::GuideHere),
+            "guide-browser" | "guide_browser" | "guide_external" => Ok(Self::GuideBrowser),
+            other => Err(format!("invalid google setup mode: {other}")),
+        }
+    }
+}
+
+/// Overall run lifecycle state for a persisted `GoogleSetupRun`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupRunState {
+    #[default]
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// Ordered 8 steps of the Orca-aligned Google Cloud + OAuth setup workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupStep {
+    Account,
+    Project,
+    Apis,
+    Branding,
+    Links,
+    Publish,
+    Client,
+    Connect,
+}
+
+impl GoogleSetupStep {
+    pub const ALL: [Self; 8] = [
+        Self::Account,
+        Self::Project,
+        Self::Apis,
+        Self::Branding,
+        Self::Links,
+        Self::Publish,
+        Self::Client,
+        Self::Connect,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Project => "project",
+            Self::Apis => "apis",
+            Self::Branding => "branding",
+            Self::Links => "links",
+            Self::Publish => "publish",
+            Self::Client => "client",
+            Self::Connect => "connect",
+        }
+    }
+}
+
+impl FromStr for GoogleSetupStep {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "account" => Ok(Self::Account),
+            "project" => Ok(Self::Project),
+            "apis" => Ok(Self::Apis),
+            "branding" => Ok(Self::Branding),
+            "links" => Ok(Self::Links),
+            "publish" => Ok(Self::Publish),
+            "client" => Ok(Self::Client),
+            "connect" => Ok(Self::Connect),
+            other => Err(format!("invalid google setup step: {other}")),
+        }
+    }
+}
+
+/// Status of an individual step within a `GoogleSetupRun`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupStepStatus {
+    #[default]
+    Pending,
+    Active,
+    NeedsUser,
+    Done,
+    Skipped,
+    Failed,
+}
+
+impl FromStr for GoogleSetupStepStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pending" => Ok(Self::Pending),
+            "active" => Ok(Self::Active),
+            "needs-user" | "needs_user" => Ok(Self::NeedsUser),
+            "done" => Ok(Self::Done),
+            "skipped" => Ok(Self::Skipped),
+            "failed" => Ok(Self::Failed),
+            other => Err(format!("invalid google setup step status: {other}")),
+        }
+    }
+}
+
+/// Actor who completed or owns a Google setup step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupActor {
+    Bot,
+    Owner,
+}
+
+/// Personal (`@gmail.com`/`@googlemail.com`) vs Workspace (`work`) Google account classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleAccountKind {
+    Personal,
+    Work,
+}
+
+impl FromStr for GoogleAccountKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "personal" => Ok(Self::Personal),
+            "work" | "workspace" | "internal" => Ok(Self::Work),
+            other => Err(format!("invalid google account kind: {other}")),
+        }
+    }
+}
+
+/// Canonical 7 card kinds emitted chronologically into the Bot chat timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupCardKind {
+    Path,
+    Account,
+    Services,
+    Progress,
+    Step,
+    Connect,
+    Connected,
+}
+
+/// Step state entry inside `GoogleSetupRunRecord`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupStepEntry {
+    pub step: GoogleSetupStep,
+    pub status: GoogleSetupStepStatus,
+    #[serde(default)]
+    pub by: Option<GoogleSetupActor>,
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Signed-in Google account option detected during step 1 (`account`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupAccountOption {
+    pub email: String,
+    #[serde(default)]
+    pub kind: Option<GoogleAccountKind>,
+}
+
+/// Owner answer recorded for a setup card (`path`, `account`, `services`, `step:<name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupAnswerRecord {
+    #[serde(default)]
+    pub values: Vec<String>,
+    pub at: String,
+}
+
+/// Ordered timeline card emitted as part of a `GoogleSetupRun`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupCardEntry {
+    pub card_id: String,
+    pub run_id: String,
+    pub kind: GoogleSetupCardKind,
+    #[serde(default)]
+    pub step: Option<GoogleSetupStep>,
+    pub copy: u32,
+    pub created_at: String,
+}
+
+/// Live readiness probe state for a single Google API service (`gmail`, `calendar`, `drive`, `docs`, `sheets`, `contacts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleServiceReadinessState {
+    Ready,
+    NotEnabled,
+    NeedsPermission,
+    AdminBlocked,
+    SignedOut,
+    CheckFailed,
+}
+
+/// Readiness probe outcome for an individual Google service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleServiceReadiness {
+    pub service: String,
+    pub state: GoogleServiceReadinessState,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub enable_url: Option<String>,
+}
+
+/// All 12 Orca-aligned Google setup blocker classifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupBlockerKind {
+    Stopped,
+    Paused,
+    NeedsUser,
+    NoKey,
+    KeyGone,
+    KeyOtherProject,
+    OtherAccount,
+    SignedOut,
+    NeedsPermission,
+    ApiOff,
+    AdminBlocked,
+    CheckFailed,
+}
+
+/// Owner recovery actions surfaced inside Blocker panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export, rename_all = "kebab-case")]
+pub enum GoogleSetupBlockerActionKind {
+    Resume,
+    StartOver,
+    RedoClient,
+    ImportKey,
+    KeepAccount,
+    SignInWanted,
+    SignInAgain,
+    AllowServices,
+    ContinueWithout,
+    OpenApi,
+    Recheck,
+    CopyAdmin,
+}
+
+/// Derived blocker state with actionable recovery metadata for the UI & Bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupBlocker {
+    pub kind: GoogleSetupBlockerKind,
+    #[serde(default)]
+    pub step: Option<GoogleSetupStep>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub signed_in_email: Option<String>,
+    #[serde(default)]
+    pub wanted_email: Option<String>,
+    #[serde(default)]
+    pub missing_services: Vec<String>,
+    #[serde(default)]
+    pub disabled_apis: Vec<String>,
+    #[serde(default)]
+    pub enable_url: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<GoogleSetupBlockerActionKind>,
+}
+
+/// Host-authoritative persisted state for a Bot's Google guided setup run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupRunRecord {
+    pub id: String,
+    pub bot_id: String,
+    #[serde(default)]
+    pub offer_id: Option<String>,
+    pub state: GoogleSetupRunState,
+    pub mode: GoogleSetupMode,
+    #[serde(default)]
+    pub person_step: Option<GoogleSetupStep>,
+    pub steps: Vec<GoogleSetupStepEntry>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub accounts: Vec<GoogleSetupAccountOption>,
+    #[serde(default)]
+    pub kind: Option<GoogleAccountKind>,
+    #[serde(default)]
+    pub services: Vec<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub browser_page_id: Option<String>,
+    pub has_client_key: bool,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_project_id: Option<String>,
+    pub key_missed: bool,
+    #[serde(default)]
+    pub connected_email: Option<String>,
+    #[serde(default)]
+    pub readiness: Vec<GoogleServiceReadiness>,
+    #[serde(default)]
+    pub answers: std::collections::BTreeMap<String, GoogleSetupAnswerRecord>,
+    #[serde(default)]
+    pub cards: Vec<GoogleSetupCardEntry>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
+}
+
+/// Aggregated active inline interactive cards belonging to a `GroupSpace`
+/// (`group_v2.interactive_cards_list`), avoiding N+1 per-member polling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GroupInteractiveCardsSnapshot {
+    pub group_id: String,
+    #[serde(default)]
+    pub offers: Vec<BotConnectorOfferRecord>,
+    #[serde(default)]
+    pub google_setup_snapshots: Vec<GoogleSetupSnapshot>,
+    #[serde(default)]
+    pub needs_you_items: Vec<BotItemRecord>,
+}
+
+/// Aggregate Google setup snapshot returned to the UI and Bot MCP tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupSnapshot {
+    pub bot_id: String,
+    #[serde(default)]
+    pub run: Option<GoogleSetupRunRecord>,
+    #[serde(default)]
+    pub blocker: Option<GoogleSetupBlocker>,
+    pub has_host_client: bool,
+    #[serde(default)]
+    pub host_client_project_id: Option<String>,
+    #[serde(default)]
+    pub host_connected_email: Option<String>,
+    #[serde(default)]
+    pub bot_connected_email: Option<String>,
+    #[serde(default)]
+    pub bot_connected_services: Vec<String>,
+    pub redirect_uri: String,
+}
+
+/// Request payload for `bot_v2.google_setup_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupStartRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offer_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub new_app: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub services: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<BotInteractionOrigin>,
+}
+
+/// Request payload for `bot_v2.google_setup_answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupAnswerRequest {
+    pub bot_id: String,
+    pub card: String,
+    #[serde(default)]
+    pub values: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub step: Option<GoogleSetupStep>,
+}
+
+/// Request payload for `bot_v2.google_setup_stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupStopRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub run_id: Option<String>,
+}
+
+/// Request payload for `bot_v2.google_setup_import_key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupImportKeyRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub json_text: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub scan_downloads: Option<bool>,
+}
+
+/// Response returned by `bot_v2.google_setup_import_key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupImportKeyResponse {
+    pub imported: bool,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub source_file: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub snapshot: GoogleSetupSnapshot,
+}
+
+/// Request payload for `bot_v2.google_setup_start_oauth`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct GoogleSetupStartOAuthRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub services: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub login_hint: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offer_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -1411,5 +2136,38 @@ mod tests {
             BotWorkerCompletionWake::SettledOnly
         );
         assert_eq!(BotWorkerCompletionWake::Silent.as_str(), "silent");
+    }
+
+    #[test]
+    fn bot_interaction_origin_roundtrips_and_defaults_for_legacy_records() {
+        let group_origin = BotInteractionOrigin::group_chat(
+            "bot_1",
+            "grp_1",
+            Some("sess_1".to_string()),
+            Some("conv_1".to_string()),
+        );
+        assert_eq!(group_origin.effective_group_id(), Some("grp_1"));
+        let json = serde_json::to_value(&group_origin).expect("serialize origin");
+        assert_eq!(json["kind"], "group_chat");
+        assert_eq!(json["botId"], "bot_1");
+        assert_eq!(json["groupId"], "grp_1");
+        assert_eq!(json["groupSessionId"], "sess_1");
+        assert_eq!(json["conversationId"], "conv_1");
+        let parsed: BotInteractionOrigin = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(parsed, group_origin);
+
+        let dm_origin = BotInteractionOrigin::bot_dm("bot_1", None);
+        assert_eq!(dm_origin.effective_group_id(), None);
+
+        let legacy_offer: BotConnectorOfferRecord = serde_json::from_value(serde_json::json!({
+            "offerId": "off_1",
+            "botId": "bot_1",
+            "connectorKind": "mcp_server",
+            "name": "Google",
+            "summary": "Connect Google",
+            "createdAt": "2026-12-08T00:00:00Z"
+        }))
+        .expect("legacy offer without origin must deserialize");
+        assert_eq!(legacy_offer.origin, None);
     }
 }

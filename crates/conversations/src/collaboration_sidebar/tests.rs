@@ -93,6 +93,8 @@ async fn long_streaming_dm_preserves_all_turns_and_sidebar_state() {
                 text: format!("user turn {turn}"),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         })
         .unwrap();
         sqlx::query(
@@ -440,6 +442,8 @@ async fn dm_post_cutover_tail_window_truncates_and_merges_with_pre_cutover() {
                 text: format!("pre user {turn}"),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         })
         .unwrap();
         sqlx::query(

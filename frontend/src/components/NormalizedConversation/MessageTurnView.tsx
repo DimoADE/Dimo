@@ -334,6 +334,12 @@ function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
   useEffect(() => {
     if (prefersReducedMotion()) return;
     const timer = window.setInterval(() => {
+      if (
+        document.visibilityState === 'hidden' ||
+        (elapsedRef.current && elapsedRef.current.offsetParent === null)
+      ) {
+        return;
+      }
       setVerb((current) =>
         nextStreamingActivityVerb(STREAMING_ACTIVITY_VERBS, current)
       );
@@ -345,11 +351,13 @@ function AssistantStreamingStatus({ hasContent }: { hasContent: boolean }) {
   // once-per-second counter reads as stalled beside a 650ms animation.
   useEffect(() => {
     const ticker = window.setInterval(() => {
-      if (elapsedRef.current) {
-        elapsedRef.current.textContent = formatLoadingElapsed(
-          Date.now() - startedAtRef.current
-        );
+      const el = elapsedRef.current;
+      if (!el || document.visibilityState === 'hidden' || el.offsetParent === null) {
+        return;
       }
+      el.textContent = formatLoadingElapsed(
+        Date.now() - startedAtRef.current
+      );
     }, 100);
     return () => window.clearInterval(ticker);
   }, []);
@@ -835,7 +843,15 @@ const AssistantTurnView = memo(function AssistantTurnView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!needsLiveDurationTick) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      setNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(id);
   }, [needsLiveDurationTick]);
 

@@ -594,7 +594,6 @@ export const OFFICIAL_GLYPHS: Record<
   sessionEnhance: PluginArtworkSessionEnhance,
   pluginDevelopment: PluginArtworkDevTools,
   science: PluginArtworkScience,
-  browser: PluginArtworkWebSearch,
   computerUse: PluginArtworkComputerUse,
   codeCompletion: PluginArtworkCodeCompletion,
   voiceInput: PluginArtworkVoiceInput,

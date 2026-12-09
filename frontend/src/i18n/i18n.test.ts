@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import i18n, { loadLocaleBundle, NAMESPACES } from './index';
@@ -9,6 +11,88 @@ function keyPaths(obj: unknown, prefix = ''): string[] {
   return Object.entries(obj as Record<string, unknown>).flatMap(([k, v]) =>
     keyPaths(v, prefix ? `${prefix}.${k}` : k)
   );
+}
+
+/** Detect duplicate keys inside any JSON object (which JSON.parse silently overwrites). */
+function findDuplicateJsonKeys(source: string): string[] {
+  let i = 0;
+  const n = source.length;
+  const duplicates: string[] = [];
+
+  const skipWs = () => {
+    while (i < n && /\s/.test(source[i])) i += 1;
+  };
+
+  const readString = (): string => {
+    const start = i;
+    i += 1;
+    while (i < n && source[i] !== '"') {
+      i += source[i] === '\\' ? 2 : 1;
+    }
+    i += 1;
+    return JSON.parse(source.slice(start, i)) as string;
+  };
+
+  const parseValue = (keyPath: string) => {
+    skipWs();
+    if (source[i] === '{') {
+      i += 1;
+      const seen = new Set<string>();
+      skipWs();
+      if (source[i] === '}') {
+        i += 1;
+        return;
+      }
+      while (i < n) {
+        skipWs();
+        const key = readString();
+        const nextPath = keyPath ? `${keyPath}.${key}` : key;
+        if (seen.has(key)) {
+          duplicates.push(nextPath);
+        } else {
+          seen.add(key);
+        }
+        skipWs();
+        i += 1; // ':'
+        parseValue(nextPath);
+        skipWs();
+        if (source[i] === ',') {
+          i += 1;
+          continue;
+        }
+        if (source[i] === '}') {
+          i += 1;
+          return;
+        }
+      }
+    } else if (source[i] === '[') {
+      i += 1;
+      skipWs();
+      if (source[i] === ']') {
+        i += 1;
+        return;
+      }
+      while (i < n) {
+        parseValue(`${keyPath}[]`);
+        skipWs();
+        if (source[i] === ',') {
+          i += 1;
+          continue;
+        }
+        if (source[i] === ']') {
+          i += 1;
+          return;
+        }
+      }
+    } else if (source[i] === '"') {
+      readString();
+    } else {
+      while (i < n && !/[,\]}\s]/.test(source[i])) i += 1;
+    }
+  };
+
+  parseValue('');
+  return duplicates;
 }
 
 describe('i18n resources', () => {
@@ -32,6 +116,17 @@ describe('i18n resources', () => {
       const zh = keyPaths(zhBundle[ns]).sort();
       const en = keyPaths(enBundle[ns]).sort();
       expect(en).toEqual(zh);
+    }
+  );
+
+  it.each(NAMESPACES)(
+    'has no duplicate JSON keys in raw locale files for "%s"',
+    (ns) => {
+      for (const lang of SUPPORTED_LANGUAGES) {
+        const filePath = path.resolve(__dirname, 'locales', lang, `${ns}.json`);
+        const raw = fs.readFileSync(filePath, 'utf8');
+        expect(findDuplicateJsonKeys(raw), `${lang}/${ns}.json`).toEqual([]);
+      }
     }
   );
 

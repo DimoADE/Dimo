@@ -138,4 +138,35 @@ describe('workspace dockview sash', () => {
     expect(darkColor).toBeTruthy();
     expect(darkColor).not.toBe('transparent');
   });
+
+  it('aligns the workspace sidebar sash directly over the Zone B seam without reserving dead bottom sidebar padding', () => {
+    const leftSash = rules().find(
+      (rule) => selector(rule) === '.workspace-sidebar-sash-left'
+    );
+    const rightSash = rules().find(
+      (rule) => selector(rule) === '.workspace-sidebar-sash-right'
+    );
+    const sashLine = rules().find(
+      (rule) => selector(rule) === '.workspace-sidebar-sash::before'
+    );
+    const hiddenSash = rules().find(
+      (rule) =>
+        selector(rule) ===
+        ".workspace-sidebar-sash[data-workspace-sidebar-visible='false']"
+    );
+    const deadBottomPadding = rules().find(
+      (rule) =>
+        selector(rule).includes("data-left-dock-split-bottom='true'") &&
+        declaration(rule, 'padding-bottom') === '44px'
+    );
+
+    expect(declaration(leftSash!, 'margin-left')).toBe('-5px');
+    expect(declaration(leftSash!, 'margin-right')).toBe('-6px');
+    expect(declaration(rightSash!, 'margin-left')).toBe('-6px');
+    expect(declaration(rightSash!, 'margin-right')).toBe('-5px');
+    expect(declaration(sashLine!, 'top')).toBe('var(--radius-container)');
+    expect(declaration(sashLine!, 'bottom')).toBe('var(--radius-container)');
+    expect(declaration(hiddenSash!, 'margin')).toBe('0');
+    expect(deadBottomPadding).toBeUndefined();
+  });
 });

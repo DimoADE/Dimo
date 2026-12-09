@@ -137,6 +137,8 @@ impl ConversationExecutionPort for ConversationSessionExecutionPort {
                 operation_id: request.operation_id,
                 collaboration_origin: None,
                 provider_instance_id: request.provider_instance_id,
+                visibility: agents::ConversationInputVisibility::User,
+                internal_event_kind: None,
             })
             .await
             .map(|(turn, _)| turn)

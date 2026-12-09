@@ -207,6 +207,8 @@ pub(in crate::projection) fn test_input_payload(text: &str) -> ConversationInput
         internal_prompt_contributions: Vec::new(),
         collaboration_origin: None,
         provider_instance_id: None,
+        visibility: agents::ConversationInputVisibility::User,
+        internal_event_kind: None,
     }
 }
 
@@ -289,6 +291,8 @@ pub(in crate::projection) async fn seed_durable_input_turn(
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: text.into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -725,6 +729,8 @@ async fn accepted_steering_splits_the_assistant_bubble() {
                 text: "write it".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -861,6 +867,8 @@ async fn submitted_feedback_splits_the_assistant_bubble_like_steering() {
                 text: "write it".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -979,6 +987,8 @@ async fn turn_interrupted_marks_status_and_phase() {
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1056,6 +1066,8 @@ async fn failed_and_cancelled_turns_keep_distinct_projected_phases() {
                     text: "do work".into(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
             None,
         )
@@ -1125,6 +1137,8 @@ async fn turn_failure_does_not_keep_error_text_as_an_assistant_message() {
                 text: "你是谁".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1203,6 +1217,8 @@ async fn rows_since_returns_only_changed_rows() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1273,6 +1289,8 @@ async fn project_open_keeps_the_tail_without_shipping_the_full_row_vec() {
                     text: format!("turn {index}"),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
             None,
         )
@@ -1348,6 +1366,8 @@ async fn project_open_and_row_window_read_materialized_rows_without_fold_json() 
                     text: format!("turn {index}"),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
             None,
         )
@@ -1470,6 +1490,8 @@ async fn user_turn_projects_streaming_while_in_flight_and_settles_on_turn_comple
                 text: "ping".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1538,6 +1560,8 @@ async fn agent_handoff_diagnostic_projects_inline_host_note_and_model_consistenc
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1728,6 +1752,8 @@ async fn project_open_truncated_window_retains_slot_zero_notices_and_inline_hand
                     text: format!("user-{idx}"),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             },
             None,
         )
@@ -1834,6 +1860,8 @@ async fn steered_turn_does_not_double_count_usage_and_preserves_reported_context
                 text: "start".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1978,6 +2006,8 @@ async fn turn_blocked_marks_request_status_failed_and_recovery_clears_connect_er
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -2087,6 +2117,8 @@ async fn turn_blocked_marks_request_status_failed_and_recovery_clears_connect_er
                 text: "retry".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -2122,6 +2154,8 @@ async fn multiple_fork_handoff_notices_after_same_turn_do_not_overwrite() {
                 text: "hello".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -2177,6 +2211,71 @@ async fn multiple_fork_handoff_notices_after_same_turn_do_not_overwrite() {
     assert_eq!(messages[0]["forkRole"], "source");
     assert_eq!(messages[1]["linkedConversationId"], child_b.to_string());
     assert_eq!(messages[1]["toAgent"], "claude_code");
+}
+
+#[tokio::test]
+async fn internal_event_visibility_hides_user_bubble_but_keeps_assistant_reply() {
+    let pool = setup_pool().await;
+    let (conversation_id, turn_id) = seed_turn(&pool).await;
+
+    append_event(
+        &pool,
+        conversation_id,
+        Some(turn_id),
+        "user",
+        ConversationEvent::UserTurnCreated {
+            blocks: vec![ConversationInputBlock::Text {
+                text: "[Google Setup] Owner selected Do it for me".to_string(),
+            }],
+            workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::InternalEvent,
+            internal_event_kind: Some("google_setup_wake".to_string()),
+        },
+        None,
+    )
+    .await;
+    append_event(
+        &pool,
+        conversation_id,
+        Some(turn_id),
+        "acp",
+        ConversationEvent::AssistantTextDelta {
+            text: "Got it, starting Google setup now.".to_string(),
+            message_id: None,
+        },
+        None,
+    )
+    .await;
+    append_event(
+        &pool,
+        conversation_id,
+        Some(turn_id),
+        "acp",
+        ConversationEvent::TurnCompleted {
+            stop_reason: Some("end_turn".to_string()),
+        },
+        None,
+    )
+    .await;
+
+    let timeline = ConversationProjector::project(&pool, conversation_id)
+        .await
+        .expect("project internal event turn");
+    assert!(
+        timeline
+            .rows
+            .iter()
+            .all(|row| row.row_id != format!("{turn_id}:user")),
+        "InternalEvent turn must not project a visible user bubble; rows={:?}",
+        timeline.rows.iter().map(|r| &r.row_id).collect::<Vec<_>>()
+    );
+    assert!(
+        timeline
+            .rows
+            .iter()
+            .any(|row| row.row_id == format!("{turn_id}:assistant")),
+        "InternalEvent turn must still project the assistant reply"
+    );
 }
 
 #[path = "rows_tests_interactions.rs"]

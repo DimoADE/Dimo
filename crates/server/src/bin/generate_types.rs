@@ -34,7 +34,8 @@ use agents::{
         ConversationEventEnvelope, ConversationEventsPage, ConversationFeedbackRequest,
         ConversationFeedbackResponse, ConversationFileChange, ConversationFileChangeSummary,
         ConversationFileLocation, ConversationFileRef, ConversationInputBlock,
-        ConversationInputEvent, ConversationInputPayload, ConversationNoticeAction,
+        ConversationInputEvent, ConversationInputPayload, ConversationInputVisibility,
+        ConversationNoticeAction,
         ConversationPermissionRequest, ConversationPermissionResponse, ConversationPermissionView,
         ConversationPlanEntry, ConversationPromptSuggestion, ConversationQuestionRequest,
         ConversationQuestionResponse, ConversationRelationKind, ConversationRelationVisibility,
@@ -91,13 +92,23 @@ use api_types::{
         BotAutomationRecord, BotChatEnsureResult, BotChatSendResult, BotChatSessionSummary,
         BotConnectorBindingRecord, BotConnectorOffer, BotConnectorOfferDecisionResult,
         BotConnectorOfferRecord, BotHomeFileContent, BotHomeFileEntry, BotHostEvent,
-        BotItemPriority, BotItemRecord, BotItemSourceKind, BotItemStatus, BotMemorySnapshot,
+        BotInteractionOrigin, BotInteractionOriginKind, BotItemPriority, BotItemRecord, BotItemSourceKind, BotItemStatus, BotMemorySnapshot,
         BotMigrationStatusResult, BotRecord, BotStatus, BotWorkerCompletionWake,
         BotWorkerRunRecord, BotWorkerStatus, BotWorktreeStrategy, ConnectorAccountRecord,
-        ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind, ConnectorOwnerKind,
-        CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GroupCharterContent,
+        ConnectorAccountStatus, ConnectorAuthKind, ConnectorBindingKind,
+        ConnectorOAuthSessionStatus, ConnectorOAuthStartRequest, ConnectorOAuthStartResponse,
+        ConnectorOAuthStatusResponse, ConnectorOwnerKind, ConnectorSetupStartRequest,
+        ConnectorSetupStartResponse, ConnectorTokenConnectRequest, ConnectorTokenConnectResponse,
+        CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GoogleAccountKind,
+        GoogleServiceReadiness, GoogleServiceReadinessState, GoogleSetupAccountOption,
+        GoogleSetupActor, GoogleSetupAnswerRecord, GoogleSetupAnswerRequest, GoogleSetupBlocker,
+        GoogleSetupBlockerActionKind, GoogleSetupBlockerKind, GoogleSetupCardEntry,
+        GoogleSetupCardKind, GoogleSetupImportKeyRequest, GoogleSetupImportKeyResponse,
+        GoogleSetupMode, GoogleSetupRunRecord, GoogleSetupRunState, GoogleSetupSnapshot,
+        GoogleSetupStartOAuthRequest, GoogleSetupStartRequest, GoogleSetupStep,
+        GoogleSetupStepEntry, GoogleSetupStepStatus, GoogleSetupStopRequest, GroupCharterContent,
         GroupChatDispatchedTurn, GroupChatMessageRecord, GroupChatSendResult,
-        GroupChatSessionEnsureResult, GroupGovernanceMode,
+        GroupChatSessionEnsureResult, GroupGovernanceMode, GroupInteractiveCardsSnapshot,
         GroupMemberRole, GroupMemberUsageSummary, GroupMembershipV2Record, GroupSpaceV2Record,
         GroupUsageSummary, MemoryReaddGuardEntry, MemoryTidyDiffSummary, MemoryTidyRunRecord,
         MemoryTidyRunStatus, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
@@ -920,6 +931,7 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<InternalPromptBlock>(&mut decls);
     insert_declaration::<CapturedInternalMessage>(&mut decls);
     insert_declaration::<ConversationInputPayload>(&mut decls);
+    insert_declaration::<ConversationInputVisibility>(&mut decls);
     insert_declaration::<ContinuationPolicy>(&mut decls);
     insert_declaration::<CollaborationSpaceOrigin>(&mut decls);
     insert_declaration::<ConversationFileRef>(&mut decls);
@@ -1117,10 +1129,45 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<ConnectorBindingKind>(&mut decls);
     insert_declaration::<WhoCanAskPolicy>(&mut decls);
     insert_declaration::<WhoCanAskConfig>(&mut decls);
+    insert_declaration::<BotInteractionOriginKind>(&mut decls);
+    insert_declaration::<BotInteractionOrigin>(&mut decls);
+    insert_declaration::<GroupInteractiveCardsSnapshot>(&mut decls);
     insert_declaration::<BotConnectorBindingRecord>(&mut decls);
     insert_declaration::<BotConnectorOffer>(&mut decls);
     insert_declaration::<BotConnectorOfferRecord>(&mut decls);
     insert_declaration::<BotConnectorOfferDecisionResult>(&mut decls);
+    insert_declaration::<ConnectorOAuthSessionStatus>(&mut decls);
+    insert_declaration::<ConnectorSetupStartRequest>(&mut decls);
+    insert_declaration::<ConnectorSetupStartResponse>(&mut decls);
+    insert_declaration::<ConnectorOAuthStartRequest>(&mut decls);
+    insert_declaration::<ConnectorOAuthStartResponse>(&mut decls);
+    insert_declaration::<ConnectorOAuthStatusResponse>(&mut decls);
+    insert_declaration::<ConnectorTokenConnectRequest>(&mut decls);
+    insert_declaration::<ConnectorTokenConnectResponse>(&mut decls);
+    insert_declaration::<GoogleSetupMode>(&mut decls);
+    insert_declaration::<GoogleSetupRunState>(&mut decls);
+    insert_declaration::<GoogleSetupStep>(&mut decls);
+    insert_declaration::<GoogleSetupStepStatus>(&mut decls);
+    insert_declaration::<GoogleSetupActor>(&mut decls);
+    insert_declaration::<GoogleAccountKind>(&mut decls);
+    insert_declaration::<GoogleSetupCardKind>(&mut decls);
+    insert_declaration::<GoogleSetupStepEntry>(&mut decls);
+    insert_declaration::<GoogleSetupAccountOption>(&mut decls);
+    insert_declaration::<GoogleSetupAnswerRecord>(&mut decls);
+    insert_declaration::<GoogleSetupCardEntry>(&mut decls);
+    insert_declaration::<GoogleServiceReadinessState>(&mut decls);
+    insert_declaration::<GoogleServiceReadiness>(&mut decls);
+    insert_declaration::<GoogleSetupBlockerKind>(&mut decls);
+    insert_declaration::<GoogleSetupBlockerActionKind>(&mut decls);
+    insert_declaration::<GoogleSetupBlocker>(&mut decls);
+    insert_declaration::<GoogleSetupRunRecord>(&mut decls);
+    insert_declaration::<GoogleSetupSnapshot>(&mut decls);
+    insert_declaration::<GoogleSetupStartRequest>(&mut decls);
+    insert_declaration::<GoogleSetupAnswerRequest>(&mut decls);
+    insert_declaration::<GoogleSetupStopRequest>(&mut decls);
+    insert_declaration::<GoogleSetupImportKeyRequest>(&mut decls);
+    insert_declaration::<GoogleSetupImportKeyResponse>(&mut decls);
+    insert_declaration::<GoogleSetupStartOAuthRequest>(&mut decls);
     insert_declaration::<MemoryTidyRunStatus>(&mut decls);
     insert_declaration::<MemoryTidyDiffSummary>(&mut decls);
     insert_declaration::<MemoryTidyRunRecord>(&mut decls);

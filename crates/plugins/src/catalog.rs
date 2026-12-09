@@ -11,11 +11,13 @@ pub const COMMUNITY_PAGE_SIZE: u32 = 50;
 /// Retired package id → successor. Official marketplace must show one product.
 pub const REPLACED_PLUGIN_IDS: &[(&str, &str)] = &[];
 
-/// Retired plugin ids absorbed into the Host (MultiAgent collaboration, Connector Marketplace) with no plugin successor.
+/// Retired plugin ids absorbed into the Host (MultiAgent collaboration, Connector Marketplace,
+/// Built-in Browser) with no plugin successor.
 pub const RETIRED_PLUGIN_IDS: &[&str] = &[
     "dimo.collaboration",
     "dimo.multi-agent",
     "dimo.open-connector",
+    "dimo.browser",
 ];
 
 /// SDK authoring samples. They stay in-repo for templates and Host tests, but
@@ -1294,24 +1296,24 @@ mod tests {
     #[test]
     fn official_github_repository_url_maps_official_and_legacy_owners() {
         assert_eq!(
-            official_github_repository_url("dimo", "browser").as_deref(),
-            Some("https://github.com/DimoADE/Dimo-plugin-browser")
+            official_github_repository_url("dimo", "office").as_deref(),
+            Some("https://github.com/DimoADE/Dimo-plugin-office")
         );
         assert_eq!(
-            official_github_repository_url("dimo", "dimo.browser").as_deref(),
-            Some("https://github.com/DimoADE/Dimo-plugin-browser")
+            official_github_repository_url("dimo", "dimo.office").as_deref(),
+            Some("https://github.com/DimoADE/Dimo-plugin-office")
         );
         assert_eq!(
-            official_github_repository_url("vibex", "browser").as_deref(),
-            Some("https://github.com/DimoADE/Dimo-plugin-browser")
+            official_github_repository_url("vibex", "office").as_deref(),
+            Some("https://github.com/DimoADE/Dimo-plugin-office")
         );
         assert_eq!(
-            official_github_repository_url("vibex", "vibex.browser").as_deref(),
-            Some("https://github.com/DimoADE/Dimo-plugin-browser")
+            official_github_repository_url("vibex", "vibex.office").as_deref(),
+            Some("https://github.com/DimoADE/Dimo-plugin-office")
         );
         assert_eq!(
-            official_github_repository_url("", "browser").as_deref(),
-            Some("https://github.com/DimoADE/Dimo-plugin-browser")
+            official_github_repository_url("", "office").as_deref(),
+            Some("https://github.com/DimoADE/Dimo-plugin-office")
         );
         assert!(official_github_repository_url("dimo", "host-chrome").is_none());
         assert!(official_github_repository_url("dimo", "dimo.host-chrome").is_none());

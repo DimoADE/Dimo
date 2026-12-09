@@ -120,4 +120,15 @@ describe('workspace session row surface', () => {
     expect(selected.get('border-width')).toBeUndefined();
     expect(selected.get('border-color')).toBeUndefined();
   });
+
+  it('hides the vertical scrollbar on the workspace session list scroller', () => {
+    const scroller = declarationsFor('.workspace-session-list-scroll');
+    const scrollbar = declarationsFor(
+      '.workspace-session-list-scroll::-webkit-scrollbar'
+    );
+
+    expect(scroller.get('scrollbar-width')).toBe('none');
+    expect(scrollbar.get('display')).toBe('none');
+    expect(scrollbar.get('width')).toBe('0');
+  });
 });

@@ -237,13 +237,61 @@ function protectMathSpansInTextSegment(
   return out + value.slice(copyStart);
 }
 
+const INTERNAL_BROWSER_DIRECTIVE_PATTERN =
+  /(?:^[ \t]*)?::browser-[a-z0-9_-]+\{[^\n}]*\}(?:[ \t]*(?:\n|$))?/gim;
+
+/**
+ * Strip raw upstream browser completion directives such as
+ * `::browser-complete{title="..."}` outside inline code spans while preserving
+ * fenced/inline code untouched.
+ */
+export function stripInternalBrowserDirectives(text: string): string {
+  if (!text.includes('::browser-')) return text;
+  let result = '';
+  let plainStart = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '`') {
+      let tickCount = 1;
+      while (text[index + tickCount] === '`') tickCount += 1;
+      const closing = findInlineCodeCloseInParagraph(
+        text,
+        index + tickCount,
+        tickCount
+      );
+      if (closing >= 0) {
+        if (plainStart < index) {
+          result += text
+            .slice(plainStart, index)
+            .replace(INTERNAL_BROWSER_DIRECTIVE_PATTERN, '');
+        }
+        const codeEnd = closing + tickCount;
+        result += text.slice(index, codeEnd);
+        index = codeEnd;
+        plainStart = codeEnd;
+        continue;
+      }
+      index += tickCount;
+      continue;
+    }
+    index += 1;
+  }
+  if (plainStart < text.length) {
+    result += text
+      .slice(plainStart)
+      .replace(INTERNAL_BROWSER_DIRECTIVE_PATTERN, '');
+  }
+  return result.replace(/\n{3,}/g, '\n\n');
+}
+
 /**
  * Dimo markdown pre-pass executed before blank-line block splitting:
  * 1. Resolves Dimo inline tag markers and strips prompt-materialized tag suffixes,
  *    plus separates any trailing `## Tag Reference` / `## 标签引用` section.
- * 2. Replaces display/multi-line math (`$$...$$`, `\[...\]`, `\begin{env}...\end{env}`)
+ * 2. Strips leaked internal `::browser-*` leaf directives outside code.
+ * 3. Replaces display/multi-line math (`$$...$$`, `\[...\]`, `\begin{env}...\end{env}`)
  *    outside code with single-line placeholders so internal blank lines never split TeX.
- * 3. Compacts loose GFM table rows across blank lines outside code fences.
+ * 4. Compacts loose GFM table rows across blank lines outside code fences.
  */
 export function preprocessForBlockSplit(value: string): PreprocessResult {
   const mathSpans = new Map<number, string>();
@@ -268,10 +316,8 @@ export function preprocessForBlockSplit(value: string): PreprocessResult {
 
   const segments = splitFencedCodeSegments(rawBody);
   if (segments.length === 1 && segments[0]?.kind === 'text') {
-    const withProtectedMath = protectMathSpansInTextSegment(
-      segments[0].text,
-      mathSpans
-    );
+    const cleaned = stripInternalBrowserDirectives(segments[0].text);
+    const withProtectedMath = protectMathSpansInTextSegment(cleaned, mathSpans);
     return {
       body: normalizeLooseTableRowsInText(withProtectedMath),
       tagAppendix,
@@ -285,10 +331,8 @@ export function preprocessForBlockSplit(value: string): PreprocessResult {
       body += segment.text;
       continue;
     }
-    const withProtectedMath = protectMathSpansInTextSegment(
-      segment.text,
-      mathSpans
-    );
+    const cleaned = stripInternalBrowserDirectives(segment.text);
+    const withProtectedMath = protectMathSpansInTextSegment(cleaned, mathSpans);
     body += normalizeLooseTableRowsInText(withProtectedMath);
   }
 

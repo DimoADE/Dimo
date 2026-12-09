@@ -882,7 +882,11 @@ impl ProjectionFold {
         let Some(prompt) = prompt.map(str::trim).filter(|value| !value.is_empty()) else {
             return;
         };
-        if self.turns.values().any(|turn| !turn.user.blocks.is_empty()) {
+        if self
+            .turns
+            .values()
+            .any(|turn| !turn.user.blocks.is_empty() || turn.is_internal_event)
+        {
             return;
         }
         let turn_id = self.turn_order.first().copied().unwrap_or(conversation_id);
@@ -926,6 +930,7 @@ impl ProjectionFold {
                     usage_announced: false,
                     trailing_raw_text: String::new(),
                     emitted_internal_count: 0,
+                    is_internal_event: false,
                     internal_scan_cursor: Default::default(),
                 },
             );

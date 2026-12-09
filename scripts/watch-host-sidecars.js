@@ -232,6 +232,7 @@ function watchHostSidecars({
 module.exports = {
   HOST_SIDECAR_WATCH_DIRS,
   applySidecarDevEnv,
+  freeLockedSidecarOutputs,
   isHostSidecarSourcePath,
   rebuildHostSidecars,
   sidecarDebugBinary,

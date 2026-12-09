@@ -198,6 +198,8 @@ fn conversation_event_round_trips_coverage_cases() {
                 plugin_id: "dimo.office".to_string(),
                 workflow_id: "create-presentation".to_string(),
             }],
+            visibility: ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         ConversationEvent::QuestionRequested {
             request: ConversationQuestionRequest {

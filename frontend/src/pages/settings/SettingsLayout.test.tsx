@@ -697,6 +697,7 @@ describe('SettingsLayout window title', () => {
         '版本管理',
         '项目与关联',
         '工作树',
+        '浏览器',
       ]);
 
       expect(

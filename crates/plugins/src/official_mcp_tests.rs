@@ -480,10 +480,13 @@ fn superagent_mcp_exposes_workflow_pulse_and_dynamic_features() {
     assert!(runtime.is_valid_product_token(&token));
     assert_eq!(runtime.token_for_product("superagent"), Some(token));
 
-    assert_eq!(superagent_mcp_features(false, false, 0), "pulse,workflow");
+    assert_eq!(
+        superagent_mcp_features(false, false, 0),
+        "pulse,workflow,browser"
+    );
     assert_eq!(
         superagent_mcp_features(true, true, SESSION_FEAT_ASK | SESSION_FEAT_FEEDBACK),
-        "delegation,sessions,collaboration,space,feedback,ask,pulse,workflow"
+        "delegation,sessions,collaboration,space,feedback,ask,pulse,workflow,browser"
     );
     let tools = advertised_mcp_tools("superagent", SESSION_FEAT_ASK);
     assert!(tools.iter().any(|t| t.name == "workflow_graph_patch"));

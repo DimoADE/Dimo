@@ -244,20 +244,24 @@ describe('CreateBotDialog', () => {
     // Close dropdown
     fireEvent.keyDown(agentCombobox, { key: 'Escape' });
 
-    // Session configuration renders immediately for Codex and hydrates saved session defaults
+    // Session configuration renders directly below Agent without a redundant "Session configuration" label
     const sessionConfigSection = screen.getByTestId('create-bot-session-config');
+    expect(screen.queryByText('Session configuration')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(mocks.loadAgentSessionControlsCatalog).toHaveBeenCalledWith(
         'codex'
       );
       expect(mocks.sessionDefaults).toHaveBeenCalledWith('codex');
-      expect(
-        within(sessionConfigSection).getByText('GPT-5.4')
-      ).toBeInTheDocument();
-      expect(
-        within(sessionConfigSection).getByText('High')
-      ).toBeInTheDocument();
+      const summaryTrigger = within(sessionConfigSection).getByTestId(
+        'session-settings-summary'
+      );
+      expect(summaryTrigger).toHaveTextContent('Auto');
+      expect(summaryTrigger).toHaveTextContent('GPT-5.4');
+      expect(summaryTrigger).toHaveTextContent('High');
     });
+    expect(
+      within(sessionConfigSection).queryByTestId('session-control-model')
+    ).not.toBeInTheDocument();
   });
 
   it('updates session config when switching agents, including auto-discovering uncached agent catalogs', async () => {

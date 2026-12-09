@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
@@ -117,6 +124,8 @@ export interface ConnectorMarketplaceProps {
   initialSearchQuery?: string;
   initialCategory?: ConnectorCategoryId | 'all';
   customAdapter?: ConnectorMarketplaceCustomAdapter;
+  /** Optional custom group rendered above the first category section in grouped view (e.g. Quick Connect). */
+  beforeGroupedSections?: ReactNode;
 }
 
 function sanitizeInferredServerId(raw: string): string {
@@ -729,6 +738,7 @@ export function ConnectorMarketplace({
   initialSearchQuery = '',
   initialCategory = 'all',
   customAdapter,
+  beforeGroupedSections,
 }: ConnectorMarketplaceProps) {
   const { t } = useTranslation('settings');
   const agentOptions = useManagedAgentOptions('native_mcp');
@@ -1645,6 +1655,7 @@ export function ConnectorMarketplace({
       >
         {isGroupedView ? (
           <div className="space-y-5 pt-1">
+            {beforeGroupedSections}
             {groupedSections.map((section) => (
               <section key={section.categoryId} className="space-y-2.5">
                 <div className="flex items-center justify-between">

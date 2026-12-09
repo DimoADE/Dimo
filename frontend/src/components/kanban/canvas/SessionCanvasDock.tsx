@@ -39,7 +39,7 @@ import { contributionIconComponent } from '@/components/plugins/contributionIcon
 import { useOptionalWorktree } from '@/contexts/WorktreeContext';
 import { isEnabledInstalledAgent } from '@/features/agents/operationalAgent';
 import { useSelectableAgents } from '@/features/agents/useSelectableAgents';
-import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
+import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import {
   contributionMetadata,
   usePluginHostContributions,
@@ -165,7 +165,7 @@ export const SessionCanvasDock = memo(function SessionCanvasDock({
     system?.config,
     system?.environment?.os_type
   );
-  const browser = findHostBrowserContribution(pluginPanels);
+  const browser = resolveHostBrowserContribution(pluginPanels);
   const nonBrowserPlugins = useMemo(
     () =>
       pluginPanels.filter(

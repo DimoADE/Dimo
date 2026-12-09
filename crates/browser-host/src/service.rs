@@ -244,6 +244,24 @@ impl BrowserService {
         &self.policy
     }
 
+    pub fn is_available(&self) -> bool {
+        self.available && self.policy.enabled()
+    }
+
+    /// Resolves the target tab (explicit `tab_id` or the sole open tab) and enforces
+    /// `GrantLevel::Control` for agent-initiated mutations such as `browser_navigate` /
+    /// `browser_close_tab`.
+    pub fn require_agent_control_tab(
+        &self,
+        explicit: Option<&str>,
+        action: &str,
+    ) -> Result<String, BrowserHostError> {
+        let tab_id = self.resolve_tab_id(explicit)?;
+        let tab = self.tab(&tab_id)?;
+        self.require_grant(&tab, GrantLevel::Control, action)?;
+        Ok(tab_id)
+    }
+
     pub fn settings(&self) -> BrowserSettings {
         self.settings
             .lock()

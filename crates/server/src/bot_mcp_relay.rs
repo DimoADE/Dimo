@@ -49,6 +49,8 @@ use tokio::{
 };
 use utils::secret_scanner::SecretScanner;
 
+use crate::connector_providers::{self, BuiltinConnectorProvider};
+
 const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(3600);
 const DEFAULT_STDIO_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
@@ -889,6 +891,10 @@ async fn discover_tools_for_binding(
     }
 
     if let Some(transport) = resolve_binding_transport(binding) {
+        if let BindingTransport::BuiltinProvider(provider) = transport {
+            let selected = connector_providers::binding_selected_services(provider, binding);
+            return connector_providers::list_tools(provider, &selected);
+        }
         let rpc = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -970,11 +976,24 @@ async fn resolve_tool_target(
                         })
                 })
             });
+        let listed_in_builtin = match resolve_binding_transport(&binding) {
+            Some(BindingTransport::BuiltinProvider(provider)) => {
+                let selected = connector_providers::binding_selected_services(provider, &binding);
+                connector_providers::list_tools(provider, &selected)
+                    .iter()
+                    .any(|tool| {
+                        tool.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| name == raw_tool_name)
+                    })
+            }
+            _ => false,
+        };
         let listed_in_allowed = binding
             .allowed_tools
             .iter()
             .any(|tool| tool.trim() == raw_tool_name);
-        if listed_in_static_tools || listed_in_allowed {
+        if listed_in_static_tools || listed_in_builtin || listed_in_allowed {
             return Some((binding.binding_id, raw_tool_name.to_string()));
         }
     }
@@ -1013,6 +1032,7 @@ struct StdioServerSpec {
 enum BindingTransport {
     Http { endpoint: String },
     Stdio(StdioServerSpec),
+    BuiltinProvider(BuiltinConnectorProvider),
 }
 
 #[derive(Default)]
@@ -1977,6 +1997,56 @@ async fn forward_upstream_jsonrpc(
         BindingTransport::Stdio(spec) => {
             forward_stdio_jsonrpc(state, bot_id, binding, spec, rpc_payload).await
         }
+        BindingTransport::BuiltinProvider(provider) => {
+            let method = rpc_payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match method {
+                "tools/list" => {
+                    let selected =
+                        connector_providers::binding_selected_services(*provider, binding);
+                    let tools = connector_providers::list_tools(*provider, &selected);
+                    Ok(UpstreamOutcome::Result(json!({ "tools": tools })))
+                }
+                "tools/call" => {
+                    let params = rpc_payload
+                        .get("params")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let tool_name = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    let arguments = params
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    match connector_providers::call_tool(
+                        &state.pool,
+                        &state.vault,
+                        &state.http_client,
+                        *provider,
+                        binding,
+                        tool_name,
+                        &arguments,
+                    )
+                    .await
+                    {
+                        Ok(result) => Ok(UpstreamOutcome::Result(result)),
+                        Err(err) => Ok(UpstreamOutcome::Result(json!({
+                            "content": [{ "type": "text", "text": err }],
+                            "isError": true,
+                        }))),
+                    }
+                }
+                other => Ok(UpstreamOutcome::RpcError {
+                    code: -32601,
+                    message: format!("builtin provider does not implement method `{other}`"),
+                }),
+            }
+        }
     }
 }
 
@@ -2831,6 +2901,13 @@ fn resolve_binding_transport(binding: &BotConnectorBindingRecord) -> Option<Bind
     };
 
     match transport_kind.as_deref() {
+        Some("builtin_provider" | "native_provider" | "builtin") => binding
+            .config_json
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(BuiltinConnectorProvider::parse)
+            .or_else(|| BuiltinConnectorProvider::parse(&binding.binding_id))
+            .map(BindingTransport::BuiltinProvider),
         Some("stdio") => extract_stdio().map(BindingTransport::Stdio),
         Some("http" | "https" | "sse" | "streamable-http" | "streamable_http") => {
             binding_endpoint(binding).map(|endpoint| BindingTransport::Http {

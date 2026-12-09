@@ -10,9 +10,12 @@ use std::{
 
 use agents::ConversationFileRef;
 use api_types::bot_v2::{
-    BotHostEvent, BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOwnerKind,
-    CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, ResolveNeedsYouRequest,
-    UpdateBotItemRequest, UpdateBotRequest, deserialize_double_option,
+    BotHostEvent, BotItemStatus, BotStatus, ConnectorBindingKind, ConnectorOAuthStartRequest,
+    ConnectorOwnerKind, ConnectorSetupStartRequest, ConnectorTokenConnectRequest,
+    CreateBotItemRequest, CreateBotRequest, DispatchWorkerRequest, GoogleSetupAnswerRequest,
+    GoogleSetupImportKeyRequest, GoogleSetupStartOAuthRequest, GoogleSetupStartRequest,
+    GoogleSetupStopRequest, ResolveNeedsYouRequest, UpdateBotItemRequest, UpdateBotRequest,
+    deserialize_double_option,
 };
 use application::{ApplicationError, DomainCommand};
 use bots::{
@@ -36,7 +39,7 @@ use crate::domains::ServerApplicationDomains;
 
 const DEFAULT_TIDY_HISTORY_LIMIT: usize = 20;
 
-/// Returns `true` for all 60 `bot_v2.*` and `group_v2.*` Host Commands.
+/// Returns `true` for all 74 `bot_v2.*` and `group_v2.*` Host Commands.
 pub const fn handles(command: DomainCommand) -> bool {
     matches!(
         command,
@@ -76,6 +79,17 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::BotV2ConnectorOffersList
             | DomainCommand::BotV2ConnectorOfferAccept
             | DomainCommand::BotV2ConnectorOfferDecide
+            | DomainCommand::BotV2ConnectorSetupStart
+            | DomainCommand::BotV2ConnectorOAuthStart
+            | DomainCommand::BotV2ConnectorOAuthStatus
+            | DomainCommand::BotV2ConnectorTokenConnect
+            | DomainCommand::BotV2GoogleSetupGet
+            | DomainCommand::BotV2GoogleSetupStart
+            | DomainCommand::BotV2GoogleSetupAnswer
+            | DomainCommand::BotV2GoogleSetupStop
+            | DomainCommand::BotV2GoogleSetupImportKey
+            | DomainCommand::BotV2GoogleSetupStartOAuth
+            | DomainCommand::BotV2GoogleSetupCheckReadiness
             | DomainCommand::BotV2ChatEnsure
             | DomainCommand::BotV2ChatSend
             | DomainCommand::BotV2ChatListSessions
@@ -102,6 +116,7 @@ pub const fn handles(command: DomainCommand) -> bool {
             | DomainCommand::GroupV2HomeRead
             | DomainCommand::GroupV2HomeWrite
             | DomainCommand::GroupV2UsageSummary
+            | DomainCommand::GroupV2InteractiveCardsList
     )
 }
 
@@ -684,9 +699,9 @@ pub async fn dispatch(
             to_json(deleted)
         }
         DomainCommand::BotV2ConnectorOffersList => {
-            let input: BotIdArgs = parse_args(args)?;
+            let input: BotScopedQueryArgs = parse_args(args)?;
             let offers = bots
-                .list_connector_offers(&input.bot_id)
+                .list_connector_offers_for_scope(&input.bot_id, input.group_id.as_deref())
                 .await
                 .map_err(map_bot_error)?;
             to_json(offers)
@@ -740,6 +755,104 @@ pub async fn dispatch(
                 bots.evict_connector_binding_stdio(&binding.binding_id).await;
                 crate::chat_inbound::notify_chat_inbound_reconcile();
             }
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorSetupStart => {
+            let input: ConnectorSetupStartRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .start_guided_connector_setup(
+                    &input.bot_id,
+                    &input.provider,
+                    input.reason.as_deref(),
+                    input.origin,
+                )
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorOAuthStart => {
+            let input: ConnectorOAuthStartRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .connector_oauth
+                .start_oauth(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorOAuthStatus => {
+            let input: ConnectorOAuthStatusArgs = parse_args(args)?;
+            let result = bots
+                .connector_oauth
+                .oauth_status(&input.session_id)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2ConnectorTokenConnect => {
+            let input: ConnectorTokenConnectRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .connector_oauth
+                .connect_with_token(input)
+                .await
+                .map_err(map_bot_error)?;
+            bots.evict_connector_binding_stdio(&result.binding.binding_id)
+                .await;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupGet => {
+            let input: BotScopedQueryArgs = parse_args(args)?;
+            let result = bots
+                .google_setup_get_for_scope(&input.bot_id, input.group_id.as_deref())
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupStart => {
+            let input: GoogleSetupStartRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .google_setup_start(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupAnswer => {
+            let input: GoogleSetupAnswerRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .google_setup_answer(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupStop => {
+            let input: GoogleSetupStopRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .google_setup_stop(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupImportKey => {
+            let input: GoogleSetupImportKeyRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .google_setup_import_key(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupStartOAuth => {
+            let input: GoogleSetupStartOAuthRequest = parse_wrapped_or_flat(args, "input")?;
+            let result = bots
+                .google_setup_start_oauth(input)
+                .await
+                .map_err(map_bot_error)?;
+            to_json(result)
+        }
+        DomainCommand::BotV2GoogleSetupCheckReadiness => {
+            let input: BotIdArgs = parse_args(args)?;
+            let result = bots
+                .google_setup_check_readiness(&input.bot_id)
+                .await
+                .map_err(map_bot_error)?;
             to_json(result)
         }
         DomainCommand::BotV2ChatEnsure => {
@@ -1000,6 +1113,16 @@ pub async fn dispatch(
                 .map_err(map_bot_error)?;
             to_json(summary)
         }
+        DomainCommand::GroupV2InteractiveCardsList => {
+            let input: GroupIdArgs = parse_args(args)?;
+            let snapshot = crate::bot_reply_router::list_group_interactive_cards(
+                bots,
+                &input.group_id,
+            )
+            .await
+            .map_err(map_bot_error)?;
+            to_json(snapshot)
+        }
         other => Err(ApplicationError::bad_request(format!(
             "unsupported bot_v2/group_v2 command `{}`",
             other.as_str()
@@ -1190,6 +1313,15 @@ struct BotListArgs {
 struct BotIdArgs {
     #[serde(alias = "bot_id")]
     bot_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotScopedQueryArgs {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default, alias = "group_id")]
+    group_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1385,6 +1517,13 @@ struct ConnectorBindingDeleteArgs {
     binding_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorOAuthStatusArgs {
+    #[serde(alias = "session_id")]
+    session_id: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GroupListArgs {
@@ -1523,7 +1662,7 @@ mod tests {
     use crate::bot_runtime::test_support::build_bot_host_test_harness;
 
     #[test]
-    fn handles_covers_all_60_bot_v2_and_group_v2_domain_commands() {
+    fn handles_covers_all_bot_v2_and_group_v2_domain_commands() {
         let bot_and_group_commands: Vec<DomainCommand> = DomainCommand::ALL
             .iter()
             .copied()
@@ -1534,8 +1673,8 @@ mod tests {
 
         assert_eq!(
             bot_and_group_commands.len(),
-            60,
-            "expected exactly 60 bot_v2.* + group_v2.* DomainCommands"
+            74,
+            "expected all 74 bot_v2.* + group_v2.* DomainCommands"
         );
         for cmd in bot_and_group_commands {
             assert!(
@@ -1544,6 +1683,94 @@ mod tests {
                 cmd.as_str()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn guided_connector_setup_and_oauth_start_roundtrip() {
+        let harness = build_bot_host_test_harness().await;
+        let principal = Principal::local_desktop();
+
+        let created = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.create",
+                OperationId::new(),
+                json!({
+                    "request": {
+                        "name": "Google Helper",
+                        "slug": "google-helper",
+                        "defaultAgentId": "claude_code",
+                        "skipBootstrapGreeting": true
+                    }
+                }),
+            )
+            .await
+            .expect("bot_v2.create");
+        let bot_id = created.data["id"].as_str().expect("bot id").to_string();
+
+        let setup = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_setup_start",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "provider": "google",
+                    "reason": "Search Gmail and manage Calendar"
+                }),
+            )
+            .await
+            .expect("bot_v2.connector_setup_start");
+        let redirect_uri = setup.data["redirectUri"]
+            .as_str()
+            .expect("redirectUri");
+        assert!(redirect_uri.starts_with("http://127.0.0.1:"));
+        assert_eq!(setup.data["offer"]["provider"], "google");
+        assert_eq!(
+            setup.data["offer"]["suggestedConfig"]["guidedWizard"],
+            json!(true)
+        );
+        let offer_id = setup.data["offer"]["offerId"]
+            .as_str()
+            .expect("offerId")
+            .to_string();
+
+        let oauth = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_oauth_start",
+                OperationId::new(),
+                json!({
+                    "botId": bot_id,
+                    "offerId": offer_id,
+                    "provider": "google",
+                    "clientId": "test-google-client-id.apps.googleusercontent.com",
+                    "selectedServices": ["gmail", "calendar"]
+                }),
+            )
+            .await
+            .expect("bot_v2.connector_oauth_start");
+        let session_id = oauth.data["sessionId"].as_str().expect("sessionId");
+        let authorize_url = oauth.data["authorizeUrl"].as_str().expect("authorizeUrl");
+        assert!(authorize_url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(authorize_url.contains("gmail.readonly"));
+        assert!(authorize_url.contains("calendar"));
+        assert!(authorize_url.contains("contacts.readonly"));
+
+        let status = harness
+            .commands
+            .execute_name(
+                &principal,
+                "bot_v2.connector_oauth_status",
+                OperationId::new(),
+                json!({ "sessionId": session_id }),
+            )
+            .await
+            .expect("bot_v2.connector_oauth_status");
+        assert_eq!(status.data["status"], "pending");
     }
 
     #[test]
@@ -2299,6 +2526,7 @@ mod tests {
                 suggested_allowed_tools: vec!["search".to_string()],
                 inheritable_by_workers: true,
                 created_at: "2026-12-01T14:00:00.000Z".to_string(),
+                origin: None,
             })
             .await
             .expect("persist offer");

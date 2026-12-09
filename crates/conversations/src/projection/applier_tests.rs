@@ -743,6 +743,8 @@ async fn snapshot_and_rows_are_materialized_incrementally_on_every_append() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "hi".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -851,6 +853,8 @@ async fn append_batch_isolates_savepoint_item_failure_and_commits_siblings() {
             text: "batch hello".into(),
         }],
         workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
     };
     // Reordering a nonexistent ConversationInput fails inside `ConversationStateApplier`
     // AFTER `insert_conversation_event`, exercising full SAVEPOINT rollback of item 1.
@@ -945,6 +949,8 @@ async fn incremental_projection_matches_full_fold_and_emits_tombstones_on_trunca
                 text: "first prompt".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -995,6 +1001,8 @@ async fn incremental_projection_matches_full_fold_and_emits_tombstones_on_trunca
                 text: "second prompt".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -1058,6 +1066,8 @@ async fn incremental_projection_matches_full_fold_and_emits_tombstones_on_trunca
                 text: "retry prompt".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )

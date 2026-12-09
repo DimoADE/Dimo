@@ -51,7 +51,7 @@ import {
   type PanelActions,
 } from '@/contexts/PanelActionsContext';
 import { SessionSurfaceChromeProvider } from '@/contexts/SessionSurfaceChromeContext';
-import { findHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
+import { resolveHostBrowserContribution } from '@/features/host-browser/hostBrowserEngine';
 import { usePluginHostContributions } from '@/hooks/usePluginHostContributions';
 import { registerImagePreviewSource } from '@/lib/imagePreviewRegistry';
 import { PANEL_IDS } from '@/stores/useLayoutStore';
@@ -721,21 +721,20 @@ export function CollaborationPreviewScope({
         });
       },
       openWebPreview: (url?: string | null) => {
-        const browserPanel = findHostBrowserContribution(
+        const browserPanel = resolveHostBrowserContribution(
           pluginPanelsRef.current
         );
-        if (!browserPanel) {
-          parent?.openWebPreview(url);
-          return;
-        }
+        const browserTitle = i18n.t('panels:tabCreation.browser', {
+          defaultValue: 'Browser',
+        });
         onOpenWorkspacePanelRef.current({
           id: `plugin:${browserPanel.pluginId}:${browserPanel.id}`,
           component: PLUGIN_PANEL_COMPONENT,
-          title: 'Browser',
+          title: browserTitle,
           params: {
             pluginId: browserPanel.pluginId,
             contributionId: browserPanel.id,
-            title: 'Browser',
+            title: browserTitle,
             requestedUrl: url ?? null,
           },
         });

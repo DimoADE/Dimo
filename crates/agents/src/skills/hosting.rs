@@ -47,6 +47,7 @@ const BUILTIN_WORKFLOW_PULSE_SKILLS: &[(&str, &str)] = &[
         "pulse-automation-architect",
         include_str!("pulse-automation-architect/SKILL.md"),
     ),
+    ("dimo-browser", include_str!("dimo-browser/SKILL.md")),
 ];
 
 pub(super) fn merge_hosting_destination(
@@ -306,6 +307,11 @@ pub fn sync_bot_home_skills(bot_home: &Path, agent_id: Option<&str>) -> Result<(
     if !host_skill_dir.join("SKILL.md").is_file() {
         sync_host_multi_agent_skill(true)?;
     }
+    if let Some(skills_parent) = host_skill_dir.parent()
+        && !skills_parent.join("dimo-browser").join("SKILL.md").is_file()
+    {
+        let _ = sync_builtin_workflow_pulse_skills();
+    }
     sync_bot_home_skills_with_host_dir(bot_home, agent_id, &host_skill_dir)
 }
 
@@ -324,6 +330,12 @@ pub(super) fn sync_bot_home_skills_with_host_dir(
             HOST_MULTI_AGENT_SKILL_ID.to_owned(),
             host_bot_skill_dir.to_path_buf(),
         );
+    }
+    if let Some(skills_parent) = host_bot_skill_dir.parent() {
+        let browser_skill_dir = skills_parent.join("dimo-browser");
+        if browser_skill_dir.join("SKILL.md").is_file() {
+            desired.insert("dimo-browser".to_owned(), browser_skill_dir);
+        }
     }
 
     let custom_skills_root = bot_home.join("skills");

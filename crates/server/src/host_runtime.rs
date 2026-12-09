@@ -78,6 +78,7 @@ pub struct HostRuntimeParts {
     pub agent_management_runtime: Option<Arc<AgentManagementRuntimeState>>,
     pub conversation_host: Option<Arc<crate::HostPluginConversationHost>>,
     pub delegation_broker: Option<Arc<delegation::DelegationBroker>>,
+    pub browser_service: Option<Arc<browser_host::BrowserService>>,
     pub bots: Option<crate::bot_runtime::BotRuntime>,
 }
 
@@ -140,6 +141,7 @@ impl HostRuntime {
             terminal_bridges.clone(),
             agent_management_runtime.clone(),
             parts.delegation_broker,
+            parts.browser_service,
             parts.bots,
             allow_loopback_outbox,
         );

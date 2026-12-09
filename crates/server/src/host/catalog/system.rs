@@ -860,8 +860,12 @@ pub(super) async fn clear_local_app_data(
             ));
         }
     }
-    domains.capability_broker.reset_browser_host().await;
+    domains.browser_service.reset_local_data().await;
+    let _ = remove_path_if_exists(&domains.data_dir.join("browser-settings.json"));
     let host_data_dir = utils::assets::host_data_dir();
+    if host_data_dir != domains.data_dir {
+        let _ = remove_path_if_exists(&host_data_dir.join("browser-settings.json"));
+    }
     let _ = remove_path_if_exists(&host_data_dir.join("browser-profiles"));
     let _ = remove_path_if_exists(&host_data_dir.join("browser-userdata"));
     let _ = remove_path_if_exists(&utils::assets::profiles_path());

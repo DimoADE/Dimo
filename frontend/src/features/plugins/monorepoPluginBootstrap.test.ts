@@ -114,13 +114,13 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     }
 
     const disabledIds = [
-      'dimo.browser',
+      'dimo-plugin-computer-use',
       'dimo.notes',
       'dimo.kanban-views',
       'dimo.prompt-enhancer',
     ];
-    const browserBundle = getMonorepoPluginBundle('dimo.browser')!;
-    const browserLoadSpy = vi.spyOn(browserBundle, 'loadModule');
+    const cuBundle = getMonorepoPluginBundle('dimo-plugin-computer-use')!;
+    const cuLoadSpy = vi.spyOn(cuBundle, 'loadModule');
 
     try {
       const activated = await bootstrapMonorepoOfficialPlugins({
@@ -135,21 +135,26 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
         expect(isMonorepoPluginModuleLoaded(disabledId)).toBe(false);
         expect(getMonorepoPluginLoadCount(disabledId)).toBe(0);
       }
-      expect(browserLoadSpy).not.toHaveBeenCalled();
-      expect(serviceContainer.has('dimo.browser')).toBe(false);
+      expect(cuLoadSpy).not.toHaveBeenCalled();
+      expect(serviceContainer.has('dimo.computer-use')).toBe(false);
       expect(serviceContainer.has('dimo.notes')).toBe(false);
       expect(serviceContainer.has('dimo.kanban-views')).toBe(false);
       expect(serviceContainer.has('dimo.prompt-enhancer')).toBe(false);
 
-      // 2. Dynamically enabling dimo.browser loads only its module on demand
-      await syncMonorepoPluginRuntime('dimo.browser', true);
-      expect(browserLoadSpy).toHaveBeenCalledTimes(1);
-      expect(isMonorepoPluginModuleLoaded('dimo.browser')).toBe(true);
-      expect(serviceContainer.has('dimo.browser')).toBe(true);
+      // 2. Dynamically enabling dimo-plugin-computer-use loads only its module on demand
+      await syncMonorepoPluginRuntime('dimo-plugin-computer-use', true);
+      expect(cuLoadSpy).toHaveBeenCalledTimes(1);
+      expect(isMonorepoPluginModuleLoaded('dimo-plugin-computer-use')).toBe(
+        true
+      );
+      expect(serviceContainer.has('dimo.computer-use')).toBe(true);
       expect(
-        settingsPageRegistry.get('dimo.browser:browser-settings')?.component
+        settingsPageRegistry.get('dimo-plugin-computer-use:computer-use')
+          ?.component
       ).toBeTypeOf('function');
-      expect(commandRegistry.has('dimo.browser.open-tab')).toBe(true);
+      expect(commandRegistry.has('dimo.computer-use.emergency-stop')).toBe(
+        true
+      );
 
       // Still disabled plugins remain unloaded, and 'notes' panel is not registered
       expect(isMonorepoPluginModuleLoaded('dimo.notes')).toBe(false);
@@ -162,20 +167,24 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
       await syncMonorepoPluginRuntime('dimo.notes', false);
       expect(panelRegistry.has('notes')).toBe(false);
 
-      // 3. Dynamically disabling dimo.browser immediately unloads all its contributions
-      await syncMonorepoPluginRuntime('dimo.browser', false);
-      expect(serviceContainer.has('dimo.browser')).toBe(false);
+      // 3. Dynamically disabling dimo-plugin-computer-use immediately unloads all its contributions
+      await syncMonorepoPluginRuntime('dimo-plugin-computer-use', false);
+      expect(serviceContainer.has('dimo.computer-use')).toBe(false);
       expect(
-        settingsPageRegistry.get('dimo.browser:browser-settings')
+        settingsPageRegistry.get('dimo-plugin-computer-use:computer-use')
       ).toBeUndefined();
-      expect(commandRegistry.has('dimo.browser.open-tab')).toBe(false);
+      expect(commandRegistry.has('dimo.computer-use.emergency-stop')).toBe(
+        false
+      );
 
       // 4. Hot-reloading an official plugin cleanly re-activates it
-      await reloadMonorepoPlugin('dimo.browser', { generation: 2 });
-      expect(serviceContainer.has('dimo.browser')).toBe(true);
-      expect(commandRegistry.has('dimo.browser.open-tab')).toBe(true);
+      await reloadMonorepoPlugin('dimo-plugin-computer-use', { generation: 2 });
+      expect(serviceContainer.has('dimo.computer-use')).toBe(true);
+      expect(commandRegistry.has('dimo.computer-use.emergency-stop')).toBe(
+        true
+      );
     } finally {
-      browserLoadSpy.mockRestore();
+      cuLoadSpy.mockRestore();
     }
   });
 
@@ -192,7 +201,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     const expectedServices = [
       'dimo.plugin-dev',
       'dimo.session-enhance',
-      'dimo.browser',
       'dimo.office',
       'dimo.workflow-creator',
       'dimo.science',
@@ -207,12 +215,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
 
     // Views, Panels, KanbanViews, SettingsPages self-registered by plugins
     expect(
-      settingsPageRegistry.get('dimo.browser:browser-settings')?.component
-    ).toBeTypeOf('function');
-    expect(panelRegistry.get('dimo.browser:browser')?.component).toBeTypeOf(
-      'function'
-    );
-    expect(
       settingsPageRegistry.get('dimo-plugin-computer-use:computer-use')
         ?.component
     ).toBeTypeOf('function');
@@ -226,10 +228,7 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
         .filter((page) => !page.builtin && !page.id.startsWith('builtin:'))
         .map((page) => `${page.pluginId}:${page.id}`)
         .sort()
-    ).toEqual([
-      'dimo-plugin-computer-use:computer-use',
-      'dimo.browser:browser-settings',
-    ]);
+    ).toEqual(['dimo-plugin-computer-use:computer-use']);
     expect(panelRegistry.get('dimo.notes:notes')?.component).toBeTypeOf(
       'function'
     );
@@ -244,7 +243,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     const expectedCommands = [
       'reload-plugins',
       'dimo.session-enhance.toggle-hints',
-      'dimo.browser.open-tab',
       'dimo.office.preview',
       'dimo.workflow-creator.new',
       'dimo.science.configure-domains',
@@ -265,7 +263,6 @@ describe('monorepoPluginBootstrap (Dynamic Lazy Loading & Official Plugins Close
     expect(slashNames).toEqual(
       expect.arrayContaining([
         'plugin-dev',
-        'browse',
         'office-summary',
         'workflow',
         'science-literature',

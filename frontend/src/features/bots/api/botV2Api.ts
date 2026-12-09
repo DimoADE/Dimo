@@ -2,14 +2,29 @@ import { useMemo } from 'react';
 import type {
   BotConnectorBindingRecord,
   BotConnectorOfferDecisionResult,
+  BotInteractionOrigin,
   BotItemRecord,
   BotRecord,
   BotStatus,
   BotWorkerRunRecord,
   ConnectorBindingKind,
+  ConnectorOAuthStartRequest,
+  ConnectorOAuthStartResponse,
+  ConnectorOAuthStatusResponse,
+  ConnectorSetupStartRequest,
+  ConnectorSetupStartResponse,
+  ConnectorTokenConnectRequest,
+  ConnectorTokenConnectResponse,
   CreateBotItemRequest,
   CreateBotRequest,
   DispatchWorkerRequest,
+  GoogleSetupAnswerRequest,
+  GoogleSetupImportKeyRequest,
+  GoogleSetupImportKeyResponse,
+  GoogleSetupSnapshot,
+  GoogleSetupStartOAuthRequest,
+  GoogleSetupStartRequest,
+  GoogleSetupStopRequest,
   ResolveNeedsYouRequest,
   UpdateBotItemRequest,
   UpdateBotRequest,
@@ -79,6 +94,7 @@ export interface PersistedConnectorOffer {
   suggestedAccountId?: string | null;
   suggestedAllowedTools?: string[];
   inheritableByWorkers?: boolean;
+  origin?: BotInteractionOrigin | null;
 }
 
 export interface BotV2CommandMap {
@@ -153,6 +169,50 @@ export interface BotV2CommandMap {
   'bot_v2.connector_offer_decide': {
     args: DecideConnectorOfferInput;
     result: BotConnectorOfferDecisionResult;
+  };
+  'bot_v2.connector_setup_start': {
+    args: ConnectorSetupStartRequest;
+    result: ConnectorSetupStartResponse;
+  };
+  'bot_v2.connector_oauth_start': {
+    args: ConnectorOAuthStartRequest;
+    result: ConnectorOAuthStartResponse;
+  };
+  'bot_v2.connector_oauth_status': {
+    args: { sessionId: string };
+    result: ConnectorOAuthStatusResponse;
+  };
+  'bot_v2.connector_token_connect': {
+    args: ConnectorTokenConnectRequest;
+    result: ConnectorTokenConnectResponse;
+  };
+  'bot_v2.google_setup_get': {
+    args: { botId: string };
+    result: GoogleSetupSnapshot;
+  };
+  'bot_v2.google_setup_start': {
+    args: GoogleSetupStartRequest;
+    result: GoogleSetupSnapshot;
+  };
+  'bot_v2.google_setup_answer': {
+    args: GoogleSetupAnswerRequest;
+    result: GoogleSetupSnapshot;
+  };
+  'bot_v2.google_setup_stop': {
+    args: GoogleSetupStopRequest;
+    result: GoogleSetupSnapshot;
+  };
+  'bot_v2.google_setup_import_key': {
+    args: GoogleSetupImportKeyRequest;
+    result: GoogleSetupImportKeyResponse;
+  };
+  'bot_v2.google_setup_start_oauth': {
+    args: GoogleSetupStartOAuthRequest;
+    result: ConnectorOAuthStartResponse;
+  };
+  'bot_v2.google_setup_check_readiness': {
+    args: { botId: string };
+    result: GoogleSetupSnapshot;
   };
   'bot_v2.chat_ensure': {
     args: { botId: string };
@@ -421,6 +481,87 @@ export function deleteBotChatSession(
   });
 }
 
+export function startGuidedConnectorSetup(
+  transport: BackendTransport,
+  input: ConnectorSetupStartRequest
+): Promise<ConnectorSetupStartResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_setup_start', input);
+}
+
+export function startConnectorOAuth(
+  transport: BackendTransport,
+  input: ConnectorOAuthStartRequest
+): Promise<ConnectorOAuthStartResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_oauth_start', input);
+}
+
+export function getConnectorOAuthStatus(
+  transport: BackendTransport,
+  sessionId: string
+): Promise<ConnectorOAuthStatusResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_oauth_status', {
+    sessionId,
+  });
+}
+
+export function connectConnectorWithToken(
+  transport: BackendTransport,
+  input: ConnectorTokenConnectRequest
+): Promise<ConnectorTokenConnectResponse> {
+  return callBotV2Command(transport, 'bot_v2.connector_token_connect', input);
+}
+
+export function getGoogleSetup(
+  transport: BackendTransport,
+  botId: string
+): Promise<GoogleSetupSnapshot> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_get', { botId });
+}
+
+export function startGoogleSetup(
+  transport: BackendTransport,
+  input: GoogleSetupStartRequest
+): Promise<GoogleSetupSnapshot> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_start', input);
+}
+
+export function answerGoogleSetup(
+  transport: BackendTransport,
+  input: GoogleSetupAnswerRequest
+): Promise<GoogleSetupSnapshot> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_answer', input);
+}
+
+export function stopGoogleSetup(
+  transport: BackendTransport,
+  input: GoogleSetupStopRequest
+): Promise<GoogleSetupSnapshot> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_stop', input);
+}
+
+export function importGoogleSetupKey(
+  transport: BackendTransport,
+  input: GoogleSetupImportKeyRequest
+): Promise<GoogleSetupImportKeyResponse> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_import_key', input);
+}
+
+export function startGoogleSetupOAuth(
+  transport: BackendTransport,
+  input: GoogleSetupStartOAuthRequest
+): Promise<ConnectorOAuthStartResponse> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_start_oauth', input);
+}
+
+export function checkGoogleSetupReadiness(
+  transport: BackendTransport,
+  botId: string
+): Promise<GoogleSetupSnapshot> {
+  return callBotV2Command(transport, 'bot_v2.google_setup_check_readiness', {
+    botId,
+  });
+}
+
 export function getBotMigrationStatus(
   transport: BackendTransport
 ): Promise<BotMigrationStatusResult> {
@@ -467,6 +608,27 @@ export function createBotV2Api(transport: BackendTransport) {
       acceptConnectorOffer(transport, input),
     decideConnectorOffer: (input: DecideConnectorOfferInput) =>
       decideConnectorOffer(transport, input),
+    startGuidedConnectorSetup: (input: ConnectorSetupStartRequest) =>
+      startGuidedConnectorSetup(transport, input),
+    startConnectorOAuth: (input: ConnectorOAuthStartRequest) =>
+      startConnectorOAuth(transport, input),
+    getConnectorOAuthStatus: (sessionId: string) =>
+      getConnectorOAuthStatus(transport, sessionId),
+    connectConnectorWithToken: (input: ConnectorTokenConnectRequest) =>
+      connectConnectorWithToken(transport, input),
+    getGoogleSetup: (botId: string) => getGoogleSetup(transport, botId),
+    startGoogleSetup: (input: GoogleSetupStartRequest) =>
+      startGoogleSetup(transport, input),
+    answerGoogleSetup: (input: GoogleSetupAnswerRequest) =>
+      answerGoogleSetup(transport, input),
+    stopGoogleSetup: (input: GoogleSetupStopRequest) =>
+      stopGoogleSetup(transport, input),
+    importGoogleSetupKey: (input: GoogleSetupImportKeyRequest) =>
+      importGoogleSetupKey(transport, input),
+    startGoogleSetupOAuth: (input: GoogleSetupStartOAuthRequest) =>
+      startGoogleSetupOAuth(transport, input),
+    checkGoogleSetupReadiness: (botId: string) =>
+      checkGoogleSetupReadiness(transport, botId),
     ensureBotChat: (botId: string) => ensureBotChat(transport, botId),
     sendBotChat: (
       botId: string,

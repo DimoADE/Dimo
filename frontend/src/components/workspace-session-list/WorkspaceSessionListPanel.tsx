@@ -449,7 +449,8 @@ function WorkspaceSessionListPanel(_props: IDockviewPanelProps) {
           onViewModeChange={setKanbanSessionListView}
         />
         <div
-          className="min-h-0 flex-1 overflow-y-auto px-0 pb-2 pt-0.5"
+          data-overlay-scrollbar="off"
+          className="workspace-session-list-scroll min-h-0 flex-1 overflow-y-auto px-0 pb-2 pt-0.5"
           onContextMenu={handleBlankContextMenu}
         >
           {!isLoading && visibleSessions.length === 0 && emptyMessage ? (

@@ -100,4 +100,14 @@ describe('file tree chrome', () => {
     expect(css).not.toContain('.astryx-power-search');
     expect(css).toContain('.file-tree-search-input');
   });
+
+  it('hides scrollbars on the file tree list while keeping vertical scrolling', () => {
+    const list = declarationsFor(BASE, '.file-tree-list');
+    const scrollbar = declarationsFor(BASE, '.file-tree-list::-webkit-scrollbar');
+
+    expect(list['overflow-y']?.value).toBe('auto');
+    expect(list['scrollbar-width']?.value).toBe('none');
+    expect(scrollbar.display?.value).toBe('none');
+    expect(scrollbar.width?.value).toBe('0');
+  });
 });

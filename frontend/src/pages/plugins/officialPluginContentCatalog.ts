@@ -137,44 +137,6 @@ export const OFFICIAL_PLUGIN_COMPONENTS: Partial<
       content: 'Computer Use MCP',
     },
   ],
-  browser: [
-    {
-      path: 'app/panels/browser.md',
-      kind: 'app_panel',
-      title: 'Browser',
-      content: 'Browser',
-    },
-    {
-      path: 'app/settings-pages/browser-settings.md',
-      kind: 'settings_page',
-      title: '浏览器',
-      content: '浏览器',
-    },
-    {
-      path: 'app/surfaces/settings.md',
-      kind: 'app_surface',
-      title: '浏览器设置',
-      content: '浏览器设置',
-    },
-    {
-      path: 'app/rail-sections/open.md',
-      kind: 'app_rail_section',
-      title: 'Browser',
-      content: 'Browser',
-    },
-    {
-      path: 'contents/skills/dimo-browser/SKILL.md',
-      kind: 'skill',
-      title: 'Dimo Browser',
-      content: 'Dimo Browser',
-    },
-    {
-      path: 'contents/mcps/browser.json',
-      kind: 'mcp',
-      title: 'Browser',
-      content: 'Browser',
-    },
-  ],
   office: [
     {
       path: 'app/openers/office-file-opener.md',
@@ -732,8 +694,6 @@ const OFFICIAL_COMPONENT_TITLE_KEYS: Record<
 > = {
   'app/settings-pages/computer-use.md': { key: 'computerUse', zh: '电脑控制' },
   'app/status/computer-use-status.md': { key: 'computerUse', zh: '电脑控制' },
-  'app/settings-pages/browser-settings.md': { key: 'browser', zh: '浏览器' },
-  'app/surfaces/settings.md': { key: 'browserSettings', zh: '浏览器设置' },
   'contents/workflows/create-document/workflow.json': {
     key: 'createDocument',
     zh: '创建文档',

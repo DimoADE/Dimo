@@ -28,7 +28,6 @@ url = { workspace = true }
 utils = { path = "../utils" }
 uuid = { workspace = true }
 dimo-plugin-sdk = { path = "../plugin-sdk" }
-browser-host = { path = "../browser-host" }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

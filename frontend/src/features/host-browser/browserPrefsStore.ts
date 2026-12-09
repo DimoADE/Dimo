@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { backendCall } from '@/lib/backendTransport';
+import { backendCall, backendListen } from '@/lib/backendTransport';
+import { BROWSER_HOST_EVENT } from './browserHostEvent';
+import { BUILTIN_BROWSER_PLUGIN_ID } from './hostBrowserEngine';
 
 export type LinkOpenTarget = 'builtin' | 'system' | 'ask';
 export type LinkOpenSource =
@@ -611,66 +613,63 @@ if (typeof window !== 'undefined') {
   });
 }
 
-let inFlightResolvePluginId: Promise<string | null> | null = null;
-let inFlightLoad: {
-  pluginId: string;
-  promise: Promise<BrowserPrefsSnapshot>;
-} | null = null;
-let loadedPluginId: string | null = null;
+let hostSettingsListenerStarted = false;
+let hostSettingsListenerGen = 0;
+let hostSettingsUnlisten: (() => void) | null = null;
+function ensureHostSettingsListener(): void {
+  if (hostSettingsListenerStarted || typeof window === 'undefined') return;
+  hostSettingsListenerStarted = true;
+  const gen = ++hostSettingsListenerGen;
+  void backendListen<{ kind?: string; settings?: unknown }>(
+    BROWSER_HOST_EVENT,
+    (payload) => {
+      if (gen !== hostSettingsListenerGen) return;
+      if (
+        payload?.kind === 'settings.updated' &&
+        payload.settings &&
+        typeof payload.settings === 'object'
+      ) {
+        const normalized = normalizeBrowserSettings(payload.settings);
+        writeCachedSettings(normalized);
+        setState({ settings: normalized });
+      }
+    }
+  )
+    .then((unlisten) => {
+      if (gen !== hostSettingsListenerGen) {
+        unlisten();
+      } else {
+        hostSettingsUnlisten = unlisten;
+      }
+    })
+    .catch(() => {
+      if (gen === hostSettingsListenerGen) {
+        hostSettingsListenerStarted = false;
+      }
+    });
+}
+
+let inFlightLoad: Promise<BrowserPrefsSnapshot> | null = null;
+let loadedOnce = false;
 
 export async function resolveHostBrowserPluginId(
   explicitPluginId?: string | null
 ): Promise<string | null> {
-  if (explicitPluginId) {
-    if (state.pluginId !== explicitPluginId) {
-      setState({ pluginId: explicitPluginId });
-    }
-    return explicitPluginId;
+  const id = explicitPluginId?.trim() || BUILTIN_BROWSER_PLUGIN_ID;
+  if (state.pluginId !== id) {
+    setState({ pluginId: id });
   }
-  if (state.pluginId) return state.pluginId;
-  if (inFlightResolvePluginId) return inFlightResolvePluginId;
-  inFlightResolvePluginId = (async () => {
-    try {
-      const catalog = await backendCall<{
-        items?: Array<{ pluginId: string; metadata?: unknown }>;
-      }>('plugin_contribution_catalog');
-      const match = (catalog?.items ?? []).find((item) => {
-        const meta =
-          item.metadata && typeof item.metadata === 'object'
-            ? (item.metadata as Record<string, unknown>)
-            : {};
-        return meta.engine === 'host-browser';
-      });
-      if (match?.pluginId) {
-        setState({ pluginId: match.pluginId });
-        return match.pluginId;
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      inFlightResolvePluginId = null;
-    }
-    return null;
-  })();
-  return inFlightResolvePluginId;
+  return id;
 }
 
 export async function dispatchHostBrowser<T = unknown>(
   operation: string,
   input: Record<string, unknown> = {},
-  explicitPluginId?: string | null
+  _explicitPluginId?: string | null
 ): Promise<T> {
-  const pluginId = await resolveHostBrowserPluginId(explicitPluginId);
-  if (!pluginId) {
-    throw new Error('Host browser plugin is not enabled');
-  }
-  return backendCall<T>('plugin_invoke_contribution', {
-    pluginId,
-    handler: 'browser.dispatch',
-    input: {
-      operation,
-      input,
-    },
+  return backendCall<T>('browser.dispatch', {
+    operation,
+    input,
   });
 }
 
@@ -678,19 +677,14 @@ export async function loadBrowserPrefs(
   explicitPluginId?: string | null,
   options?: { force?: boolean }
 ): Promise<BrowserPrefsSnapshot> {
-  const pluginId = await resolveHostBrowserPluginId(explicitPluginId);
-  if (!pluginId) {
-    if (state.loading) {
-      setState({ loading: false });
-    }
-    return state;
-  }
+  ensureHostSettingsListener();
+  const pluginId = explicitPluginId?.trim() || BUILTIN_BROWSER_PLUGIN_ID;
 
-  if (!options?.force && loadedPluginId === pluginId) {
+  if (!options?.force && loadedOnce) {
     return state;
   }
-  if (!options?.force && inFlightLoad?.pluginId === pluginId) {
-    return inFlightLoad.promise;
+  if (!options?.force && inFlightLoad) {
+    return inFlightLoad;
   }
 
   const run = (async (): Promise<BrowserPrefsSnapshot> => {
@@ -699,38 +693,21 @@ export async function loadBrowserPrefs(
     let loadedFromBackend = false;
 
     try {
-      const detail = await backendCall<{ config?: Record<string, unknown> }>(
-        'plugin_product_detail',
-        { pluginId }
-      );
-      loadedFromBackend = true;
-      if (detail?.config && typeof detail.config === 'object') {
-        merged = normalizeBrowserSettings({ ...merged, ...detail.config });
-      }
-    } catch {
-      /* fallback to cached or host state */
-    }
-
-    try {
-      const hostSettings = await dispatchHostBrowser<Record<string, unknown>>(
-        'settings.get',
-        {},
-        pluginId
+      const hostSettings = await backendCall<Record<string, unknown>>(
+        'browser.settings_get'
       );
       loadedFromBackend = true;
       if (hostSettings && typeof hostSettings === 'object') {
         merged = normalizeBrowserSettings({ ...merged, ...hostSettings });
       }
     } catch {
-      /* keep merged */
+      /* fallback to cached state */
     }
 
     let capabilities = state.capabilities;
     try {
-      capabilities = await dispatchHostBrowser<BrowserCapabilities>(
-        'capabilities',
-        {},
-        pluginId
+      capabilities = await backendCall<BrowserCapabilities>(
+        'browser.capabilities'
       );
       loadedFromBackend = true;
     } catch {
@@ -739,7 +716,7 @@ export async function loadBrowserPrefs(
 
     writeCachedSettings(merged);
     if (loadedFromBackend) {
-      loadedPluginId = pluginId;
+      loadedOnce = true;
     }
     setState({
       pluginId,
@@ -749,18 +726,18 @@ export async function loadBrowserPrefs(
     });
     return state;
   })().finally(() => {
-    if (inFlightLoad?.promise === run) {
+    if (inFlightLoad === run) {
       inFlightLoad = null;
     }
   });
 
-  inFlightLoad = { pluginId, promise: run };
+  inFlightLoad = run;
   return run;
 }
 
 export async function updateBrowserPrefs(
   patch: Partial<BrowserSettings>,
-  explicitPluginId?: string | null
+  _explicitPluginId?: string | null
 ): Promise<BrowserSettings> {
   const next = normalizeBrowserSettings({
     ...state.settings,
@@ -772,30 +749,15 @@ export async function updateBrowserPrefs(
   writeCachedSettings(next);
   setState({ settings: next });
 
-  const pluginId = await resolveHostBrowserPluginId(explicitPluginId);
-  if (!pluginId) return next;
-
   try {
-    await backendCall('plugin_save_config', {
-      pluginId,
-      config: next as unknown as Record<string, unknown>,
-    });
-  } catch {
-    /* ignore config file write error if worker sync succeeds */
-  }
-
-  try {
-    const saved = await dispatchHostBrowser<Record<string, unknown>>(
-      'settings.set',
-      next as unknown as Record<string, unknown>,
-      pluginId
+    const saved = await backendCall<Record<string, unknown>>(
+      'browser.settings_update',
+      next as unknown as Record<string, unknown>
     );
     const normalized = normalizeBrowserSettings(saved);
     writeCachedSettings(normalized);
-    const capabilities = await dispatchHostBrowser<BrowserCapabilities>(
-      'capabilities',
-      {},
-      pluginId
+    const capabilities = await backendCall<BrowserCapabilities>(
+      'browser.capabilities'
     ).catch(() => state.capabilities);
     setState({ settings: normalized, capabilities });
     return normalized;
@@ -822,13 +784,6 @@ export async function createBrowserProfile(
     explicitPluginId
   );
   await loadBrowserPrefs(explicitPluginId, { force: true });
-  const pluginId = await resolveHostBrowserPluginId(explicitPluginId);
-  if (pluginId) {
-    await backendCall('plugin_save_config', {
-      pluginId,
-      config: state.settings as unknown as Record<string, unknown>,
-    }).catch(() => {});
-  }
   return created;
 }
 
@@ -845,13 +800,6 @@ export async function removeBrowserProfile(
 ): Promise<void> {
   await dispatchHostBrowser('profile.remove', { profileId }, explicitPluginId);
   await loadBrowserPrefs(explicitPluginId, { force: true });
-  const pluginId = await resolveHostBrowserPluginId(explicitPluginId);
-  if (pluginId) {
-    await backendCall('plugin_save_config', {
-      pluginId,
-      config: state.settings as unknown as Record<string, unknown>,
-    }).catch(() => {});
-  }
 }
 
 export type ResolvedLinkDecision = 'builtin' | 'system' | 'ask' | 'block';
@@ -897,9 +845,12 @@ export function resolveSiteRuleAction(
 }
 
 export function resetBrowserPrefsForTests(): void {
-  inFlightResolvePluginId = null;
   inFlightLoad = null;
-  loadedPluginId = null;
+  loadedOnce = false;
+  hostSettingsListenerGen += 1;
+  hostSettingsListenerStarted = false;
+  hostSettingsUnlisten?.();
+  hostSettingsUnlisten = null;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(STORAGE_KEY);

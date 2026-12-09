@@ -301,6 +301,8 @@ async fn append_imported_history_events(
                     ConversationEvent::UserTurnCreated {
                         blocks,
                         workflow_refs: Vec::new(),
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                     &format!("import-user-{index}"),
                 )

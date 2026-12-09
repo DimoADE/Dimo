@@ -38,12 +38,6 @@ const MONOREPO_PLUGIN_DESCRIPTORS: readonly MonorepoPluginDescriptor[] = [
     loader: () => import('../../../../plugins/session-enhance/app/main.js'),
   },
   {
-    dirName: 'browser',
-    name: 'Browser',
-    version: '2.0.0',
-    loader: () => import('../../../../plugins/browser/app/main.js'),
-  },
-  {
     dirName: 'office',
     name: 'Office Suite',
     version: '2.0.0',

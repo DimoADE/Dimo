@@ -1269,8 +1269,8 @@ mod tests {
                 .expect("connect_with");
             agent_task.abort();
 
-            let rpcs = recorded_rpcs.lock().unwrap();
             let snapshot = runner.session_controls_snapshot(session_id).await;
+            let rpcs = recorded_rpcs.lock().unwrap();
             assert_eq!(snapshot.current_mode.as_deref(), Some("plan"));
 
             if legacy_modes_only {

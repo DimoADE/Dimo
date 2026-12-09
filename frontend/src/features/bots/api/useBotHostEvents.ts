@@ -127,9 +127,15 @@ export function applyBotHostEventToCache(
         void queryClient.invalidateQueries({
           queryKey: ['group_v2', 'items', event.groupId],
         });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'interactive_cards', event.groupId],
+        });
       } else {
         void queryClient.invalidateQueries({
           queryKey: ['group_v2', 'items'],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'interactive_cards'],
         });
       }
       return;
@@ -241,11 +247,45 @@ export function applyBotHostEventToCache(
         void queryClient.invalidateQueries({
           queryKey: ['group_v2', 'usage_summary', event.groupId],
         });
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'interactive_cards', event.groupId],
+        });
       }
+      void queryClient.invalidateQueries({
+        queryKey: ['group_v2', 'member_turn_detail'],
+      });
       return;
     }
 
     case 'bot_connector_offer_emitted':
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'connector_offers', event.offer.botId],
+      });
+      if (event.groupId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'interactive_cards', event.groupId],
+        });
+      }
+      return;
+
+    case 'bot_google_setup_updated':
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'google_setup', event.botId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'connector_offers', event.botId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.connectorBindings('bot', event.botId),
+      });
+      if (event.groupId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['group_v2', 'interactive_cards', event.groupId],
+        });
+      }
+      return;
+
+    case 'internal_wake_failed':
       return;
   }
 }
@@ -320,6 +360,8 @@ function acquireSharedHostEventSubscription(
 
           if (
             payload.kind === 'bot_connector_offer_emitted' &&
+            !payload.groupId &&
+            payload.offer.origin?.kind !== 'group_chat' &&
             (!activeBotId || payload.offer.botId === activeBotId)
           ) {
             handleOffer?.(payload.offer);

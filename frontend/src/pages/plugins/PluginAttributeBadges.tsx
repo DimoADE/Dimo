@@ -27,11 +27,6 @@ const OFFICIAL_PLUGIN_TELEMETRY: Record<
     trend: number[];
   }
 > = {
-  browser: {
-    installs: 298,
-    repo: 'DimoADE/Dimo-plugin-browser',
-    trend: [112, 134, 151, 169, 188, 205, 224, 241, 258, 272, 286, 298],
-  },
   computerUse: {
     installs: 283,
     repo: ['DimoADE/Dimo-plugin', 'computer-use'].join('-'),

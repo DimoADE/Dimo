@@ -442,7 +442,7 @@ impl HeadlessServer {
         } else {
             None
         };
-        let mut capability_broker = plugins::HostCapabilityBroker::with_hosts_and_prompts(
+        let capability_broker = plugins::HostCapabilityBroker::with_hosts_and_prompts(
             plugin_control_plane.clone(),
             preview_host.clone(),
             provider_preset_host,
@@ -451,18 +451,30 @@ impl HeadlessServer {
         )
         .with_conversation_host(conversation_host.clone())
         .with_collaboration_host(collaboration_host.clone());
-        if let Some(ref bridge) = desktop_browser_bridge {
-            let browser_service = Arc::new(browser_host::BrowserService::with_data_dir(
+        let browser_service = if let Some(ref bridge) = desktop_browser_bridge {
+            let service = Arc::new(browser_host::BrowserService::with_data_dir(
                 bridge.clone(),
                 true,
                 Some(config.data_dir.clone()),
             ));
-            bridge.attach_service(&browser_service);
-            capability_broker = capability_broker.with_browser_host(browser_service);
-        }
+            bridge.attach_service(&service);
+            service
+        } else {
+            Arc::new(browser_host::BrowserService::with_data_dir(
+                Arc::new(browser_host::UnavailableNative),
+                false,
+                Some(config.data_dir.clone()),
+            ))
+        };
+        crate::host::catalog::browser::load_or_migrate_browser_settings(
+            &config.data_dir,
+            &browser_service,
+        );
+        crate::product_mcp::attach_product_mcp_browser_service(browser_service.clone()).await;
         let capability_broker = Arc::new(capability_broker);
-        let host_call = plugins::PluginHostCall::new(
-            capability_broker.clone() as Arc<dyn plugins::CapabilityBroker>
+        let host_call = plugins::PluginHostCall::with_state_dir(
+            capability_broker.clone() as Arc<dyn plugins::CapabilityBroker>,
+            config.data_dir.join("plugins").join("host-call"),
         );
         if let Err(error) = host_call.clone().bind_loopback().await {
             tracing::warn!(%error, "plugin host.call loopback is unavailable");
@@ -550,6 +562,7 @@ impl HeadlessServer {
             plugin_control_plane: plugin_control_plane.clone(),
             worker_runtime: worker_runtime.clone(),
             capability_broker: capability_broker.clone(),
+            host_call: host_call.clone(),
             delegation_broker: delegation_broker.clone(),
             deployment: deployment.clone(),
             data_dir: config.data_dir.clone(),
@@ -639,6 +652,7 @@ impl HeadlessServer {
                 agent_management_runtime: None,
                 conversation_host: Some(conversation_host),
                 delegation_broker: Some(delegation_broker.clone()),
+                browser_service: Some(browser_service),
                 bots: Some(bots.clone()),
             },
             config.allow_loopback_outbox_for_tests,
@@ -651,8 +665,12 @@ impl HeadlessServer {
         } else {
             None
         };
-        bots.attach_wave3_hooks(host.events.clone(), initial_relay_url)
-            .await;
+        bots.attach_wave3_hooks(
+            host.events.clone(),
+            initial_relay_url,
+            Some(host.domains.pulse_engine.clone()),
+        )
+        .await;
         if let Err(error) =
             bots::BotV2Migrator::migrate_legacy_bots_and_groups(bots.migrator.as_ref()).await
         {
@@ -1193,6 +1211,7 @@ struct PluginStartupContext {
     plugin_control_plane: Arc<PluginControlPlane>,
     worker_runtime: Arc<plugins::PluginWorkerRuntimeProvider>,
     capability_broker: Arc<plugins::HostCapabilityBroker>,
+    host_call: Arc<plugins::PluginHostCall>,
     delegation_broker: Arc<delegation::DelegationBroker>,
     deployment: Arc<LocalDeployment>,
     data_dir: PathBuf,
@@ -1303,6 +1322,13 @@ async fn initialize_plugins_and_runtime(
     {
         tracing::warn!(%error, "official product runtime sync failed");
     }
+    crate::host::plugin_projections::refresh_enabled_plugin_mcp_projections(
+        ctx.deployment.db(),
+        &ctx.plugin_control_plane,
+        &ctx.worker_runtime,
+        &ctx.host_call,
+    )
+    .await;
     Ok(())
 }
 

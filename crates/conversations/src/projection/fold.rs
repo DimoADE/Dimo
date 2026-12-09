@@ -49,13 +49,23 @@ impl ProjectionFold {
         let mut assistant_emit: Option<AssistantEmit> = None;
 
         match event {
-            ConversationEvent::UserTurnCreated { blocks, .. } => {
+            ConversationEvent::UserTurnCreated {
+                blocks,
+                visibility,
+                ..
+            } => {
                 if let Some(turn_id) = record.turn_id {
                     ensure_turn(turns, turn_order, turn_id, record);
                     let turn = turns.get_mut(&turn_id).expect("turn exists");
                     turn.user_revision = record.sequence;
                     turn.revision = record.sequence;
-                    turn.user.blocks = content_blocks_from_input(&blocks, true);
+                    if visibility == agents::ConversationInputVisibility::InternalEvent {
+                        turn.is_internal_event = true;
+                        turn.user.blocks.clear();
+                    } else {
+                        turn.is_internal_event = false;
+                        turn.user.blocks = content_blocks_from_input(&blocks, true);
+                    }
                     touched_turn_rows = Some(TouchedTurnRows::ChangedAt(turn_id, record.sequence));
                 }
                 self.side_row_turns
@@ -697,6 +707,9 @@ pub(crate) struct ProjectedTurn {
     /// Count of internal messages already emitted for `trailing_raw_text`.
     #[serde(default)]
     pub(super) emitted_internal_count: usize,
+    /// True when this turn was created by a hidden protocol-level internal event wake.
+    #[serde(default)]
+    pub(super) is_internal_event: bool,
     #[serde(skip)]
     pub(super) internal_scan_cursor: agents::conversation::InternalMessageScanCursor,
 }
@@ -798,6 +811,7 @@ pub(super) fn ensure_turn(
             usage_announced: false,
             trailing_raw_text: String::new(),
             emitted_internal_count: 0,
+            is_internal_event: false,
             internal_scan_cursor: Default::default(),
         },
     );

@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -14,6 +15,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { BotStatus } from 'shared/types';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import '@/features/collaboration/collaboration.css';
 import { cn } from '@/lib/utils';
 
@@ -63,26 +65,35 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
   testId = 'floating-glass-capsule',
 }: FloatingGlassCapsuleProps) {
   const { t } = useTranslation('bots');
+  const headerSlot = useCanvasPanelHeaderSlot();
+  const inHeader = headerSlot !== null;
   const [expanded, setExpanded] = useState(false);
+  const [headerCollapsed, setHeaderCollapsed] = useState(false);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const prevActiveSectionRef = useRef<GlassCapsuleSectionId | null>(
     activeSection
   );
 
   useEffect(() => {
-    if (prevActiveSectionRef.current !== null && activeSection === null) {
+    if (
+      !inHeader &&
+      prevActiveSectionRef.current !== null &&
+      activeSection === null
+    ) {
       setExpanded(false);
     }
     prevActiveSectionRef.current = activeSection;
-  }, [activeSection]);
+  }, [activeSection, inHeader]);
 
-  const isExpanded = expanded || activeSection !== null;
+  const isExpanded = inHeader
+    ? !headerCollapsed || activeSection !== null
+    : expanded || activeSection !== null;
 
   useEffect(() => {
     if (!isExpanded) return;
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (activeSection !== null) return;
+      if (inHeader || activeSection !== null) return;
       const node = capsuleRef.current;
       if (node && !node.contains(event.target as Node)) {
         setExpanded(false);
@@ -93,8 +104,10 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
       if (event.key !== 'Escape') return;
       if (activeSection !== null) {
         onSelectSection(null);
-        setExpanded(false);
-      } else if (expanded) {
+        if (!inHeader) {
+          setExpanded(false);
+        }
+      } else if (!inHeader && expanded) {
         setExpanded(false);
       }
     };
@@ -105,25 +118,41 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeSection, expanded, isExpanded, onSelectSection]);
+  }, [activeSection, expanded, inHeader, isExpanded, onSelectSection]);
 
   const handleAvatarClick = () => {
     if (activeSection !== null) {
       onSelectSection(null);
-      setExpanded(false);
+      if (inHeader) {
+        setHeaderCollapsed(false);
+      } else {
+        setExpanded(false);
+      }
       return;
     }
-    setExpanded((prev) => !prev);
+    if (inHeader) {
+      setHeaderCollapsed((prev) => !prev);
+    } else {
+      setExpanded((prev) => !prev);
+    }
   };
 
   const handleTabClick = (section: GlassCapsuleSectionId) => {
     if (activeSection === section) {
       onSelectSection(null);
-      setExpanded(false);
+      if (inHeader) {
+        setHeaderCollapsed(false);
+      } else {
+        setExpanded(false);
+      }
       return;
     }
     onSelectSection(section);
-    setExpanded(true);
+    if (inHeader) {
+      setHeaderCollapsed(false);
+    } else {
+      setExpanded(true);
+    }
   };
 
   const avatarAriaLabel =
@@ -135,13 +164,21 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
     ? ({ '--bot-capsule-accent': titleColor } as CSSProperties)
     : undefined;
 
-  return (
-    <div className="bot-glass-capsule-anchor">
+  const capsuleNode = (
+    <div
+      className={cn('bot-glass-capsule-anchor', inHeader && 'is-in-header')}
+      data-placement={inHeader ? 'header' : 'floating'}
+    >
       <div
         ref={capsuleRef}
         data-testid={testId}
         data-expanded={isExpanded ? 'true' : 'false'}
-        className={cn('bot-glass-capsule', isExpanded && 'is-expanded')}
+        data-placement={inHeader ? 'header' : 'floating'}
+        className={cn(
+          'bot-glass-capsule',
+          isExpanded && 'is-expanded',
+          inHeader && 'is-in-header nodrag nopan'
+        )}
       >
         <button
           type="button"
@@ -197,6 +234,7 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
               role="tablist"
               aria-label={t('capsule.tabsAria', { name: title })}
               className="bot-glass-capsule-nav"
+              data-overlay-scrollbar="off"
             >
               {CAPSULE_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -232,4 +270,6 @@ export const FloatingGlassCapsule = memo(function FloatingGlassCapsule({
       </div>
     </div>
   );
+
+  return headerSlot ? createPortal(capsuleNode, headerSlot) : capsuleNode;
 });

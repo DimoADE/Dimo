@@ -21,6 +21,7 @@ import { StatusNoticeActorChip } from '@/components/tasks/follow-up/StatusNotice
 import { describeReset } from '@/components/kanban/planUsageFormat';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
+import { getErrorMessage } from '@/lib/modals';
 import { stripInternalErrorPrefixes } from '@/features/conversation/sessionNoticeCopy';
 import {
   ConversationStatusDetailsContent,
@@ -59,6 +60,7 @@ export function TurnErrorCard({
   const detailsId = useId();
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const view = describeError(error, t);
+  const showPlanUsage = shouldShowPlanUsage(error);
 
   useEffect(() => {
     setDetailsExpanded(false);
@@ -75,7 +77,20 @@ export function TurnErrorCard({
     const action = showRebind ? onRebind : onReload;
     if (!action) return;
     setReloading(true);
-    void Promise.resolve(action()).finally(() => setReloading(false));
+    void Promise.resolve(action())
+      .then((result) => {
+        if (result === false) return;
+        onDismiss?.();
+        toast.success(
+          showRebind
+            ? t('turnErrorCard.sessionRebound')
+            : t('turnErrorCard.sessionRestored')
+        );
+      })
+      .catch((err: unknown) => {
+        toast.error(getErrorMessage(err));
+      })
+      .finally(() => setReloading(false));
   };
 
   const handleRetry = () => {
@@ -194,7 +209,7 @@ export function TurnErrorCard({
             </div>
           </ConversationStatusDetailsContent>
         ) : null}
-        <PlanUsageAside usage={error.plan_usage} />
+        {showPlanUsage ? <PlanUsageAside usage={error.plan_usage} /> : null}
       </div>
     );
   }
@@ -219,7 +234,7 @@ export function TurnErrorCard({
               {view.summary}
             </div>
           ) : null}
-          <PlanUsageAside usage={error.plan_usage} />
+          {showPlanUsage ? <PlanUsageAside usage={error.plan_usage} /> : null}
           {view.technicalDetail ? (
             <div className="mt-1.5">
               <ConversationStatusDetailsTrigger
@@ -524,6 +539,17 @@ function describeError(error: ConversationError, t: TFunction): ErrorView {
         canReload: false,
         canRebind: false,
       };
+    case 'session_busy':
+      return {
+        title: t('turnErrorCard.sessionBusyTitle'),
+        summary: t('turnErrorCard.sessionBusyDetail'),
+        technicalDetail,
+        tone: 'error',
+        icon: <TriangleAlert className="h-4 w-4" />,
+        canRetry: true,
+        canReload: true,
+        canRebind: false,
+      };
     case 'acp_session_not_bound':
       return {
         title: t('turnErrorCard.sessionNotBoundTitle'),
@@ -734,6 +760,12 @@ function errorKind(error: ConversationError): ConversationTurnErrorKind {
     default:
       return 'unknown';
   }
+}
+
+function shouldShowPlanUsage(error: ConversationError): boolean {
+  if (errorKind(error) === 'rate_limited') return true;
+  const normalizedCode = error.code?.trim().toLowerCase() || null;
+  return Boolean(normalizedCode && BILLING_QUOTA_CODES.has(normalizedCode));
 }
 
 function PlanUsageAside({ usage }: { usage?: AgentPlanUsage | null }) {

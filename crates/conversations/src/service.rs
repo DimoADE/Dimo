@@ -507,6 +507,10 @@ pub struct ConversationStartTurnInput {
     pub collaboration_origin: Option<agents::CollaborationSpaceOrigin>,
     /// Selected provider instance (`provider_instances.instance_id`) for multi-instance routing.
     pub provider_instance_id: Option<String>,
+    /// Whether this turn renders a visible user bubble or is a silent internal event wake.
+    pub visibility: agents::ConversationInputVisibility,
+    /// Structured discriminator for `visibility == InternalEvent`.
+    pub internal_event_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]

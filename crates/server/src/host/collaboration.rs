@@ -12,7 +12,7 @@ use conversations::collaboration::{self, DeliveryContext};
 use db::{DbPool, models::collaboration_host_store::CollaborationHostStore};
 use delegation::InMemoryCompanionFeatures;
 use plugins::{CollaborationHost, CollaborationHostError};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::host::events::{COLLABORATION_SPACE_CHANGED_EVENT, HostEventBus};
 

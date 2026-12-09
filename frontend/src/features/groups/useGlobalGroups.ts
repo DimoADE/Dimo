@@ -14,6 +14,7 @@ import type {
   BotStatus,
   GroupChatSessionEnsureResult,
   GroupGovernanceMode,
+  GroupInteractiveCardsSnapshot,
   GroupMemberRole,
   GroupMembershipV2Record,
   GroupSpaceV2Record,
@@ -105,6 +106,7 @@ export interface GroupChatMessageRecord {
   routedBotIds: string[];
   dispatchedTurns: GroupDispatchedTurn[];
   createdAt: string;
+  isInternalEvent?: boolean;
 }
 
 export const GOVERNANCE_MODE_OPTIONS: Array<{
@@ -158,6 +160,8 @@ export const globalGroupsQueryKeys = {
     ['group_v2', 'home_file', groupId, path] as const,
   usageSummary: (groupId: string) =>
     ['group_v2', 'usage_summary', groupId] as const,
+  interactiveCards: (groupId: string) =>
+    ['group_v2', 'interactive_cards', groupId] as const,
 };
 
 export function useGlobalGroups(status?: BotStatus) {
@@ -358,6 +362,41 @@ export function useGroupSharedItems(
       }
       const result = await transport.call('group_v2.items_list', args);
       return (result ?? []) as BotItemRecord[];
+    },
+  });
+}
+
+export function useGroupInteractiveCards(groupId: string | null) {
+  const transport = useBackendTransport();
+  return useQuery({
+    queryKey: globalGroupsQueryKeys.interactiveCards(groupId ?? ''),
+    enabled: Boolean(groupId),
+    queryFn: async () => {
+      try {
+        const result = (await transport.call('group_v2.interactive_cards_list', {
+          groupId,
+        })) as GroupInteractiveCardsSnapshot | null | undefined;
+        return {
+          groupId: result?.groupId ?? groupId ?? '',
+          offers: Array.isArray(result?.offers) ? result.offers : [],
+          googleSetupSnapshots: Array.isArray(result?.googleSetupSnapshots)
+            ? result.googleSetupSnapshots
+            : [],
+          needsYouItems: Array.isArray(result?.needsYouItems)
+            ? result.needsYouItems
+            : [],
+        } satisfies GroupInteractiveCardsSnapshot;
+      } catch (error) {
+        if (isUnsupportedCommandError(error)) {
+          return {
+            groupId: groupId ?? '',
+            offers: [],
+            googleSetupSnapshots: [],
+            needsYouItems: [],
+          } satisfies GroupInteractiveCardsSnapshot;
+        }
+        throw error;
+      }
     },
   });
 }

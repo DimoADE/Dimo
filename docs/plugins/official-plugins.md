@@ -1,28 +1,19 @@
 # Dimo 官方插件全景
 
-遵循 [ADR-0069（一切皆插件）](../adr/0069-everything-is-a-plugin-platform.md)，Dimo 的 **14 个官方插件**源码全部位于仓库 [`plugins/`](../../plugins/) 目录，与第三方插件共享完全相同的公开 `@dimoai/plugin-sdk`（v2.0.0）、Package v4 清单规范与 **23 类贡献点**（实时绑定清单见 [`contract-bindings.md`](contract-bindings.md)，CI 通过 `pnpm run plugin:no-privilege` 强校验宿主零官方插件 ID 特判）。
+遵循 [ADR-0069（一切皆插件）](../adr/0069-everything-is-a-plugin-platform.md)，Dimo 的 **13 个官方插件**源码全部位于仓库 [`plugins/`](../../plugins/) 目录，与第三方插件共享完全相同的公开 `@dimoai/plugin-sdk`（v2.0.0）、Package v4 清单规范与 **23 类贡献点**（实时绑定清单见 [`contract-bindings.md`](contract-bindings.md)，CI 通过 `pnpm run plugin:no-privilege` 强校验宿主零官方插件 ID 特判）。
 
 ## 分发与生效规则
 
 - **官方市场与仓库登记**：仓库根 [`dimo-plugin.json`](../../dimo-plugin.json) 登记了通过 [官方插件市场](https://dimo-ai.com/marketplace/) 与独立 GitHub Release 分发的核心官方包；Host 优先从市场拉取，离线时回退至发行包快照缓存，并支持本地 `.vxp` 导入或 `dimo plugin add --dev` 链接源码目录。
 - **能力等价官方插件（Capability-Parity）**：面向高频工作台体验的等价官方插件按当前 Host 版本的固化白名单自动安装并默认启用，用户可随时禁用或卸载。
 - **生效双轨（Dual Activation）**：UI 面板、主题、右键菜单与 Provider 接缝**启用立即生效、禁用原子撤下**；向 Agent 注入的 **Skill 与 MCP 仅对启用后新开或重新绑定的会话生效**。
-- **单层独立**：14 个官方插件彼此完全独立，不存在插件依赖插件；关闭任一插件按反序回收其当前激活代（Activation Generation）。
+- **单层独立**：13 个官方插件彼此完全独立，不存在插件依赖插件；关闭任一插件按反序回收其当前激活代（Activation Generation）。
 
 ---
 
 ## 一、核心官方插件（`dimo-plugin.json` 官方市场分类）
 
-### 1. 内置浏览器（`dimo.browser`）
-
-- **源码**：[`plugins/browser`](../../plugins/browser)
-- **定位**：带持久化 Cookie Profile、页面元素移交（DOM Handoff）与可选 Agent 自动化工具的工作台内置浏览器。
-- **核心能力**：
-  - 在 Dockview / 空间画布内打开多实例持久化登录态网页或本地开发预览，支持 `app.panel`、`app.rail.section` 与独立 `app.settings.page`；
-  - 点选页面 DOM 元素，将组件层级、选择器、Computed CSS 与局部截图直接注入会话输入框；
-  - 按需向新开 Agent 会话注入受控页面读取与交互 MCP 工具（支持按 Origin 记住分享级别与 JS 执行审批）。
-
-### 2. Dimo Office（`dimo.office`）
+### 1. Dimo Office（`dimo.office`）
 
 - **源码**：[`plugins/office`](../../plugins/office)
 - **定位**：在 Dimo 中创建、编辑、分析和实时预览 `DOCX`、`XLSX` 与 `PPTX` 文件。

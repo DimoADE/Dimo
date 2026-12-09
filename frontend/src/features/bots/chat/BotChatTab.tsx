@@ -8,24 +8,19 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
-  AlertTriangle,
   Archive,
-  Check,
   ChevronDown,
-  ExternalLink,
   History,
   MessageSquare,
   MessageSquarePlus,
   PauseCircle,
   Play,
-  Plug,
   RotateCcw,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   AgentElicitationResponse,
@@ -38,10 +33,13 @@ import type {
   ConversationQuestionRequest,
   DbConversationDetail,
   ExecutorProfileId,
+  GoogleSetupCardEntry,
+  GoogleSetupSnapshot,
 } from 'shared/types';
 import { AgentIcon } from '@/components/agents/AgentIcon';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
 import type { ProductContextMenuItem } from '@/components/context-menu/contextMenuTypes';
+import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
 import { ConversationSelectionToolbar } from '@/components/NormalizedConversation/ConversationSelectionToolbar';
 import {
   PermissionRequestStack,
@@ -52,7 +50,6 @@ import type { ConversationMessageNavEntry } from '@/components/NormalizedConvers
 import { AgentQuestionCard } from '@/components/tasks/follow-up/AgentQuestionCard';
 import { useComposerContextUsage } from '@/components/tasks/follow-up/composerContextUsage';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { CollaborationStatusDot } from '@/features/collaboration/CollaborationStatusDot';
 import {
@@ -76,13 +73,10 @@ import { cn } from '@/lib/utils';
 import {
   botV2Keys,
   formatCompactRelativeTime,
-  translateConnectorKind,
   useBotChatSessionsQuery,
   useBotItemsQuery,
-  useBotV2Api,
   useDeleteBotChatSessionMutation,
   useNewBotChatSessionMutation,
-  useResolveNeedsYouMutation,
   useSwitchBotChatSessionMutation,
   useUpdateBotMutation,
   type BotItemWithWorkers,
@@ -94,8 +88,9 @@ import {
 } from '../api/botAvatarStore';
 import {
   decideConnectorOffer,
+  getGoogleSetup,
   listConnectorOffers,
-  type AcceptConnectorOfferInput,
+  startGoogleSetup,
   type PersistedConnectorOffer,
 } from '../api/botV2Api';
 import { copyText, sessionStatusTone } from '../lib/botUiUtils';
@@ -104,7 +99,12 @@ import {
   parseDimoConversationLinks,
   type ParsedMessageSegment,
 } from './BotChatMessageRow';
+import {
+  BotInlineNeedsYouCards,
+  type BotWakeFailureNotice,
+} from './BotInlineNeedsYouCards';
 import { BotTaskPlanCard } from './BotTaskPlanCard';
+import { useBotHostEvents } from '../api/useBotHostEvents';
 import {
   BotV2SessionSettings,
   useBotV2SessionControls,
@@ -115,6 +115,16 @@ import {
   type ComposerSendAttachments,
 } from './CollaborationV2Composer';
 import { ConnectorOfferCard } from './ConnectorOfferCard';
+import { ConnectorServiceOfferCard } from './ConnectorServiceOfferCard';
+import { GoogleSetupSingleCard } from './GoogleSetupFlowCards';
+import { GuidedConnectorSetupCard } from './GuidedConnectorSetupCard';
+import {
+  SafeMcpOfferCard,
+  isGroupOriginOffer,
+  needsSafeMcpConfig,
+  resolveGuidedOfferProvider,
+} from './SafeMcpOfferCard';
+import type { GuidedConnectorProviderId } from '../connectors/guidedConnectorProviders';
 import { useBotChat } from './useBotChat';
 
 export { parseDimoConversationLinks, type ParsedMessageSegment };
@@ -167,6 +177,13 @@ export interface BotChatTabProps {
 interface NormalizedConnectorOffer {
   offer: BotConnectorOffer;
   suggestedConfig: Record<string, unknown> | null;
+  createdAtMs: number | null;
+}
+
+function parseIsoTimeMs(value: string | null | undefined): number | null {
+  if (!value || typeof value !== 'string') return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 const VALID_CONNECTOR_KINDS: ReadonlySet<string> = new Set<ConnectorBindingKind>([
@@ -252,295 +269,11 @@ function normalizePersistedOffer(
       suggestedAccountId,
       suggestedAllowedTools,
       inheritableByWorkers,
+      origin: raw.origin ?? null,
     },
     suggestedConfig,
+    createdAtMs: parseIsoTimeMs(raw.createdAt),
   };
-}
-
-function hasMcpEndpointOrCommand(
-  config: Record<string, unknown> | null | undefined
-): boolean {
-  if (!config) return false;
-  for (const key of [
-    'endpoint',
-    'endpointUrl',
-    'endpoint_url',
-    'url',
-    'command',
-  ] as const) {
-    const value = config[key];
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function needsSafeMcpConfig(entry: NormalizedConnectorOffer): boolean {
-  return (
-    entry.offer.connectorKind === 'mcp_server' &&
-    !hasMcpEndpointOrCommand(entry.suggestedConfig)
-  );
-}
-
-function tokenizeCommandLine(input: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  let escaping = false;
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (escaping) {
-      current += ch;
-      escaping = false;
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (quote === '"') {
-      if (
-        ch === '\\' &&
-        i + 1 < input.length &&
-        (input[i + 1] === '"' || input[i + 1] === '\\')
-      ) {
-        escaping = true;
-      } else if (ch === '"') {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
-  }
-
-  if (current.length > 0) {
-    tokens.push(current);
-  }
-  return tokens;
-}
-
-interface SafeMcpOfferCardProps {
-  offer: BotConnectorOffer;
-  suggestedConfig: Record<string, unknown> | null;
-  onAccepted?: (binding: BotConnectorBindingRecord) => void;
-  onDismiss?: (offerId: string) => void;
-  onOpenConnectors?: () => void;
-}
-
-function SafeMcpOfferCard({
-  offer,
-  suggestedConfig,
-  onAccepted,
-  onDismiss,
-  onOpenConnectors,
-}: SafeMcpOfferCardProps) {
-  const { t } = useTranslation('bots');
-  const api = useBotV2Api();
-  const queryClient = useQueryClient();
-  const acceptMutation = useMutation({
-    mutationFn: (input: AcceptConnectorOfferInput) =>
-      api.acceptConnectorOffer(input),
-    onSuccess: (binding) => {
-      void queryClient.invalidateQueries({
-        queryKey: botV2Keys.connectorBindings(
-          binding.ownerKind,
-          binding.ownerId
-        ),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ['bot_v2', 'connector_offers', offer.botId],
-      });
-    },
-  });
-  const [endpointInput, setEndpointInput] = useState('');
-  const [accepted, setAccepted] = useState(false);
-  const [errorText, setErrorText] = useState<string | null>(null);
-
-  const trimmedEndpoint = endpointInput.trim();
-  const isPending = acceptMutation.isPending;
-
-  const handleAccept = async () => {
-    if (!trimmedEndpoint || isPending) return;
-    setErrorText(null);
-    const isHttpEndpoint = /^https?:\/\//i.test(trimmedEndpoint);
-    let payload: AcceptConnectorOfferInput;
-    if (isHttpEndpoint) {
-      payload = {
-        offerId: offer.offerId,
-        botId: offer.botId,
-        bindingId: offer.suggestedBindingId,
-        connectorKind: offer.connectorKind,
-        accountId: offer.suggestedAccountId,
-        endpointUrl: trimmedEndpoint,
-        configJson: {
-          ...(suggestedConfig ?? {}),
-          endpoint: trimmedEndpoint,
-        },
-        allowedTools: offer.suggestedAllowedTools,
-        inheritableByWorkers: offer.inheritableByWorkers,
-      };
-    } else {
-      const [command, ...args] = tokenizeCommandLine(trimmedEndpoint);
-      if (!command) {
-        setErrorText(t('chat.offer.acceptError'));
-        return;
-      }
-      payload = {
-        offerId: offer.offerId,
-        botId: offer.botId,
-        bindingId: offer.suggestedBindingId,
-        connectorKind: offer.connectorKind,
-        accountId: offer.suggestedAccountId,
-        configJson: {
-          ...(suggestedConfig ?? {}),
-          transport: 'stdio',
-          type: 'stdio',
-          command,
-          args,
-        },
-        allowedTools: offer.suggestedAllowedTools,
-        inheritableByWorkers: offer.inheritableByWorkers,
-      };
-    }
-
-    try {
-      const acceptedBinding = await acceptMutation.mutateAsync(payload);
-      setAccepted(true);
-      onAccepted?.(acceptedBinding);
-    } catch (error) {
-      setErrorText(
-        error instanceof Error ? error.message : t('chat.offer.acceptError')
-      );
-    }
-  };
-
-  return (
-    <div
-      className="rounded-lg border border-border bg-card p-3.5 text-sm shadow-sm space-y-2.5"
-      data-testid={`connector-offer-card-${offer.offerId}`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Plug
-            className="h-4 w-4 shrink-0 text-[var(--status-info-text)]"
-            aria-hidden="true"
-          />
-          <div className="min-w-0">
-            <div className="font-medium text-foreground truncate">
-              {t('chat.offer.title', { provider: offer.provider })}
-            </div>
-            <div className="text-xs text-muted-foreground">
-              {translateConnectorKind(t, offer.connectorKind)} ·{' '}
-              <code>{offer.suggestedBindingId}</code>
-            </div>
-          </div>
-        </div>
-        {accepted && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--status-success-text)]">
-            <Check className="h-3 w-3" aria-hidden="true" />
-            {t('chat.offer.bound')}
-          </span>
-        )}
-      </div>
-
-      <p className="text-xs text-muted-foreground">{offer.reason}</p>
-
-      {!accepted && (
-        <div className="space-y-2">
-          <label
-            htmlFor={`mcp-offer-endpoint-${offer.offerId}`}
-            className="block text-xs font-medium text-foreground"
-          >
-            {t('chat.offer.mcpEndpointLabel', {
-              defaultValue: 'MCP endpoint URL or command',
-            })}
-          </label>
-          <Input
-            id={`mcp-offer-endpoint-${offer.offerId}`}
-            data-testid={`connector-offer-mcp-endpoint-${offer.offerId}`}
-            value={endpointInput}
-            onChange={(event) => setEndpointInput(event.target.value)}
-            placeholder={t('chat.offer.mcpEndpointPlaceholder', {
-              defaultValue: 'https://mcp.example.com/sse or npx @org/mcp-server',
-            })}
-            className="h-8 text-xs"
-            disabled={isPending}
-          />
-        </div>
-      )}
-
-      {errorText && (
-        <div
-          role="alert"
-          className="text-xs text-[var(--status-danger-text)]"
-        >
-          {errorText}
-        </div>
-      )}
-
-      {!accepted && (
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <Button
-            type="button"
-            size="sm"
-            data-testid={`connector-offer-accept-${offer.offerId}`}
-            disabled={!trimmedEndpoint || isPending}
-            onClick={() => void handleAccept()}
-          >
-            <Check className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-            {isPending ? t('chat.offer.accepting') : t('chat.offer.accept')}
-          </Button>
-          {onOpenConnectors ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              data-testid={`connector-offer-configure-${offer.offerId}`}
-              disabled={isPending}
-              onClick={onOpenConnectors}
-            >
-              <ExternalLink className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-              {t('chat.offer.configureInConnectors', {
-                defaultValue: 'Configure in Connectors',
-              })}
-            </Button>
-          ) : null}
-          {onDismiss && (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              data-testid={`connector-offer-dismiss-${offer.offerId}`}
-              disabled={isPending}
-              onClick={() => onDismiss(offer.offerId)}
-            >
-              <X className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-              {t('chat.offer.dismiss')}
-            </Button>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function BotChatTab({
@@ -559,11 +292,11 @@ export function BotChatTab({
   isVisible = true,
 }: BotChatTabProps) {
   const { t } = useTranslation(['bots', 'panels']);
+  const inCanvasHeader = useCanvasPanelHeaderSlot() !== null;
   const transport = useBackendTransport();
   const queryClient = useQueryClient();
   const panelActions = useOptionalPanelActionsContext();
   const avatar = useBotAvatar(bot.id, bot.name);
-  const resolveNeedsYouMutation = useResolveNeedsYouMutation(bot.id);
   const updateBotMutation = useUpdateBotMutation();
   const newSessionMutation = useNewBotChatSessionMutation();
   const switchSessionMutation = useSwitchBotChatSessionMutation();
@@ -576,8 +309,16 @@ export function BotChatTab({
   const [dismissedOffers, setDismissedOffers] = useState<Set<string>>(
     () => new Set()
   );
-  const [resolvingItemId, setResolvingItemId] = useState<string | null>(null);
-  const [needsYouError, setNeedsYouError] = useState<string | null>(null);
+  const [expandedGuidedOffers, setExpandedGuidedOffers] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [startingGoogleOfferId, setStartingGoogleOfferId] = useState<
+    string | null
+  >(null);
+  const [googleStartError, setGoogleStartError] = useState<string | null>(null);
+  const [offerAnchorById, setOfferAnchorById] = useState<
+    Record<string, number>
+  >({});
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [sessionPopoverOpen, setSessionPopoverOpen] = useState(false);
   const [sessionActionError, setSessionActionError] = useState<string | null>(
@@ -607,6 +348,7 @@ export function BotChatTab({
   const logRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const sessionSwitcherRef = useRef<HTMLDivElement | null>(null);
+  const firstSeenOfferAtRef = useRef<Map<string, number>>(new Map());
   const stickToBottomRef = useRef(true);
   const pinningRef = useRef(false);
   const pinRafRef = useRef<number | null>(null);
@@ -908,9 +650,40 @@ export function BotChatTab({
   );
 
   const needsYouItems = useMemo(
-    () => activeItems.filter(({ item }) => item.status === 'needs_you'),
+    () =>
+      activeItems.filter(
+        ({ item }) => item.status === 'needs_you' && !item.groupId
+      ),
     [activeItems]
   );
+
+  const [wakeFailures, setWakeFailures] = useState<BotWakeFailureNotice[]>([]);
+
+  useEffect(() => {
+    setWakeFailures([]);
+  }, [bot.id]);
+
+  useBotHostEvents({
+    botId: bot.id,
+    enabled: Boolean(bot.id),
+    onEvent: (event) => {
+      if (
+        event.kind === 'internal_wake_failed' &&
+        event.botId === bot.id &&
+        !event.groupId
+      ) {
+        setWakeFailures((prev) => [
+          ...prev.filter((item) => item.eventKind !== event.eventKind),
+          {
+            id: `${event.eventKind}:${Date.now()}`,
+            eventKind: event.eventKind,
+            reason: event.reason,
+            retryable: event.retryable,
+          },
+        ]);
+      }
+    },
+  });
 
   const persistedOffersQuery = useQuery({
     queryKey: ['bot_v2', 'connector_offers', bot.id] as const,
@@ -920,30 +693,309 @@ export function BotChatTab({
     queryFn: () => listConnectorOffers(transport, bot.id),
   });
 
+  const googleSetupQuery = useQuery({
+    queryKey: ['bot_v2', 'google_setup', bot.id] as const,
+    enabled: Boolean(bot.id) && !renderCoordinatorTimeline,
+    staleTime: 10_000,
+    retry: false,
+    queryFn: () => getGoogleSetup(transport, bot.id),
+  });
+
+  const googleSetupSnapshot = useMemo<GoogleSetupSnapshot | null>(() => {
+    const raw = googleSetupQuery.data;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'botId' in raw) {
+      return raw;
+    }
+    return null;
+  }, [googleSetupQuery.data]);
+
+  const googleSetupCards = useMemo<GoogleSetupCardEntry[]>(
+    () => googleSetupSnapshot?.run?.cards ?? [],
+    [googleSetupSnapshot]
+  );
+
+  const latestGoogleCardIdByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const card of googleSetupCards) {
+      const key = card.step ? `${card.kind}:${card.step}` : card.kind;
+      map.set(key, card.cardId);
+    }
+    return map;
+  }, [googleSetupCards]);
+
+  const handleGoogleSnapshotChange = useCallback(
+    (next: GoogleSetupSnapshot) => {
+      queryClient.setQueryData(['bot_v2', 'google_setup', bot.id], next);
+      void queryClient.invalidateQueries({
+        queryKey: ['bot_v2', 'connector_offers', bot.id],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: botV2Keys.connectorBindings('bot', bot.id),
+      });
+    },
+    [bot.id, queryClient]
+  );
+
+  const handleStartGoogleFromOffer = useCallback(
+    async (offerId: string) => {
+      setStartingGoogleOfferId(offerId);
+      setGoogleStartError(null);
+      try {
+        const next = await startGoogleSetup(transport, {
+          botId: bot.id,
+          offerId,
+        });
+        handleGoogleSnapshotChange(next);
+        stickToBottomRef.current = true;
+        setAtBottom(true);
+      } catch (err) {
+        setGoogleStartError(
+          err instanceof Error
+            ? err.message
+            : t('chat.connectorOffer.error', {
+                defaultValue: 'Failed to start connector setup',
+              })
+        );
+      } finally {
+        setStartingGoogleOfferId(null);
+      }
+    },
+    [bot.id, handleGoogleSnapshotChange, t, transport]
+  );
+
   const visibleOffers = useMemo<NormalizedConnectorOffer[]>(() => {
     const byId = new Map<string, NormalizedConnectorOffer>();
     for (const raw of persistedOffersQuery.data ?? []) {
       if (raw.botId && raw.botId !== bot.id) continue;
+      if (isGroupOriginOffer(raw)) continue;
       const normalized = normalizePersistedOffer(raw);
       byId.set(normalized.offer.offerId, normalized);
     }
+    const nowMs = Date.now();
     for (const offer of pendingOffers) {
+      if (isGroupOriginOffer(offer)) continue;
       const existing = byId.get(offer.offerId);
+      let createdAtMs = existing?.createdAtMs ?? null;
+      if (createdAtMs === null) {
+        const cached = firstSeenOfferAtRef.current.get(offer.offerId);
+        if (cached !== undefined) {
+          createdAtMs = cached;
+        } else {
+          firstSeenOfferAtRef.current.set(offer.offerId, nowMs);
+          createdAtMs = nowMs;
+        }
+      }
       byId.set(offer.offerId, {
         offer,
         suggestedConfig: existing?.suggestedConfig ?? null,
+        createdAtMs,
       });
     }
-    return Array.from(byId.values()).filter(
+    const nonDismissed = Array.from(byId.values()).filter(
       (entry) => !dismissedOffers.has(entry.offer.offerId)
     );
+    // Keep only the latest guided wizard card per built-in provider so re-offering
+    // Google/Slack/Linear/GitHub replaces any stale in-memory pending offer cleanly.
+    const latestGuidedOfferIdByProvider = new Map<
+      GuidedConnectorProviderId,
+      string
+    >();
+    for (const entry of nonDismissed) {
+      const guidedProvider = resolveGuidedOfferProvider(
+        entry.offer.connectorKind,
+        entry.offer.provider,
+        entry.suggestedConfig
+      );
+      if (guidedProvider) {
+        latestGuidedOfferIdByProvider.set(guidedProvider, entry.offer.offerId);
+      }
+    }
+    return nonDismissed.filter((entry) => {
+      const guidedProvider = resolveGuidedOfferProvider(
+        entry.offer.connectorKind,
+        entry.offer.provider,
+        entry.suggestedConfig
+      );
+      if (!guidedProvider) return true;
+      return (
+        latestGuidedOfferIdByProvider.get(guidedProvider) ===
+        entry.offer.offerId
+      );
+    });
   }, [bot.id, dismissedOffers, pendingOffers, persistedOffersQuery.data]);
+
+  const timelineEntries = useMemo<
+    Array<
+      | { kind: 'message'; message: BotChatMessage; messageIndex: number }
+      | { kind: 'offer'; entry: NormalizedConnectorOffer }
+      | {
+          kind: 'google_setup_card';
+          card: GoogleSetupCardEntry;
+          isLatestCopy: boolean;
+        }
+    >
+  >(() => {
+    type NonMessageItem =
+      | {
+          kind: 'offer';
+          entry: NormalizedConnectorOffer;
+          sortMs: number | null;
+          order: number;
+        }
+      | {
+          kind: 'google_setup_card';
+          card: GoogleSetupCardEntry;
+          isLatestCopy: boolean;
+          sortMs: number | null;
+          order: number;
+        };
+
+    const itemsByInsertIndex = new Map<number, NonMessageItem[]>();
+    const messageTimes = resolvedMessages.map((msg) =>
+      parseIsoTimeMs(msg.createdAt)
+    );
+
+    const pushAt = (insertAt: number, item: NonMessageItem) => {
+      const bucket = itemsByInsertIndex.get(insertAt);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        itemsByInsertIndex.set(insertAt, [item]);
+      }
+    };
+
+    let orderCounter = 0;
+
+    for (const entry of visibleOffers) {
+      const explicitAnchor = offerAnchorById[entry.offer.offerId];
+      let insertAt = resolvedMessages.length;
+      if (explicitAnchor !== undefined) {
+        insertAt = Math.max(0, Math.min(explicitAnchor, resolvedMessages.length));
+      } else if (entry.createdAtMs !== null) {
+        const firstNewerIdx = messageTimes.findIndex(
+          (msgMs) => msgMs !== null && msgMs > entry.createdAtMs!
+        );
+        if (firstNewerIdx !== -1) {
+          insertAt = firstNewerIdx;
+        }
+      }
+      pushAt(insertAt, {
+        kind: 'offer',
+        entry,
+        sortMs: entry.createdAtMs,
+        order: orderCounter++,
+      });
+    }
+
+    for (const card of googleSetupCards) {
+      const cardMs = parseIsoTimeMs(card.createdAt);
+      let insertAt = resolvedMessages.length;
+      if (cardMs !== null) {
+        const firstNewerIdx = messageTimes.findIndex(
+          (msgMs) => msgMs !== null && msgMs > cardMs
+        );
+        if (firstNewerIdx !== -1) {
+          insertAt = firstNewerIdx;
+        }
+      }
+      const key = card.step ? `${card.kind}:${card.step}` : card.kind;
+      pushAt(insertAt, {
+        kind: 'google_setup_card',
+        card,
+        isLatestCopy: latestGoogleCardIdByKey.get(key) === card.cardId,
+        sortMs: cardMs,
+        order: orderCounter++,
+      });
+    }
+
+    const flushBucket = (
+      bucket: NonMessageItem[] | undefined,
+      out: Array<
+        | { kind: 'message'; message: BotChatMessage; messageIndex: number }
+        | { kind: 'offer'; entry: NormalizedConnectorOffer }
+        | {
+            kind: 'google_setup_card';
+            card: GoogleSetupCardEntry;
+            isLatestCopy: boolean;
+          }
+      >
+    ) => {
+      if (!bucket) return;
+      bucket.sort((a, b) => {
+        if (a.sortMs !== null && b.sortMs !== null && a.sortMs !== b.sortMs) {
+          return a.sortMs - b.sortMs;
+        }
+        return a.order - b.order;
+      });
+      for (const item of bucket) {
+        if (item.kind === 'offer') {
+          out.push({ kind: 'offer', entry: item.entry });
+        } else {
+          out.push({
+            kind: 'google_setup_card',
+            card: item.card,
+            isLatestCopy: item.isLatestCopy,
+          });
+        }
+      }
+    };
+
+    const items: Array<
+      | { kind: 'message'; message: BotChatMessage; messageIndex: number }
+      | { kind: 'offer'; entry: NormalizedConnectorOffer }
+      | {
+          kind: 'google_setup_card';
+          card: GoogleSetupCardEntry;
+          isLatestCopy: boolean;
+        }
+    > = [];
+    for (let i = 0; i < resolvedMessages.length; i += 1) {
+      flushBucket(itemsByInsertIndex.get(i), items);
+      items.push({
+        kind: 'message',
+        message: resolvedMessages[i],
+        messageIndex: i,
+      });
+    }
+    flushBucket(itemsByInsertIndex.get(resolvedMessages.length), items);
+    return items;
+  }, [
+    googleSetupCards,
+    latestGoogleCardIdByKey,
+    offerAnchorById,
+    resolvedMessages,
+    visibleOffers,
+  ]);
+
+  useLayoutEffect(() => {
+    if (
+      !isVisible ||
+      (visibleOffers.length === 0 &&
+        googleSetupCards.length === 0 &&
+        needsYouItems.length === 0 &&
+        wakeFailures.length === 0) ||
+      !stickToBottomRef.current
+    ) {
+      return;
+    }
+    pinLogToBottom('auto');
+  }, [
+    googleSetupCards.length,
+    isVisible,
+    needsYouItems.length,
+    pinLogToBottom,
+    visibleOffers.length,
+    wakeFailures.length,
+  ]);
 
   useEffect(() => {
     setSessionPopoverOpen(false);
     setSessionActionError(null);
-    setNeedsYouError(null);
     setResumeError(null);
+    setOfferAnchorById({});
+    setExpandedGuidedOffers(new Set());
+    setStartingGoogleOfferId(null);
+    setGoogleStartError(null);
   }, [bot.id]);
 
   useEffect(() => {
@@ -1210,34 +1262,6 @@ export function BotChatTab({
     [onOpenWorkerTimeline]
   );
 
-  const handleResolveNeedsYou = useCallback(
-    async (
-      itemId: string,
-      expectedVersion: number,
-      decision: 'approve' | 'reject'
-    ) => {
-      if (resolvingItemId) return;
-      setResolvingItemId(itemId);
-      setNeedsYouError(null);
-      try {
-        await resolveNeedsYouMutation.mutateAsync({
-          itemId,
-          expectedVersion,
-          decision,
-          note: null,
-          responsePayload: null,
-        });
-      } catch (error) {
-        setNeedsYouError(
-          error instanceof Error ? error.message : t('items.needsYou.error')
-        );
-      } finally {
-        setResolvingItemId((prev) => (prev === itemId ? null : prev));
-      }
-    },
-    [resolveNeedsYouMutation, resolvingItemId, t]
-  );
-
   const handleResumeBot = useCallback(async () => {
     if (updateBotMutation.isPending) return;
     setResumeError(null);
@@ -1461,16 +1485,15 @@ export function BotChatTab({
     }),
   ];
 
-  const showTopBanners =
-    !renderCoordinatorTimeline &&
-    (isPausedOrArchived || needsYouItems.length > 0);
+  const showTopBanners = !renderCoordinatorTimeline && isPausedOrArchived;
   const chatSessions = chatSessionsQuery.data ?? [];
 
   return (
     <CollaborationMemberMentionContext.Provider value={mentionContextValue}>
       <section
         className="collaboration-thread flex h-full min-h-0 flex-1 flex-col"
-        data-floating-capsule="true"
+        data-floating-capsule={inCanvasHeader ? undefined : 'true'}
+        data-header-member-bar={inCanvasHeader ? 'external' : undefined}
         aria-label={t('chat.conversationAria')}
       >
         <div className="collaboration-thread-body relative">
@@ -1674,7 +1697,10 @@ export function BotChatTab({
 
           {showTopBanners ? (
             <div
-              className="mx-auto flex w-full max-w-2xl shrink-0 flex-col gap-2 px-4 pb-1 pt-16"
+              className={cn(
+                'mx-auto flex w-full max-w-2xl shrink-0 flex-col gap-2 px-4 pb-1',
+                inCanvasHeader ? 'pt-4' : 'pt-16'
+              )}
               data-testid="bot-chat-top-banners"
             >
               {isPausedOrArchived ? (
@@ -1741,117 +1767,6 @@ export function BotChatTab({
                   </Button>
                 </div>
               ) : null}
-
-              {needsYouItems.length > 0 ? (
-                <div
-                  role="region"
-                  data-testid="bot-chat-needs-you-banner"
-                  aria-label={t('chat.needsYouBanner.ariaLabel', {
-                    defaultValue: 'Tasks needing your input',
-                  })}
-                  className="settings-surface flex flex-col gap-2 rounded-lg border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs"
-                >
-                  <div className="flex items-center gap-1.5 font-medium text-[var(--status-warning-text)]">
-                    <AlertTriangle
-                      className="h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {t('chat.needsYouBanner.heading', {
-                        count: needsYouItems.length,
-                        defaultValue:
-                          needsYouItems.length === 1
-                            ? '1 task needs your decision'
-                            : '{{count}} tasks need your decision',
-                      })}
-                    </span>
-                  </div>
-                  {needsYouError ? (
-                    <p
-                      role="alert"
-                      className="text-xs text-[var(--status-danger-text)]"
-                    >
-                      {needsYouError}
-                    </p>
-                  ) : null}
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {needsYouItems.map(({ item }) => {
-                      const isResolving = resolvingItemId === item.id;
-                      return (
-                        <div
-                          key={item.id}
-                          data-testid={`bot-chat-needs-you-item-${item.id}`}
-                          className="flex flex-wrap items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-foreground">
-                              {item.title}
-                            </p>
-                            {item.needsYouReason || item.summary ? (
-                              <p className="line-clamp-2 text-muted-foreground">
-                                {item.needsYouReason || item.summary}
-                              </p>
-                            ) : null}
-                          </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="xs"
-                              data-testid={`bot-chat-needs-you-approve-${item.id}`}
-                              disabled={Boolean(resolvingItemId)}
-                              onClick={() =>
-                                void handleResolveNeedsYou(
-                                  item.id,
-                                  item.version,
-                                  'approve'
-                                )
-                              }
-                            >
-                              <Check
-                                className="mr-1 h-3 w-3"
-                                aria-hidden="true"
-                              />
-                              {isResolving
-                                ? t('items.needsYou.submitting')
-                                : t('items.needsYou.approve')}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid={`bot-chat-needs-you-reject-${item.id}`}
-                              disabled={Boolean(resolvingItemId)}
-                              onClick={() =>
-                                void handleResolveNeedsYou(
-                                  item.id,
-                                  item.version,
-                                  'reject'
-                                )
-                              }
-                            >
-                              <X className="mr-1 h-3 w-3" aria-hidden="true" />
-                              {t('items.needsYou.reject')}
-                            </Button>
-                            {onSelectItem ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                data-testid={`bot-chat-needs-you-open-${item.id}`}
-                                onClick={() => onSelectItem(item.id)}
-                              >
-                                {t('chat.needsYouBanner.openInTasks', {
-                                  defaultValue: 'Open in Tasks',
-                                })}
-                              </Button>
-                            ) : null}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
             </div>
           ) : null}
 
@@ -1871,7 +1786,10 @@ export function BotChatTab({
               !showWorkingBubble &&
               !activeTurnError &&
               activeItems.length === 0 &&
-              visibleOffers.length === 0 ? (
+              needsYouItems.length === 0 &&
+              wakeFailures.length === 0 &&
+              visibleOffers.length === 0 &&
+              googleSetupCards.length === 0 ? (
               <div
                 className="collaboration-default-space-empty"
                 data-testid="bot-chat-empty-onboarding"
@@ -1923,33 +1841,196 @@ export function BotChatTab({
               </div>
             ) : (
               <div ref={contentRef} className="collaboration-thread-content">
-                {resolvedMessages.map((message, index) => (
-                  <BotChatMessageRow
-                    key={message.id}
-                    id={message.id}
-                    fromYou={message.role === 'user'}
-                    content={message.content}
-                    cluster={messageClusters[index] ?? null}
-                    authorName={bot.name}
-                    avatar={avatar}
-                    agentId={bot.defaultAgentId}
-                    modelLabel={message.model ?? bot.defaultModel}
-                    streaming={Boolean(message.streaming)}
-                    avatarAnimated={isVisible && Boolean(message.streaming)}
-                    deliveryStatus={
-                      message.role === 'user'
-                        ? (message.deliveryStatus ?? 'delivered')
-                        : null
-                    }
-                    reactions={reactionsByMessageId[message.id] ?? null}
-                    avatarAriaLabel={botAvatarAriaLabel}
-                    onAvatarClick={handleAvatarClick}
-                    onBubbleContextMenu={openMessageContextMenu}
-                    onOpenWorkerTimeline={
-                      onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
-                    }
-                  />
-                ))}
+                {timelineEntries.map((item) => {
+                  if (item.kind === 'message') {
+                    const { message, messageIndex } = item;
+                    return (
+                      <BotChatMessageRow
+                        key={message.id}
+                        id={message.id}
+                        fromYou={message.role === 'user'}
+                        content={message.content}
+                        cluster={messageClusters[messageIndex] ?? null}
+                        authorName={bot.name}
+                        avatar={avatar}
+                        agentId={bot.defaultAgentId}
+                        modelLabel={message.model ?? bot.defaultModel}
+                        streaming={Boolean(message.streaming)}
+                        avatarAnimated={isVisible && Boolean(message.streaming)}
+                        deliveryStatus={
+                          message.role === 'user'
+                            ? (message.deliveryStatus ?? 'delivered')
+                            : null
+                        }
+                        reactions={reactionsByMessageId[message.id] ?? null}
+                        avatarAriaLabel={botAvatarAriaLabel}
+                        onAvatarClick={handleAvatarClick}
+                        onBubbleContextMenu={openMessageContextMenu}
+                        onOpenWorkerTimeline={
+                          onOpenWorkerTimeline
+                            ? handleOpenWorkerTimeline
+                            : undefined
+                        }
+                      />
+                    );
+                  }
+
+                  if (item.kind === 'google_setup_card') {
+                    if (!googleSetupSnapshot) return null;
+                    return (
+                      <div
+                        key={`google-setup-${item.card.cardId}`}
+                        className="py-1.5"
+                      >
+                        <GoogleSetupSingleCard
+                          snapshot={googleSetupSnapshot}
+                          card={item.card}
+                          botName={bot.name}
+                          isLatestCopy={item.isLatestCopy}
+                          onSnapshotChange={handleGoogleSnapshotChange}
+                        />
+                      </div>
+                    );
+                  }
+
+                  const { entry } = item;
+                  const guidedProviderId = resolveGuidedOfferProvider(
+                    entry.offer.connectorKind,
+                    entry.offer.provider,
+                    entry.suggestedConfig
+                  );
+                  const isGoogleOffer = guidedProviderId === 'google';
+                  const activeGoogleRun =
+                    googleSetupSnapshot?.run &&
+                    googleSetupSnapshot.run.state !== 'cancelled'
+                      ? googleSetupSnapshot.run
+                      : null;
+                  const isGoogleOfferStarted = Boolean(
+                    activeGoogleRun &&
+                      (!activeGoogleRun.offerId ||
+                        activeGoogleRun.offerId === entry.offer.offerId)
+                  );
+                  const isOtherGuidedExpanded =
+                    guidedProviderId !== null &&
+                    !isGoogleOffer &&
+                    (expandedGuidedOffers.has(entry.offer.offerId) ||
+                      (entry.suggestedConfig?.guidedWizard === true &&
+                        entry.suggestedConfig?.stageZero !== true));
+
+                  return (
+                    <div
+                      key={`offer-${entry.offer.offerId}`}
+                      className="space-y-2 py-2"
+                      aria-label={t('chat.connectorOffersAria')}
+                    >
+                      {isGoogleOffer ? (
+                        <>
+                          <ConnectorServiceOfferCard
+                            offer={entry.offer}
+                            providerId="google"
+                            connectedLabel={
+                              googleSetupSnapshot?.botConnectedEmail ?? null
+                            }
+                            started={isGoogleOfferStarted}
+                            busy={startingGoogleOfferId === entry.offer.offerId}
+                            onConnect={() => {
+                              void handleStartGoogleFromOffer(
+                                entry.offer.offerId
+                              );
+                            }}
+                            onDismiss={handleDismissOffer}
+                          />
+                          {googleStartError ? (
+                            <p
+                              role="alert"
+                              className="text-xs text-[var(--status-danger-text)]"
+                            >
+                              {googleStartError}
+                            </p>
+                          ) : null}
+                        </>
+                      ) : guidedProviderId && !isOtherGuidedExpanded ? (
+                        <ConnectorServiceOfferCard
+                          offer={entry.offer}
+                          providerId={guidedProviderId}
+                          onConnect={() => {
+                            setExpandedGuidedOffers((prev) => {
+                              const next = new Set(prev);
+                              next.add(entry.offer.offerId);
+                              return next;
+                            });
+                          }}
+                          onDismiss={handleDismissOffer}
+                        />
+                      ) : guidedProviderId ? (
+                        <GuidedConnectorSetupCard
+                          offer={entry.offer}
+                          providerId={guidedProviderId}
+                          botName={bot.name}
+                          suggestedConfig={entry.suggestedConfig}
+                          onConnected={(binding) =>
+                            handleOfferAcceptedInternal(entry.offer, binding)
+                          }
+                          onDismiss={handleDismissOffer}
+                          onSendAssistMessage={(prompt) => {
+                            const anchorIndex = resolvedMessages.length;
+                            setOfferAnchorById((prev) =>
+                              prev[entry.offer.offerId] !== undefined
+                                ? prev
+                                : {
+                                    ...prev,
+                                    [entry.offer.offerId]: anchorIndex,
+                                  }
+                            );
+                            stickToBottomRef.current = true;
+                            setAtBottom(true);
+                            void handleSend(prompt).catch(() => undefined);
+                          }}
+                        />
+                      ) : needsSafeMcpConfig(
+                          entry.offer.connectorKind,
+                          entry.suggestedConfig
+                        ) ? (
+                        <SafeMcpOfferCard
+                          offer={entry.offer}
+                          suggestedConfig={entry.suggestedConfig}
+                          onAccepted={(binding) =>
+                            handleOfferAcceptedInternal(entry.offer, binding)
+                          }
+                          onDismiss={handleDismissOffer}
+                          onOpenConnectors={onOpenConnectors}
+                        />
+                      ) : (
+                        <ConnectorOfferCard
+                          offer={entry.offer}
+                          onAccepted={(binding) =>
+                            handleOfferAcceptedInternal(entry.offer, binding)
+                          }
+                          onDismiss={handleDismissOffer}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+
+                <BotInlineNeedsYouCards
+                  botName={bot.name}
+                  items={needsYouItems.map(({ item }) => item)}
+                  wakeFailures={wakeFailures}
+                  onDismissWakeFailure={(id) =>
+                    setWakeFailures((prev) => prev.filter((item) => item.id !== id))
+                  }
+                  onRetryWakeFailure={(failure) => {
+                    setWakeFailures((prev) =>
+                      prev.filter((item) => item.id !== failure.id)
+                    );
+                    void handleSend(
+                      t('chat.internalWakeRetryPrompt', {
+                        defaultValue: 'Please continue from the latest update.',
+                      })
+                    ).catch(() => undefined);
+                  }}
+                />
 
                 {showWorkingBubble ? (
                   <article
@@ -2064,40 +2145,6 @@ export function BotChatTab({
                         onSelectItem={onSelectItem}
                       />
                     ))}
-                  </div>
-                )}
-
-                {visibleOffers.length > 0 && (
-                  <div
-                    className="space-y-2.5 pt-2"
-                    aria-label={t('chat.connectorOffersAria')}
-                  >
-                    <div className="text-xs font-medium text-muted-foreground">
-                      {t('chat.connectorOffersHeading')}
-                    </div>
-                    {visibleOffers.map((entry) =>
-                      needsSafeMcpConfig(entry) ? (
-                        <SafeMcpOfferCard
-                          key={entry.offer.offerId}
-                          offer={entry.offer}
-                          suggestedConfig={entry.suggestedConfig}
-                          onAccepted={(binding) =>
-                            handleOfferAcceptedInternal(entry.offer, binding)
-                          }
-                          onDismiss={handleDismissOffer}
-                          onOpenConnectors={onOpenConnectors}
-                        />
-                      ) : (
-                        <ConnectorOfferCard
-                          key={entry.offer.offerId}
-                          offer={entry.offer}
-                          onAccepted={(binding) =>
-                            handleOfferAcceptedInternal(entry.offer, binding)
-                          }
-                          onDismiss={handleDismissOffer}
-                        />
-                      )
-                    )}
                   </div>
                 )}
               </div>

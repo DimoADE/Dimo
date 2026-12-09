@@ -541,6 +541,8 @@ impl ConversationSessionService {
                         internal_prompt_contributions: Vec::new(),
                         collaboration_origin: None,
                         provider_instance_id: None,
+                        visibility: agents::ConversationInputVisibility::User,
+                        internal_event_kind: None,
                     },
                     principal: input.principal.clone(),
                 })

@@ -318,6 +318,279 @@
       "confirmBind": "确认将此助手连接到 {{kind}}",
       "error": "绑定连接器到此助手失败。"
     },
+    "guidedConnector": {
+      "connectKicker": "连接 {{provider}}",
+      "stepProgress": "第 {{current}} 步，共 {{total}} 步",
+      "step1Title": "要如何设置？",
+      "step1Subtitle": "你将自行创建 {{provider}} 应用，因此你的登录信息会保留在你的电脑上",
+      "modes": {
+        "assist": {
+          "title": "帮我完成",
+          "subtitle": "由 {{botName}} 替你点击完成"
+        },
+        "guideInApp": {
+          "title": "在这里指导我",
+          "subtitle": "你在 Dimo 中点击操作"
+        },
+        "guideExternal": {
+          "title": "在我的浏览器中指导我",
+          "subtitle": "你在浏览器中点击操作"
+        }
+      },
+      "modeChosen": "你选择了“{{mode}}”",
+      "change": "更改",
+      "step2Title": "我应该使用哪些 {{provider}} 服务？",
+      "googleContactsNote": "无论选择哪一项，我都能按姓名查找联系人。你之后还可以添加更多服务",
+      "continue": "继续",
+      "servicesChosen": "已选择：{{services}}",
+      "step3Title": "完成 {{provider}} 应用配置与授权",
+      "step3Subtitle": "凭据会加密保存在本机 Host 保险库中，不会写入对话记录。",
+      "assistStart": "让 {{botName}} 替我配置",
+      "assistRunning": "{{botName}} 正在协助中",
+      "openConsoleInApp": "在 Dimo 中打开 {{console}}",
+      "openConsoleExternal": "在浏览器中打开 {{console}}",
+      "askBotToGuide": "让 {{botName}} 一步步指导我",
+      "enableApisHint": "请在 Google Cloud 项目中启用以下 API：",
+      "authTabOAuth": "OAuth 应用",
+      "authTabToken": "API Token",
+      "redirectUriLabel": "已获授权的重定向 URI",
+      "copy": "复制",
+      "copied": "已复制",
+      "importJsonButton": "导入 client_secret.json",
+      "importJsonHint": "或直接把 JSON 粘贴到 Client ID 输入框",
+      "jsonImported": "已从 JSON 自动填入 Client ID 和 Client Secret。",
+      "jsonInvalid": "未在此 JSON 中找到 client_id，请从 Google Cloud Console 导出 OAuth 客户端 JSON。",
+      "clientIdRequired": "请先填写 OAuth Client ID。",
+      "clientSecretRequired": "请填写 OAuth Client Secret。",
+      "authorizeButton": "登录并授权 {{provider}}",
+      "waitingForOAuth": "正在等待你在浏览器中完成 {{provider}} 授权…",
+      "reopenAuth": "重新打开",
+      "oauthFailed": "授权未能完成，请重试。",
+      "oauthStartError": "启动 OAuth 授权失败。",
+      "startError": "启动连接器配置失败",
+      "openTokenPage": "前往创建 Token",
+      "tokenRequired": "请先粘贴有效的 API Token。",
+      "verifyTokenButton": "验证并连接 {{provider}}",
+      "tokenConnectError": "Token 验证失败。",
+      "connectedTitle": "已连接 {{provider}}",
+      "console": {
+        "google": "Google Cloud Console",
+        "slack": "Slack API 应用控制台",
+        "linear": "Linear OAuth 应用",
+        "github": "GitHub 开发者设置"
+      },
+      "tokenHint": {
+        "slack": "粘贴 Slack 应用的 Bot Token (xoxb-) 或 User Token (xoxp-)。",
+        "linear": "在 Linear 设置 → 账号 → Security & Access 中创建 Personal API Key。",
+        "github": "在 GitHub Developer Settings 中生成 Personal Access Token。"
+      },
+      "services": {
+        "google": {
+          "gmail": {
+            "label": "Gmail",
+            "description": "搜索和阅读邮件、撰写草稿，经你同意后发送"
+          },
+          "calendar": {
+            "label": "Google 日历",
+            "description": "查看、创建和调整日程"
+          },
+          "drive": {
+            "label": "云端硬盘、文档和表格",
+            "description": "查找、阅读和编辑文件"
+          }
+        },
+        "slack": {
+          "channelsRead": {
+            "label": "频道与消息记录",
+            "description": "查看频道、成员列表并阅读历史消息"
+          },
+          "chatWrite": {
+            "label": "发送消息",
+            "description": "在频道中发送消息和线程回复"
+          },
+          "search": {
+            "label": "工作区搜索",
+            "description": "跨频道搜索历史消息内容"
+          }
+        },
+        "linear": {
+          "read": {
+            "label": "读取 Issue 与团队",
+            "description": "搜索 Issue、查看详情并列出 Linear 团队"
+          },
+          "write": {
+            "label": "创建与更新 Issue",
+            "description": "创建新 Issue、更新状态字段并添加评论"
+          }
+        },
+        "github": {
+          "repoRead": {
+            "label": "仓库与代码文件",
+            "description": "列出仓库并读取指定分支的文件内容"
+          },
+          "issuesPrs": {
+            "label": "Issues 与 Pull Requests",
+            "description": "搜索、查看、创建 Issue，列出 PR 并发表评论"
+          },
+          "actions": {
+            "label": "GitHub Actions",
+            "description": "查看 CI 工作流运行记录与状态"
+          }
+        }
+      }
+    },
+    "serviceOffer": {
+      "eyebrow": "连接服务",
+      "notNow": "暂不",
+      "connect": "连接 {{provider}}",
+      "connected": "已连接",
+      "settingUp": "设置中",
+      "descriptions": {
+        "google": "让助手在你的 Gmail、日历和云端硬盘中工作，并在收到新邮件时启动自动化",
+        "slack": "让助手阅读频道消息、回复讨论并在工作区中搜索",
+        "linear": "让助手查看和创建 Issue、更新任务状态并跟踪团队进展",
+        "github": "让助手查看代码仓库、Issue、Pull Request 和 Actions 状态"
+      }
+    },
+    "googleSetup": {
+      "continuedFurtherDown": "已在下方继续",
+      "importConfigFile": "导入配置文件",
+      "notNow": "暂不",
+      "change": "更改",
+      "chosenReceipt": "你选择了“{{value}}”",
+      "path": {
+        "kicker": "连接 Google",
+        "title": "要如何设置？",
+        "subtitle": "你将自行创建 Google 应用，因此你的登录信息会保留在你的电脑上",
+        "doItForMe": "帮我完成",
+        "doItForMeDesc": "由 {{botName}} 替你点击完成",
+        "guideHere": "在这里指导我",
+        "guideHereDesc": "你在 Dimo 中点击操作",
+        "guideBrowser": "在我的浏览器中指导我",
+        "guideBrowserDesc": "你在浏览器中点击操作",
+        "importedLabel": "导入配置文件"
+      },
+      "account": {
+        "kicker": "连接 Google",
+        "title": "要使用哪个 Google 账号？",
+        "subtitle": "请选择你在 Google Cloud 中使用的账号",
+        "useOther": "使用其他账号",
+        "workBadge": "工作账号",
+        "personalBadge": "个人账号"
+      },
+      "services": {
+        "kicker": "连接 Google",
+        "title": "我应该使用哪些 Google 服务？",
+        "contactsNote": "无论选择哪一项，我都能按姓名查找联系人。你之后还可以添加更多服务",
+        "continue": "继续"
+      },
+      "progress": {
+        "title": "正在设置 Google",
+        "statusWorking": "工作中",
+        "statusNeedsUser": "等你操作",
+        "statusDone": "已完成",
+        "statusStopped": "已停止",
+        "statusPaused": "已暂停",
+        "byYou": "你",
+        "letMeDoThis": "这一步我来做",
+        "stopSetup": "停止设置",
+        "switchAccount": "切换账号",
+        "importKeyFile": "导入密钥文件",
+        "steps": {
+          "account": "登录 Google",
+          "project": "创建项目",
+          "apis": "启用 {{services}}",
+          "apisFallback": "启用所选服务",
+          "branding": "设置 Google 登录界面",
+          "links": "添加应用链接",
+          "publish": "发布应用",
+          "client": "创建应用密钥",
+          "connect": "连接并检查"
+        }
+      },
+      "step": {
+        "yourTurn": "轮到你",
+        "stepCount": "第 {{current}} 步，共 {{total}} 步",
+        "watchingPage": "正在观察页面",
+        "openInBrowser": "在浏览器中打开",
+        "openInDimo": "在 Dimo 中打开",
+        "done": "完成",
+        "takeOverFromHere": "从这里接手",
+        "scanDownloads": "从下载目录导入",
+        "importKeyFile": "导入密钥文件",
+        "privacyUrlLabel": "隐私政策链接",
+        "termsUrlLabel": "服务条款链接",
+        "copy": "复制",
+        "copied": "已复制",
+        "instructions": {
+          "account": "在 Google Cloud Console 中登录你想要使用的 Google 账号。",
+          "project": "新建一个 Google Cloud 项目，或选择已有项目。",
+          "apis": "点击“下一步”并启用所选 Google API。",
+          "branding": "填写应用名称与联系邮箱，亲自勾选“Google API 服务用户数据政策”后保存。",
+          "links": "在品牌设置页面填写应用隐私政策与服务条款链接并保存。",
+          "publish": "在“目标群体”页面点击“发布应用”并确认。",
+          "client": "创建“桌面应用”类型的 OAuth 客户端，点击“下载 JSON”保存密钥文件。",
+          "connect": "在下方登录你的 Google 账号以完成连接。"
+        }
+      },
+      "connect": {
+        "kicker": "连接 Google",
+        "title": "登录你的 Google 账号",
+        "subtitle": "你的凭据保存在本机加密保险库中，不会写入对话记录。",
+        "signInButton": "使用 Google 登录",
+        "waiting": "正在等待你在浏览器中完成 Google 登录…",
+        "reopen": "重新打开",
+        "signedInReceipt": "已登录为 {{email}}",
+        "checking": "正在检查服务可用性…"
+      },
+      "connected": {
+        "title": "Google 已连接",
+        "canUse": "{{botName}} 现在可以使用 {{services}}",
+        "addMoreServices": "添加更多服务",
+        "recheck": "重新检查"
+      },
+      "blocker": {
+        "stoppedTitle": "设置已停止",
+        "stoppedBody": "随时可以继续未完成的步骤，或重新开始设置。",
+        "pausedTitle": "设置已暂停",
+        "pausedBody": "刚才的步骤遇到问题，可以继续尝试或重新开始。",
+        "needsUserTitle": "需要你完成这一步",
+        "needsUserBody": "完成后点击“完成”，或让我从这里接手。",
+        "noKeyTitle": "尚未找到应用密钥文件",
+        "noKeyBody": "请在“下载”文件夹中确认已下载 client_secret_*.json，或手动导入密钥文件。",
+        "keyGoneTitle": "应用密钥已失效或被删除",
+        "keyGoneBody": "Google 拒绝了这个 OAuth 客户端，请制作新密钥或导入有效的密钥文件。",
+        "keyOtherProjectTitle": "密钥文件属于另一个项目",
+        "keyOtherProjectBody": "导入的密钥文件与刚才创建的 Google Cloud 项目不匹配，请重新创建或导入正确项目的密钥。",
+        "otherAccountTitle": "登录了不同的 Google 账号",
+        "otherAccountBody": "你刚才登录的是 {{signedIn}}，但之前选择的是 {{wanted}}。",
+        "signedOutTitle": "Google 登录状态已过期",
+        "signedOutBody": "请重新登录你的 Google 账号以刷新授权。",
+        "needsPermissionTitle": "缺少部分服务权限",
+        "needsPermissionBody": "以下服务尚未授予访问权限：{{services}}。",
+        "apiOffTitle": "部分 Google API 尚未开启",
+        "apiOffBody": "请先在 Google Cloud 中开启：{{apis}}，然后点击重新检查。",
+        "adminBlockedTitle": "组织管理员限制了此应用",
+        "adminBlockedBody": "请将下方应用客户端 ID 发给你的 Google Workspace 管理员将其设为受信任应用。",
+        "checkFailedTitle": "服务检查暂时失败",
+        "checkFailedBody": "无法完成对 Google 服务的连通性检查，请稍后重试。",
+        "actions": {
+          "resume": "继续",
+          "startOver": "重新开始",
+          "redoClient": "制作新密钥",
+          "importKey": "导入密钥文件",
+          "keepAccount": "保留 {{email}}",
+          "signInWanted": "使用 {{email}} 登录",
+          "signInAgain": "重新登录",
+          "allowServices": "允许 {{services}}",
+          "continueWithout": "不使用这些服务继续",
+          "openApi": "去开启",
+          "recheck": "重新检查",
+          "copyAdmin": "复制发给管理员",
+          "copiedAdmin": "已复制管理员说明"
+        }
+      }
+    },
     "onboarding": {
       "supervisorSummary": "统筹工作区协作、派发 Worker，并持续推动关键决策落地。",
       "botSummary": "拥有独立记忆、目录文件与任务执行能力的专属助手。",
@@ -346,6 +619,13 @@
       "heading": "有 {{count}} 项任务需要你的决策",
       "openInTasks": "在任务中查看"
     },
+    "needsYouInline": {
+      "expand": "展开其余 {{count}} 项待确认",
+      "collapse": "收起（共 {{count}} 项待确认）"
+    },
+    "internalWakeFailed": "{{bot}} 未能自动继续执行：{{reason}}",
+    "internalWakeRetryPrompt": "请根据最新进展继续处理。",
+    "internalWakeRetryGroupPrompt": "@{{handle}} 请根据最新进展继续处理。",
     "contextFooter": {
       "localHost": "Local Host",
       "hostReadonlyTitle": "当前主机（只读）：{{host}}",
@@ -728,9 +1008,9 @@
     "emptyChannelsHint": "为该助手独立绑定 Telegram、飞书、微信或 QQ 渠道。",
     "section": {
       "mcp": {
-        "title": "MCP 工具",
+        "title": "连接器",
         "desc": "仅供当前助手调用的外部工具服务。",
-        "empty": "暂未绑定 MCP 工具"
+        "empty": "暂未绑定连接器"
       },
       "im": {
         "title": "消息渠道",
@@ -749,6 +1029,18 @@
       "other": {
         "title": "其他集成",
         "desc": "其他已连接的外部服务。"
+      }
+    },
+    "guided": {
+      "title": "快速连接",
+      "connect": "连接",
+      "reconfigure": "重新配置",
+      "connected": "已连接",
+      "descriptions": {
+        "google": "Gmail、Google 日历、云端硬盘与联系人",
+        "slack": "频道消息、发送通知与工作区搜索",
+        "linear": "Issue 追踪、团队与评论协作",
+        "github": "仓库代码、Issues、PR 与 Actions"
       }
     },
     "platforms": {
@@ -1087,7 +1379,7 @@
     },
     "createDialog": {
       "title": "新建群组",
-      "description": "将多个助手组织在一起，共享任务、章程规则与协作方式。",
+      "description": "将多个助手组织在一起，在同一群组中协同处理任务。",
       "nameLabel": "群组名称",
       "namePlaceholder": "例如：版本发布小组",
       "slugLabel": "目录名称（可选）",
@@ -1096,7 +1388,7 @@
       "tagLabel": "群组标签",
       "tagNone": "无",
       "governanceLabel": "协作模式",
-      "initialMembers": "初始成员助手（{{count}}）",
+      "initialMembers": "初始成员（{{count}}）",
       "noAvailableBots": "暂无可添加的助手，请先新建助手。",
       "noBotsHelper": "创建群组至少需要一位运行中的成员助手，请先新建助手。",
       "membersRequiredHint": "请在下方至少选择一位成员助手以创建此群组。",

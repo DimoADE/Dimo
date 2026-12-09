@@ -770,6 +770,108 @@ pub async fn reconcile_disabled_and_uninstalled_plugin_projections(
     }
 }
 
+/// Refresh projected native Agent MCP configs and loopback `host.call` state
+/// files for every currently enabled plugin on server startup.
+///
+/// `PluginHostCall::bind_loopback()` allocates an ephemeral loopback port and
+/// fresh bearer tokens on every `dimo-server` restart. Re-projecting enabled
+/// plugins updates native Agent MCP files (`~/.codex/config.toml`,
+/// `~/.claude.json`, etc.) with the live endpoint/token and refreshes each
+/// plugin's `host.call` state file so already-running stdio MCP processes
+/// self-heal transparently without restarting the Agent session.
+pub async fn refresh_enabled_plugin_mcp_projections(
+    db: &db::DBService,
+    control_plane: &plugins::PluginControlPlane,
+    worker_runtime: &plugins::PluginWorkerRuntimeProvider,
+    host_call: &plugins::PluginHostCall,
+) {
+    let Ok(catalog) = control_plane.catalog().await else {
+        return;
+    };
+    let store = PluginHostStore::new(db);
+    let local_server_ids = services::services::mcp::scan_local_sync()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|server| server.id)
+        .collect::<BTreeSet<_>>();
+    let known_agents = skills::skill_capable_agent_ids()
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+
+    for plugin in catalog
+        .into_iter()
+        .filter(|plugin| plugin.activation == plugins::PluginActivation::Enabled)
+    {
+        let server_ids = plugin_mcp_server_ids(&plugin);
+        if server_ids.is_empty() {
+            continue;
+        }
+        let has_bindings = store
+            .count_plugin_mcp_bindings(plugin.id())
+            .await
+            .unwrap_or(0)
+            > 0;
+        let has_desired_bindings = has_bindings
+            && !store
+                .list_desired_plugin_mcp_binding_statuses(plugin.id())
+                .await
+                .unwrap_or_default()
+                .is_empty();
+        let has_local_projection = server_ids.iter().any(|id| local_server_ids.contains(id));
+
+        if has_desired_bindings || (has_bindings && has_local_projection) {
+            for error in configure_plugin_mcp(
+                &store,
+                control_plane,
+                worker_runtime,
+                host_call,
+                &plugin,
+                McpProjectionSelection::Refresh,
+            )
+            .await
+            {
+                tracing::warn!(
+                    plugin_id = plugin.id(),
+                    %error,
+                    "startup plugin MCP projection refresh failed"
+                );
+            }
+        } else if !has_bindings && has_local_projection {
+            for error in configure_plugin_mcp(
+                &store,
+                control_plane,
+                worker_runtime,
+                host_call,
+                &plugin,
+                McpProjectionSelection::Configure {
+                    all_agents: true,
+                    desired: &known_agents,
+                },
+            )
+            .await
+            {
+                tracing::warn!(
+                    plugin_id = plugin.id(),
+                    %error,
+                    "startup legacy plugin MCP projection refresh failed"
+                );
+            }
+        } else if host_call.endpoint().is_some() {
+            let generation = control_plane
+                .active_generation(plugin.id())
+                .await
+                .unwrap_or(0);
+            if let Err(error) = host_call.issue(plugin.id(), generation) {
+                tracing::warn!(
+                    plugin_id = plugin.id(),
+                    %error,
+                    "startup plugin host.call state refresh failed"
+                );
+            }
+        }
+    }
+}
+
 enum McpProjectionSelection<'a> {
     Configure {
         all_agents: bool,
@@ -878,15 +980,26 @@ async fn configure_plugin_mcp(
                 }
             }
             Ok(Some(spec)) => {
-                let result = services::services::mcp::upsert_local_server(
-                    projected_id,
-                    spec,
-                    all_agents,
-                    apps.clone(),
-                )
-                .await;
-                applied = result.is_ok();
-                result.err().map(|error| error.to_string())
+                if !all_agents && apps.is_empty() {
+                    if let Err(error) =
+                        services::services::mcp::uninstall_server(projected_id.clone()).await
+                    {
+                        errors.push(format!("{server_id}: {error}"));
+                        Some(error.to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    let result = services::services::mcp::upsert_local_server(
+                        projected_id,
+                        spec,
+                        all_agents,
+                        apps.clone(),
+                    )
+                    .await;
+                    applied = result.is_ok();
+                    result.err().map(|error| error.to_string())
+                }
             }
         };
         if let Some(error) = &error_message {
@@ -1315,6 +1428,7 @@ mod tests {
                 url: "http://127.0.0.1:9/host-call".into(),
                 token: "tok".into(),
                 plugin_id: "example.tools".into(),
+                state_file: None,
             },
             Some(std::path::Path::new("/tmp/example.tools")),
         );

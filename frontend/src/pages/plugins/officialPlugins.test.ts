@@ -17,7 +17,6 @@ const en = i18n.getFixedT('en', 'settings');
 
 describe('official plugin presentation', () => {
   it('localizes official plugin names in the active locale', () => {
-    expect(officialPluginName('dimo.browser', 'fallback', t)).toBe('浏览器');
     expect(officialPluginName('dimo.office', 'fallback', t)).toBe('办公套件');
     expect(officialPluginName('dimo.workflow-creator', 'fallback', t)).toBe(
       'DAG 工作流编辑器'
@@ -39,7 +38,6 @@ describe('official plugin presentation', () => {
       'AI代码补全'
     );
     expect(officialPluginName('third.party', 'Drawio', t)).toBe('Drawio');
-    expect(officialPluginName('dimo.browser', 'fallback', en)).toBe('Browser');
     expect(officialPluginName('dimo.office', 'fallback', en)).toBe(
       'Dimo Office'
     );

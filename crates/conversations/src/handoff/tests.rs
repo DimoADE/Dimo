@@ -17,6 +17,8 @@ async fn append_turn(
             text: user_text.to_string(),
         }],
         workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
     };
     ConversationEventAppender::append(
         pool,

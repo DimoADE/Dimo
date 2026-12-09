@@ -823,9 +823,7 @@ describe('useConversationTimeline', () => {
     );
 
     await act(async () => {
-      await expect(
-        result.current.reconnectAndReload()
-      ).resolves.toBeUndefined();
+      await expect(result.current.reconnectAndReload()).resolves.toBe(false);
     });
 
     expect(result.current.timeline).toHaveLength(1);
@@ -1021,7 +1019,7 @@ describe('useConversationTimeline', () => {
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let reconnectPromise: Promise<void> | undefined;
+    let reconnectPromise: Promise<boolean> | undefined;
     act(() => {
       reconnectPromise = result.current.reconnectAndReload();
     });
@@ -1105,7 +1103,7 @@ describe('useConversationTimeline', () => {
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let reconnectPromise: Promise<void> | undefined;
+    let reconnectPromise: Promise<boolean> | undefined;
     act(() => {
       reconnectPromise = result.current.reconnectAndReload();
     });
@@ -1144,7 +1142,7 @@ describe('useConversationTimeline', () => {
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let reconnectPromise: Promise<void> | undefined;
+    let reconnectPromise: Promise<boolean> | undefined;
     act(() => {
       reconnectPromise = result.current.reconnectAndReload();
     });
@@ -1186,7 +1184,7 @@ describe('useConversationTimeline', () => {
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let reconnectPromise: Promise<void> | undefined;
+    let reconnectPromise: Promise<boolean> | undefined;
     act(() => {
       reconnectPromise = result.current.reconnectAndReload();
     });
@@ -1255,7 +1253,7 @@ describe('useConversationTimeline', () => {
       })
     );
 
-    let reloadPromise: Promise<void> | undefined;
+    let reloadPromise: Promise<boolean> | undefined;
     act(() => {
       reloadPromise = result.current.reconnectAndReload();
     });

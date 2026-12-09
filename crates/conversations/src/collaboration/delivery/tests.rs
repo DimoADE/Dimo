@@ -543,6 +543,8 @@ async fn first_turn_acp_then_space_post_does_not_duplicate_greeting() {
     let user_json = serde_json::to_string(&agents::ConversationEvent::UserTurnCreated {
         blocks: vec![agents::ConversationInputBlock::Text { text: bootstrap }],
         workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(
@@ -674,6 +676,8 @@ async fn late_cutover_event_and_space_greeting_lists_once() {
             text: "你好".to_string(),
         }],
         workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(
@@ -2838,6 +2842,8 @@ async fn list_dm_messages_preserves_pre_cutover_and_splices_post_cutover_with_st
             text: "旧版用户消息".to_string(),
         }],
         workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
     })
     .unwrap();
     sqlx::query(

@@ -210,4 +210,22 @@ describe('preprocessForBlockSplit & splitIntoBlocks', () => {
     expect(blocks[1].kind).toBe('list');
     expect(blocks[1].text).toBe('2. Second item');
   });
+
+  it('strips leaked ::browser-complete directives outside code while preserving code examples', () => {
+    const doc = [
+      '已整理页面内容：',
+      '::browser-complete{title="Dimo Docs"}',
+      '',
+      '内联示例 `::browser-complete{title="keep-inline"}` 保持原样。',
+      '',
+      '```md',
+      '::browser-complete{title="keep-fence"}',
+      '```',
+    ].join('\n');
+
+    const pre = preprocessForBlockSplit(doc);
+    expect(pre.body).not.toContain('Dimo Docs');
+    expect(pre.body).toContain('`::browser-complete{title="keep-inline"}`');
+    expect(pre.body).toContain('::browser-complete{title="keep-fence"}');
+  });
 });

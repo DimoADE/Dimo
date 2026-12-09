@@ -45,6 +45,8 @@ async fn append_simple_turn(
                 text: user_text.to_string(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -93,6 +95,8 @@ async fn incremental_projector_hydrates_only_latest_turn_and_reloads_older_turn_
                 text: "turn-1 prompt".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -215,6 +219,8 @@ async fn write_cache_trims_resident_turns_and_reloads_trimmed_turn_cleanly() {
                 text: "first question".into(),
             }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -292,6 +298,8 @@ async fn rows_since_with_tombstones_respects_row_limit_and_byte_budget() {
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "t1".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )
@@ -413,6 +421,8 @@ async fn count_visible_turns_and_latest_assistant_text_use_bounded_materialized_
         ConversationEvent::UserTurnCreated {
             blocks: vec![ConversationInputBlock::Text { text: "q1".into() }],
             workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
         },
         None,
     )

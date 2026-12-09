@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   conversationSummaryLabel,
+  measureSummaryOverflow,
   summaryMarqueeDurationMs,
 } from './conversationSummaryMarquee';
 
@@ -10,6 +11,17 @@ describe('conversation summary marquee', () => {
     expect(summaryMarqueeDurationMs(18)).toBe(800);
     expect(summaryMarqueeDurationMs(36)).toBe(1000);
     expect(summaryMarqueeDurationMs(36 * 20)).toBe(8000);
+  });
+
+  it('measures overflow without mutating document.body', () => {
+    const label = document.createElement('span');
+    label.textContent = 'Long tool summary label';
+    Object.defineProperty(label, 'clientWidth', { value: 120 });
+    Object.defineProperty(label, 'scrollWidth', { value: 210 });
+    const initialBodyChildren = document.body.childElementCount;
+
+    expect(measureSummaryOverflow(label)).toBe(90);
+    expect(document.body.childElementCount).toBe(initialBodyChildren);
   });
 
   it('finds the grouped tool summary and the mixed activity summary', () => {

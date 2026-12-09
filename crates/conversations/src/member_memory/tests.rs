@@ -296,6 +296,8 @@ async fn seed_conversation_turns(pool: &SqlitePool, conv_id: Uuid, message_texts
                     text: (*text).to_string(),
                 }],
                 workflow_refs: Vec::new(),
+            visibility: agents::ConversationInputVisibility::User,
+            internal_event_kind: None,
             };
             ConversationEventRecord::append(
                 pool,

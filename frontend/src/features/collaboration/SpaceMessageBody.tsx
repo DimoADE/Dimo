@@ -801,17 +801,33 @@ function CollapsibleSpaceBubbleContent({
   measureTextRef.current = measureText;
   const measureRafRef = useRef<number | null>(null);
 
+  const streamingRef = useRef(Boolean(streaming));
+  streamingRef.current = Boolean(streaming);
+
   const measureOverflow = useCallback(() => {
+    if (streamingRef.current) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
     const element = contentRef.current;
     if (!element) return;
     if (element.scrollHeight > 0 || element.clientHeight > 0) {
-      setNeedsCollapse(element.scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX);
+      const scrollHeight = element.scrollHeight;
+      setNeedsCollapse((prev) =>
+        prev
+          ? scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX - 4
+          : scrollHeight > SPACE_MESSAGE_MAX_HEIGHT_PX + 4
+      );
     } else {
       setNeedsCollapse(estimateSpaceMessageOverflows(measureTextRef.current));
     }
   }, []);
 
   const scheduleMeasureOverflow = useCallback(() => {
+    if (streamingRef.current) return;
     if (
       typeof window === 'undefined' ||
       typeof window.requestAnimationFrame !== 'function'
@@ -835,6 +851,7 @@ function CollapsibleSpaceBubbleContent({
   }, [measureOverflow, streaming]);
 
   useLayoutEffect(() => {
+    if (streaming) return;
     const element = contentRef.current;
     if (!element) return;
 
@@ -848,11 +865,12 @@ function CollapsibleSpaceBubbleContent({
         measureRafRef.current = null;
       }
     };
-  }, [measureOverflow, scheduleMeasureOverflow]);
+  }, [measureOverflow, scheduleMeasureOverflow, streaming]);
 
   useLayoutEffect(() => {
+    if (streaming) return;
     scheduleMeasureOverflow();
-  }, [measureText, scheduleMeasureOverflow]);
+  }, [measureText, scheduleMeasureOverflow, streaming]);
 
   const isCollapsed = !streaming && needsCollapse && !isExpanded;
   const expandLabel = i18n.t('panels:ui.spaceMessage.expandAll', '展开全部');

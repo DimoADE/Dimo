@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1461,6 +1461,111 @@ describe('BotChatTab', () => {
     expect(screen.queryByText(/Introduce yourself warmly/i)).toBeNull();
   });
 
+  it('filters out <dimo-internal-event> and legacy [Google Setup] wake turns while keeping the Bot reply visible', async () => {
+    await i18n.changeLanguage('en');
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.chat_ensure') {
+        return {
+          botId: 'bot-1',
+          conversationId: 'conv-bot-google-wake',
+          sessionId: 'conv-bot-google-wake',
+        };
+      }
+      if (command === 'conversation_detail') {
+        return {
+          summary: {
+            id: 'conv-bot-google-wake',
+            workspace_id: 'ws-bot-home',
+            agent_id: 'codex',
+          },
+          timeline: {
+            rows: [
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-wake-1:user',
+                    role: 'user',
+                    timestamp: '2026-12-08T00:00:00Z',
+                    blocks: [
+                      {
+                        type: 'text',
+                        text: '<dimo-internal-event>\n[Google Setup] Owner chose mode="do-it-for-me" and services=[gmail].\n</dimo-internal-event>',
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-wake-2:user',
+                    role: 'user',
+                    timestamp: '2026-12-08T00:00:01Z',
+                    blocks: [
+                      {
+                        type: 'text',
+                        text: '[Google Setup] Owner marked step `account` Done.',
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                row: {
+                  kind: 'message_turn',
+                  phase: 'completed',
+                  turn: {
+                    id: 'turn-wake-2:assistant',
+                    role: 'assistant',
+                    timestamp: '2026-12-08T00:00:02Z',
+                    model: 'gpt-6.2-sol',
+                    blocks: [
+                      {
+                        type: 'text',
+                        text: '请先在右侧浏览器登录你的 Google 账号，登录后我会自动继续。',
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (command === 'bot_v2.items_list') return { items: [], workers: [] };
+      return [];
+    });
+
+    const transport: BackendTransport = {
+      environment: 'desktop',
+      call,
+      listen: vi.fn(async () => () => {}),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByText(
+        '请先在右侧浏览器登录你的 Google 账号，登录后我会自动继续。'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/dimo-internal-event/i)).toBeNull();
+    expect(screen.queryByText(/\[Google Setup\]/i)).toBeNull();
+  });
+
   it('surfaces turn_error inline with a Retry button that resends the last user message and clears the error', async () => {
     await i18n.changeLanguage('en');
     const timelineSpy = vi
@@ -1725,12 +1830,25 @@ describe('BotChatTab', () => {
     });
     const onSelectItem = vi.fn();
 
+    const groupNeedsYouItem: BotItemRecord = {
+      ...ITEM,
+      id: 'item-group-needs-you',
+      groupId: 'grp-ops',
+      title: 'Group-only approval',
+      status: 'needs_you',
+      needsYouReason: 'Must stay in group chat',
+      version: 1,
+    };
+
     render(
       <QueryClientProvider client={queryClient}>
         <BackendTransportProvider transport={transport}>
           <BotChatTab
             bot={BOT}
-            items={[{ item: needsYouItem, workers: [] }]}
+            items={[
+              { item: needsYouItem, workers: [] },
+              { item: groupNeedsYouItem, workers: [] },
+            ]}
             messages={[]}
             onSelectItem={onSelectItem}
           />
@@ -1738,20 +1856,22 @@ describe('BotChatTab', () => {
       </QueryClientProvider>
     );
 
-    const banner = screen.getByTestId('bot-chat-needs-you-banner');
-    expect(banner).toBeInTheDocument();
-    expect(banner).toHaveTextContent('Deploy staging migration');
-    expect(banner).toHaveTextContent(
+    expect(screen.queryByTestId('bot-chat-needs-you-banner')).toBeNull();
+    const inlineCard = screen.getByTestId(
+      'bot-chat-inline-needs-you-card-item-needs-you'
+    );
+    expect(inlineCard).toBeInTheDocument();
+    expect(inlineCard).toHaveTextContent('Deploy staging migration');
+    expect(inlineCard).not.toHaveTextContent('Group-only approval');
+    expect(
+      screen.queryByTestId('bot-chat-inline-needs-you-card-item-group-needs-you')
+    ).toBeNull();
+    expect(inlineCard).toHaveTextContent(
       'Approve database schema migration before running workers.'
     );
 
     fireEvent.click(
-      screen.getByTestId('bot-chat-needs-you-open-item-needs-you')
-    );
-    expect(onSelectItem).toHaveBeenCalledWith('item-needs-you');
-
-    fireEvent.click(
-      screen.getByTestId('bot-chat-needs-you-approve-item-needs-you')
+      within(inlineCard).getByRole('button', { name: /approve|同意|批准/i })
     );
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
@@ -1766,7 +1886,7 @@ describe('BotChatTab', () => {
     });
 
     fireEvent.click(
-      screen.getByTestId('bot-chat-needs-you-reject-item-needs-you')
+      within(inlineCard).getByRole('button', { name: /reject|拒绝/i })
     );
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('bot_v2.item_resolve_needs_you', {
@@ -2942,5 +3062,275 @@ describe('BotChatTab', () => {
     await waitFor(() => {
       expect(onSendMessage).toHaveBeenCalledWith('$bot-audit');
     });
+  });
+
+  it('places guided connector setup card chronologically above subsequent Bot output and preserves wizard state', async () => {
+    const user = userEvent.setup();
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return [
+          {
+            offerId: 'offer-slack-1',
+            botId: BOT.id,
+            connectorKind: 'mcp_server',
+            name: 'Slack',
+            summary: 'Connect Slack to this assistant',
+            provider: 'slack',
+            suggestedBindingId: 'slack',
+            suggestedConfig: {
+              guidedWizard: true,
+              provider: 'slack',
+              redirectUri: 'http://127.0.0.1:43123/oauth/callback',
+            },
+            createdAt: '2026-12-07T12:00:05.000Z',
+          },
+        ];
+      }
+      if (command === 'bot_v2.sessions_list') return [];
+      return null;
+    });
+    const transport: BackendTransport = { environment: 'desktop', call };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const initialMessages = [
+      {
+        id: 'msg-ask',
+        role: 'user' as const,
+        content: 'Please help me configure Slack',
+        createdAt: '2026-12-07T12:00:01.000Z',
+      },
+      {
+        id: 'msg-offer-intro',
+        role: 'coordinator' as const,
+        content: 'I opened the Slack setup card below.',
+        createdAt: '2026-12-07T12:00:02.000Z',
+      },
+    ];
+
+    const onSendMessage = vi.fn();
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            messages={initialMessages}
+            items={[]}
+            onSendMessage={onSendMessage}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const card = await screen.findByTestId(
+      'guided-connector-card-offer-slack-1'
+    );
+    await user.click(screen.getByTestId('guided-mode-assist'));
+    await user.click(screen.getByTestId('guided-step2-continue'));
+    expect(screen.getByTestId('guided-step3-card')).toBeInTheDocument();
+    await user.click(screen.getByTestId('guided-assist-start'));
+
+    await waitFor(() => {
+      expect(onSendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    // Subsequent Bot reply arrives after the user finishes Step 2
+    const followUpMessages = [
+      ...initialMessages,
+      {
+        id: 'msg-bot-browser-start',
+        role: 'coordinator' as const,
+        content: 'Checking Slack workspace login status in the built-in browser.',
+        createdAt: '2026-12-07T12:00:20.000Z',
+      },
+    ];
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab
+            bot={BOT}
+            messages={followUpMessages}
+            items={[]}
+            onSendMessage={onSendMessage}
+          />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    const introMsg = screen.getByText('I opened the Slack setup card below.');
+    const followUpMsg = screen.getByText(
+      'Checking Slack workspace login status in the built-in browser.'
+    );
+    const cardAfterRerender = screen.getByTestId(
+      'guided-connector-card-offer-slack-1'
+    );
+
+    // Order in DOM: introMsg -> guided card -> followUpMsg
+    expect(
+      introMsg.compareDocumentPosition(cardAfterRerender) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      cardAfterRerender.compareDocumentPosition(followUpMsg) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // Card instance stayed mounted so Step 3 state is intact
+    expect(cardAfterRerender).toBe(card);
+    expect(screen.getByTestId('guided-step3-card')).toBeInTheDocument();
+  });
+
+  it('renders Google Stage 0 offer card before reply, starts GoogleSetupRun, and interleaves stacked Google setup cards chronologically', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    const startedSnapshot = {
+      botId: BOT.id,
+      blocker: null,
+      hasHostClient: false,
+      hostClientProjectId: null,
+      hostConnectedEmail: null,
+      botConnectedEmail: null,
+      botConnectedServices: [],
+      redirectUri: 'http://127.0.0.1:43123/oauth/callback',
+      run: {
+        id: 'gsetup-1',
+        botId: BOT.id,
+        offerId: 'offer-google-stage0',
+        state: 'running',
+        mode: 'unchosen',
+        personStep: null,
+        steps: [
+          { step: 'account', status: 'pending', by: null, at: null, note: null },
+          { step: 'project', status: 'pending', by: null, at: null, note: null },
+          { step: 'apis', status: 'pending', by: null, at: null, note: null },
+          { step: 'branding', status: 'pending', by: null, at: null, note: null },
+          { step: 'links', status: 'pending', by: null, at: null, note: null },
+          { step: 'publish', status: 'pending', by: null, at: null, note: null },
+          { step: 'client', status: 'pending', by: null, at: null, note: null },
+          { step: 'connect', status: 'pending', by: null, at: null, note: null },
+        ],
+        account: null,
+        accounts: [],
+        kind: null,
+        services: ['gmail'],
+        projectId: null,
+        browserPageId: null,
+        hasClientKey: false,
+        clientId: null,
+        clientProjectId: null,
+        keyMissed: false,
+        connectedEmail: null,
+        readiness: [],
+        answers: {},
+        cards: [
+          {
+            cardId: 'card-path-1',
+            runId: 'gsetup-1',
+            kind: 'path',
+            step: null,
+            copy: 1,
+            createdAt: '2026-12-07T12:00:10.000Z',
+          },
+        ],
+        lastError: null,
+        revision: 1,
+        createdAt: '2026-12-07T12:00:10.000Z',
+        updatedAt: '2026-12-07T12:00:10.000Z',
+      },
+    };
+
+    const call = vi.fn(async (command: string) => {
+      if (command === 'bot_v2.connector_offers_list') {
+        return [
+          {
+            offerId: 'offer-google-stage0',
+            botId: BOT.id,
+            connectorKind: 'mcp_server',
+            name: 'Google',
+            summary: 'Connect Google',
+            provider: 'google',
+            suggestedBindingId: 'google',
+            suggestedConfig: { provider: 'google' },
+            createdAt: '2026-12-07T12:00:02.000Z',
+          },
+        ];
+      }
+      if (command === 'bot_v2.google_setup_get') {
+        return {
+          botId: BOT.id,
+          run: null,
+          blocker: null,
+          hasHostClient: false,
+          hostClientProjectId: null,
+          hostConnectedEmail: null,
+          botConnectedEmail: null,
+          botConnectedServices: [],
+          redirectUri: 'http://127.0.0.1:43123/oauth/callback',
+        };
+      }
+      if (command === 'bot_v2.google_setup_start') {
+        return startedSnapshot;
+      }
+      if (command === 'bot_v2.sessions_list') return [];
+      return null;
+    });
+
+    const transport: BackendTransport = { environment: 'desktop', call };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const msgs = [
+      {
+        id: 'm-user',
+        role: 'user' as const,
+        content: '能否每天早上汇报下我的Gmail新增邮件',
+        createdAt: '2026-12-07T12:00:01.000Z',
+      },
+      {
+        id: 'm-bot',
+        role: 'coordinator' as const,
+        content: '可以，先需要连上 Google——连接卡片已经发到对话里了。',
+        createdAt: '2026-12-07T12:00:05.000Z',
+      },
+    ];
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendTransportProvider transport={transport}>
+          <BotChatTab bot={BOT} messages={msgs} items={[]} />
+        </BackendTransportProvider>
+      </QueryClientProvider>
+    );
+
+    // Stage 0 Offer Card renders BEFORE the bot's reply (createdAt 12:00:02 < 12:00:05)
+    const offerCard = await screen.findByTestId(
+      'connector-service-offer-google'
+    );
+    const botReply = screen.getByText(
+      '可以，先需要连上 Google——连接卡片已经发到对话里了。'
+    );
+    expect(
+      offerCard.compareDocumentPosition(botReply) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Clicking "连接 Google" calls bot_v2.google_setup_start and appends PathCard below the reply
+    await user.click(
+      screen.getByTestId('connector-service-offer-connect-google')
+    );
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('bot_v2.google_setup_start', {
+        botId: BOT.id,
+        offerId: 'offer-google-stage0',
+      });
+    });
+
+    const pathCard = await screen.findByTestId('google-setup-card-path');
+    expect(
+      botReply.compareDocumentPosition(pathCard) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 });

@@ -61,6 +61,7 @@ pub fn superagent_mcp_features(delegation: bool, space_session: bool, session_bi
     }
     features.push("pulse");
     features.push("workflow");
+    features.push("browser");
     features.join(",")
 }
 
@@ -102,6 +103,10 @@ pub const RETIRED_PRODUCT_MCP_NAMES: &[&str] = &[
     SESSION_MCP_NAME,
     WORKFLOW_MCP_NAME,
     "dimo-superagent-mcp",
+    "dimo-browser",
+    "dimo-browser-browser-tools",
+    "dimo.browser.browser-tools",
+    "dimo.browser.browser",
     "vibex-delegation-mcp",
     "vibex-session-mcp",
     "vibex-workflow-mcp",
@@ -847,25 +852,29 @@ pub fn advertised_mcp_tools(product: &str, features: u8) -> Vec<PluginMcpToolSta
         .into_iter()
         .map(|name| tool(name, "pulse"))
         .collect(),
-        "bot-coordinator" => [
-            "bot_item_create",
-            "bot_item_update",
-            "bot_item_list",
-            "worker_dispatch",
-            "worker_batch_dispatch",
-            "worker_inspect",
-            "worker_steer",
-            "worker_respond",
-            "worker_cancel",
-            "workspace_topology",
-            "connector_offer",
-            "memory_read",
-            "memory_write",
-            "memory_search",
-        ]
-        .into_iter()
-        .map(|name| tool(name, "bot"))
-        .collect(),
+        "bot-coordinator" => {
+            let mut tools: Vec<PluginMcpToolStatus> = [
+                "bot_item_create",
+                "bot_item_update",
+                "bot_item_list",
+                "worker_dispatch",
+                "worker_batch_dispatch",
+                "worker_inspect",
+                "worker_steer",
+                "worker_respond",
+                "worker_cancel",
+                "workspace_topology",
+                "connector_offer",
+                "memory_read",
+                "memory_write",
+                "memory_search",
+            ]
+            .into_iter()
+            .map(|name| tool(name, "bot"))
+            .collect();
+            tools.extend(advertised_mcp_tools("browser", features));
+            tools
+        }
         "bot-worker" => [
             "worker_inspect",
             "workspace_topology",
@@ -874,6 +883,25 @@ pub fn advertised_mcp_tools(product: &str, features: u8) -> Vec<PluginMcpToolSta
         ]
         .into_iter()
         .map(|name| tool(name, "bot"))
+        .collect(),
+        "browser" => [
+            "browser_list_tabs",
+            "browser_open_tab",
+            "browser_navigate",
+            "browser_close_tab",
+            "browser_snapshot",
+            "browser_console_messages",
+            "browser_screenshot",
+            "browser_prefer",
+            "browser_click",
+            "browser_hover",
+            "browser_type",
+            "browser_press_key",
+            "browser_select_option",
+            "browser_eval",
+        ]
+        .into_iter()
+        .map(|name| tool(name, "browser"))
         .collect(),
         "superagent" => {
             let mut tools = advertised_mcp_tools("delegation", features);
@@ -884,6 +912,7 @@ pub fn advertised_mcp_tools(product: &str, features: u8) -> Vec<PluginMcpToolSta
             }
             tools.extend(advertised_mcp_tools("pulse", features));
             tools.extend(advertised_mcp_tools("workflow", features));
+            tools.extend(advertised_mcp_tools("browser", features));
             tools
         }
         _ => Vec::new(),

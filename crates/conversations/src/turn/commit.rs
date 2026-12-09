@@ -139,8 +139,10 @@ impl ConversationSessionService {
             &display_text,
             input.collaboration_origin.as_ref(),
         );
+        let is_internal_event =
+            input.visibility == agents::ConversationInputVisibility::InternalEvent;
         let conversation = self
-            .ensure_conversation(pool, &input, &display_text)
+            .ensure_conversation(pool, &input, if is_internal_event { "" } else { &display_text })
             .await?;
         ensure_conversation_has_no_in_flight_turn(pool, &conversation).await?;
         let turn_id = Uuid::new_v4();
@@ -149,6 +151,13 @@ impl ConversationSessionService {
         let created_event = ConversationEvent::UserTurnCreated {
             blocks: conversation_blocks,
             workflow_refs: input.workflow_refs.clone(),
+            visibility: input.visibility,
+            internal_event_kind: input.internal_event_kind.clone(),
+        };
+        let turn_text_preview = if is_internal_event {
+            None
+        } else {
+            Some(display_text.as_str())
         };
 
         let (turn, created) = if let Some(claim) = input.queued_input_claim {
@@ -192,19 +201,21 @@ impl ConversationSessionService {
                     ));
                 }
 
-                ConversationRecord::capture_initial_prompt_on_connection(
-                    &mut conn,
-                    input.conversation_id,
-                    &display_text,
-                )
-                .await?;
+                if !is_internal_event {
+                    ConversationRecord::capture_initial_prompt_on_connection(
+                        &mut conn,
+                        input.conversation_id,
+                        &display_text,
+                    )
+                    .await?;
+                }
                 let turn = ConversationTurnRecord::create_pending_on_connection(
                     &mut conn,
                     turn_id,
                     CreateConversationTurn {
                         conversation_id: input.conversation_id,
                         prompt_id: None,
-                        text_preview: Some(&display_text),
+                        text_preview: turn_text_preview,
                         input_blocks_json: &conversation_blocks_json,
                     },
                 )
@@ -274,15 +285,21 @@ impl ConversationSessionService {
             self.ctx.event_publisher.publish(&created).await;
             (turn, created)
         } else {
-            ConversationRecord::capture_initial_prompt(pool, input.conversation_id, &display_text)
+            if !is_internal_event {
+                ConversationRecord::capture_initial_prompt(
+                    pool,
+                    input.conversation_id,
+                    &display_text,
+                )
                 .await?;
+            }
             let turn = ConversationTurnRecord::create_pending(
                 pool,
                 turn_id,
                 CreateConversationTurn {
                     conversation_id: input.conversation_id,
                     prompt_id: None,
-                    text_preview: Some(&display_text),
+                    text_preview: turn_text_preview,
                     input_blocks_json: &conversation_blocks_json,
                 },
             )
@@ -308,7 +325,11 @@ impl ConversationSessionService {
         self.update_runtime_state(input.conversation_id, |state| {
             state.conversation_id = Some(input.conversation_id);
             state.active_turn_id = Some(turn.id);
-            state.pending_user_message = Some(display_text.clone());
+            state.pending_user_message = if is_internal_event {
+                None
+            } else {
+                Some(display_text.clone())
+            };
             state.turn_in_flight = true;
             state.event_sequence = created.sequence;
         })
@@ -1217,6 +1238,8 @@ mod workspace_lock_tests {
                     operation_id: None,
                     collaboration_origin: None,
                     provider_instance_id: None,
+                    visibility: agents::ConversationInputVisibility::User,
+                    internal_event_kind: None,
                 },
                 crate::commit_reminder::USER_ORIGIN,
             ),
