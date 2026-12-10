@@ -30,7 +30,7 @@ use tokio::{
 use crate::{
     PreviewProxyRegistry, ServerConfig, ServerRuntime, ServerToken, SqliteTokenHashStore,
     automation_runtime::HeadlessAutomationRuntime, automation_store::SqliteAutomationStore,
-    delegation_runtime::HeadlessDelegationRuntime, plugin_artifact::start_plugin_artifact_http,
+    delegation_runtime::HeadlessDelegationRuntime,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -402,8 +402,15 @@ impl HeadlessServer {
                         );
                     }
                 });
-        conversations::spawn_idle_session_sweeper(pool.clone(), space_delivery.clone());
-        conversations::spawn_delayed_input_promoter(pool.clone(), space_delivery);
+        let mut tracked_tasks: Vec<JoinHandle<()>> = Vec::new();
+        tracked_tasks.extend(conversations::spawn_idle_session_sweeper(
+            pool.clone(),
+            space_delivery.clone(),
+        ));
+        tracked_tasks.push(conversations::spawn_delayed_input_promoter(
+            pool.clone(),
+            space_delivery,
+        ));
 
         let preview_host: Arc<dyn PluginPreviewHost> = Arc::new(
             plugins::ExternalProcessPreviewHost::new(plugin_control_plane.clone()),
@@ -514,9 +521,6 @@ impl HeadlessServer {
                 }
             })
         };
-        start_plugin_artifact_http(plugin_control_plane.clone())
-            .await
-            .map_err(|error| ServerBootstrapError::Plugin(error.to_string()))?;
         let app_surfaces = Arc::new(plugins::PluginAppSurfaceHost::new(
             plugin_control_plane.clone(),
         ));
@@ -538,7 +542,14 @@ impl HeadlessServer {
             plugin_control_plane.clone(),
         );
         let preview_proxy = PreviewProxyRegistry::default();
-        crate::start_chat_inbound(pool.clone(), conversation_context.clone());
+        tracked_tasks.push(conversations::member_memory::spawn_memory_distiller(
+            pool.clone(),
+            std::time::Duration::from_secs(120),
+        ));
+        tracked_tasks.push(crate::chat_inbound::start_chat_inbound(
+            pool.clone(),
+            conversation_context.clone(),
+        ));
         if !config.desktop_mode {
             application::WorkflowStoreExecutionPort::with_conversations(
                 pool.clone(),
@@ -665,7 +676,8 @@ impl HeadlessServer {
             },
             config.allow_loopback_outbox_for_tests,
         );
-        let host_background_tasks = host.take_background_tasks();
+        let mut host_background_tasks = host.take_background_tasks();
+        host_background_tasks.extend(tracked_tasks);
         let initial_relay_url = if config.server.listen_addr.port() != 0 {
             Some(format!(
                 "http://127.0.0.1:{}",
@@ -788,9 +800,6 @@ impl HeadlessServer {
         let mut settings_watcher = None;
         let mut plugin_dev_server = None;
         let desktop_state = if config.desktop_mode {
-            if let Err(error) = crate::start_loopback_preview_proxy(preview_proxy.clone()).await {
-                tracing::warn!(%error, "loopback preview proxy could not start");
-            }
             let dev_handle = crate::desktop::plugin_dev_server::start(
                 crate::desktop::plugin_dev_server::PluginDevServerConfig {
                     plugins: plugin_control_plane.clone(),
@@ -1032,8 +1041,15 @@ impl HeadlessServer {
         let listen_addr = self.runtime.config().listen_addr;
         let listener = tokio::net::TcpListener::bind(listen_addr).await?;
         let bound_addr = listener.local_addr()?;
-        self.bots
-            .attach_relay_base_url(format!("http://127.0.0.1:{}", bound_addr.port()));
+        let loopback_origin = format!("http://127.0.0.1:{}", bound_addr.port());
+        plugins::set_artifact_origin(format!("{loopback_origin}/api/v1/plugin-artifacts"));
+        if self.desktop_mode {
+            self.runtime
+                .preview_proxy_registry()
+                .set_loopback_endpoint(loopback_origin.clone())
+                .await;
+        }
+        self.bots.attach_relay_base_url(loopback_origin);
         let connectivity_daemon_task = if cfg!(test) {
             None
         } else {
@@ -1091,8 +1107,9 @@ impl HeadlessServer {
 
         self.shutdown_notify.notify_waiters();
 
-        // 1. Stop file watchers before tearing down background tasks & SQLite.
+        // 1. Stop file watchers and any on-demand OAuth loopback listener before tearing down tasks & SQLite.
         self.bots.stop_all_watchers();
+        self.bots.connector_oauth.shutdown_loopback_server().await;
         if let Some(mut watcher) = self.settings_watcher.take() {
             let _ = tokio::task::spawn_blocking(move || watcher.stop()).await;
         }

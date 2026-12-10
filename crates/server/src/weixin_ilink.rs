@@ -39,16 +39,13 @@ pub struct WeixinQrcodeStatus {
 }
 
 fn qr_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap_or_default()
+    crate::http_client::shared_http_client().clone()
 }
 
 pub async fn weixin_get_qrcode() -> Result<WeixinQrcodeInfo, String> {
     let body: Value = qr_client()
         .get(format!("{ILINK_BASE_URL}/ilink/bot/get_bot_qrcode"))
+        .timeout(Duration::from_secs(20))
         .query(&[("bot_type", "3")])
         .send()
         .await
@@ -84,6 +81,7 @@ pub async fn weixin_get_qrcode() -> Result<WeixinQrcodeInfo, String> {
 pub async fn weixin_check_qrcode(qrcode: &str) -> Result<WeixinQrcodeStatus, String> {
     let body: Value = qr_client()
         .get(format!("{ILINK_BASE_URL}/ilink/bot/get_qrcode_status"))
+        .timeout(Duration::from_secs(20))
         .query(&[("qrcode", qrcode)])
         .send()
         .await

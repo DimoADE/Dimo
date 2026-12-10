@@ -139,13 +139,13 @@ pub async fn probe_custom_public_origin(
         "Plaintext HTTP on a public address exposes traffic unless wrapped in TLS or E2EE."
             .to_string()
     });
-    let client = reqwest::Client::builder()
-        .timeout(SELF_CHECK_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| error.to_string())?;
     let health_url = format!("{origin}/health");
-    let response = match client.get(&health_url).send().await {
+    let response = match crate::http_client::shared_no_redirect_http_client()
+        .get(&health_url)
+        .timeout(SELF_CHECK_TIMEOUT)
+        .send()
+        .await
+    {
         Ok(resp) => resp,
         Err(error) => {
             return Ok(CustomPublicOriginCheck {
@@ -159,16 +159,15 @@ pub async fn probe_custom_public_origin(
         }
     };
     if !response.status().is_success() {
+        let status = response.status().as_u16();
+        crate::http_client::drain_response_body(response).await;
         return Ok(CustomPublicOriginCheck {
             origin,
             reachable: false,
             host_id_matched: false,
             reported_host_id: None,
             warning,
-            error: Some(format!(
-                "{health_url} returned HTTP {}",
-                response.status().as_u16()
-            )),
+            error: Some(format!("{health_url} returned HTTP {status}")),
         });
     }
     let payload: ProbeHealthPayload = match response.json().await {

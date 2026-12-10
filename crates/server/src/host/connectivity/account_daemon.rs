@@ -288,26 +288,23 @@ pub async fn write_bound_account_at(
 }
 
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .unwrap_or_default()
+    crate::http_client::shared_http_client().clone()
 }
 
 async fn fetch_overview(client: &reqwest::Client, token: &str) -> Result<OverviewResponse, String> {
     let origin = utils::site_origin();
     let resp = client
         .get(format!("{origin}/api/modelrouter/desktop"))
+        .timeout(Duration::from_secs(12))
         .bearer_auth(token)
         .header("user-agent", "Dimo")
         .send()
         .await
         .map_err(|e| format!("account overview request failed: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "account overview returned HTTP {}",
-            resp.status().as_u16()
-        ));
+        let status = resp.status().as_u16();
+        crate::http_client::drain_response_body(resp).await;
+        return Err(format!("account overview returned HTTP {status}"));
     }
     resp.json::<OverviewResponse>()
         .await
@@ -406,16 +403,21 @@ async fn report_presence(
 
     match client
         .put(&url)
+        .timeout(Duration::from_secs(12))
         .bearer_auth(token)
         .header("user-agent", "Dimo")
         .json(&body)
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) if resp.status().is_success() => {
+            crate::http_client::drain_response_body(resp).await;
+        }
         Ok(resp) => {
+            let status = resp.status().as_u16();
+            crate::http_client::drain_response_body(resp).await;
             tracing::debug!(
-                status = resp.status().as_u16(),
+                status,
                 "Host directory presence heartbeat returned non-success (cloud may not yet expose endpoint)"
             );
         }

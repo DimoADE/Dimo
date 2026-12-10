@@ -511,19 +511,27 @@ async fn post_relay_beacon_topics(
     .ok()
     .flatten();
 
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .no_proxy();
-    if let Some(addr) = resolved {
-        builder = builder.resolve(relay_host, addr);
-    }
-    if let Ok(client) = builder.build() {
+    let client = if let Some(addr) = resolved {
+        crate::http_client::configured_client_builder()
+            .timeout(Duration::from_secs(4))
+            .no_proxy()
+            .resolve(relay_host, addr)
+            .build()
+            .ok()
+    } else {
+        Some(crate::http_client::shared_loopback_http_client().clone())
+    };
+    if let Some(client) = client {
         for topic in topics {
-            let _ = client
+            if let Ok(resp) = client
                 .post(format!("{base_url}/{topic}"))
+                .timeout(Duration::from_secs(4))
                 .json(payload)
                 .send()
-                .await;
+                .await
+            {
+                crate::http_client::drain_response_body(resp).await;
+            }
         }
     }
 }
@@ -729,18 +737,27 @@ async fn promote_pending_if_connected(host: &str, port: u16, token: &str, host_i
 }
 
 async fn probe_health(origin: &str) -> Result<bool, DesktopError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .danger_accept_invalid_certs(true)
-        .no_proxy()
-        .build()
-        .map_err(|error| DesktopError::Internal(error.to_string()))?;
+    static INSECURE_PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(|| {
+            crate::http_client::configured_client_builder()
+                .timeout(Duration::from_secs(5))
+                .danger_accept_invalid_certs(true)
+                .no_proxy()
+                .build()
+                .unwrap_or_else(|_| crate::http_client::shared_loopback_http_client().clone())
+        });
     let url = format!("{}/health", origin.trim_end_matches('/'));
-    let response = match client.get(&url).send().await {
+    let response = match INSECURE_PROBE_CLIENT
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
         Ok(response) => response,
         Err(_) => return Ok(false),
     };
     if !response.status().is_success() {
+        crate::http_client::drain_response_body(response).await;
         return Ok(false);
     }
     let body = response

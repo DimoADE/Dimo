@@ -58,11 +58,7 @@ pub async fn start_loopback_preview_proxy(
 }
 
 pub fn preview_client() -> Result<reqwest::Client, reqwest::Error> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    Ok(crate::http_client::shared_preview_http_client().clone())
 }
 
 #[derive(Clone, Debug)]
@@ -342,6 +338,7 @@ async fn proxy_with(
         Err(_) => return proxy_error(PreviewProxyError::UpstreamUnavailable),
     };
     if response.status().is_redirection() {
+        crate::http_client::drain_response_body(response).await;
         return proxy_error(PreviewProxyError::UpstreamUnavailable);
     }
     let status = response.status();

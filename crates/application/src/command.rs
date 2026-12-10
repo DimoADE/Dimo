@@ -732,6 +732,53 @@ where
         args: serde_json::Value,
     ) -> Result<CommandResponse<serde_json::Value>, ErrorEnvelope> {
         let data = match command {
+            RegisteredCommand::Domain(domain) => {
+                Box::pin(self.core.execute_domain(principal, domain, args))
+                    .await
+                    .map_err(|error| with_operation_id(error, operation_id))?
+            }
+            RegisteredCommand::WorkflowPublish
+            | RegisteredCommand::WorkflowValidate
+            | RegisteredCommand::WorkflowStart
+            | RegisteredCommand::WorkflowDebug
+            | RegisteredCommand::WorkflowShow
+            | RegisteredCommand::WorkflowVersion
+            | RegisteredCommand::WorkflowList
+            | RegisteredCommand::WorkflowVersions
+            | RegisteredCommand::WorkflowRuns
+            | RegisteredCommand::WorkflowSteps
+            | RegisteredCommand::WorkflowEvents
+            | RegisteredCommand::WorkflowCompleteStep
+            | RegisteredCommand::WorkflowDecide
+            | RegisteredCommand::WorkflowCancel
+            | RegisteredCommand::WorkflowResume
+            | RegisteredCommand::WorkflowPause
+            | RegisteredCommand::WorkflowResumeRun
+            | RegisteredCommand::WorkflowAcceptCandidate
+            | RegisteredCommand::WorkflowPauseStep
+            | RegisteredCommand::WorkflowStepInput
+            | RegisteredCommand::WorkflowFork
+            | RegisteredCommand::WorkflowDelete => {
+                Box::pin(self.execute_workflow_command(principal, command, operation_id, args))
+                    .await?
+            }
+            _ => {
+                Box::pin(self.execute_conversation_command(principal, command, operation_id, args))
+                    .await?
+            }
+        };
+
+        Ok(CommandResponse::new(operation_id, data))
+    }
+
+    async fn execute_conversation_command(
+        &self,
+        principal: &Principal,
+        command: RegisteredCommand,
+        operation_id: OperationId,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, ErrorEnvelope> {
+        let data = match command {
             RegisteredCommand::ConversationList => {
                 let args =
                     serde_json::from_value::<ConversationListArgs>(args).map_err(|error| {
@@ -1346,6 +1393,26 @@ where
                     })?;
                 serde_json::Value::Null
             }
+            RegisteredCommand::ConversationAttach => {
+                let args = parse_args::<ConversationAttachArgs>(command, operation_id, args)?;
+                let result = attach_registered_subscription(&self.core, principal, args.request)
+                    .await
+                    .map_err(|error| with_operation_id(error, operation_id))?;
+                serialize_result(command, operation_id, result)?
+            }
+            _ => unreachable!("non-conversation command routed to execute_conversation_command"),
+        };
+        Ok(data)
+    }
+
+    async fn execute_workflow_command(
+        &self,
+        principal: &Principal,
+        command: RegisteredCommand,
+        operation_id: OperationId,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, ErrorEnvelope> {
+        let data = match command {
             RegisteredCommand::WorkflowPublish => {
                 let args = parse_args::<WorkflowPublishArgs>(command, operation_id, args)?;
                 let result = self
@@ -1544,25 +1611,10 @@ where
                     .map_err(|error| with_operation_id(error, operation_id))?;
                 serialize_result(command, operation_id, result)?
             }
-            RegisteredCommand::ConversationAttach => {
-                let args = parse_args::<ConversationAttachArgs>(command, operation_id, args)?;
-                let result = attach_registered_subscription(&self.core, principal, args.request)
-                    .await
-                    .map_err(|error| with_operation_id(error, operation_id))?;
-                serialize_result(command, operation_id, result)?
-            }
-            RegisteredCommand::Domain(command) => {
-                Box::pin(self.core.execute_domain(principal, command, args))
-                    .await
-                    .map_err(|error| {
-                        let mut envelope = error.into_envelope();
-                        envelope.operation_id = operation_id;
-                        envelope
-                    })?
-            }
+            _ => unreachable!("non-workflow command routed to execute_workflow_command"),
         };
 
-        Ok(CommandResponse::new(operation_id, data))
+        Ok(data)
     }
 }
 

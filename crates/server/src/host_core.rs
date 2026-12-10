@@ -266,6 +266,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
 ) -> (
     ApplicationCore<SqliteConversationRepository>,
     Arc<ServerApplicationDomains>,
+    Vec<tokio::task::JoinHandle<()>>,
 ) {
     let events_for_recovery = events.clone();
     let conversations_for_recovery = conversations.clone();
@@ -359,8 +360,10 @@ pub(crate) fn host_application_core_with_outbox_policy(
         bots,
     });
     crate::pulse_connectors::register_pulse_domain_host(&domains);
-    domains.spawn_plugin_updates();
-    domains.spawn_pulse_temporal_worker();
+    let background_tasks = vec![
+        domains.spawn_plugin_updates(),
+        domains.spawn_pulse_temporal_worker(),
+    ];
     let companion = companion_memory.map(|memory| {
         std::sync::Arc::new(crate::companion_session::CompanionSessionAdapter::new(
             memory,
@@ -384,7 +387,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
         Arc::clone(&domains),
         workflows,
     );
-    (core, domains)
+    (core, domains, background_tasks)
 }
 
 async fn dispatch_rate_limit_auto_resume(

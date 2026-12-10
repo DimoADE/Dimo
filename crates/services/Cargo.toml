@@ -45,5 +45,6 @@ notify-debouncer-full = "0.5.0"
 dunce = "1.0"
 sha2 = "0.10"
 reqwest = { workspace = true }
+rustls = { workspace = true }
 toml = "0.8"
 serde_yaml = "0.9"

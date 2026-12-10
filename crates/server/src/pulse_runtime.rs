@@ -137,7 +137,7 @@ impl ServerApplicationDomains {
         );
     }
 
-    pub(crate) fn spawn_pulse_temporal_worker(self: &Arc<Self>) {
+    pub(crate) fn spawn_pulse_temporal_worker(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         crate::chat_inbound::register_bot_v2_event_bus(self.events.clone());
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -243,7 +243,7 @@ impl ServerApplicationDomains {
                 }
                 drop(host);
             }
-        });
+        })
     }
 
     pub(crate) async fn run_pulse_temporal_tick(&self) -> Result<(), ApplicationError> {

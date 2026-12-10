@@ -162,17 +162,15 @@ async fn save_disk_cache(path: &Path, cache: &CachedKeySet) {
 
 pub async fn refresh_grant_keys_from_site() -> Result<Vec<HostGrantPublicKey>, GrantVerifyError> {
     let origin = utils::site_origin();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| GrantVerifyError::KeysUnavailable)?;
-    let response = client
+    let response = crate::http_client::shared_http_client()
         .get(format!("{origin}/api/auth/host-grant-keys"))
+        .timeout(Duration::from_secs(10))
         .header("user-agent", "Dimo")
         .send()
         .await
         .map_err(|_| GrantVerifyError::KeysUnavailable)?;
     if !response.status().is_success() {
+        crate::http_client::drain_response_body(response).await;
         return Err(GrantVerifyError::KeysUnavailable);
     }
     let body: KeysApiResponse = response

@@ -219,21 +219,21 @@ impl HostClientRuntime {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Self {
             path,
-            client: reqwest::Client::builder()
+            client: crate::http_client::configured_client_builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(15))
                 .build()
-                .expect("host client http"),
-            probe_client: reqwest::Client::builder()
+                .unwrap_or_else(|_| crate::http_client::shared_http_client().clone()),
+            probe_client: crate::http_client::configured_client_builder()
                 .connect_timeout(DISCOVERY_TIMEOUT)
                 .timeout(DISCOVERY_TIMEOUT)
                 .build()
-                .expect("host client probe http"),
-            version_client: reqwest::Client::builder()
+                .unwrap_or_else(|_| crate::http_client::shared_http_client().clone()),
+            version_client: crate::http_client::configured_client_builder()
                 .connect_timeout(VERSION_PROBE_TIMEOUT)
                 .timeout(VERSION_PROBE_TIMEOUT)
                 .build()
-                .expect("host client version http"),
+                .unwrap_or_else(|_| crate::http_client::shared_http_client().clone()),
             active: Mutex::new(HashMap::new()),
             local_host_id: Mutex::new(None),
         }
@@ -309,13 +309,9 @@ impl HostClientRuntime {
         origin: &str,
         token: &str,
     ) -> Result<ApplyHostUpdateResult, DesktopError> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(HOST_UPGRADE_TIMEOUT)
-            .build()
-            .map_err(internal)?;
-        let response = client
+        let response = crate::http_client::shared_http_client()
             .post(format!("{origin}/api/v1/call/apply_host_upgrade"))
+            .timeout(HOST_UPGRADE_TIMEOUT)
             .bearer_auth(token)
             .header("x-dimo-protocol-version", remote_protocol::PROTOCOL_VERSION)
             .json(&serde_json::json!({

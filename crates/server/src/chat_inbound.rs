@@ -219,6 +219,32 @@ impl LarkFrame {
 type SessionBridgeKey = (String, String);
 type SessionBridgeMap = HashMap<SessionBridgeKey, String>;
 
+const MAX_IM_BRIDGE_ENTRIES: usize = 2048;
+const MAX_IM_CHANNEL_STATE_ENTRIES: usize = 512;
+const MAX_FEISHU_PARTIALS: usize = 128;
+const IM_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const IM_WS_PONG_TIMEOUT: Duration = Duration::from_secs(30);
+const IM_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const IM_WS_BACKOFF_INITIAL_MS: u64 = 2_000;
+const IM_WS_BACKOFF_MAX_MS: u64 = 60_000;
+const IM_EVENT_DISPATCH_CONCURRENCY: usize = 16;
+
+fn insert_bounded_map_entry<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    key: K,
+    value: V,
+    max_entries: usize,
+) {
+    if !map.contains_key(&key) && map.len() >= max_entries {
+        let excess = map.len().saturating_sub(max_entries.saturating_sub(1));
+        let evict_keys: Vec<K> = map.keys().take(excess).cloned().collect();
+        for evict_key in evict_keys {
+            map.remove(&evict_key);
+        }
+    }
+    map.insert(key, value);
+}
+
 fn session_bridge() -> &'static StdMutex<SessionBridgeMap> {
     static BRIDGE: OnceLock<StdMutex<SessionBridgeMap>> = OnceLock::new();
     BRIDGE.get_or_init(|| StdMutex::new(HashMap::new()))
@@ -232,6 +258,87 @@ fn folder_bridge() -> &'static StdMutex<HashMap<SessionBridgeKey, Uuid>> {
 fn agent_bridge() -> &'static StdMutex<HashMap<SessionBridgeKey, String>> {
     static BRIDGE: OnceLock<StdMutex<HashMap<SessionBridgeKey, String>>> = OnceLock::new();
     BRIDGE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+pub(super) fn set_session_bridge_entry(channel_id: &str, sender_id: &str, conversation_id: String) {
+    if let Ok(mut bridge) = session_bridge().lock() {
+        insert_bounded_map_entry(
+            &mut bridge,
+            (channel_id.to_string(), sender_id.to_string()),
+            conversation_id,
+            MAX_IM_BRIDGE_ENTRIES,
+        );
+    }
+}
+
+pub(super) fn set_folder_bridge_entry(channel_id: &str, sender_id: &str, project_id: Uuid) {
+    if let Ok(mut bridge) = folder_bridge().lock() {
+        insert_bounded_map_entry(
+            &mut bridge,
+            (channel_id.to_string(), sender_id.to_string()),
+            project_id,
+            MAX_IM_BRIDGE_ENTRIES,
+        );
+    }
+}
+
+pub(super) fn set_agent_bridge_entry(channel_id: &str, sender_id: &str, agent_id: String) {
+    if let Ok(mut bridge) = agent_bridge().lock() {
+        insert_bounded_map_entry(
+            &mut bridge,
+            (channel_id.to_string(), sender_id.to_string()),
+            agent_id,
+            MAX_IM_BRIDGE_ENTRIES,
+        );
+    }
+}
+
+fn prune_removed_channel_state(channel_id: &str) {
+    if let Ok(mut bridge) = session_bridge().lock() {
+        bridge.retain(|(cid, _), _| cid != channel_id);
+    }
+    if let Ok(mut bridge) = folder_bridge().lock() {
+        bridge.retain(|(cid, _), _| cid != channel_id);
+    }
+    if let Ok(mut bridge) = agent_bridge().lock() {
+        bridge.retain(|(cid, _), _| cid != channel_id);
+    }
+}
+
+fn im_ws_liveness_expired(
+    last_rx: Instant,
+    ping_sent_at: Option<Instant>,
+    now: Instant,
+    idle_timeout: Duration,
+    pong_timeout: Duration,
+) -> bool {
+    if let Some(sent_at) = ping_sent_at
+        && now.saturating_duration_since(sent_at) >= pong_timeout
+    {
+        return true;
+    }
+    now.saturating_duration_since(last_rx) >= idle_timeout
+}
+
+fn im_ws_reconnect_backoff(attempt: u32, jitter_seed: u64) -> Duration {
+    let shift = attempt.min(5);
+    let base_ms = IM_WS_BACKOFF_INITIAL_MS
+        .saturating_mul(1u64 << shift)
+        .min(IM_WS_BACKOFF_MAX_MS);
+    let jitter_window = (base_ms / 4).max(1);
+    let jitter_ms = jitter_seed % jitter_window;
+    Duration::from_millis(base_ms.saturating_add(jitter_ms).min(IM_WS_BACKOFF_MAX_MS))
+}
+
+fn im_ws_jitter_seed(channel_id: &str, attempt: u32) -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let channel_hash = channel_id
+        .bytes()
+        .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+    nanos ^ channel_hash ^ (attempt as u64).wrapping_mul(0x9e37_79b9)
 }
 
 fn selected_conversation(channel_id: &str, sender_id: &str) -> Option<Uuid> {
@@ -268,7 +375,12 @@ pub fn notify_chat_inbound_reconcile() {
 
 pub(crate) fn set_connection_state(channel_id: &str, state: &str) {
     if let Ok(mut states) = connection_states().lock() {
-        states.insert(channel_id.to_string(), state.to_string());
+        insert_bounded_map_entry(
+            &mut states,
+            channel_id.to_string(),
+            state.to_string(),
+            MAX_IM_CHANNEL_STATE_ENTRIES,
+        );
     }
 }
 
@@ -289,6 +401,15 @@ pub fn connect_chat_channel(channel_id: &str) {
 
 pub fn disconnect_chat_channel(channel_id: &str) {
     if let Ok(mut paused) = paused_channels().lock() {
+        if !paused.contains(channel_id) && paused.len() >= MAX_IM_CHANNEL_STATE_ENTRIES {
+            let excess = paused
+                .len()
+                .saturating_sub(MAX_IM_CHANNEL_STATE_ENTRIES.saturating_sub(1));
+            let evict_keys: Vec<String> = paused.iter().take(excess).cloned().collect();
+            for key in evict_keys {
+                paused.remove(&key);
+            }
+        }
         paused.insert(channel_id.to_string());
     }
     set_connection_state(channel_id, "disconnected");
@@ -311,12 +432,22 @@ struct RunningChannel {
 }
 
 impl RunningChannel {
-    async fn stop(self) {
+    async fn stop(mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self.cancel.cancel();
-        if let Some(handle) = self.handle {
+        if let Some(handle) = self.handle.take() {
             handle.abort();
             let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for RunningChannel {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        self.cancel.cancel();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
         }
     }
 }
@@ -341,6 +472,7 @@ pub fn start_chat_inbound(pool: SqlitePool, conversations: ConversationContext) 
                     if let Some(channel) = running.remove(&id) {
                         channel.stop().await;
                         set_connection_state(&id, "disconnected");
+                        prune_removed_channel_state(&id);
                     }
                 }
                 for target in targets {
@@ -815,7 +947,9 @@ pub async fn post_event_webhooks(event: &str, body: &str) {
             "body": body,
             "source": "vibex",
         });
-        let _ = client.post(&hook.url).json(&payload).send().await;
+        if let Ok(response) = client.post(&hook.url).json(&payload).send().await {
+            crate::http_client::drain_response_body(response).await;
+        }
     }
 }
 
@@ -1061,6 +1195,8 @@ fn spawn_qq_loop(
     tokio::spawn(async move {
         let ws_base = qq_ws_url(&config);
         let base_url = config_str(&config, "base_url");
+        let dispatch_permits = Arc::new(tokio::sync::Semaphore::new(IM_EVENT_DISPATCH_CONCURRENCY));
+        let mut reconnect_attempt: u32 = 0;
         set_connection_state(&channel_id, "connecting");
         while !cancel.is_cancelled() && !shutdown.load(Ordering::Relaxed) {
             let url = if token.trim().is_empty() {
@@ -1071,55 +1207,116 @@ fn spawn_qq_loop(
             };
             let connected = tokio::select! {
                 _ = cancel.cancelled() => break,
-                res = tokio_tungstenite::connect_async(&url) => res,
+                res = tokio::time::timeout(IM_WS_PING_INTERVAL, tokio_tungstenite::connect_async(&url)) => res,
             };
             match connected {
-                Ok((stream, _)) => {
+                Ok(Ok((stream, _))) => {
+                    reconnect_attempt = 0;
                     set_connection_state(&channel_id, "connected");
                     let (mut write, mut read) = stream.split();
+                    let mut liveness_tick = tokio::time::interval(IM_WS_PING_INTERVAL);
+                    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    liveness_tick.tick().await;
+                    let mut last_rx = Instant::now();
+                    let mut ping_sent_at: Option<Instant> = None;
                     while !cancel.is_cancelled() && !shutdown.load(Ordering::Relaxed) {
-                        let next_msg = tokio::select! {
+                        tokio::select! {
                             _ = cancel.cancelled() => {
                                 let _ = write.close().await;
                                 break;
                             }
-                            msg = read.next() => msg,
-                        };
-                        match next_msg {
-                            Some(Ok(tungstenite::Message::Text(text))) => {
-                                if let Ok(event) = serde_json::from_str::<Value>(text.as_str()) {
-                                    handle_qq_event(
-                                        &pool,
-                                        &conversations,
-                                        &channel_id,
-                                        &config,
-                                        &base_url,
-                                        &token,
-                                        &event,
-                                    )
-                                    .await;
+                            _ = liveness_tick.tick() => {
+                                let now = Instant::now();
+                                if im_ws_liveness_expired(
+                                    last_rx,
+                                    ping_sent_at,
+                                    now,
+                                    IM_WS_IDLE_TIMEOUT,
+                                    IM_WS_PONG_TIMEOUT,
+                                ) {
+                                    tracing::warn!(channel_id = %channel_id, "QQ ws liveness timeout; reconnecting");
+                                    let _ = write.close().await;
+                                    break;
+                                }
+                                if write.send(tungstenite::Message::Ping(Vec::new().into())).await.is_err() {
+                                    break;
+                                }
+                                if ping_sent_at.is_none() {
+                                    ping_sent_at = Some(now);
                                 }
                             }
-                            Some(Ok(tungstenite::Message::Ping(data))) => {
-                                let _ = write.send(tungstenite::Message::Pong(data)).await;
+                            next_msg = read.next() => {
+                                match next_msg {
+                                    Some(Ok(tungstenite::Message::Text(text))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                        if let Ok(event) = serde_json::from_str::<Value>(text.as_str()) {
+                                            let permits = Arc::clone(&dispatch_permits);
+                                            let pool = pool.clone();
+                                            let conversations = conversations.clone();
+                                            let channel_id = channel_id.clone();
+                                            let config = config.clone();
+                                            let base_url = base_url.clone();
+                                            let token = token.clone();
+                                            tokio::spawn(async move {
+                                                let Ok(_permit) = permits.acquire_owned().await else {
+                                                    return;
+                                                };
+                                                handle_qq_event(
+                                                    &pool,
+                                                    &conversations,
+                                                    &channel_id,
+                                                    &config,
+                                                    &base_url,
+                                                    &token,
+                                                    &event,
+                                                )
+                                                .await;
+                                            });
+                                        }
+                                    }
+                                    Some(Ok(tungstenite::Message::Ping(data))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                        if write.send(tungstenite::Message::Pong(data)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(Ok(tungstenite::Message::Pong(_))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                    }
+                                    Some(Ok(tungstenite::Message::Close(_))) | None => break,
+                                    Some(Err(_)) => break,
+                                    _ => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                    }
+                                }
                             }
-                            Some(Ok(tungstenite::Message::Close(_))) | None => break,
-                            Some(Err(_)) => break,
-                            _ => {}
                         }
                     }
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     tracing::warn!(channel_id = %channel_id, %error, "QQ ws connect failed");
+                    set_connection_state(&channel_id, "error");
+                }
+                Err(_) => {
+                    tracing::warn!(channel_id = %channel_id, "QQ ws connect timed out");
                     set_connection_state(&channel_id, "error");
                 }
             }
             if cancel.is_cancelled() || shutdown.load(Ordering::Relaxed) {
                 break;
             }
+            let delay = im_ws_reconnect_backoff(
+                reconnect_attempt,
+                im_ws_jitter_seed(&channel_id, reconnect_attempt),
+            );
+            reconnect_attempt = reconnect_attempt.saturating_add(1);
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = tokio::time::sleep(delay) => {}
             }
         }
         set_connection_state(&channel_id, "disconnected");
@@ -1201,7 +1398,9 @@ async fn handle_qq_event(
     if !token.trim().is_empty() {
         request = request.bearer_auth(token);
     }
-    let _ = request.send().await;
+    if let Ok(resp) = request.send().await {
+        crate::http_client::drain_response_body(resp).await;
+    }
 }
 
 async fn feishu_ws_url(app_id: &str, app_secret: &str) -> Result<String, String> {
@@ -1237,6 +1436,8 @@ fn spawn_feishu_loop(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let app_id = config_str(&config, "app_id");
+        let dispatch_permits = Arc::new(tokio::sync::Semaphore::new(IM_EVENT_DISPATCH_CONCURRENCY));
+        let mut reconnect_attempt: u32 = 0;
         set_connection_state(&channel_id, "connecting");
         while !cancel.is_cancelled() && !shutdown.load(Ordering::Relaxed) {
             let ws_url_res = tokio::select! {
@@ -1248,124 +1449,201 @@ fn spawn_feishu_loop(
                 Err(error) => {
                     tracing::warn!(channel_id = %channel_id, %error, "Feishu ws endpoint failed");
                     set_connection_state(&channel_id, "error");
+                    let delay = im_ws_reconnect_backoff(
+                        reconnect_attempt,
+                        im_ws_jitter_seed(&channel_id, reconnect_attempt),
+                    );
+                    reconnect_attempt = reconnect_attempt.saturating_add(1);
                     tokio::select! {
                         _ = cancel.cancelled() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                        _ = tokio::time::sleep(delay) => {}
                     }
                     continue;
                 }
             };
             let connected = tokio::select! {
                 _ = cancel.cancelled() => break,
-                res = tokio_tungstenite::connect_async(&ws_url) => res,
+                res = tokio::time::timeout(IM_WS_PING_INTERVAL, tokio_tungstenite::connect_async(&ws_url)) => res,
             };
             match connected {
-                Ok((stream, _)) => {
+                Ok(Ok((stream, _))) => {
+                    reconnect_attempt = 0;
                     set_connection_state(&channel_id, "connected");
                     let (mut write, mut read) = stream.split();
                     let mut partials: HashMap<String, (i32, HashMap<i32, Vec<u8>>)> =
                         HashMap::new();
+                    let mut liveness_tick = tokio::time::interval(IM_WS_PING_INTERVAL);
+                    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    liveness_tick.tick().await;
+                    let mut last_rx = Instant::now();
+                    let mut ping_sent_at: Option<Instant> = None;
                     while !cancel.is_cancelled() && !shutdown.load(Ordering::Relaxed) {
-                        let next_msg = tokio::select! {
+                        tokio::select! {
                             _ = cancel.cancelled() => {
                                 let _ = write.close().await;
                                 break;
                             }
-                            msg = read.next() => msg,
-                        };
-                        match next_msg {
-                            Some(Ok(tungstenite::Message::Binary(data))) => {
-                                let Ok(frame) = LarkFrame::decode(data.as_ref()) else {
-                                    continue;
-                                };
-                                let frame_type = frame.header("type").unwrap_or("").to_string();
-                                if frame.method == 0 && frame_type == "ping" {
-                                    let mut pong = frame.clone();
-                                    pong.set_header("type", "pong");
-                                    pong.payload = Vec::new();
-                                    let mut buf = Vec::new();
-                                    if pong.encode(&mut buf).is_ok() {
-                                        let _ = write
-                                            .send(tungstenite::Message::Binary(buf.into()))
-                                            .await;
-                                    }
-                                } else if frame.method == 1 && frame_type == "event" {
-                                    let msg_id =
-                                        frame.header("message_id").unwrap_or("").to_string();
-                                    let sum = frame
-                                        .header("sum")
-                                        .and_then(|value| value.parse().ok())
-                                        .unwrap_or(1);
-                                    let seq = frame
-                                        .header("seq")
-                                        .and_then(|value| value.parse().ok())
-                                        .unwrap_or(0);
-                                    let full = if sum <= 1 {
-                                        Some(frame.payload.clone())
-                                    } else {
-                                        let entry = partials
-                                            .entry(msg_id.clone())
-                                            .or_insert((sum, HashMap::new()));
-                                        entry.1.insert(seq, frame.payload.clone());
-                                        if entry.1.len() as i32 >= entry.0 {
-                                            let mut combined = Vec::new();
-                                            for index in 0..entry.0 {
-                                                if let Some(part) = entry.1.get(&index) {
-                                                    combined.extend_from_slice(part);
+                            _ = liveness_tick.tick() => {
+                                let now = Instant::now();
+                                if im_ws_liveness_expired(
+                                    last_rx,
+                                    ping_sent_at,
+                                    now,
+                                    IM_WS_IDLE_TIMEOUT,
+                                    IM_WS_PONG_TIMEOUT,
+                                ) {
+                                    tracing::warn!(channel_id = %channel_id, "Feishu ws liveness timeout; reconnecting");
+                                    let _ = write.close().await;
+                                    break;
+                                }
+                                if write.send(tungstenite::Message::Ping(Vec::new().into())).await.is_err() {
+                                    break;
+                                }
+                                if ping_sent_at.is_none() {
+                                    ping_sent_at = Some(now);
+                                }
+                            }
+                            next_msg = read.next() => {
+                                match next_msg {
+                                    Some(Ok(tungstenite::Message::Binary(data))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                        let Ok(frame) = LarkFrame::decode(data.as_ref()) else {
+                                            continue;
+                                        };
+                                        let frame_type = frame.header("type").unwrap_or("").to_string();
+                                        if frame.method == 0 && frame_type == "ping" {
+                                            let mut pong = frame.clone();
+                                            pong.set_header("type", "pong");
+                                            pong.payload = Vec::new();
+                                            let mut buf = Vec::new();
+                                            if pong.encode(&mut buf).is_ok()
+                                                && write
+                                                    .send(tungstenite::Message::Binary(buf.into()))
+                                                    .await
+                                                    .is_err()
+                                            {
+                                                break;
+                                            }
+                                        } else if frame.method == 1 && frame_type == "event" {
+                                            let msg_id =
+                                                frame.header("message_id").unwrap_or("").to_string();
+                                            let sum = frame
+                                                .header("sum")
+                                                .and_then(|value| value.parse().ok())
+                                                .unwrap_or(1);
+                                            let seq = frame
+                                                .header("seq")
+                                                .and_then(|value| value.parse().ok())
+                                                .unwrap_or(0);
+                                            let full = if sum <= 1 {
+                                                Some(frame.payload.clone())
+                                            } else {
+                                                if !partials.contains_key(&msg_id)
+                                                    && partials.len() >= MAX_FEISHU_PARTIALS
+                                                {
+                                                    partials.clear();
+                                                }
+                                                let entry = partials
+                                                    .entry(msg_id.clone())
+                                                    .or_insert((sum, HashMap::new()));
+                                                entry.1.insert(seq, frame.payload.clone());
+                                                if entry.1.len() as i32 >= entry.0 {
+                                                    let mut combined = Vec::new();
+                                                    for index in 0..entry.0 {
+                                                        if let Some(part) = entry.1.get(&index) {
+                                                            combined.extend_from_slice(part);
+                                                        }
+                                                    }
+                                                    partials.remove(&msg_id);
+                                                    Some(combined)
+                                                } else {
+                                                    None
+                                                }
+                                            };
+                                            if let Some(bytes) = full {
+                                                let mut ack = frame.clone();
+                                                ack.payload = br#"{"code":200}"#.to_vec();
+                                                let mut buf = Vec::new();
+                                                if ack.encode(&mut buf).is_ok()
+                                                    && write
+                                                        .send(tungstenite::Message::Binary(buf.into()))
+                                                        .await
+                                                        .is_err()
+                                                {
+                                                    break;
+                                                }
+                                                if let Ok(text) = std::str::from_utf8(&bytes)
+                                                    && let Ok(event) = serde_json::from_str::<Value>(text)
+                                                {
+                                                    let permits = Arc::clone(&dispatch_permits);
+                                                    let pool = pool.clone();
+                                                    let conversations = conversations.clone();
+                                                    let channel_id = channel_id.clone();
+                                                    let config = config.clone();
+                                                    let app_id = app_id.clone();
+                                                    let app_secret = app_secret.clone();
+                                                    tokio::spawn(async move {
+                                                        let Ok(_permit) = permits.acquire_owned().await else {
+                                                            return;
+                                                        };
+                                                        handle_feishu_event(
+                                                            &pool,
+                                                            &conversations,
+                                                            &channel_id,
+                                                            &config,
+                                                            &app_id,
+                                                            &app_secret,
+                                                            &event,
+                                                        )
+                                                        .await;
+                                                    });
                                                 }
                                             }
-                                            partials.remove(&msg_id);
-                                            Some(combined)
-                                        } else {
-                                            None
                                         }
-                                    };
-                                    if let Some(bytes) = full {
-                                        if let Ok(text) = std::str::from_utf8(&bytes)
-                                            && let Ok(event) = serde_json::from_str::<Value>(text)
-                                        {
-                                            handle_feishu_event(
-                                                &pool,
-                                                &conversations,
-                                                &channel_id,
-                                                &config,
-                                                &app_id,
-                                                &app_secret,
-                                                &event,
-                                            )
-                                            .await;
+                                    }
+                                    Some(Ok(tungstenite::Message::Ping(data))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                        if write.send(tungstenite::Message::Pong(data)).await.is_err() {
+                                            break;
                                         }
-                                        let mut ack = frame.clone();
-                                        ack.payload = br#"{"code":200}"#.to_vec();
-                                        let mut buf = Vec::new();
-                                        if ack.encode(&mut buf).is_ok() {
-                                            let _ = write
-                                                .send(tungstenite::Message::Binary(buf.into()))
-                                                .await;
-                                        }
+                                    }
+                                    Some(Ok(tungstenite::Message::Pong(_))) => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
+                                    }
+                                    Some(Ok(tungstenite::Message::Close(_))) | None => break,
+                                    Some(Err(_)) => break,
+                                    _ => {
+                                        last_rx = Instant::now();
+                                        ping_sent_at = None;
                                     }
                                 }
                             }
-                            Some(Ok(tungstenite::Message::Ping(data))) => {
-                                let _ = write.send(tungstenite::Message::Pong(data)).await;
-                            }
-                            Some(Ok(tungstenite::Message::Close(_))) | None => break,
-                            Some(Err(_)) => break,
-                            _ => {}
                         }
                     }
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     tracing::warn!(channel_id = %channel_id, %error, "Feishu ws connect failed");
+                    set_connection_state(&channel_id, "error");
+                }
+                Err(_) => {
+                    tracing::warn!(channel_id = %channel_id, "Feishu ws connect timed out");
                     set_connection_state(&channel_id, "error");
                 }
             }
             if cancel.is_cancelled() || shutdown.load(Ordering::Relaxed) {
                 break;
             }
+            let delay = im_ws_reconnect_backoff(
+                reconnect_attempt,
+                im_ws_jitter_seed(&channel_id, reconnect_attempt),
+            );
+            reconnect_attempt = reconnect_attempt.saturating_add(1);
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = tokio::time::sleep(delay) => {}
             }
         }
         set_connection_state(&channel_id, "disconnected");
@@ -1513,7 +1791,7 @@ async fn handle_feishu_event(
     }
     if let Ok(tenant) = feishu_tenant_token(app_id, app_secret).await {
         let content = json!({ "text": reply }).to_string();
-        let _ = http_client()
+        if let Ok(resp) = http_client()
             .post("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id")
             .bearer_auth(tenant)
             .json(&json!({
@@ -1522,7 +1800,10 @@ async fn handle_feishu_event(
                 "content": content,
             }))
             .send()
-            .await;
+            .await
+        {
+            crate::http_client::drain_response_body(resp).await;
+        }
     }
 }
 
@@ -3914,6 +4195,86 @@ mod tests {
         assert_eq!(r_legacy.chat_id, "chat-legacy-conv");
 
         assert!(take_im_reply_route_for_turn(conv_id, Uuid::new_v4()).is_none());
+    }
+
+    #[test]
+    fn im_ws_reconnect_backoff_grows_exponentially_with_jitter_and_caps_at_60s() {
+        let d0 = im_ws_reconnect_backoff(0, 0);
+        let d1 = im_ws_reconnect_backoff(1, 0);
+        let d2 = im_ws_reconnect_backoff(2, 0);
+        let d3 = im_ws_reconnect_backoff(3, 0);
+        let d4 = im_ws_reconnect_backoff(4, 0);
+        let d5 = im_ws_reconnect_backoff(5, 0);
+        let d9 = im_ws_reconnect_backoff(9, 999_999);
+        assert_eq!(d0, Duration::from_secs(2));
+        assert_eq!(d1, Duration::from_secs(4));
+        assert_eq!(d2, Duration::from_secs(8));
+        assert_eq!(d3, Duration::from_secs(16));
+        assert_eq!(d4, Duration::from_secs(32));
+        assert_eq!(d5, Duration::from_secs(60));
+        assert_eq!(d9, Duration::from_secs(60));
+
+        let with_jitter = im_ws_reconnect_backoff(1, 350);
+        assert!(with_jitter > Duration::from_secs(4));
+        assert!(with_jitter < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn im_ws_liveness_detects_missing_pong_and_idle_timeout() {
+        let t0 = Instant::now();
+        assert!(!im_ws_liveness_expired(
+            t0,
+            None,
+            t0 + Duration::from_secs(25),
+            IM_WS_IDLE_TIMEOUT,
+            IM_WS_PONG_TIMEOUT,
+        ));
+        // Pending ping unanswered past pong_timeout -> expired
+        let ping_at = t0 + Duration::from_secs(30);
+        assert!(!im_ws_liveness_expired(
+            t0,
+            Some(ping_at),
+            ping_at + Duration::from_secs(10),
+            IM_WS_IDLE_TIMEOUT,
+            IM_WS_PONG_TIMEOUT,
+        ));
+        assert!(im_ws_liveness_expired(
+            t0,
+            Some(ping_at),
+            ping_at + Duration::from_secs(30),
+            IM_WS_IDLE_TIMEOUT,
+            IM_WS_PONG_TIMEOUT,
+        ));
+        // Idle past idle_timeout without ping -> expired
+        assert!(im_ws_liveness_expired(
+            t0,
+            None,
+            t0 + Duration::from_secs(60),
+            IM_WS_IDLE_TIMEOUT,
+            IM_WS_PONG_TIMEOUT,
+        ));
+    }
+
+    #[test]
+    fn chat_inbound_static_maps_enforce_bounded_caps() {
+        for idx in 0..(MAX_IM_BRIDGE_ENTRIES + 16) {
+            set_session_bridge_entry("ch-cap", &format!("u-{idx}"), format!("conv-{idx}"));
+            set_folder_bridge_entry("ch-cap", &format!("u-{idx}"), Uuid::new_v4());
+            set_agent_bridge_entry("ch-cap", &format!("u-{idx}"), "claude".to_string());
+        }
+        assert!(session_bridge().lock().expect("lock").len() <= MAX_IM_BRIDGE_ENTRIES);
+        assert!(folder_bridge().lock().expect("lock").len() <= MAX_IM_BRIDGE_ENTRIES);
+        assert!(agent_bridge().lock().expect("lock").len() <= MAX_IM_BRIDGE_ENTRIES);
+
+        for idx in 0..(MAX_IM_CHANNEL_STATE_ENTRIES + 16) {
+            set_connection_state(&format!("cap-chan-{idx}"), "connected");
+            disconnect_chat_channel(&format!("cap-paused-{idx}"));
+        }
+        assert!(
+            connection_states().lock().expect("lock").len() <= MAX_IM_CHANNEL_STATE_ENTRIES
+        );
+        assert!(paused_channels().lock().expect("lock").len() <= MAX_IM_CHANNEL_STATE_ENTRIES);
+        prune_removed_channel_state("ch-cap");
     }
 }
 

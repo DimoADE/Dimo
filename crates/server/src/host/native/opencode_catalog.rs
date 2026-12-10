@@ -190,23 +190,22 @@ async fn write_cache(data_dir: &Path, providers: &[OpenCodeCatalogProviderView])
 }
 
 async fn fetch_live() -> Result<Vec<OpenCodeCatalogProviderView>, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|error| format!("创建 models.dev 客户端失败：{error}"))?;
-    let response = client
+    let response = crate::http_client::shared_http_client()
         .get(MODELS_DEV_URL)
+        .timeout(Duration::from_secs(12))
         .send()
         .await
         .map_err(|error| format!("读取 models.dev 失败：{error}"))?;
     if !response.status().is_success() {
-        return Err(format!("models.dev 返回 HTTP {}", response.status()));
+        let status = response.status();
+        crate::http_client::drain_response_body(response).await;
+        return Err(format!("models.dev 返回 HTTP {status}"));
     }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_MODELS_DEV_BYTES as u64)
     {
+        crate::http_client::drain_response_body(response).await;
         return Err("models.dev 响应超过 8 MiB 安全上限".to_string());
     }
     let mut stream = response.bytes_stream();

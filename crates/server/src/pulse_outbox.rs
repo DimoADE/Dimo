@@ -176,8 +176,7 @@ pub(crate) async fn build_safe_outbound_client(
             ));
         }
     }
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::http_client::configured_client_builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(&host, &addrs);

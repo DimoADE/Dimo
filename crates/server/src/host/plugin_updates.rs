@@ -138,7 +138,7 @@ fn save_cache(root: &Path, observations: &mut UpdateObservations) -> Result<(), 
 }
 
 impl ServerApplicationDomains {
-    pub(crate) fn spawn_plugin_updates(self: &Arc<Self>) {
+    pub(crate) fn spawn_plugin_updates(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -152,7 +152,7 @@ impl ServerApplicationDomains {
                 drop(host);
                 tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
             }
-        });
+        })
     }
 
     pub(crate) async fn check_plugin_updates(
