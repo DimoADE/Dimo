@@ -335,7 +335,7 @@ impl ProjectService {
             .map(|repo| {
                 let repo_name = repo.name.clone();
                 let repo_path = repo.path.clone();
-                let mode = query.mode.clone();
+                let mode = query.mode;
                 let query_str = query_str.to_string();
                 async move {
                     let results = file_search

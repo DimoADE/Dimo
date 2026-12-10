@@ -11,9 +11,7 @@
       "crates/delegation/src/steering.rs": 5,
       "crates/delegation/src/testing.rs": 8,
       "crates/executors/src/profile.rs": 2,
-      "crates/plugins/src/provider_presets.rs": 3,
-      "crates/services/src/services/diff_stream.rs": 7,
-      "crates/services/src/services/filesystem_watcher.rs": 4
+      "crates/plugins/src/provider_presets.rs": 3
     },
     "threadSleep": {
       "crates/agents/src/pi_trust.rs": 1,
@@ -36,8 +34,7 @@
       "frontend/src/components/legacy-design/scrollbarOverlay.ts": 1,
       "frontend/src/components/logs/conversationSummaryMarquee.ts": 2,
       "frontend/src/components/previews/MarkdownRichTextEditor.tsx": 1,
-      "frontend/src/components/ui/option-menu-position.ts": 1,
-      "frontend/src/hooks/useHostTerminal.ts": 1
+      "frontend/src/components/ui/option-menu-position.ts": 1
     },
     "oversizedFiles": [
       "crates/agents/src/auth_mode/mod.rs",

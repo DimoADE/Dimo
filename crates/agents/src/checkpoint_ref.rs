@@ -10,7 +10,7 @@
 //!    and `refs/dimo/checkpoints/<session_hash>/<turn_ordinal>`.
 //! 2. **Quarantine Temp Object Dir + Atomic Hardlink Publish**: stages blobs, trees, and
 //!    commits in `<git_common_dir>/dimo-quarantine-<uuid>/objects` via `GIT_OBJECT_DIRECTORY`
-//!    + `GIT_ALTERNATE_OBJECT_DIRECTORIES`; only publishes via `fs::hard_link` (fallback
+//!    and `GIT_ALTERNATE_OBJECT_DIRECTORIES`; only publishes via `fs::hard_link` (fallback
 //!    atomic rename) after staging finishes within budget. Timeout/cancellation leaves
 //!    **zero** orphan objects in `.git/objects/`.
 //! 3. **5s Capture Budget + 2-Strike 5m Cooldown Circuit Breaker + `copyRefIfUnchanged`**:

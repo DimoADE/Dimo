@@ -3291,7 +3291,7 @@ impl SharedMultiplexedStdioBackend {
             )
             .await
             .map_err(|err| {
-                transport.close(&err.to_string());
+                transport.close(err.to_string());
                 ForwardError::Transport(format!(
                     "shared stateless plugin MCP initialize failed: {err}"
                 ))
@@ -3301,7 +3301,7 @@ impl SharedMultiplexedStdioBackend {
             .notify("notifications/initialized", Value::Null, timeout)
             .await
             .map_err(|err| {
-                transport.close(&err.to_string());
+                transport.close(err.to_string());
                 ForwardError::Transport(format!(
                     "shared stateless plugin MCP notifications/initialized failed: {err}"
                 ))

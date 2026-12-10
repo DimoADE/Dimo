@@ -456,6 +456,7 @@ struct EventCoalescer {
     max_paths: usize,
 }
 
+#[derive(Default)]
 struct CoalescerState {
     /// Keyed by primary event path so rapid bursts on the same path coalesce in O(1).
     events: HashMap<PathBuf, Event>,
@@ -464,19 +465,6 @@ struct CoalescerState {
     first_event_at: Option<Instant>,
     last_event_at: Option<Instant>,
     closed: bool,
-}
-
-impl Default for CoalescerState {
-    fn default() -> Self {
-        Self {
-            events: HashMap::new(),
-            needs_rescan: false,
-            errors: Vec::new(),
-            first_event_at: None,
-            last_event_at: None,
-            closed: false,
-        }
-    }
 }
 
 struct CoalescedBatch {
