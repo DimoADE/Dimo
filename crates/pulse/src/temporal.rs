@@ -269,6 +269,11 @@ impl InactivitySlaTracker {
         self.deadlines.len()
     }
 
+    /// Returns the earliest armed inactivity SLA deadline, if any.
+    pub fn earliest_deadline(&self) -> Option<DateTime<Utc>> {
+        self.deadlines.values().map(|d| d.deadline_at).min()
+    }
+
     /// Disarms and removes all tracked SLA deadlines belonging to `rule_id`.
     pub fn disarm_rule(&mut self, rule_id: &str) {
         self.deadlines.retain(|(r, _), _| r != rule_id);

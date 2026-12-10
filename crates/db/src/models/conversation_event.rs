@@ -1558,12 +1558,49 @@ mod tests {
         );
     }
 
+    async fn seed_test_session(pool: &SqlitePool, session_id: Uuid) {
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let workspace_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name, root_path, hidden) VALUES (?, 'Test', ?, 0)")
+            .bind(project_id)
+            .bind(format!("/tmp/conv-evt-{}", project_id.simple()))
+            .execute(pool)
+            .await
+            .expect("seed project");
+        sqlx::query("INSERT INTO tasks (id, project_id, title, status) VALUES (?, ?, 'T', 'todo')")
+            .bind(task_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .expect("seed task");
+        sqlx::query(
+            "INSERT INTO workspaces (id, project_id, task_id, branch, use_worktree) VALUES (?, ?, ?, 'main', 0)",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .expect("seed workspace");
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, task_id, name, status) VALUES (?, ?, ?, 'S', 'todo')",
+        )
+        .bind(session_id)
+        .bind(workspace_id)
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .expect("seed session");
+    }
+
     #[tokio::test]
     async fn compact_oversized_payloads_with_reader_skips_write_pool_when_clean() {
         let db = crate::DBService::new_in_memory_for_tests()
             .await
             .expect("in-memory db with separate reader/writer pools");
         let conversation_id = Uuid::new_v4();
+        seed_test_session(db.writer().as_pool(), conversation_id).await;
         let small_json = r#"{"kind":"assistant_text_delta","text":"hello"}"#;
         sqlx::query(
             "INSERT INTO conversation_events (
@@ -1635,6 +1672,7 @@ mod tests {
             .await
             .expect("in-memory db");
         let conversation_id = Uuid::new_v4();
+        seed_test_session(db.writer().as_pool(), conversation_id).await;
         let row_id = Uuid::new_v4();
         let original_normalized = r#"{"kind":"assistant_text_delta","text":"part1"}"#;
         let oversized_raw = "r".repeat(MAX_STORED_EVENT_JSON_BYTES + 1024);
@@ -1698,6 +1736,8 @@ mod tests {
             .expect("in-memory db");
         let target_conv = Uuid::new_v4();
         let other_conv = Uuid::new_v4();
+        seed_test_session(db.writer().as_pool(), target_conv).await;
+        seed_test_session(db.writer().as_pool(), other_conv).await;
         let output = "m".repeat(80_000);
         let oversized = format!(
             r#"{{"kind":"tool_call_upsert","tool_call":{{"tool_call_id":"legacy","status":"completed","raw_output":"{output}"}}}}"#
@@ -1778,11 +1818,8 @@ mod tests {
             "commands": [{ "name": "help", "description": "Show help" }]
         })
         .to_string();
-        let (norm, raw) = cap_stored_event_payloads(
-            "available_commands_updated",
-            &small,
-            Some(&small),
-        );
+        let (norm, raw) =
+            cap_stored_event_payloads("available_commands_updated", &small, Some(&small));
         assert_eq!(norm.as_ref(), small);
         assert!(raw.is_none());
 
@@ -1804,11 +1841,8 @@ mod tests {
         .to_string();
         assert!(oversized.len() > MAX_STORED_EVENT_JSON_BYTES);
 
-        let (capped, capped_raw) = cap_stored_event_payloads(
-            "available_commands_updated",
-            &oversized,
-            Some(&oversized),
-        );
+        let (capped, capped_raw) =
+            cap_stored_event_payloads("available_commands_updated", &oversized, Some(&oversized));
         assert!(capped.len() <= MAX_STORED_EVENT_JSON_BYTES);
         assert!(capped_raw.is_none());
         let parsed: Value = serde_json::from_str(&capped).expect("valid json");

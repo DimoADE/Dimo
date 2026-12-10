@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { app, powerMonitor, protocol, session } from 'electron';
+import { app, dialog, powerMonitor, protocol, session, shell } from 'electron';
 
 import {
   DEFAULT_APP_USER_MODEL_ID,
@@ -43,6 +43,110 @@ import {
   resolveDefaultIconPath,
   WindowManager,
 } from './windows';
+
+const DB_RECOVERY_MARKER_FILE = 'db-recovery-status.json';
+
+interface DbRecoveryMarker {
+  kind: 'corruptDatabase' | 'diskFull';
+  occurredAt?: string;
+  dbPath?: string;
+  backupPath?: string | null;
+  walBackupPath?: string | null;
+  shmBackupPath?: string | null;
+  message?: string;
+}
+
+function readDbRecoveryMarker(dataDir: string): DbRecoveryMarker | null {
+  const markerPath = path.join(dataDir, DB_RECOVERY_MARKER_FILE);
+  try {
+    if (!fs.existsSync(markerPath)) {
+      return null;
+    }
+    const raw = fs.readFileSync(markerPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<DbRecoveryMarker>;
+    if (parsed.kind !== 'corruptDatabase' && parsed.kind !== 'diskFull') {
+      return null;
+    }
+    return parsed as DbRecoveryMarker;
+  } catch {
+    return null;
+  }
+}
+
+function clearDbRecoveryMarker(dataDir: string): void {
+  const markerPath = path.join(dataDir, DB_RECOVERY_MARKER_FILE);
+  try {
+    if (fs.existsSync(markerPath)) {
+      fs.unlinkSync(markerPath);
+    }
+  } catch {
+    // Ignore cleanup failures if the filesystem is read-only or full.
+  }
+}
+
+async function handleDbStartupRecoveryDialog(
+  dataDir: string,
+  isSmokeMode: boolean
+): Promise<'relaunch' | 'quit' | 'none'> {
+  const marker = readDbRecoveryMarker(dataDir);
+  if (!marker) {
+    return 'none';
+  }
+  if (isSmokeMode) {
+    console.error('[electron:main] database startup recovery marker:', JSON.stringify(marker));
+    return 'quit';
+  }
+
+  if (marker.kind === 'corruptDatabase') {
+    const backupLocation = marker.backupPath ?? dataDir;
+    const { response } = await dialog.showMessageBox({
+      type: 'error',
+      title: 'Dimo Database Recovery',
+      message: 'Dimo detected a corrupted SQLite database and safely backed it up.',
+      detail: `Backup saved to:\n${backupLocation}\n\nNo user data was deleted. You can restart Dimo to initialize a clean database or open the backup folder to inspect the original file.`,
+      buttons: ['Restart Dimo', 'Open Backup Folder', 'Quit'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    clearDbRecoveryMarker(dataDir);
+    if (response === 0) {
+      app.relaunch();
+      return 'relaunch';
+    }
+    if (response === 1) {
+      if (marker.backupPath && fs.existsSync(marker.backupPath)) {
+        shell.showItemInFolder(marker.backupPath);
+      } else {
+        await shell.openPath(dataDir);
+      }
+      return 'quit';
+    }
+    return 'quit';
+  }
+
+  const targetLocation = marker.dbPath ?? dataDir;
+  const { response } = await dialog.showMessageBox({
+    type: 'error',
+    title: 'Disk Full — Cannot Start Dimo',
+    message: 'Dimo cannot write to its database because the disk is full (SQLITE_FULL).',
+    detail: `Database path:\n${targetLocation}\n\nFree up disk space on this drive, then retry launching Dimo.`,
+    buttons: ['Retry Launch', 'Open Data Folder', 'Quit'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  clearDbRecoveryMarker(dataDir);
+  if (response === 0) {
+    app.relaunch();
+    return 'relaunch';
+  }
+  if (response === 1) {
+    await shell.openPath(dataDir);
+    return 'quit';
+  }
+  return 'quit';
+}
 
 function resolveRepoRoot(): string | undefined {
   if (app.isPackaged) {
@@ -388,6 +492,7 @@ if (!gotLock) {
         onRestarted: (connection, attempt) => {
           activeDataDir =
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
+          clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
           browserRpc?.stop();
           const reconciledTabs = browser.reconcileAfterSidecarRestart();
@@ -556,6 +661,7 @@ if (!gotLock) {
           }
           activeDataDir =
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
+          clearDbRecoveryMarker(activeDataDir);
           chrome?.setDataDir(activeDataDir);
           browserRpc?.start();
           const capabilities = await sidecar
@@ -602,7 +708,10 @@ if (!gotLock) {
           toast?.destroy();
           chrome?.destroy();
           await sidecar.shutdown();
-          app.exit(1);
+          const recoveryDir =
+            sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
+          const recoveryAction = await handleDbStartupRecoveryDialog(recoveryDir, smokeMode);
+          app.exit(recoveryAction === 'relaunch' ? 0 : 1);
         });
 
       // Optional smoke-test hook: exits cleanly once the renderer boots and proves bridge + backend + M3/M4 IPC & browser connectivity.

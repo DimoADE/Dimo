@@ -15,7 +15,9 @@ pub enum BotError {
     #[error("path traversal blocked: {0}")]
     PathTraversal(String),
 
-    #[error("optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})")]
+    #[error(
+        "optimistic lock conflict on bot_item `{item_id}` (expected version {expected_version})"
+    )]
     OptimisticLockConflict {
         item_id: String,
         expected_version: i64,
@@ -56,5 +58,11 @@ impl From<BotV2DbError> for BotError {
             },
             other => Self::Database(other),
         }
+    }
+}
+
+impl From<sqlx::Error> for BotError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::from(BotV2DbError::from(error))
     }
 }

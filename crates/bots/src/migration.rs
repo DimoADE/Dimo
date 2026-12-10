@@ -156,6 +156,7 @@ pub fn default_legacy_spaces_root() -> BotResult<PathBuf> {
 #[derive(Clone)]
 pub struct DefaultBotV2Migrator {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     vault: Arc<dyn CredentialVault>,
     config: BotV2MigrationConfig,
 }
@@ -167,10 +168,16 @@ impl DefaultBotV2Migrator {
         config: BotV2MigrationConfig,
     ) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             vault,
             config,
         }
+    }
+
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
     }
 
     pub fn with_default_paths(
@@ -208,7 +215,7 @@ impl DefaultBotV2Migrator {
     /// Returns `true` when migrated global connector accounts exist alongside Bots and the
     /// user has not yet assigned or dismissed connector inheritance.
     pub async fn needs_connector_inheritance_selection(&self) -> BotResult<bool> {
-        compute_needs_connector_inheritance(&self.pool, 0, &[]).await
+        compute_needs_connector_inheritance(&self.read_pool, 0, &[]).await
     }
 
     async fn collect_legacy_connectors(

@@ -1,4 +1,11 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use sqlx::{
     Error, Pool, Sqlite,
@@ -24,8 +31,10 @@ pub use data_dir_migration::{
     remap_sqlite_file_data_dir_paths,
 };
 pub use health::{
-    DbHealthReport, DbOptimizeReport, check_db_service_health, check_health, optimize_wal,
-    optimize_wal_on_pool,
+    DB_RECOVERY_MARKER_FILE, DbError, DbHealthReport, DbOptimizeReport, DbRecoveryKind,
+    DbRecoveryMarker, WriteCircuitBreaker, check_db_service_health, check_health,
+    is_sqlite_corrupt_error, is_sqlite_full_error, optimize_wal, optimize_wal_on_pool,
+    quarantine_corrupt_database, write_disk_full_marker,
 };
 pub use local_data_reset::{clear_local_database_rows, reset_local_database};
 
@@ -1187,30 +1196,90 @@ pub async fn begin_immediate_tx(
 /// Process-wide single-connection write pool (`max_connections(1)`).
 ///
 /// Serializes `BEGIN IMMEDIATE` write transactions in-process so writers never
-/// contend on `SQLITE_BUSY` against each other.
+/// contend on `SQLITE_BUSY` against each other, and guards writes behind a
+/// lock-free [`WriteCircuitBreaker`] that trips on `SQLITE_FULL`.
 #[derive(Clone, Debug)]
-pub struct WritePool(Pool<Sqlite>);
+pub struct WritePool {
+    pool: Pool<Sqlite>,
+    circuit_breaker: Arc<WriteCircuitBreaker>,
+}
 
 impl WritePool {
+    fn new(pool: Pool<Sqlite>, circuit_breaker: Arc<WriteCircuitBreaker>) -> Self {
+        Self {
+            pool,
+            circuit_breaker,
+        }
+    }
+
     pub fn as_pool(&self) -> &Pool<Sqlite> {
-        &self.0
+        &self.pool
     }
 
     pub fn into_inner(self) -> Pool<Sqlite> {
-        self.0
+        self.pool
+    }
+
+    pub fn circuit_breaker(&self) -> &WriteCircuitBreaker {
+        &self.circuit_breaker
+    }
+
+    pub fn is_disk_full(&self) -> bool {
+        self.circuit_breaker.is_open()
+    }
+
+    pub fn reset_disk_full(&self) {
+        self.circuit_breaker.reset();
     }
 
     pub async fn acquire(&self) -> Result<sqlx::pool::PoolConnection<Sqlite>, Error> {
-        self.0.acquire().await
+        if self.circuit_breaker.is_open() {
+            return Err(Error::Protocol(
+                "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
+            ));
+        }
+        let result = self.pool.acquire().await;
+        if let Err(ref err) = result {
+            self.circuit_breaker.inspect_error(err);
+        }
+        result
     }
 
     /// Start a cancel-safe RAII `BEGIN IMMEDIATE` transaction on this write pool.
     pub async fn begin_immediate(&self) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
-        begin_immediate_tx(&self.0).await
+        if self.circuit_breaker.is_open() {
+            return Err(Error::Protocol(
+                "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
+            ));
+        }
+        let result = begin_immediate_tx(&self.pool).await;
+        if let Err(ref err) = result {
+            self.circuit_breaker.inspect_error(err);
+        }
+        result
+    }
+
+    /// Execute a write operation guarded by the `SQLITE_FULL` circuit-breaker.
+    pub async fn execute_checked<T, F, Fut>(&self, op: F) -> Result<T, DbError>
+    where
+        F: FnOnce(Pool<Sqlite>) -> Fut,
+        Fut: std::future::Future<Output = Result<T, Error>>,
+    {
+        self.circuit_breaker.check_write_allowed()?;
+        match op(self.pool.clone()).await {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                if self.circuit_breaker.inspect_error(&err) {
+                    Err(DbError::DiskFull(err.to_string()))
+                } else {
+                    Err(DbError::Sqlx(err))
+                }
+            }
+        }
     }
 
     pub fn from_pool_for_tests(pool: Pool<Sqlite>) -> Self {
-        Self(pool)
+        Self::new(pool, Arc::new(WriteCircuitBreaker::new()))
     }
 }
 
@@ -1243,16 +1312,29 @@ impl ReadPool {
     }
 }
 
-/// Post-commit visibility fence for writer-only SQLite hooks reading via [`ReadPool`].
+/// Lock-free post-commit visibility fence for writer-only SQLite hooks reading via [`ReadPool`].
 ///
 /// SQLite invokes `update_hook` and `commit_hook` before the WAL commit frame is
-/// published to `-shm`. Acquiring and immediately releasing a connection from the
-/// single-connection [`WritePool`] in a spawned task guarantees the originating
-/// statement or transaction has finished committing and is visible to [`ReadPool`],
-/// without executing any SQL on the writer connection.
-#[derive(Clone, Default)]
+/// published to `-shm`. When the writer connection returns to [`WritePool`],
+/// SQLx's `after_release` callback advances an [`AtomicU64`] generation counter
+/// and broadcasts via [`tokio::sync::watch`], waking all waiting hook tasks
+/// without ever acquiring or contending on `WritePool(1)`.
+#[derive(Clone)]
 pub struct CommitVisibilityFence {
+    generation: Arc<AtomicU64>,
+    watch_tx: Arc<tokio::sync::watch::Sender<u64>>,
     writer: Arc<std::sync::OnceLock<WritePool>>,
+}
+
+impl Default for CommitVisibilityFence {
+    fn default() -> Self {
+        let (watch_tx, _rx) = tokio::sync::watch::channel(0_u64);
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+            watch_tx: Arc::new(watch_tx),
+            writer: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
 }
 
 impl CommitVisibilityFence {
@@ -1260,11 +1342,77 @@ impl CommitVisibilityFence {
         let _ = self.writer.set(writer);
     }
 
+    /// Current monotonically increasing commit-release generation.
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Publish that the writer connection finished its commit and returned to [`WritePool`].
+    ///
+    /// Invoked lock-free from `WritePool`'s `after_release` hook.
+    pub fn after_release(&self) -> u64 {
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.watch_tx.send(next);
+        next
+    }
+
+    /// Wait lock-free until `after_release()` reaches at least `target_generation`.
+    pub async fn wait_until_visible(&self, target_generation: u64) {
+        let mut rx = self.watch_tx.subscribe();
+        if self.generation.load(Ordering::Acquire) >= target_generation {
+            return;
+        }
+        loop {
+            if *rx.borrow_and_update() >= target_generation
+                || self.generation.load(Ordering::Acquire) >= target_generation
+            {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn is_writer_idle_or_unbound(&self) -> bool {
+        match self.writer.get() {
+            None => true,
+            Some(writer) => {
+                let pool = writer.as_pool();
+                pool.is_closed() || pool.num_idle() > 0
+            }
+        }
+    }
+
+    /// Lock-free wait until the currently active writer connection releases back
+    /// to [`WritePool`] (never acquires `WritePool(1)`).
     pub async fn wait_for_commit(&self) {
-        if let Some(writer) = self.writer.get()
-            && let Ok(conn) = writer.as_pool().acquire().await
-        {
-            drop(conn);
+        let mut rx = self.watch_tx.subscribe();
+        let start_gen = *rx.borrow_and_update();
+        if self.is_writer_idle_or_unbound() {
+            return;
+        }
+        loop {
+            if self.generation.load(Ordering::Acquire) > start_gen
+                || self.is_writer_idle_or_unbound()
+            {
+                return;
+            }
+            match tokio::time::timeout(Duration::from_millis(5), rx.changed()).await {
+                Ok(Ok(())) => {
+                    let seen = *rx.borrow_and_update();
+                    if seen > start_gen || self.is_writer_idle_or_unbound() {
+                        return;
+                    }
+                }
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    // Safety wake in case a broken connection was closed instead of released.
+                    if self.is_writer_idle_or_unbound() {
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -1328,6 +1476,7 @@ pub struct DBService {
     pub pool: Pool<Sqlite>,
     pub writer: WritePool,
     pub reader: ReadPool,
+    commit_fence: CommitVisibilityFence,
 }
 
 impl DBService {
@@ -1339,8 +1488,24 @@ impl DBService {
         &self.reader
     }
 
+    pub fn write_pool(&self) -> &Pool<Sqlite> {
+        self.writer.as_pool()
+    }
+
+    pub fn read_pool(&self) -> &Pool<Sqlite> {
+        self.reader.as_pool()
+    }
+
     pub fn pool(&self) -> &Pool<Sqlite> {
         &self.pool
+    }
+
+    pub fn commit_fence(&self) -> &CommitVisibilityFence {
+        &self.commit_fence
+    }
+
+    pub fn write_circuit_breaker(&self) -> &WriteCircuitBreaker {
+        self.writer.circuit_breaker()
     }
 
     /// Close the read-only pool so idle reader connections no longer block
@@ -1352,15 +1517,19 @@ impl DBService {
     /// Wrap an existing test pool into a `DBService` handle when a unit test constructs
     /// its own isolated SQLite schema.
     pub fn from_pool_for_tests(pool: Pool<Sqlite>) -> Self {
+        let writer = WritePool::from_pool_for_tests(pool.clone());
+        let commit_fence = CommitVisibilityFence::default();
+        commit_fence.bind(writer.clone());
         Self {
-            writer: WritePool(pool.clone()),
+            writer,
             reader: ReadPool(pool.clone()),
             pool,
+            commit_fence,
         }
     }
 
-    /// Create an isolated shared-memory `DBService` with full migrations, `WritePool(1)`,
-    /// and a `ReadPool(4)` enforcing `query_only = ON` (`SQLITE_READONLY` on writes).
+    /// Create an isolated shared-memory `DBService` with full migrations, `PRAGMA foreign_keys = ON`,
+    /// `WritePool(1)`, and a `ReadPool(4)` enforcing `query_only = ON` (`SQLITE_READONLY` on writes).
     pub async fn new_in_memory_for_tests() -> Result<DBService, Error> {
         use std::str::FromStr;
 
@@ -1368,9 +1537,11 @@ impl DBService {
             "sqlite:file:dimo_mem_{}?mode=memory&cache=shared",
             uuid::Uuid::new_v4().simple()
         );
+        let commit_fence = CommitVisibilityFence::default();
+        let fence_for_release = commit_fence.clone();
         let write_options = SqliteConnectOptions::from_str(&uri)?
             .create_if_missing(true)
-            .foreign_keys(false)
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10))
             .pragma("cache_size", "-4000")
             .pragma("temp_store", "MEMORY");
@@ -1380,15 +1551,16 @@ impl DBService {
             .idle_timeout(None)
             .max_lifetime(None)
             .acquire_timeout(Duration::from_secs(30))
+            .after_release(move |_conn, _meta| {
+                fence_for_release.after_release();
+                Box::pin(async { Ok(true) })
+            })
             .connect_with(write_options)
             .await?;
         run_migrations(&writer_pool).await?;
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&writer_pool)
-            .await?;
 
         let read_options = SqliteConnectOptions::from_str(&uri)?
-            .foreign_keys(false)
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10))
             .pragma("cache_size", "-4000")
             .pragma("temp_store", "MEMORY")
@@ -1402,10 +1574,14 @@ impl DBService {
             .connect_with(read_options)
             .await?;
 
+        let writer = WritePool::new(writer_pool.clone(), Arc::new(WriteCircuitBreaker::new()));
+        commit_fence.bind(writer.clone());
+
         Ok(DBService {
-            pool: writer_pool.clone(),
-            writer: WritePool(writer_pool),
+            pool: writer_pool,
+            writer,
             reader: ReadPool(reader_pool),
+            commit_fence,
         })
     }
 
@@ -1454,6 +1630,40 @@ impl DBService {
         .await
     }
 
+    fn handle_startup_sqlite_error(data_dir: &Path, err: Error) -> Error {
+        if is_sqlite_corrupt_error(&err) {
+            let reason = err.to_string();
+            match quarantine_corrupt_database(data_dir, &reason) {
+                Ok(marker) => {
+                    tracing::error!(
+                        backup_path = ?marker.backup_path,
+                        reason = %reason,
+                        "SQLite database corruption detected; quarantined broken database safely"
+                    );
+                    return Error::Protocol(format!(
+                        "DIMO_DB_CORRUPT_QUARANTINED: backup={} reason={reason}",
+                        marker.backup_path.as_deref().unwrap_or("none")
+                    ));
+                }
+                Err(io_err) => {
+                    tracing::error!(
+                        %io_err,
+                        reason = %reason,
+                        "Failed to quarantine corrupt SQLite database"
+                    );
+                }
+            }
+        } else if is_sqlite_full_error(&err) {
+            let reason = err.to_string();
+            let _ = write_disk_full_marker(data_dir, &reason);
+            tracing::error!(
+                reason = %reason,
+                "SQLite disk full (SQLITE_FULL) detected during database startup"
+            );
+        }
+        err
+    }
+
     async fn create_pools<MakeHook>(
         data_dir: &Path,
         make_hook: Option<MakeHook>,
@@ -1468,13 +1678,30 @@ impl DBService {
         // Run migrations on an unhooked single connection first so `db.sqlite` exists
         // in WAL mode with the latest schema before opening `ReadPool(.read_only(true))`
         // or attaching update hooks to `WritePool`.
-        let migration_pool = SqlitePoolOptions::new()
+        let migration_pool = match SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
             .acquire_timeout(Duration::from_secs(30))
             .connect_with(write_options.clone())
-            .await?;
-        run_migrations(&migration_pool).await?;
+            .await
+        {
+            Ok(pool) => pool,
+            Err(err) => return Err(Self::handle_startup_sqlite_error(data_dir, err)),
+        };
+
+        // Fast O(schema) validation before migrations to catch SQLITE_NOTADB / header corruption.
+        if let Err(err) = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(&migration_pool)
+            .await
+        {
+            migration_pool.close().await;
+            return Err(Self::handle_startup_sqlite_error(data_dir, err));
+        }
+
+        if let Err(err) = run_migrations(&migration_pool).await {
+            migration_pool.close().await;
+            return Err(Self::handle_startup_sqlite_error(data_dir, err));
+        }
         migration_pool.close().await;
 
         let reader_pool = SqlitePoolOptions::new()
@@ -1486,12 +1713,18 @@ impl DBService {
             .await?;
         let reader = ReadPool(reader_pool);
         let commit_fence = CommitVisibilityFence::default();
+        let fence_for_release = commit_fence.clone();
+        let circuit_breaker = Arc::new(WriteCircuitBreaker::new());
 
         let mut writer_builder = SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
             .idle_timeout(Duration::from_secs(30))
-            .acquire_timeout(Duration::from_secs(30));
+            .acquire_timeout(Duration::from_secs(30))
+            .after_release(move |_conn, _meta| {
+                fence_for_release.after_release();
+                Box::pin(async { Ok(true) })
+            });
 
         if let Some(make_hook) = make_hook {
             let hook = make_hook(reader.clone(), commit_fence.clone());
@@ -1505,13 +1738,14 @@ impl DBService {
         }
 
         let writer_pool = writer_builder.connect_with(write_options).await?;
-        let writer = WritePool(writer_pool.clone());
+        let writer = WritePool::new(writer_pool.clone(), circuit_breaker);
         commit_fence.bind(writer.clone());
 
         Ok(DBService {
             pool: writer_pool,
             writer,
             reader,
+            commit_fence,
         })
     }
 }

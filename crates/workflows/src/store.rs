@@ -496,6 +496,7 @@ pub struct WaitingWorkflowStep {
 #[derive(Clone)]
 pub struct WorkflowStore {
     pub(crate) pool: SqlitePool,
+    pub(crate) read_pool: SqlitePool,
 }
 
 pub(crate) struct PersistWorkflowRun<'a> {
@@ -539,12 +540,30 @@ impl std::ops::DerefMut for ImmediateTx {
 }
 
 impl WorkflowStore {
-    pub const fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: SqlitePool) -> Self {
+        Self {
+            read_pool: pool.clone(),
+            pool,
+        }
+    }
+
+    pub const fn with_pools(read_pool: SqlitePool, write_pool: SqlitePool) -> Self {
+        Self {
+            pool: write_pool,
+            read_pool,
+        }
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn write_pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
     }
 
     pub async fn publish(
@@ -747,7 +766,7 @@ impl WorkflowStore {
              FROM workflow_definition_versions WHERE id = ?",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.read_pool)
         .await?
         .ok_or_else(|| WorkflowError::NotFound(format!("workflow version {id}")))
     }
@@ -765,7 +784,7 @@ impl WorkflowStore {
         )
         .bind(source_path)
         .bind(digest)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.read_pool)
         .await?
         .ok_or_else(|| {
             WorkflowError::NotFound(format!(
@@ -799,7 +818,7 @@ impl WorkflowStore {
              LIMIT ?",
         )
         .bind(i64::from(limit.clamp(1, 1_000)))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
@@ -840,13 +859,13 @@ impl WorkflowStore {
         )
         .bind(definition_id)
         .bind(i64::from(limit.clamp(1, 1_000)))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
 
     pub async fn run(&self, run_id: Uuid) -> Result<WorkflowRunView, WorkflowError> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.read_pool.acquire().await?;
         find_run(&mut conn, run_id).await
     }
 
@@ -868,7 +887,7 @@ impl WorkflowStore {
         )
         .bind(definition_id)
         .bind(i64::from(limit.clamp(1, 1_000)))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
@@ -887,7 +906,7 @@ impl WorkflowStore {
              ORDER BY created_at, id LIMIT ?",
         )
         .bind(i64::from(limit.clamp(1, 1_000)))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
@@ -920,7 +939,7 @@ impl WorkflowStore {
              FROM workflow_step_runs WHERE run_id = ? ORDER BY step_id, attempt",
         )
         .bind(run_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
@@ -940,7 +959,7 @@ impl WorkflowStore {
         .bind(run_id)
         .bind(after_sequence)
         .bind(limit.clamp(1, 10_000))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         .map_err(WorkflowError::from)
     }
@@ -973,7 +992,7 @@ impl WorkflowStore {
         )
         .bind(cutoff)
         .bind(i64::from(limit.clamp(1, 1_000)))
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
         let mut candidates = Vec::with_capacity(run_ids.len());
         for run_id in run_ids {
@@ -997,7 +1016,7 @@ impl WorkflowStore {
             .bind(run_id)
             .bind(run_id)
             .bind(run_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
             candidates.push(WorkflowRetentionCandidate {
                 run_id,

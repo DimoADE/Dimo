@@ -4,8 +4,22 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
 };
+
+use tokio::sync::Notify;
+
+static PULSE_TEMPORAL_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+/// Shared wakeup handle notified whenever a temporal Pulse rule or SLA deadline changes.
+pub fn pulse_temporal_wake() -> &'static Notify {
+    &PULSE_TEMPORAL_WAKE
+}
+
+/// Wakes any background Pulse temporal scheduler sleeping until `next_due_at`.
+pub fn notify_pulse_temporal() {
+    PULSE_TEMPORAL_WAKE.notify_waiters();
+}
 
 use api_types::pulse::{
     BotConversationScope, BotMailboxPolicy, EventActor, EventEnvelope, EventSourceKind,
@@ -140,6 +154,7 @@ pub const DEFAULT_SUBSCRIPTION_DEBOUNCE_MS: u32 = 1_000;
 
 pub struct PulseEngine {
     store: SqlitePulseStore,
+    read_store: SqlitePulseStore,
     rate_breaker: ChainRateBreaker,
     sla_tracker: Mutex<InactivitySlaTracker>,
     debounce_tracker: Mutex<HashMap<(String, String), DateTime<Utc>>>,
@@ -150,8 +165,14 @@ pub struct PulseEngine {
 
 impl PulseEngine {
     pub fn new(pool: SqlitePool) -> Self {
+        Self::with_pools(pool.clone(), pool)
+    }
+
+    /// Construct a `PulseEngine` with explicit `ReadPool` (`query_only = ON`) and `WritePool(1)`.
+    pub fn with_pools(read_pool: SqlitePool, write_pool: SqlitePool) -> Self {
         Self {
-            store: SqlitePulseStore::new(pool),
+            store: SqlitePulseStore::new(write_pool),
+            read_store: SqlitePulseStore::new(read_pool),
             rate_breaker: ChainRateBreaker::default(),
             sla_tracker: Mutex::new(InactivitySlaTracker::new()),
             debounce_tracker: Mutex::new(HashMap::new()),
@@ -166,8 +187,18 @@ impl PulseEngine {
         rate_breaker: ChainRateBreaker,
         max_hop_count: u32,
     ) -> Self {
+        Self::with_guards_and_pools(pool.clone(), pool, rate_breaker, max_hop_count)
+    }
+
+    pub fn with_guards_and_pools(
+        read_pool: SqlitePool,
+        write_pool: SqlitePool,
+        rate_breaker: ChainRateBreaker,
+        max_hop_count: u32,
+    ) -> Self {
         Self {
-            store: SqlitePulseStore::new(pool),
+            store: SqlitePulseStore::new(write_pool),
+            read_store: SqlitePulseStore::new(read_pool),
             rate_breaker,
             sla_tracker: Mutex::new(InactivitySlaTracker::new()),
             debounce_tracker: Mutex::new(HashMap::new()),
@@ -189,6 +220,55 @@ impl PulseEngine {
 
     pub fn store(&self) -> &SqlitePulseStore {
         &self.store
+    }
+
+    pub fn read_store(&self) -> &SqlitePulseStore {
+        &self.read_store
+    }
+
+    /// Computes the earliest upcoming temporal wake deadline across enabled Pulse rules,
+    /// armed in-memory inactivity SLAs, and pending user interactions (ReadPool).
+    pub async fn next_due_at(&self) -> Result<Option<DateTime<Utc>>, PulseError> {
+        let mut earliest: Option<DateTime<Utc>> = {
+            let tracker = self
+                .sla_tracker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            tracker.earliest_deadline()
+        };
+
+        let mut consider = |candidate: DateTime<Utc>| {
+            earliest = Some(match earliest {
+                Some(current) => current.min(candidate),
+                None => candidate,
+            });
+        };
+
+        let next_rule_fire: Option<String> = sqlx::query_scalar(
+            "SELECT MIN(next_fire_at) FROM pulse_rules
+             WHERE enabled = 1 AND draft_only = 0 AND next_fire_at IS NOT NULL",
+        )
+        .fetch_one(self.read_store.pool())
+        .await?;
+        if let Some(raw) = next_rule_fire.as_deref()
+            && let Ok(dt) = DateTime::parse_from_rfc3339(raw)
+        {
+            consider(dt.with_timezone(&Utc));
+        }
+
+        let next_interaction_expiry: Option<String> = sqlx::query_scalar(
+            "SELECT MIN(expires_at) FROM pulse_user_interactions
+             WHERE status = 'pending' AND expires_at IS NOT NULL",
+        )
+        .fetch_one(self.read_store.pool())
+        .await?;
+        if let Some(raw) = next_interaction_expiry.as_deref()
+            && let Ok(dt) = DateTime::parse_from_rfc3339(raw)
+        {
+            consider(dt.with_timezone(&Utc));
+        }
+
+        Ok(earliest)
     }
 
     pub fn armed_sla_count(&self) -> usize {
@@ -312,6 +392,10 @@ impl PulseEngine {
             })
             .await?;
 
+        if saved.enabled && saved.next_fire_at.is_some() {
+            notify_pulse_temporal();
+        }
+
         Ok(saved)
     }
 
@@ -328,7 +412,7 @@ impl PulseEngine {
     ) -> Result<PulseIngestOutcome, PulseError> {
         let now_iso = now.to_rfc3339();
         let source = self
-            .store
+            .read_store
             .get_source(source_id)
             .await?
             .ok_or_else(|| PulseError::NotFound(format!("pulse source `{source_id}`")))?;
@@ -532,13 +616,20 @@ impl PulseEngine {
             });
         }
 
-        let enabled_rules = self.store.list_enabled_rules().await?;
+        let enabled_rules = self.read_store.list_enabled_rules().await?;
+        let sla_armed_before;
+        let sla_armed_after;
         {
             let mut tracker = self
                 .sla_tracker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            sla_armed_before = tracker.earliest_deadline();
             tracker.observe_event(&enabled_rules, &envelope, now);
+            sla_armed_after = tracker.earliest_deadline();
+        }
+        if sla_armed_after != sla_armed_before && sla_armed_after.is_some() {
+            notify_pulse_temporal();
         }
 
         let mut actions = Vec::new();
@@ -547,7 +638,7 @@ impl PulseEngine {
         // Layer 3a: O(1) ThreadSubscription lookup with per-subscription debounce protection.
         let debounced_subs: Vec<PulseSubscriptionView> =
             if let Some(thread_key) = envelope.thread_key.as_deref() {
-                self.store
+                self.read_store
                     .list_active_subscriptions_for_thread(thread_key)
                     .await?
                     .into_iter()
@@ -823,7 +914,7 @@ impl PulseEngine {
             })?;
 
         let rule = self
-            .store
+            .read_store
             .get_rule(&candidate.view.rule_id)
             .await?
             .ok_or_else(|| {
@@ -878,7 +969,7 @@ impl PulseEngine {
         is_busy_rule: impl Fn(&str) -> bool,
     ) -> Result<PulseTemporalTickReport, PulseError> {
         let now_iso = now.to_rfc3339();
-        let due_rules = self.store.list_due_temporal_rules(&now_iso).await?;
+        let due_rules = self.read_store.list_due_temporal_rules(&now_iso).await?;
 
         let mut emitted_events = Vec::new();
         let mut rules_to_disable_after_fire = Vec::new();
@@ -957,14 +1048,14 @@ impl PulseEngine {
             pending_user_interaction_count,
             outbox_records,
         ) = tokio::try_join!(
-            self.store.list_sources(),
-            self.store.list_rules(project_id),
-            self.store.list_observed_candidates(false, 100),
-            self.store.list_active_subscriptions(),
-            self.store.list_pending_user_interactions(),
-            self.store.count_active_subscriptions(),
-            self.store.count_pending_user_interactions(),
-            self.store.list_recent_outbox(30),
+            self.read_store.list_sources(),
+            self.read_store.list_rules(project_id),
+            self.read_store.list_observed_candidates(false, 100),
+            self.read_store.list_active_subscriptions(),
+            self.read_store.list_pending_user_interactions(),
+            self.read_store.count_active_subscriptions(),
+            self.read_store.count_pending_user_interactions(),
+            self.read_store.list_recent_outbox(30),
         )?;
 
         Ok(PulseDeckSnapshot {

@@ -333,7 +333,7 @@ impl WorkflowStore {
         run_id: Uuid,
         step: &WorkflowStep,
     ) -> Result<ResolvedWorkflowStepInput, WorkflowError> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.read_pool.acquire().await?;
         let run = find_run(&mut conn, run_id).await?;
         let version = version_on_connection(&mut conn, run.definition_version_id).await?;
         let definition = version.definition()?;

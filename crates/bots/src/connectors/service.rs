@@ -36,6 +36,7 @@ use crate::{
 #[derive(Clone)]
 pub struct DefaultBotConnectorService {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     vault: Arc<dyn CredentialVault>,
     event_tx: Option<broadcast::Sender<BotHostEvent>>,
 }
@@ -44,6 +45,7 @@ impl DefaultBotConnectorService {
     /// Creates a new connector service backed by `pool` and `vault`.
     pub fn new(pool: SqlitePool, vault: Arc<dyn CredentialVault>) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             vault,
             event_tx: None,
@@ -57,14 +59,25 @@ impl DefaultBotConnectorService {
         event_tx: broadcast::Sender<BotHostEvent>,
     ) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             vault,
             event_tx: Some(event_tx),
         }
     }
 
+    /// Routes read-only queries (`get_account`, `list_accounts`, `list_bindings`) onto `read_pool`.
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
+    }
+
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
     }
 
     pub fn vault(&self) -> &Arc<dyn CredentialVault> {
@@ -73,20 +86,21 @@ impl DefaultBotConnectorService {
 
     /// Fetches secret-free account metadata by `account_id`.
     pub async fn get_account(&self, account_id: &str) -> BotResult<Option<ConnectorAccountRecord>> {
-        ConnectorAccountDb::get_by_id(&self.pool, account_id)
+        ConnectorAccountDb::get_by_id(&self.read_pool, account_id)
             .await
             .map_err(BotError::from)
     }
 
     async fn active_group_ids_for_bot(&self, bot_id: &str) -> BotResult<Vec<String>> {
-        let memberships = GroupMembershipV2Db::list_by_bot(&self.pool, bot_id).await?;
+        let memberships = GroupMembershipV2Db::list_by_bot(&self.read_pool, bot_id).await?;
         let mut seen = HashSet::with_capacity(memberships.len());
         let mut active_groups = Vec::new();
         for membership in memberships {
             if !seen.insert(membership.group_id.clone()) {
                 continue;
             }
-            if let Some(group) = GroupSpaceV2Db::get_by_id(&self.pool, &membership.group_id).await?
+            if let Some(group) =
+                GroupSpaceV2Db::get_by_id(&self.read_pool, &membership.group_id).await?
                 && group.status == BotStatus::Active
             {
                 active_groups.push(group.id);
@@ -208,10 +222,10 @@ impl DefaultBotConnectorService {
         owner_id: &str,
     ) -> BotResult<Option<PathBuf>> {
         match owner_kind {
-            ConnectorOwnerKind::Bot => Ok(BotDb::get_by_id(&self.pool, owner_id)
+            ConnectorOwnerKind::Bot => Ok(BotDb::get_by_id(&self.read_pool, owner_id)
                 .await?
                 .map(|bot| PathBuf::from(bot.home_path))),
-            ConnectorOwnerKind::Group => Ok(GroupSpaceV2Db::get_by_id(&self.pool, owner_id)
+            ConnectorOwnerKind::Group => Ok(GroupSpaceV2Db::get_by_id(&self.read_pool, owner_id)
                 .await?
                 .map(|group| PathBuf::from(group.home_path))),
         }
@@ -231,7 +245,7 @@ impl DefaultBotConnectorService {
             return Ok(());
         };
         let bindings =
-            BotConnectorBindingDb::list_by_owner(&self.pool, owner_kind, owner_id).await?;
+            BotConnectorBindingDb::list_by_owner(&self.read_pool, owner_kind, owner_id).await?;
         let connectors_path = home_path.join(CONNECTORS_FILE);
         write_connectors_file_atomic(&connectors_path, &bindings)?;
         Ok(())
@@ -244,7 +258,7 @@ impl BotConnectorService for DefaultBotConnectorService {
         &self,
         provider: Option<&str>,
     ) -> BotResult<Vec<ConnectorAccountRecord>> {
-        ConnectorAccountDb::list(&self.pool, provider)
+        ConnectorAccountDb::list(&self.read_pool, provider)
             .await
             .map_err(BotError::from)
     }
@@ -314,7 +328,7 @@ impl BotConnectorService for DefaultBotConnectorService {
         owner_kind: ConnectorOwnerKind,
         owner_id: &str,
     ) -> BotResult<Vec<BotConnectorBindingRecord>> {
-        BotConnectorBindingDb::list_by_owner(&self.pool, owner_kind, owner_id)
+        BotConnectorBindingDb::list_by_owner(&self.read_pool, owner_kind, owner_id)
             .await
             .map_err(BotError::from)
     }
@@ -633,11 +647,8 @@ impl BotConnectorService for DefaultBotConnectorService {
             }
         };
 
-        if !Self::is_mcp_binding_eligible(
-            &binding,
-            check.is_worker,
-            &check.worker_connector_grants,
-        ) {
+        if !Self::is_mcp_binding_eligible(&binding, check.is_worker, &check.worker_connector_grants)
+        {
             return Err(unauthorized());
         }
 
@@ -760,7 +771,7 @@ mod group_authorization_tests {
 
     #[tokio::test]
     async fn active_group_mcp_bindings_authorize_member_bots_and_deny_non_members_and_inactive_groups()
-    {
+     {
         let pool = test_pool().await;
         let vault = Arc::new(MemoryVault::new());
         let service = DefaultBotConnectorService::new(pool.clone(), vault);

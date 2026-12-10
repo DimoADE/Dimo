@@ -589,12 +589,26 @@ pub struct MemoryTidyUndoSnapshot {
 #[derive(Clone)]
 pub struct MemoryTidyUpRunner {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     model: Arc<dyn ToolFreeMemoryTidyModel>,
 }
 
 impl MemoryTidyUpRunner {
     pub fn new(pool: SqlitePool, model: Arc<dyn ToolFreeMemoryTidyModel>) -> Self {
-        Self { pool, model }
+        Self {
+            read_pool: pool.clone(),
+            pool,
+            model,
+        }
+    }
+
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
+    }
+
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
     }
 
     pub async fn run(
@@ -772,7 +786,7 @@ impl MemoryTidyUpRunner {
         run_id: &str,
     ) -> BotResult<MemoryTidyRunRecord> {
         let run_id = validate_safe_id(run_id)?;
-        let run = MemoryTidyRunDb::get_by_id(&self.pool, run_id)
+        let run = MemoryTidyRunDb::get_by_id(&self.read_pool, run_id)
             .await?
             .filter(|record| record.bot_id == bot_id)
             .ok_or_else(|| BotError::NotFound(format!("memory_tidy_run `{run_id}`")))?;

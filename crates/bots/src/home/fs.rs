@@ -158,6 +158,7 @@ pub(crate) async fn resolve_unique_slug(
 #[derive(Debug, Clone)]
 pub struct FsBotHomeService {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     bots_root: PathBuf,
     legacy_bots_roots: Vec<PathBuf>,
     event_tx: Option<broadcast::Sender<BotHostEvent>>,
@@ -167,6 +168,7 @@ impl FsBotHomeService {
     /// Creates a new `FsBotHomeService` rooted at `bots_root`.
     pub fn new(pool: SqlitePool, bots_root: impl Into<PathBuf>) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             bots_root: bots_root.into(),
             legacy_bots_roots: legacy_default_bots_root().into_iter().collect(),
@@ -177,6 +179,12 @@ impl FsBotHomeService {
     /// Creates a new `FsBotHomeService` rooted at `<host_data_dir>/bots`.
     pub fn with_default_root(pool: SqlitePool) -> BotResult<Self> {
         Ok(Self::new(pool, default_bots_root()?))
+    }
+
+    /// Routes read-only queries (`list_bots`, `get_bot`, `get_bot_by_slug`) onto `read_pool`.
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
     }
 
     /// Configures legacy bots root directories permitted when deleting existing Bots whose
@@ -198,6 +206,24 @@ impl FsBotHomeService {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
+    }
+
+    /// Retries any deferred bot home deletions recorded in `fs_cleanup_outbox`.
+    pub async fn retry_pending_deletions(&self) -> BotResult<crate::CleanupRetryReport> {
+        let mut allowed_roots = Vec::with_capacity(1 + self.legacy_bots_roots.len());
+        allowed_roots.push(self.bots_root.clone());
+        allowed_roots.extend(self.legacy_bots_roots.iter().cloned());
+        crate::cleanup_outbox::retry_pending_cleanups(
+            &self.read_pool,
+            &self.pool,
+            crate::CleanupResourceKind::Bot,
+            &allowed_roots,
+        )
+        .await
     }
 
     pub fn event_sender(&self) -> Option<&broadcast::Sender<BotHostEvent>> {
@@ -253,17 +279,19 @@ impl FsBotHomeService {
 #[async_trait]
 impl BotHomeService for FsBotHomeService {
     async fn list_bots(&self, status: Option<BotStatus>) -> BotResult<Vec<BotRecord>> {
-        BotDb::list(&self.pool, status).await.map_err(Into::into)
+        BotDb::list(&self.read_pool, status)
+            .await
+            .map_err(Into::into)
     }
 
     async fn get_bot(&self, bot_id: &str) -> BotResult<BotRecord> {
-        BotDb::get_by_id(&self.pool, bot_id)
+        BotDb::get_by_id(&self.read_pool, bot_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))
     }
 
     async fn get_bot_by_slug(&self, slug: &str) -> BotResult<BotRecord> {
-        BotDb::get_by_slug(&self.pool, slug)
+        BotDb::get_by_slug(&self.read_pool, slug)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("bot slug `{slug}`")))
     }
@@ -277,7 +305,7 @@ impl BotHomeService for FsBotHomeService {
         }
 
         fs::create_dir_all(&self.bots_root)?;
-        let slug = resolve_unique_slug(&self.pool, request.slug.as_deref(), &name).await?;
+        let slug = resolve_unique_slug(&self.read_pool, request.slug.as_deref(), &name).await?;
 
         let bot_id = Uuid::new_v4().to_string();
         let home_dir = self.bots_root.join(bot_home_dir_name(&bot_id));
@@ -422,7 +450,7 @@ impl BotHomeService for FsBotHomeService {
     }
 
     async fn delete_bot(&self, bot_id: &str, delete_home_dir: bool) -> BotResult<bool> {
-        let Some(existing) = BotDb::get_by_id(&self.pool, bot_id).await? else {
+        let Some(existing) = BotDb::get_by_id(&self.read_pool, bot_id).await? else {
             return Ok(false);
         };
 
@@ -432,18 +460,55 @@ impl BotHomeService for FsBotHomeService {
             None
         };
 
-        let deleted = BotDb::delete(&self.pool, bot_id).await?;
-        if deleted && let Some(canonical_home) = validated_home_to_delete {
-            fs::remove_dir_all(&canonical_home)?;
+        // Phase 1: record durable `deleting` outbox entry before removing DB/FS state.
+        let outbox_id = if let Some(ref canonical_home) = validated_home_to_delete {
+            Some(
+                crate::cleanup_outbox::begin_deleting(
+                    &self.pool,
+                    crate::CleanupResourceKind::Bot,
+                    bot_id,
+                    canonical_home,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+
+        let deleted = match BotDb::delete(&self.pool, bot_id).await {
+            Ok(deleted) => deleted,
+            Err(err) => {
+                if let Some(ref entry_id) = outbox_id {
+                    let _ = crate::cleanup_outbox::cancel_deleting(&self.pool, entry_id).await;
+                }
+                return Err(err.into());
+            }
+        };
+
+        if !deleted {
+            if let Some(ref entry_id) = outbox_id {
+                let _ = crate::cleanup_outbox::cancel_deleting(&self.pool, entry_id).await;
+            }
+            return Ok(false);
         }
 
-        if deleted {
-            self.emit(BotHostEvent::BotDeleted {
-                bot_id: bot_id.to_string(),
-            });
+        // Phase 2: remove directory or defer to `fs_cleanup_outbox` on sharing violation/lock.
+        if let (Some(canonical_home), Some(entry_id)) =
+            (validated_home_to_delete, outbox_id.as_deref())
+        {
+            let _ = crate::cleanup_outbox::finalize_or_defer_directory_removal(
+                &self.pool,
+                entry_id,
+                &canonical_home,
+            )
+            .await?;
         }
 
-        Ok(deleted)
+        self.emit(BotHostEvent::BotDeleted {
+            bot_id: bot_id.to_string(),
+        });
+
+        Ok(true)
     }
 
     async fn list_home_files(
@@ -736,10 +801,7 @@ fn normalize_optional_field(value: Option<String>) -> Option<String> {
 fn is_host_managed_file(canonical_rel: &str) -> bool {
     matches!(
         canonical_rel,
-        AGENTS_BOOTSTRAP_FILE
-            | CLAUDE_BOOTSTRAP_FILE
-            | BOT_MANIFEST_FILE
-            | MEMORY_READD_GUARD_FILE
+        AGENTS_BOOTSTRAP_FILE | CLAUDE_BOOTSTRAP_FILE | BOT_MANIFEST_FILE | MEMORY_READD_GUARD_FILE
     ) || canonical_rel == MEMORY_UNDO_DIR
         || canonical_rel.starts_with(&format!("{MEMORY_UNDO_DIR}/"))
         || canonical_rel == RUNTIME_STATE_DIR
