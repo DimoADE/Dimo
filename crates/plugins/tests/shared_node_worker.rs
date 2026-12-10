@@ -1180,7 +1180,8 @@ async fn reentrant_invoke_and_quarantine_inside_host_call_do_not_deadlock() {
         json!("worker_reentrant_invoke")
     );
 
-    // 2. Sibling plugin on the same SharedNodeWorkerHost must also fail fast.
+    // 2. Sibling plugin on the same SharedNodeWorkerHost now executes concurrently
+    //    over the lock-free multiplexed transport without deadlocking or falsely failing.
     let sibling_resp = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         lease_a.invoke(
@@ -1193,13 +1194,9 @@ async fn reentrant_invoke_and_quarantine_inside_host_call_do_not_deadlock() {
         ),
     )
     .await
-    .expect("sibling re-entrant invoke on same SharedNode host must not deadlock")
+    .expect("sibling invoke on same SharedNode host must not deadlock")
     .unwrap();
-    assert_eq!(sibling_resp["hostOk"], json!(false));
-    assert_eq!(
-        sibling_resp["hostError"]["code"],
-        json!("worker_reentrant_invoke")
-    );
+    assert_eq!(sibling_resp["hostOk"], json!(true));
 
     // 3. Quarantine (which calls deactivate -> dispose) inside host.call must not deadlock.
     let quarantine_resp = tokio::time::timeout(
