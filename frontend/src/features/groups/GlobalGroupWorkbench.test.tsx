@@ -3028,4 +3028,35 @@ describe('GlobalGroupWorkbench', () => {
     expect(statusRow.parentElement?.className).not.toContain('inline-flex');
     expect(statusRow.querySelector('svg')).not.toBeNull();
   });
+
+  it('shows a localized error state with retry when group detail fails to load', async () => {
+    const user = userEvent.setup();
+    const { transport: baseTransport } = createGroupsTransport(seedDetails, []);
+    let shouldFail = true;
+    const transport: BackendTransport = {
+      ...baseTransport,
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'group_v2.get' && shouldFail) {
+          throw new Error('Backend group detail unavailable');
+        }
+        return baseTransport.call(command, args);
+      }),
+    };
+
+    renderWorkbench(transport, { initialGroupId: 'grp-release' });
+
+    const errorPanel = await screen.findByTestId('group-detail-error');
+    expect(errorPanel).toHaveTextContent('Failed to load groups');
+    expect(errorPanel).toHaveTextContent('Backend group detail unavailable');
+    expect(
+      screen.queryByText('Loading group details…')
+    ).not.toBeInTheDocument();
+
+    shouldFail = false;
+    await user.click(screen.getByTestId('group-detail-retry'));
+
+    expect(
+      await screen.findByTestId('group-glass-capsule-title')
+    ).toHaveTextContent('Release Squad');
+  });
 });

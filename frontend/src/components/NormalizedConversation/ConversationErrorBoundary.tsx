@@ -103,7 +103,7 @@ export class ConversationErrorBoundary extends Component<
 
 export interface ConversationItemErrorBoundaryProps {
   children: ReactNode;
-  fallbackText?: string | null;
+  fallbackText?: string | (() => string | null | undefined) | null;
   resetKey?: string | number | null;
   kind?: 'row' | 'markdown' | 'tool';
   dataIndex?: number;
@@ -151,7 +151,16 @@ export class ConversationItemErrorBoundary extends Component<
 
   render(): ReactNode {
     if (this.state.error) {
-      const rawText = this.props.fallbackText?.trim();
+      let rawText: string | undefined;
+      if (typeof this.props.fallbackText === 'function') {
+        try {
+          rawText = this.props.fallbackText()?.trim();
+        } catch {
+          rawText = undefined;
+        }
+      } else {
+        rawText = this.props.fallbackText?.trim();
+      }
       return (
         <div
           ref={this.props.measureElement}

@@ -32,6 +32,7 @@ import { useLocalHistoryImportJob } from '@/features/history-import/useLocalHist
 import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
 import { ExternalEditorPicker } from '@/components/settings/ExternalEditorPicker';
 import { useUserSystem } from '@/components/ConfigProvider';
+import { usesSolidHostChrome } from '@/utils/platform';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -918,11 +919,15 @@ export function GeneralSettings() {
             <div
               data-testid="prompt-enhancement-modal-overlay"
               className="collaboration-thread-overlay collaboration-settings-modal-overlay fixed inset-y-0 right-0 z-[9999] flex items-center justify-center p-6"
-              style={{
-                left: peDialogLeft,
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
+              style={
+                usesSolidHostChrome()
+                  ? { left: peDialogLeft }
+                  : {
+                      left: peDialogLeft,
+                      backdropFilter: 'blur(16px)',
+                      WebkitBackdropFilter: 'blur(16px)',
+                    }
+              }
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   handleCancelPromptEnhancementDialog();

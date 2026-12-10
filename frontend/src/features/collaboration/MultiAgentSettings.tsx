@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { usePortalContainer } from '@/contexts/PortalContainerContext';
+import { usesSolidHostChrome } from '@/utils/platform';
 import { useManagedAgentOptions } from '@/features/agent-management';
 import { agentManagementApi } from '@/features/agent-management/api';
 import { agentsApi } from '@/features/agents/api';
@@ -820,11 +821,15 @@ export function MultiAgentSettings({
             <div
               data-testid="custom-role-modal-overlay"
               className="collaboration-thread-overlay collaboration-settings-modal-overlay fixed inset-y-0 right-0 z-[9999] flex items-center justify-center p-6"
-              style={{
-                left: roleDialogLeft,
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
+              style={
+                usesSolidHostChrome()
+                  ? { left: roleDialogLeft }
+                  : {
+                      left: roleDialogLeft,
+                      backdropFilter: 'blur(16px)',
+                      WebkitBackdropFilter: 'blur(16px)',
+                    }
+              }
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   setRoleDialogOpen(false);

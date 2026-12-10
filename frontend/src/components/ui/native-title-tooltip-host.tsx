@@ -8,6 +8,7 @@ import {
   NATIVE_TITLE_TOOLTIP_CLASS,
   positionHoverTooltip,
   restoreNativeTitle,
+  STORED_TITLE_ATTR,
   suppressNativeTitle,
 } from './native-title-tooltip';
 
@@ -45,7 +46,7 @@ export function NativeTitleTooltipHost() {
     let showTimer: number | null = null;
     let active: Element | null = null;
     let observer: MutationObserver | null = null;
-    const suppressed = new Set<Element>();
+    const suppressed = new WeakSet<Element>();
 
     const clearShowTimer = () => {
       if (showTimer != null) {
@@ -57,6 +58,12 @@ export function NativeTitleTooltipHost() {
     const suppress = (element: Element) => {
       suppressNativeTitle(element);
       suppressed.add(element);
+    };
+
+    const restore = (element: Element | null) => {
+      if (!element || !suppressed.has(element)) return;
+      suppressed.delete(element);
+      restoreNativeTitle(element);
     };
 
     const hide = () => {
@@ -121,15 +128,18 @@ export function NativeTitleTooltipHost() {
       suppress(next);
       showTimer = window.setTimeout(() => {
         showTimer = null;
-        if (active === next) show(next);
+        if (active === next && next.isConnected) show(next);
       }, NATIVE_TITLE_SHOW_DELAY_MS);
     };
 
     const onPointerOut = (event: PointerEvent) => {
-      if (!active) return;
       const from = findTitledElement(event.target);
-      if (from !== active) return;
       const to = findTitledElement(event.relatedTarget);
+      if (from && from !== to && !isOwnedAppTooltip(from)) {
+        restore(from);
+      }
+      if (!active) return;
+      if (from !== active) return;
       if (to === active) return;
       hide();
     };
@@ -137,7 +147,13 @@ export function NativeTitleTooltipHost() {
     const onPointerDown = () => hide();
     const onKeyDown = () => hide();
     const onScroll = () => hide();
-    const onBlur = () => hide();
+    const onBlur = () => {
+      const current = active;
+      hide();
+      if (current && !isOwnedAppTooltip(current)) {
+        restore(current);
+      }
+    };
 
     document.addEventListener('pointerover', onPointerOver, true);
     document.addEventListener('pointerout', onPointerOut, true);
@@ -149,10 +165,13 @@ export function NativeTitleTooltipHost() {
 
     return () => {
       hide();
-      for (const element of suppressed) {
-        restoreNativeTitle(element);
-      }
-      suppressed.clear();
+      document
+        .querySelectorAll(`[${STORED_TITLE_ATTR}]`)
+        .forEach((element) => {
+          if (suppressed.has(element)) {
+            restore(element);
+          }
+        });
       document.removeEventListener('pointerover', onPointerOver, true);
       document.removeEventListener('pointerout', onPointerOut, true);
       document.removeEventListener('pointerdown', onPointerDown, true);

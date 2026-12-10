@@ -22,6 +22,7 @@ interface HeaderState {
   widths: number[];
   budget: number;
   settleTimer: ReturnType<typeof setTimeout> | null;
+  settlingClassTimer: ReturnType<typeof setTimeout> | null;
   pendingClose: PendingClose | null;
 }
 
@@ -68,7 +69,13 @@ function tabsOf(header: HTMLElement): HTMLElement[] {
 }
 
 function tabListElement(header: HTMLElement): HTMLElement | null {
-  return tabsOf(header)[0]?.parentElement ?? null;
+  const container = header.querySelector(
+    ':scope > .dv-scrollable, :scope > .dv-tabs'
+  );
+  const list =
+    container?.querySelector<HTMLElement>(':scope > .dv-tabs-container') ??
+    header.querySelector<HTMLElement>('.dv-tabs-container');
+  return list ?? tabsOf(header)[0]?.parentElement ?? null;
 }
 
 function measureInnerWidth(header: HTMLElement): number {
@@ -214,8 +221,8 @@ function localMouseX(header: HTMLElement, clientX: number): number {
 export function installTabStripLayout(root: HTMLElement): {
   dispose: () => void;
 } {
-  const headers = new Set<HTMLElement>();
-  const observers: Array<{ disconnect: () => void }> = [];
+  const headerCleanups = new Map<HTMLElement, () => void>();
+  const structuralObservers = new Map<HTMLElement, MutationObserver>();
 
   const stateFor = (header: HTMLElement): HeaderState => {
     const existing = headerStates.get(header);
@@ -225,10 +232,10 @@ export function installTabStripLayout(root: HTMLElement): {
       widths: [],
       budget: -1,
       settleTimer: null,
+      settlingClassTimer: null,
       pendingClose: null,
     };
     headerStates.set(header, created);
-    headers.add(header);
     return created;
   };
 
@@ -237,9 +244,14 @@ export function installTabStripLayout(root: HTMLElement): {
       clearTimeout(state.settleTimer);
       state.settleTimer = null;
     }
+    if (state.settlingClassTimer !== null) {
+      clearTimeout(state.settlingClassTimer);
+      state.settlingClassTimer = null;
+    }
   };
 
   const layoutIdle = (header: HTMLElement) => {
+    if (!header.isConnected) return;
     const state = stateFor(header);
     if (state.mode !== 'idle') return;
     const tabs = tabsOf(header);
@@ -276,7 +288,13 @@ export function installTabStripLayout(root: HTMLElement): {
     state.pendingClose = null;
     header.classList.add(SETTLING_CLASS);
     layoutIdle(header);
-    window.setTimeout(() => header.classList.remove(SETTLING_CLASS), 180);
+    if (state.settlingClassTimer !== null) {
+      clearTimeout(state.settlingClassTimer);
+    }
+    state.settlingClassTimer = setTimeout(() => {
+      state.settlingClassTimer = null;
+      header.classList.remove(SETTLING_CLASS);
+    }, 180);
   };
 
   const scheduleSettle = (header: HTMLElement) => {
@@ -290,6 +308,7 @@ export function installTabStripLayout(root: HTMLElement): {
   };
 
   const onTabsChanged = (header: HTMLElement) => {
+    if (!header.isConnected) return;
     const state = stateFor(header);
     const tabs = tabsOf(header);
     const pending = state.pendingClose;
@@ -309,8 +328,21 @@ export function installTabStripLayout(root: HTMLElement): {
     }
   };
 
+  const unbindHeader = (header: HTMLElement) => {
+    const cleanup = headerCleanups.get(header);
+    if (!cleanup) return;
+    headerCleanups.delete(header);
+    cleanup();
+  };
+
   const bindHeader = (header: HTMLElement) => {
-    if (headerStates.has(header) || header.closest('.dv-header-hidden')) return;
+    if (
+      headerCleanups.has(header) ||
+      headerStates.has(header) ||
+      header.closest('.dv-header-hidden')
+    ) {
+      return;
+    }
     stateFor(header);
     layoutIdle(header);
 
@@ -379,7 +411,7 @@ export function installTabStripLayout(root: HTMLElement): {
       );
       if (selectionChanged) layoutIdle(header);
     });
-    classObserver.observe(header, {
+    classObserver.observe(list ?? header, {
       subtree: true,
       attributes: true,
       attributeFilter: ['class'],
@@ -387,40 +419,93 @@ export function installTabStripLayout(root: HTMLElement): {
     const resizeObserver = new ResizeObserver(() => layoutIdle(header));
     resizeObserver.observe(header);
 
-    observers.push(listObserver, classObserver, resizeObserver);
-    observers.push({
-      disconnect: () => {
-        header.removeEventListener('pointerenter', onEnter);
-        header.removeEventListener('pointerleave', onLeave);
-        header.removeEventListener('pointerdown', onPointerDown, true);
-        header.removeEventListener('pointerup', onPointerUp, true);
-        const state = headerStates.get(header);
-        if (state) cancelSettle(state);
-      },
+    headerCleanups.set(header, () => {
+      listObserver.disconnect();
+      classObserver.disconnect();
+      resizeObserver.disconnect();
+      header.removeEventListener('pointerenter', onEnter);
+      header.removeEventListener('pointerleave', onLeave);
+      header.removeEventListener('pointerdown', onPointerDown, true);
+      header.removeEventListener('pointerup', onPointerUp, true);
+      const state = headerStates.get(header);
+      if (state) {
+        cancelSettle(state);
+        headerStates.delete(header);
+      }
+      if (gapHeader === header) {
+        clearGap(null);
+      }
     });
   };
 
-  const scan = () => {
-    root
-      .querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container')
-      .forEach(bindHeader);
+  // Never descend into panel content containers so streaming text / editor DOM
+  // mutations inside `.dv-content-container` never trigger header observation.
+  const isIgnoredSubtree = (el: HTMLElement): boolean =>
+    el.classList.contains('dv-content-container') ||
+    el.classList.contains('dv-tab') ||
+    el.hasAttribute(GAP_ATTR);
+
+  const unwatchSubtree = (removed: HTMLElement) => {
+    for (const header of Array.from(headerCleanups.keys())) {
+      if (
+        header === removed ||
+        removed.contains(header) ||
+        !header.isConnected
+      ) {
+        unbindHeader(header);
+      }
+    }
+    for (const [node, observer] of Array.from(structuralObservers.entries())) {
+      if (node === removed || removed.contains(node) || !node.isConnected) {
+        observer.disconnect();
+        structuralObservers.delete(node);
+      }
+    }
   };
-  scan();
-  const rootObserver = new MutationObserver(scan);
-  rootObserver.observe(root, { childList: true, subtree: true });
-  observers.push(rootObserver);
+
+  const watchStructure = (node: HTMLElement) => {
+    if (isIgnoredSubtree(node)) return;
+    if (node.classList.contains('dv-tabs-and-actions-container')) {
+      bindHeader(node);
+      return;
+    }
+    if (!structuralObservers.has(node)) {
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const removed of Array.from(record.removedNodes)) {
+            if (removed instanceof HTMLElement) {
+              unwatchSubtree(removed);
+            }
+          }
+          for (const added of Array.from(record.addedNodes)) {
+            if (added instanceof HTMLElement) {
+              watchStructure(added);
+            }
+          }
+        }
+      });
+      observer.observe(node, { childList: true });
+      structuralObservers.set(node, observer);
+    }
+    for (const child of Array.from(node.children)) {
+      if (child instanceof HTMLElement) {
+        watchStructure(child);
+      }
+    }
+  };
+
+  watchStructure(root);
 
   return {
     dispose: () => {
-      observers.forEach((observer) => observer.disconnect());
-      observers.length = 0;
-      headers.forEach((header) => {
-        const state = headerStates.get(header);
-        if (state?.settleTimer !== null && state)
-          clearTimeout(state.settleTimer);
-        headerStates.delete(header);
-      });
-      headers.clear();
+      for (const observer of structuralObservers.values()) {
+        observer.disconnect();
+      }
+      structuralObservers.clear();
+      for (const header of Array.from(headerCleanups.keys())) {
+        unbindHeader(header);
+      }
+      headerCleanups.clear();
       clearGap(null);
     },
   };
@@ -758,6 +843,7 @@ export function endTabStripDrag(sourceTab: HTMLElement): void {
   if (!header.matches(':hover')) {
     state.settleTimer = setTimeout(() => {
       state.settleTimer = null;
+      if (!header.isConnected) return;
       state.mode = 'idle';
       state.pendingClose = null;
       header.classList.add(SETTLING_CLASS);
@@ -765,7 +851,13 @@ export function endTabStripDrag(sourceTab: HTMLElement): void {
       const widths = steadyTabWidths(fresh.length, measureInnerWidth(header));
       state.widths = widths;
       applyWidths(fresh, widths);
-      window.setTimeout(() => header.classList.remove(SETTLING_CLASS), 180);
+      if (state.settlingClassTimer !== null) {
+        clearTimeout(state.settlingClassTimer);
+      }
+      state.settlingClassTimer = setTimeout(() => {
+        state.settlingClassTimer = null;
+        header.classList.remove(SETTLING_CLASS);
+      }, 180);
     }, TAB_STRIP_SETTLE_MS);
   }
 }

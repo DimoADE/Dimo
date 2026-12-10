@@ -6,6 +6,8 @@ import {
 } from '@astryxdesign/core/SegmentedControl';
 import type { BotConnectorOffer, BotRecord, BotStatus } from 'shared/types';
 import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 import {
   DEFAULT_MASTER_BOT_AVATAR,
   MemberBotAvatar,
@@ -96,7 +98,7 @@ function tabToCapsuleSection(
   }
 }
 
-export function BotWorkbenchShell({
+function BotWorkbenchShellInner({
   bot,
   activeTab,
   defaultTab = 'chat',
@@ -403,25 +405,27 @@ export function BotWorkbenchShell({
           className={cn('h-full min-h-0', activeSection !== null && 'hidden')}
           aria-hidden={activeSection !== null || undefined}
         >
-          {renderChatTab ? (
-            renderChatTab({ bot })
-          ) : (
-            <BotChatTab
-              bot={bot}
-              isVisible={activeSection === null}
-              messages={chatMessages}
-              pendingOffers={mergedOffers}
-              onOfferDismissed={handleOfferDismissed}
-              onOfferAccepted={(offer) => handleOfferAccepted(offer)}
-              onOpenWorkerTimeline={
-                onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
-              }
-              onSelectItem={handleOpenItems}
-              onOpenConnectors={handleOpenConnectors}
-              onSendMessage={onSendChatMessage}
-              renderCoordinatorTimeline={renderCoordinatorTimeline}
-            />
-          )}
+          <SurfaceVisibilityProvider visible={activeSection === null}>
+            {renderChatTab ? (
+              renderChatTab({ bot })
+            ) : (
+              <BotChatTab
+                bot={bot}
+                isVisible={activeSection === null}
+                messages={chatMessages}
+                pendingOffers={mergedOffers}
+                onOfferDismissed={handleOfferDismissed}
+                onOfferAccepted={(offer) => handleOfferAccepted(offer)}
+                onOpenWorkerTimeline={
+                  onOpenWorkerTimeline ? handleOpenWorkerTimeline : undefined
+                }
+                onSelectItem={handleOpenItems}
+                onOpenConnectors={handleOpenConnectors}
+                onSendMessage={onSendChatMessage}
+                renderCoordinatorTimeline={renderCoordinatorTimeline}
+              />
+            )}
+          </SurfaceVisibilityProvider>
         </div>
 
         {activeSection === 'tasks' && (
@@ -567,5 +571,13 @@ export function BotWorkbenchShell({
         onDeleted={onBotDeleted}
       />
     </section>
+  );
+}
+
+export function BotWorkbenchShell(props: BotWorkbenchShellProps) {
+  return (
+    <ConversationErrorBoundary resetKey={props.bot.id}>
+      <BotWorkbenchShellInner {...props} />
+    </ConversationErrorBoundary>
   );
 }

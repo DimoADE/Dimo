@@ -159,4 +159,37 @@ describe('ConversationItemErrorBoundary', () => {
     expect(fallback).toHaveAttribute('data-index', '7');
     expect(measureElement).toHaveBeenCalledWith(fallback);
   });
+
+  it('evaluates lazy fallbackText getters only when a child actually throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const lazyFallback = vi.fn(() => 'Lazy row fallback');
+
+    const { rerender } = render(
+      <ConversationItemErrorBoundary
+        kind="row"
+        fallbackText={lazyFallback}
+        resetKey="row-ok"
+      >
+        <ThrowingChild shouldThrow={false} />
+      </ConversationItemErrorBoundary>
+    );
+
+    expect(screen.getByTestId('healthy-child')).toBeInTheDocument();
+    expect(lazyFallback).not.toHaveBeenCalled();
+
+    rerender(
+      <ConversationItemErrorBoundary
+        kind="row"
+        fallbackText={lazyFallback}
+        resetKey="row-bad"
+      >
+        <ThrowingChild shouldThrow message="boom" />
+      </ConversationItemErrorBoundary>
+    );
+
+    expect(lazyFallback).toHaveBeenCalled();
+    expect(
+      screen.getByTestId('conversation-item-error-fallback')
+    ).toHaveTextContent('Lazy row fallback');
+  });
 });

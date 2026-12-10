@@ -29,6 +29,7 @@ import {
 import { getErrorMessage } from '@/lib/modals';
 import { cn } from '@/lib/utils';
 import { writeTextToClipboard } from '@/utils/clipboard';
+import { usesSolidHostChrome } from '@/utils/platform';
 import '@/features/collaboration/collaboration.css';
 
 const EMPTY_STATUS: HostTunnelStatus = {
@@ -709,11 +710,15 @@ export function HostTunnelPanel({
             <div
               data-testid="host-tunnel-modal-overlay"
               className="collaboration-thread-overlay collaboration-settings-modal-overlay fixed inset-y-0 right-0 z-[9999] flex items-center justify-center p-6"
-              style={{
-                left: modalLeft,
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
+              style={
+                usesSolidHostChrome()
+                  ? { left: modalLeft }
+                  : {
+                      left: modalLeft,
+                      backdropFilter: 'blur(16px)',
+                      WebkitBackdropFilter: 'blur(16px)',
+                    }
+              }
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   void closeCreateModal();

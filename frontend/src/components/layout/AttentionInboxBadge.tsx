@@ -26,6 +26,7 @@ import { useOpenProjectSession } from '@/hooks/useOpenProjectSession';
 import { usePulseDeckSnapshot } from '@/hooks/usePulseDeckSnapshot';
 import { backendListen } from '@/lib/backendTransport';
 import { cn } from '@/lib/utils';
+import { useWindowFocused } from '@/stores/windowFocusStore';
 
 type SessionAttentionKind =
   | 'permission'
@@ -194,13 +195,15 @@ export function AttentionInboxBadge() {
   const [resolvedPulseIds, setResolvedPulseIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const windowFocused = useWindowFocused();
   const openProjectSession = useOpenProjectSession();
   const queryClient = useQueryClient();
 
   const { data } = useQuery({
     queryKey: ['attention-inbox'],
     queryFn: () => attentionApi.list(),
-    refetchInterval: POLL_MS,
+    refetchInterval: !pushSubscribed && windowFocused ? POLL_MS : false,
     refetchOnWindowFocus: true,
     meta: { suppressGlobalError: true },
   });
@@ -266,12 +269,24 @@ export function AttentionInboxBadge() {
           ...current.filter((item) => item.sessionId !== payload.sessionId),
         ]);
       }
-    ).then((dispose) => {
-      if (cancelled) dispose();
-      else unlisten = dispose;
-    });
+    ).then(
+      (dispose) => {
+        if (cancelled) {
+          dispose();
+        } else {
+          unlisten = dispose;
+          setPushSubscribed(true);
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setPushSubscribed(false);
+        }
+      }
+    );
     return () => {
       cancelled = true;
+      setPushSubscribed(false);
       unlisten?.();
     };
   }, [queryClient]);

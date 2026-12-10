@@ -8,6 +8,8 @@ import {
 import type { BotItemRecord, BotRecord } from 'shared/types';
 
 import { useCanvasPanelHeaderSlot } from '@/components/kanban/canvas/CanvasPanelHeaderSlotContext';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 import {
   AstryxSelect,
   type AstryxSelectOption,
@@ -67,7 +69,7 @@ export interface GlobalGroupWorkbenchProps {
   hideSidebar?: boolean;
 }
 
-export function GlobalGroupWorkbench({
+function GlobalGroupWorkbenchInner({
   initialGroupId = null,
   initialSection = null,
   sectionNonce,
@@ -168,8 +170,14 @@ export function GlobalGroupWorkbench({
     []
   );
 
-  const { data: groupDetail, isLoading: loadingDetail } =
-    useGlobalGroupDetail(selectedGroupId);
+  const {
+    data: groupDetail,
+    isLoading: loadingDetail,
+    isFetching: fetchingDetail,
+    isError: detailIsError,
+    error: detailError,
+    refetch: refetchDetail,
+  } = useGlobalGroupDetail(selectedGroupId);
   const { data: rawSharedItems } = useGroupSharedItems(selectedGroupId);
   const sharedItems = useMemo(
     () => (Array.isArray(rawSharedItems) ? rawSharedItems : []),
@@ -319,12 +327,37 @@ export function GlobalGroupWorkbench({
               }
             />
           </div>
-        ) : loadingDetail || !groupDetail ? (
+        ) : loadingDetail ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
             {t('groups.loadingDetail')}
           </div>
+        ) : detailIsError || !groupDetail ? (
+          <div
+            role="alert"
+            data-testid="group-detail-error"
+            className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+          >
+            <p className="text-sm font-medium text-foreground">
+              {t('groups.loadError')}
+            </p>
+            {detailError instanceof Error && detailError.message ? (
+              <p className="max-w-md break-words text-xs text-muted-foreground">
+                {detailError.message}
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={fetchingDetail}
+              data-testid="group-detail-retry"
+              onClick={() => void refetchDetail()}
+            >
+              {t('common.retry')}
+            </Button>
+          </div>
         ) : (
-          <>
+          <ConversationErrorBoundary resetKey={selectedGroupId}>
             <FloatingGlassCapsule
               title={groupDetail.group.name}
               titleColor={groupTitleColor}
@@ -349,18 +382,20 @@ export function GlobalGroupWorkbench({
               }
               aria-hidden={activeSection !== null || undefined}
             >
-              <GroupChatPanel
-                groupId={groupDetail.group.id}
-                groupName={groupDetail.group.name}
-                groupHomePath={groupDetail.group.homePath}
-                groupStatus={groupDetail.group.status}
-                governanceMode={groupDetail.group.governanceMode}
-                memberships={groupDetail.memberships}
-                availableBots={availableBots}
-                onNavigateToBot={onNavigateToBot}
-                onOpenMembers={() => setActiveSection('customize')}
-                onOpenCustomize={() => setActiveSection('customize')}
-              />
+              <SurfaceVisibilityProvider visible={activeSection === null}>
+                <GroupChatPanel
+                  groupId={groupDetail.group.id}
+                  groupName={groupDetail.group.name}
+                  groupHomePath={groupDetail.group.homePath}
+                  groupStatus={groupDetail.group.status}
+                  governanceMode={groupDetail.group.governanceMode}
+                  memberships={groupDetail.memberships}
+                  availableBots={availableBots}
+                  onNavigateToBot={onNavigateToBot}
+                  onOpenMembers={() => setActiveSection('customize')}
+                  onOpenCustomize={() => setActiveSection('customize')}
+                />
+              </SurfaceVisibilityProvider>
             </div>
 
             {activeSection === 'tasks' && (
@@ -457,7 +492,7 @@ export function GlobalGroupWorkbench({
                 availableBots={availableBots}
               />
             )}
-          </>
+          </ConversationErrorBoundary>
         )}
       </main>
 
@@ -488,5 +523,13 @@ export function GlobalGroupWorkbench({
         }
       />
     </div>
+  );
+}
+
+export function GlobalGroupWorkbench(props: GlobalGroupWorkbenchProps) {
+  return (
+    <ConversationErrorBoundary resetKey={props.initialGroupId ?? 'groups'}>
+      <GlobalGroupWorkbenchInner {...props} />
+    </ConversationErrorBoundary>
   );
 }

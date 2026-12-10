@@ -23,6 +23,7 @@ import type { MessageTurn } from 'shared/types';
 import { Button } from '@/components/ui/button';
 import { requestComposerTokenInsert } from '@/lib/composerInsert';
 import { cn } from '@/lib/utils';
+import { usesSolidHostChrome } from '@/utils/platform';
 import { AstryxMarkdown } from '../AstryxMarkdown';
 import {
   buildSideChatConclusionQuote,
@@ -479,11 +480,16 @@ export function SideChatPane({
     );
   }
 
+  const solidHostChrome = usesSolidHostChrome();
+
   return (
     <aside
       aria-label={t('conversation:sideChat.title')}
       data-testid="side-chat-pane"
-      className="absolute inset-y-0 right-0 z-30 flex w-[40%] min-w-[320px] max-w-[560px] flex-col border-l border-border bg-background/95 shadow-xl backdrop-blur-md"
+      className={cn(
+        'absolute inset-y-0 right-0 z-30 flex w-[40%] min-w-[320px] max-w-[560px] flex-col border-l border-border shadow-xl',
+        solidHostChrome ? 'bg-background' : 'bg-background/95 backdrop-blur-md'
+      )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">

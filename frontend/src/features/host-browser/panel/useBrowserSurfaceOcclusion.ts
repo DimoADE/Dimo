@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useWorkspaceOverlay } from '@/contexts/WorkspaceOverlayContext';
 import { nativeSurfaceDestinationProgress } from '@/lib/nativeSurfaceHandoff';
+import { isWindowFocused } from '@/stores/windowFocusStore';
 import { enqueueSurfaceBounds } from '../browserPanelLifetime';
 import { canvasLayerCoversBrowser } from '../browserSurfaceBounds';
 import { freezeFrameSrc } from '../pickHandoff';
@@ -150,6 +151,8 @@ export function useBrowserSurfaceOcclusion({
     if (isElectronSurface) return undefined;
     let disposed = false;
     let scheduled = false;
+    let reconcileRafId: number | null = null;
+    let pendingReconcile = false;
 
     const flush = () => {
       if (disposed || !mountedRef.current) return;
@@ -175,7 +178,41 @@ export function useBrowserSurfaceOcclusion({
       });
     };
 
-    const observer = new ResizeObserver(schedule);
+    const runReconcileAndFlush = () => {
+      if (disposed || !mountedRef.current) return;
+      if (visibleRef.current && !document.hidden && isWindowFocused()) {
+        reconcileOcclusionRef.current();
+      }
+      flush();
+    };
+
+    const scheduleReconcile = () => {
+      if (disposed) return;
+      if (
+        !visibleRef.current ||
+        (typeof document !== 'undefined' && document.hidden) ||
+        !isWindowFocused()
+      ) {
+        schedule();
+        return;
+      }
+      if (pendingReconcile) return;
+      pendingReconcile = true;
+      if (typeof window.requestAnimationFrame === 'function') {
+        reconcileRafId = window.requestAnimationFrame(() => {
+          reconcileRafId = null;
+          pendingReconcile = false;
+          runReconcileAndFlush();
+        });
+      } else {
+        queueMicrotask(() => {
+          pendingReconcile = false;
+          runReconcileAndFlush();
+        });
+      }
+    };
+
+    const observer = new ResizeObserver(scheduleReconcile);
     const root = rootRef.current;
     const host = hostRef.current;
     if (root) observer.observe(root);
@@ -192,62 +229,95 @@ export function useBrowserSurfaceOcclusion({
     if (canvasRoot instanceof HTMLElement) {
       observer.observe(canvasRoot);
     }
-    let canvasMutationObserver: MutationObserver | null = null;
+
+    // Observe only the shallow React Flow viewport transform and top-level node
+    // list container (never `subtree: true`) so streaming content inside canvas
+    // nodes never triggers occlusion layout reads.
+    let viewportObserver: MutationObserver | null = null;
     if (canvasRoot && typeof MutationObserver !== 'undefined') {
-      canvasMutationObserver = new MutationObserver((records) => {
-        if (
-          root &&
-          records.length > 0 &&
-          records.every((record) => root.contains(record.target))
-        ) {
-          return;
+      const flowViewport = canvasRoot.querySelector('.react-flow__viewport');
+      const flowNodes = canvasRoot.querySelector('.react-flow__nodes');
+      if (flowViewport || flowNodes) {
+        viewportObserver = new MutationObserver(scheduleReconcile);
+        if (flowViewport) {
+          viewportObserver.observe(flowViewport, {
+            attributes: true,
+            attributeFilter: ['style'],
+          });
         }
-        reconcileOcclusionRef.current();
-        schedule();
-      });
-      canvasMutationObserver.observe(canvasRoot, {
-        attributes: true,
-        attributeFilter: [
-          'style',
-          'class',
-          'hidden',
-          'aria-hidden',
-          'data-dock-position',
-          'data-viewport-position',
-        ],
-        childList: true,
-        subtree: true,
-      });
+        if (flowNodes) {
+          viewportObserver.observe(flowNodes, {
+            childList: true,
+          });
+        }
+      }
     }
-    window.addEventListener('resize', schedule);
-    window.visualViewport?.addEventListener('resize', schedule);
-    const disposePanel = panelApi?.onDidDimensionsChange?.(schedule);
+
+    const handleVisibilityOrFocus = () => {
+      if (visibleRef.current && !document.hidden && isWindowFocused()) {
+        scheduleReconcile();
+      } else {
+        schedule();
+      }
+    };
+
+    const handleScrollOrLayout = () => {
+      if (!visibleRef.current || document.hidden || !isWindowFocused()) return;
+      scheduleReconcile();
+    };
+
+    window.addEventListener('resize', scheduleReconcile);
+    window.addEventListener('scroll', handleScrollOrLayout, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('blur', handleVisibilityOrFocus);
+    window.addEventListener('pointerup', handleScrollOrLayout, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.visualViewport?.addEventListener('resize', scheduleReconcile);
+    window.visualViewport?.addEventListener('scroll', handleScrollOrLayout);
+    const disposePanel = panelApi?.onDidDimensionsChange?.(scheduleReconcile);
     const disposeGroup =
-      panelApi?.group?.api?.onDidDimensionsChange?.(schedule);
+      panelApi?.group?.api?.onDidDimensionsChange?.(scheduleReconcile);
     const disposeVisibility = panelApi?.onDidVisibilityChange?.((event) => {
       dockVisibleRef.current = event.isVisible;
       visibleRef.current =
         mountedRef.current && panelVisibleRef.current && dockVisibleRef.current;
-      schedule();
+      scheduleReconcile();
     });
-    const poll = window.setInterval(() => {
-      if (document.hidden || !visibleRef.current) return;
+
+    if (visibleRef.current && !document.hidden && isWindowFocused()) {
       reconcileOcclusionRef.current();
-      schedule();
-    }, 500);
-    reconcileOcclusionRef.current();
+    }
     schedule();
     return () => {
       disposed = true;
       scheduled = false;
+      pendingReconcile = false;
+      if (reconcileRafId !== null) {
+        window.cancelAnimationFrame(reconcileRafId);
+        reconcileRafId = null;
+      }
       observer.disconnect();
-      canvasMutationObserver?.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.visualViewport?.removeEventListener('resize', schedule);
+      viewportObserver?.disconnect();
+      window.removeEventListener('resize', scheduleReconcile);
+      window.removeEventListener('scroll', handleScrollOrLayout, true);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('blur', handleVisibilityOrFocus);
+      window.removeEventListener('pointerup', handleScrollOrLayout, true);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.visualViewport?.removeEventListener('resize', scheduleReconcile);
+      window.visualViewport?.removeEventListener(
+        'scroll',
+        handleScrollOrLayout
+      );
       disposePanel?.dispose();
       disposeGroup?.dispose();
       disposeVisibility?.dispose();
-      window.clearInterval(poll);
     };
   }, [
     dispatchRef,

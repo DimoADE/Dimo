@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorType, SoundFile, type Config } from 'shared/types';
 
 import { GeneralSettings } from './GeneralSettings';
+import { usesSolidHostChrome } from '@/utils/platform';
 
 const configApiMock = vi.hoisted(() => ({
   checkEditorAvailability: vi.fn(),
@@ -296,7 +297,9 @@ describe('GeneralSettings Agent model catalogs', () => {
     expect(overlay).toHaveClass('collaboration-settings-modal-overlay');
     expect(overlay).toHaveClass('inset-y-0', 'right-0');
     expect(overlay.style.left).toBe('12.5rem');
-    expect(overlay.style.backdropFilter).toBe('blur(16px)');
+    expect(overlay.style.backdropFilter).toBe(
+      usesSolidHostChrome() ? '' : 'blur(16px)'
+    );
     expect(
       await screen.findByRole('dialog', { name: '编辑角色' })
     ).toBeInTheDocument();
@@ -493,7 +496,9 @@ describe('GeneralSettings Agent model catalogs', () => {
       'prompt-enhancement-modal-overlay'
     );
     expect(overlay).toHaveClass('collaboration-settings-modal-overlay');
-    expect(overlay.style.backdropFilter).toBe('blur(16px)');
+    expect(overlay.style.backdropFilter).toBe(
+      usesSolidHostChrome() ? '' : 'blur(16px)'
+    );
 
     expect(
       screen.getByRole('combobox', { name: '提示词优化Agent' })
