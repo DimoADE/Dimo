@@ -3,6 +3,7 @@ import type { Operation } from 'rfc6902';
 import { cloneAndApplyUpsertPatch } from '@/utils/jsonPatch';
 import { getBackendTransport } from '@/lib/transport/transportRegistry';
 import type { RemoteEvent } from '@/lib/transport/backendTransport';
+import { STREAM_RECONNECT_EVENT_KIND } from '@/lib/transport/webTransport';
 import { randomUUID } from '@/utils/randomUUID';
 import type { JsonValue } from 'shared/types';
 
@@ -144,6 +145,7 @@ export const usePatchStream = <T extends object>(
 
     let cancelled = false;
     let pendingOps: Operation[] = [];
+    let stagingBase: T | null = null;
     let flushScheduled = false;
     let flushFrameId: number | null = null;
     let hasReceivedReady = false;
@@ -155,6 +157,17 @@ export const usePatchStream = <T extends object>(
       flushFrameId = null;
     };
 
+    const beginDoubleBufferedReset = () => {
+      const fresh = initialDataRef.current();
+      injectInitialEntryRef.current?.(fresh);
+      stagingBase = fresh;
+      pendingOps = [];
+      cancelPendingFlushFrame();
+      flushScheduled = false;
+      hasReceivedReady = false;
+      finishedRef.current = false;
+    };
+
     const flushPendingPatches = () => {
       cancelPendingFlushFrame();
       flushScheduled = false;
@@ -164,13 +177,14 @@ export const usePatchStream = <T extends object>(
       }
       const opsToApply = pendingOps;
       pendingOps = [];
-      const current = dataRef.current;
-      if (!current) return;
+      const base = stagingBase ?? dataRef.current;
+      if (!base) return;
       try {
         const dedupe = deduplicatePatchesRef.current;
         const filtered = dedupe ? dedupe(opsToApply) : opsToApply;
         if (!filtered.length) return;
-        const next = cloneAndApplyUpsertPatch(current, filtered);
+        const next = cloneAndApplyUpsertPatch(base, filtered);
+        stagingBase = null;
         dataRef.current = next;
         setData(next);
       } catch (err) {
@@ -199,7 +213,7 @@ export const usePatchStream = <T extends object>(
           const dedupe = deduplicatePatchesRef.current;
           const filtered = dedupe ? dedupe(patches) : patches;
           markInitialized();
-          if (!filtered.length || !dataRef.current) return;
+          if (!filtered.length || (!dataRef.current && !stagingBase)) return;
           pendingOps.push(...filtered);
           if (!flushScheduled) {
             flushScheduled = true;
@@ -217,11 +231,21 @@ export const usePatchStream = <T extends object>(
         if (msg === 'Ready') {
           hasReceivedReady = true;
           flushPendingPatches();
+          if (stagingBase !== null) {
+            dataRef.current = stagingBase;
+            stagingBase = null;
+            setData(dataRef.current);
+          }
           markInitialized();
           return;
         }
         if (msg === 'Finished') {
           flushPendingPatches();
+          if (stagingBase !== null) {
+            dataRef.current = stagingBase;
+            stagingBase = null;
+            setData(dataRef.current);
+          }
           finishedRef.current = true;
           markInitialized();
           setIsConnected(false);
@@ -268,12 +292,19 @@ export const usePatchStream = <T extends object>(
         return;
       }
       if (isReconnect) {
-        const nextInit = initialDataRef.current();
-        injectInitialEntryRef.current?.(nextInit);
-        dataRef.current = nextInit;
-        finishedRef.current = false;
-        isInitializedRef.current = false;
-        pendingOps = [];
+        if (isInitializedRef.current) {
+          // Double-buffered reset: keep rendering previous data until the first
+          // fresh snapshot patch or Ready arrives, then atomically replace.
+          beginDoubleBufferedReset();
+        } else {
+          const nextInit = initialDataRef.current();
+          injectInitialEntryRef.current?.(nextInit);
+          dataRef.current = nextInit;
+          finishedRef.current = false;
+          isInitializedRef.current = false;
+          pendingOps = [];
+          stagingBase = null;
+        }
       }
       const args = (argsKey ? JSON.parse(argsKey) : {}) as JsonValue;
       let currentIterator: AsyncIterator<RemoteEvent> | undefined;
@@ -299,7 +330,7 @@ export const usePatchStream = <T extends object>(
           IteratorResult<RemoteEvent> | 'snapshot_timeout'
         > => {
           if (
-            isInitializedRef.current ||
+            (isInitializedRef.current && stagingBase === null) ||
             !SNAPSHOT_READY_COMMANDS.has(subscribeCommand)
           ) {
             return currentIterator!.next();
@@ -339,7 +370,12 @@ export const usePatchStream = <T extends object>(
             setRetryCount(0);
             setIsRetrying(false);
           }
-          applyMessage((next.value as RemoteEvent).payload);
+          const event = next.value as RemoteEvent;
+          if (event.kind === STREAM_RECONNECT_EVENT_KIND) {
+            beginDoubleBufferedReset();
+            continue;
+          }
+          applyMessage(event.payload);
         }
         if (!cancelled && !finishedRef.current) {
           setError(

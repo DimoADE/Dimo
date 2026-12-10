@@ -35,7 +35,9 @@ import type {
 const PROTOCOL_VERSION = '1.0';
 export const WEB_SOCKET_KEEPALIVE_MS = 15_000;
 export const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_CALL_REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_CONCURRENT_PLUGIN_CALLS = 2;
+export const STREAM_RECONNECT_EVENT_KIND = 'reconnect';
 
 const SLOW_ISOLATED_COMMANDS = new Set([
   'plugin_invoke_contribution',
@@ -43,6 +45,26 @@ const SLOW_ISOLATED_COMMANDS = new Set([
   'conversation_ensure_session_controls',
   'conversation_rebind_session',
 ]);
+
+const LONG_RUNNING_COMMANDS = new Set([
+  'conversation_ensure_session_controls',
+  'conversation_rebind_session',
+  'plugin_invoke_contribution',
+  'plugin_command_invoke',
+  'plugin_install',
+  'plugin_update',
+  'agent_install',
+  'agent_repair',
+  'agent_uninstall',
+  'agent_login',
+  'clone_repository',
+]);
+
+export interface WebTransportCallOptions {
+  operationId?: string;
+  /** Override request timeout in ms; pass `null` or `0` to disable timeout for this call. */
+  timeoutMs?: number | null;
+}
 
 export type RouteKind = 'direct' | 'lan' | 'relay';
 
@@ -55,7 +77,8 @@ export interface WebTransportOptions {
   baseUrl: string;
   token: string;
   onAuthError?: (error: WebTransportError) => void;
-  requestTimeoutMs?: number;
+  /** Default timeout in ms for `call()` requests (`30_000` when omitted; pass `null` or `0` to disable). */
+  requestTimeoutMs?: number | null;
   endpoints?: ReadonlyArray<EndpointCandidate>;
   hostId?: string;
   hostIdentityPubkey?: string;
@@ -117,7 +140,16 @@ type WireServerMessage =
   | { type: 'pong' }
   | { type: 'error'; error: unknown; subscription_id?: string };
 
-const MAX_ASYNC_EVENT_QUEUE_SIZE = 4096;
+export class StreamOverflowError extends WebTransportError {
+  constructor(
+    message = `Subscription event queue exceeded capacity (${MAX_ASYNC_EVENT_QUEUE_SIZE}); resync required`
+  ) {
+    super(message, 'stream_overflow', true);
+    this.name = 'StreamOverflowError';
+  }
+}
+
+export const MAX_ASYNC_EVENT_QUEUE_SIZE = 4096;
 
 class AsyncEventQueue {
   private values: Array<RemoteEvent | undefined> = [];
@@ -127,6 +159,7 @@ class AsyncEventQueue {
     reject: (error: unknown) => void;
   }> = [];
   private ended = false;
+  private overflowed = false;
   private failure: unknown = null;
 
   private compactIfNeeded(): void {
@@ -140,21 +173,28 @@ class AsyncEventQueue {
     }
   }
 
-  push(value: RemoteEvent): void {
-    if (this.ended || this.failure !== null) {
-      return;
+  push(value: RemoteEvent): boolean {
+    if (this.ended || this.failure !== null || this.overflowed) {
+      return false;
     }
     const waiter = this.waiters.shift();
     if (waiter) {
       waiter.resolve({ done: false, value });
-      return;
+      return true;
     }
     if (this.values.length - this.head >= MAX_ASYNC_EVENT_QUEUE_SIZE) {
-      this.values[this.head] = undefined;
-      this.head += 1;
-      this.compactIfNeeded();
+      this.overflowed = true;
+      this.values.length = 0;
+      this.head = 0;
+      this.error(new StreamOverflowError());
+      return false;
     }
     this.values.push(value);
+    return true;
+  }
+
+  isOverflowed(): boolean {
+    return this.overflowed;
   }
 
   next(): Promise<IteratorResult<RemoteEvent>> {
@@ -211,6 +251,21 @@ type ActiveSubscription = {
   queue: AsyncEventQueue;
 };
 
+const globalReconnectListeners = new Set<(transport: WebTransport) => void>();
+
+/**
+ * Subscribe to WebSocket reconnect notifications across any active `WebTransport`
+ * instance (including internal transports wrapped by desktop adapters).
+ */
+export function onWebTransportReconnected(
+  listener: (transport: WebTransport) => void
+): () => void {
+  globalReconnectListeners.add(listener);
+  return () => {
+    globalReconnectListeners.delete(listener);
+  };
+}
+
 export class WebTransport implements BackendTransport {
   readonly environment = 'web' as const;
   private baseUrl: string;
@@ -223,10 +278,13 @@ export class WebTransport implements BackendTransport {
   private readonly onRouteChange?: (info: RouteChangeInfo) => void;
   private readonly onHostIdentityPinned?: (pubkey: string) => void;
   private readonly requestTimeoutMs: number | null;
+  private readonly hasExplicitRequestTimeout: boolean;
   private socket: WebSocket | undefined;
   private socketE2eeSession: WebE2eeSession | undefined;
   private socketGeneration = 0;
   private socketOpening = false;
+  private hasOpenedSocketOnce = false;
+  private readonly reconnectListeners = new Set<() => void>();
   private wsSendChain: Promise<void> = Promise.resolve();
   private wsRecvChain: Promise<void> = Promise.resolve();
   private e2eeSession: WebE2eeSession | undefined;
@@ -269,7 +327,35 @@ export class WebTransport implements BackendTransport {
     this.onAuthError = options.onAuthError;
     this.onRouteChange = options.onRouteChange;
     this.onHostIdentityPinned = options.onHostIdentityPinned;
-    this.requestTimeoutMs = options.requestTimeoutMs ?? null;
+    this.hasExplicitRequestTimeout = options.requestTimeoutMs !== undefined;
+    this.requestTimeoutMs =
+      options.requestTimeoutMs === undefined
+        ? DEFAULT_CALL_REQUEST_TIMEOUT_MS
+        : options.requestTimeoutMs;
+  }
+
+  onReconnected(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
+    };
+  }
+
+  private notifyReconnected(): void {
+    for (const listener of this.reconnectListeners) {
+      try {
+        listener();
+      } catch (err) {
+        console.error('[WebTransport] Reconnect listener failed:', err);
+      }
+    }
+    for (const listener of globalReconnectListeners) {
+      try {
+        listener(this);
+      } catch (err) {
+        console.error('[WebTransport] Global reconnect listener failed:', err);
+      }
+    }
   }
 
   get origin(): string {
@@ -385,12 +471,20 @@ export class WebTransport implements BackendTransport {
   async call(
     command: string,
     args?: Record<string, unknown>,
-    options?: { operationId?: string }
+    options?: WebTransportCallOptions
   ): Promise<unknown> {
     const isolated = SLOW_ISOLATED_COMMANDS.has(command);
     if (isolated) {
       await this.acquirePluginCallSlot();
     }
+    const callTimeoutMs =
+      options?.timeoutMs !== undefined
+        ? options.timeoutMs
+        : this.hasExplicitRequestTimeout
+          ? this.requestTimeoutMs
+          : LONG_RUNNING_COMMANDS.has(command)
+            ? null
+            : DEFAULT_CALL_REQUEST_TIMEOUT_MS;
     try {
       const response = await this.request(
         `/api/v1/call/${encodeURIComponent(command)}`,
@@ -400,7 +494,8 @@ export class WebTransport implements BackendTransport {
             operation_id: options?.operationId ?? randomUUID(),
             args: args ?? {},
           }),
-        }
+        },
+        callTimeoutMs
       );
       const envelope = await parseJsonResponse<CommandResponse>(
         response,
@@ -589,6 +684,8 @@ export class WebTransport implements BackendTransport {
       subscription.queue.close();
     }
     this.subscriptions.clear();
+    this.reconnectListeners.clear();
+    this.hasOpenedSocketOnce = false;
   }
 
   /**
@@ -1069,20 +1166,38 @@ export class WebTransport implements BackendTransport {
       if (this.socket !== socket || this.destroyed) {
         return;
       }
+      const isReconnect = this.hasOpenedSocketOnce;
+      this.hasOpenedSocketOnce = true;
       opened = true;
       this.reconnectAttempts = 0;
       this.consecutiveWsFailures = 0;
       this.awaitingPong = false;
       this.startKeepalive();
-      for (const subscription of this.subscriptions.values()) {
+      for (const [subscriptionId, subscription] of Array.from(
+        this.subscriptions.entries()
+      )) {
         // Process-scoped streams restart their HostEventBus sequence from zero.
         if (
           subscription.request.resource === 'host_event' ||
           subscription.request.resource === 'patch_stream'
         ) {
           subscription.cursor = 0n;
+          if (isReconnect && subscription.request.resource === 'patch_stream') {
+            const enqueued = subscription.queue.push({
+              sequence: 0n,
+              kind: STREAM_RECONNECT_EVENT_KIND,
+              payload: null,
+            });
+            if (!enqueued) {
+              this.subscriptions.delete(subscriptionId);
+              continue;
+            }
+          }
         }
         this.sendAttach(subscription);
+      }
+      if (isReconnect) {
+        this.notifyReconnected();
       }
     };
     socket.onmessage = (message) => {
@@ -1206,11 +1321,15 @@ export class WebTransport implements BackendTransport {
       const sequence = sequenceFromWire(message.snapshot.through_sequence);
       if (sequence >= subscription.cursor) {
         subscription.cursor = sequence;
-        subscription.queue.push({
-          sequence,
-          kind: 'subscription_snapshot',
-          payload: message.snapshot.payload,
-        });
+        if (
+          !subscription.queue.push({
+            sequence,
+            kind: 'subscription_snapshot',
+            payload: message.snapshot.payload,
+          })
+        ) {
+          this.detachOverflowedSubscription(message.subscription_id);
+        }
       }
       return;
     }
@@ -1226,7 +1345,20 @@ export class WebTransport implements BackendTransport {
       return;
     }
     subscription.cursor = sequence;
-    subscription.queue.push({ ...message.event, sequence });
+    if (!subscription.queue.push({ ...message.event, sequence })) {
+      this.detachOverflowedSubscription(message.subscription_id);
+    }
+  }
+
+  private detachOverflowedSubscription(subscriptionId: string): void {
+    this.subscriptions.delete(subscriptionId);
+    this.safeSend(
+      this.socket,
+      JSON.stringify({
+        type: 'detach',
+        subscription_id: subscriptionId,
+      })
+    );
   }
 
   private async listenHostEvent<T>(

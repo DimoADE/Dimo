@@ -60,6 +60,25 @@ fn agent_block_to_acp_content_block(block: &AgentContentBlock) -> Option<Content
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NativePromptTimeouts {
+    idle_timeout: Option<Duration>,
+    tool_silence_ceiling: Option<Duration>,
+    watchdog_interval: Duration,
+    failed_interrupt_deadline: Duration,
+}
+
+impl NativePromptTimeouts {
+    fn from_env() -> Self {
+        Self {
+            idle_timeout: prompt_idle_timeout(),
+            tool_silence_ceiling: prompt::tool_silence_timeout(),
+            watchdog_interval: Duration::from_secs(2),
+            failed_interrupt_deadline: prompt::NATIVE_FAILED_INTERRUPT_DEADLINE,
+        }
+    }
+}
+
 impl AgentConnectionRunner {
     /// Resolves a registered [`NativeEngineDriver`] when this connection should
     /// launch through a native engine rather than an ACP adapter subprocess (`[F1]`).
@@ -515,6 +534,37 @@ impl AgentConnectionRunner {
         char_accumulator: &mut usize,
         cmd_rx: &mut mpsc::Receiver<AgentConnectionCommand>,
     ) -> bool {
+        self.drive_native_prompt_with_timeouts(
+            driver,
+            handle,
+            custom_base_url,
+            session_id,
+            prompt_id,
+            blocks,
+            mode_override,
+            config_overrides,
+            char_accumulator,
+            cmd_rx,
+            NativePromptTimeouts::from_env(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_native_prompt_with_timeouts(
+        &self,
+        driver: Arc<dyn NativeEngineDriver>,
+        handle: &EngineHandle,
+        custom_base_url: bool,
+        session_id: AgentSessionId,
+        prompt_id: AgentPromptId,
+        blocks: Vec<AgentContentBlock>,
+        mode_override: Option<&str>,
+        config_overrides: &[AgentSessionConfigOverride],
+        char_accumulator: &mut usize,
+        cmd_rx: &mut mpsc::Receiver<AgentConnectionCommand>,
+        timeouts: NativePromptTimeouts,
+    ) -> bool {
         let (requested_model, requested_effort, requested_permission_mode) = self
             .resolve_native_turn_controls(&*driver, session_id, mode_override, config_overrides)
             .await;
@@ -593,7 +643,13 @@ impl AgentConnectionRunner {
         let mut disconnect_requested = false;
         let mut pending_cancel_acks: Vec<oneshot::Sender<bool>> = Vec::new();
         let mut cancel_deadline: Option<tokio::time::Instant> = None;
-        let idle_timeout = prompt_idle_timeout();
+        let idle_timeout = timeouts.idle_timeout;
+        let tool_silence_ceiling = timeouts.tool_silence_ceiling;
+        let mut watchdog_tick = tokio::time::interval_at(
+            Instant::now() + timeouts.watchdog_interval,
+            timeouts.watchdog_interval,
+        );
+        watchdog_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
@@ -675,79 +731,113 @@ impl AgentConnectionRunner {
                     disconnect_requested = true;
                     break;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                    let blocked = !turn_state.running_tool_calls.is_empty()
-                        || prompt_idle_watchdog_blocked(
-                            self.has_pending_permission_for(session_id).await,
-                            self.has_pending_elicitation_for(session_id).await,
-                            self.has_running_terminal_for(session_id).await,
-                        );
-                    if blocked {
-                        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-                        turn_state.silence_waiting_emitted = false;
-                        continue;
-                    }
-                    let elapsed = self.last_activity.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
-                    if cancel_deadline.is_none()
-                        && !turn_state.in_retry
-                        && !turn_state.silence_waiting_emitted
-                        && elapsed >= SILENT_WAIT_ADVISORY_THRESHOLD
-                    {
-                        turn_state.silence_waiting_emitted = true;
-                        self.emit(
-                            Some(session_id),
-                            Some(prompt_id),
-                            AgentEvent::RequestActivity {
-                                prompt_id,
-                                activity: crate::request_status::RequestActivity::phase(
-                                    crate::request_status::RequestPhase::WaitingModel,
-                                ),
-                            },
-                        );
-                    }
-                    let Some(idle_timeout) = idle_timeout else {
-                        continue;
-                    };
-                    if elapsed < idle_timeout {
-                        continue;
-                    }
-                    self.cancel_pending_interactions(session_id).await;
-                    let _ = driver.interrupt(handle).await;
-                    self.emit(
-                        Some(session_id),
-                        Some(prompt_id),
-                        AgentEvent::SessionInvalidated {
-                            reason: "idle_timeout".into(),
-                        },
+                _ = watchdog_tick.tick() => {
+                    let interactive_blocked = prompt_idle_watchdog_blocked(
+                        self.has_pending_permission_for(session_id).await,
+                        self.has_pending_elicitation_for(session_id).await,
+                        self.has_running_terminal_for(session_id).await,
                     );
-                    self.emit(
-                        Some(session_id),
-                        Some(prompt_id),
-                        AgentEvent::Error {
-                            error: AgentErrorEvent {
-                                message: format!(
+                    let has_running_tools = !turn_state.running_tool_calls.is_empty();
+                    let elapsed = self
+                        .last_activity
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .elapsed();
+                    match prompt::evaluate_prompt_watchdog(
+                        elapsed,
+                        has_running_tools,
+                        interactive_blocked,
+                        idle_timeout,
+                        tool_silence_ceiling,
+                    ) {
+                        prompt::WatchdogVerdict::ExemptInteractive => {
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Instant::now();
+                            turn_state.silence_waiting_emitted = false;
+                            continue;
+                        }
+                        prompt::WatchdogVerdict::Continue => {
+                            if !has_running_tools
+                                && cancel_deadline.is_none()
+                                && !turn_state.in_retry
+                                && !turn_state.silence_waiting_emitted
+                                && elapsed >= SILENT_WAIT_ADVISORY_THRESHOLD
+                            {
+                                turn_state.silence_waiting_emitted = true;
+                                self.emit(
+                                    Some(session_id),
+                                    Some(prompt_id),
+                                    AgentEvent::RequestActivity {
+                                        prompt_id,
+                                        activity: crate::request_status::RequestActivity::phase(
+                                            crate::request_status::RequestPhase::WaitingModel,
+                                        ),
+                                    },
+                                );
+                            }
+                            continue;
+                        }
+                        prompt::WatchdogVerdict::TimedOut {
+                            timeout,
+                            is_tool_silence,
+                        } => {
+                            self.cancel_pending_interactions(session_id).await;
+                            let _ = driver.interrupt(handle).await;
+                            let reason = if is_tool_silence {
+                                "tool_silence_timeout"
+                            } else {
+                                "idle_timeout"
+                            };
+                            self.emit(
+                                Some(session_id),
+                                Some(prompt_id),
+                                AgentEvent::SessionInvalidated {
+                                    reason: reason.into(),
+                                },
+                            );
+                            let message = if is_tool_silence {
+                                format!(
+                                    "Running tool produced no native engine activity for {}s. The request ended because the configured tool silence timeout elapsed.",
+                                    elapsed.as_secs()
+                                )
+                            } else {
+                                format!(
                                     "No native engine activity was received for {}s. The request ended because the configured idle timeout elapsed.",
                                     elapsed.as_secs()
-                                ),
-                                code: Some("idle_timeout".to_string()),
-                                raw: Some(serde_json::json!({
-                                    "elapsed_secs": elapsed.as_secs(),
-                                    "timeout_secs": idle_timeout.as_secs(),
-                                })),
-                            },
-                        },
-                    );
-                    *self.active_prompt.lock().await = None;
-                    for tx in pending_cancel_acks.drain(..) {
-                        let _ = tx.send(false);
+                                )
+                            };
+                            self.emit(
+                                Some(session_id),
+                                Some(prompt_id),
+                                AgentEvent::Error {
+                                    error: AgentErrorEvent {
+                                        message,
+                                        code: Some(reason.to_string()),
+                                        raw: Some(serde_json::json!({
+                                            "elapsed_secs": elapsed.as_secs(),
+                                            "timeout_secs": timeout.as_secs(),
+                                            "running_tools": is_tool_silence,
+                                        })),
+                                    },
+                                },
+                            );
+                            *self.active_prompt.lock().await = None;
+                            for tx in pending_cancel_acks.drain(..) {
+                                let _ = tx.send(false);
+                            }
+                            self.emit_connection_status(
+                                AgentConnectionStatus::Failed,
+                                Some(if is_tool_silence {
+                                    "agent session retired after tool silence timeout".to_string()
+                                } else {
+                                    "agent session retired after prompt idle timeout".to_string()
+                                }),
+                                Some(session_id),
+                            );
+                            disconnect_requested = true;
+                            break;
+                        }
                     }
-                    self.emit_connection_status(
-                        AgentConnectionStatus::Failed,
-                        Some("agent session retired after prompt idle timeout".to_string()),
-                        Some(session_id),
-                    );
-                    disconnect_requested = true;
-                    break;
                 }
                 maybe_cmd = cmd_rx.recv() => {
                     let Some(cmd) = maybe_cmd else {
@@ -797,36 +887,49 @@ impl AgentConnectionRunner {
                                 .get(&session_id)
                                 .cloned()
                                 .filter(|id| !is_placeholder_engine_session_id(id));
-                            let res = match driver
-                                .steer(
-                                    handle,
-                                    EngineSteerRequest {
-                                        steering_id: uuid::Uuid::new_v4(),
-                                        expected_prompt_id: Some(expected_prompt_id.0),
-                                        session_id: ext_sid.clone(),
-                                        blocks: steer_blocks,
-                                    },
+                            let steer_driver = Arc::clone(&driver);
+                            let steer_handle = handle.clone();
+                            let steer_runner = self.clone();
+                            tokio::spawn(async move {
+                                let res = match tokio::time::timeout(
+                                    prompt::ACP_STEER_TIMEOUT,
+                                    steer_driver.steer(
+                                        &steer_handle,
+                                        EngineSteerRequest {
+                                            steering_id: uuid::Uuid::new_v4(),
+                                            expected_prompt_id: Some(expected_prompt_id.0),
+                                            session_id: ext_sid.clone(),
+                                            blocks: steer_blocks,
+                                        },
+                                    ),
                                 )
                                 .await
-                            {
-                                Ok(EngineSteerReceipt::Accepted { .. }) => {
-                                    if let Some(ref sid_str) = ext_sid.or_else(|| handle.external_session_id()) {
-                                        self.record_steer(sid_str, &acp_blocks).await;
+                                {
+                                    Ok(Ok(EngineSteerReceipt::Accepted { .. })) => {
+                                        if let Some(ref sid_str) =
+                                            ext_sid.or_else(|| steer_handle.external_session_id())
+                                        {
+                                            steer_runner.record_steer(sid_str, &acp_blocks).await;
+                                        }
+                                        Ok(AgentSteerReceipt {
+                                            outcome: AgentSteerOutcome::Injected,
+                                            reason: None,
+                                        })
                                     }
-                                    Ok(AgentSteerReceipt {
-                                        outcome: AgentSteerOutcome::Injected,
-                                        reason: None,
-                                    })
-                                }
-                                Ok(EngineSteerReceipt::Rejected { message, .. }) => {
-                                    Ok(AgentSteerReceipt {
-                                        outcome: AgentSteerOutcome::PromptRequired,
-                                        reason: Some(message),
-                                    })
-                                }
-                                Err(err) => Err(AgentError::Runtime(err.to_string())),
-                            };
-                            let _ = result_tx.send(res);
+                                    Ok(Ok(EngineSteerReceipt::Rejected { message, .. })) => {
+                                        Ok(AgentSteerReceipt {
+                                            outcome: AgentSteerOutcome::PromptRequired,
+                                            reason: Some(message),
+                                        })
+                                    }
+                                    Ok(Err(err)) => Err(AgentError::Runtime(err.to_string())),
+                                    Err(_) => Err(AgentError::Runtime(format!(
+                                        "Native engine steering timed out after {}s",
+                                        prompt::ACP_STEER_TIMEOUT.as_secs()
+                                    ))),
+                                };
+                                let _ = result_tx.send(res);
+                            });
                         }
                         AgentConnectionCommand::Cancel {
                             session_id: cancel_session,
@@ -835,14 +938,22 @@ impl AgentConnectionRunner {
                         } => {
                             if cancel_session == session_id && cancel_prompt == prompt_id {
                                 self.cancel_pending_interactions(session_id).await;
-                                if driver.interrupt(handle).await.is_ok() {
+                                let deadline_duration = if driver.interrupt(handle).await.is_ok() {
                                     pending_cancel_acks.push(result_tx);
-                                    cancel_deadline.get_or_insert_with(|| {
-                                        tokio::time::Instant::now() + CANCEL_ACKNOWLEDGEMENT_TIMEOUT
-                                    });
+                                    CANCEL_ACKNOWLEDGEMENT_TIMEOUT
                                 } else {
                                     let _ = result_tx.send(false);
-                                }
+                                    // Even when `driver.interrupt` fails, still bound the turn
+                                    // with a short cancel deadline so a dead/wedged engine can
+                                    // never leave the active turn hanging forever.
+                                    timeouts.failed_interrupt_deadline
+                                };
+                                let target_deadline =
+                                    tokio::time::Instant::now() + deadline_duration;
+                                cancel_deadline = Some(match cancel_deadline {
+                                    Some(existing) => existing.min(target_deadline),
+                                    None => target_deadline,
+                                });
                             } else {
                                 let _ = result_tx.send(false);
                             }
@@ -965,5 +1076,351 @@ impl AgentConnectionRunner {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+    use futures::stream;
+
+    use super::*;
+    use crate::engine::{
+        EngineCacheStatus, EngineCapabilities, EngineError, EngineEvent, EngineEventStream,
+        EngineModeSpec, EngineRateLimits, EngineSelectChoice,
+    };
+
+    struct FaultNativeDriver {
+        events_rx: Mutex<Option<mpsc::UnboundedReceiver<EngineEvent>>>,
+        fail_interrupt: bool,
+    }
+
+    impl FaultNativeDriver {
+        fn new(events_rx: mpsc::UnboundedReceiver<EngineEvent>, fail_interrupt: bool) -> Self {
+            Self {
+                events_rx: Mutex::new(Some(events_rx)),
+                fail_interrupt,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl NativeEngineDriver for FaultNativeDriver {
+        fn engine_id(&self) -> &str {
+            "fault-test-native"
+        }
+
+        fn supports_agent(&self, _agent_kind_or_id: &str) -> bool {
+            true
+        }
+
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                engine_id: self.engine_id().to_string(),
+                supports_native_steer: true,
+                supports_native_revert: false,
+                supports_native_fork: false,
+                supports_rate_limit_push: false,
+                supports_prompt_cache_ttl: false,
+                records_idle_compaction_activity: false,
+                modes: EngineModeSpec {
+                    modes: vec![EngineSelectChoice {
+                        id: "default".to_string(),
+                        label: "Default".to_string(),
+                        description: None,
+                    }],
+                    default_mode_id: "default".to_string(),
+                    yolo_mode_id: "default".to_string(),
+                },
+                effort: None,
+                default_commands: Vec::new(),
+            }
+        }
+
+        async fn start(&self, spec: EngineStartSpec) -> Result<EngineHandle, EngineError> {
+            Ok(EngineHandle::for_engine(
+                uuid::Uuid::new_v4(),
+                self.engine_id(),
+                spec.workspace_id,
+                spec.working_dir,
+                false,
+                None,
+            ))
+        }
+
+        async fn send_prompt(
+            &self,
+            _handle: &EngineHandle,
+            _request: EnginePromptRequest,
+        ) -> Result<EngineEventStream, EngineError> {
+            let rx = self
+                .events_rx
+                .lock()
+                .await
+                .take()
+                .expect("test stream receiver");
+            let stream = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            });
+            Ok(Box::pin(stream))
+        }
+
+        async fn steer(
+            &self,
+            _handle: &EngineHandle,
+            _request: EngineSteerRequest,
+        ) -> Result<EngineSteerReceipt, EngineError> {
+            Ok(EngineSteerReceipt::Accepted {
+                prompt_id: None,
+                session_id: None,
+                delivery_mode: "native".to_string(),
+            })
+        }
+
+        async fn interrupt(&self, _handle: &EngineHandle) -> Result<(), EngineError> {
+            if self.fail_interrupt {
+                Err(EngineError::Transport("simulated interrupt failure".into()))
+            } else {
+                Ok(())
+            }
+        }
+
+        async fn revert_to(
+            &self,
+            _handle: &EngineHandle,
+            _checkpoint: EngineCheckpoint,
+        ) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn rate_limits(&self, _handle: &EngineHandle) -> Option<EngineRateLimits> {
+            None
+        }
+
+        fn cache_status(&self, _handle: &EngineHandle) -> Option<EngineCacheStatus> {
+            None
+        }
+
+        async fn shutdown(&self, _handle: EngineHandle) -> Result<(), EngineError> {
+            Ok(())
+        }
+    }
+
+    fn test_native_runner(event_tx: ManagerEventSender) -> AgentConnectionRunner {
+        let agent_id = AgentId::parse("codex").expect("agent id");
+        AgentConnectionRunner::new(
+            ManagedAgentConnectionSnapshot {
+                connection_id: AgentConnectionId::new(),
+                agent_id: agent_id.clone(),
+                launch_lock: SessionLaunchLock {
+                    agent_id,
+                    absolute_acp_program: PathBuf::from("/managed/codex"),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    runtime_version: String::new(),
+                    acp_version: String::new(),
+                },
+                workspace_id: uuid::Uuid::new_v4(),
+                working_dir: std::env::temp_dir(),
+                additional_directories: Vec::new(),
+                auto_approve_mode: AgentAutoApproveMode::default(),
+                env: HashMap::new(),
+            },
+            event_tx,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn failed_native_interrupt_sets_cancel_deadline_and_terminates_turn() {
+        let (event_tx, mut event_rx) = manager_event_channel();
+        let runner = test_native_runner(event_tx);
+        let (_engine_tx, engine_rx) = mpsc::unbounded_channel::<EngineEvent>();
+        let driver: Arc<dyn NativeEngineDriver> =
+            Arc::new(FaultNativeDriver::new(engine_rx, true));
+        let handle = EngineHandle::for_engine(
+            runner.snapshot.connection_id.0,
+            driver.engine_id(),
+            runner.snapshot.workspace_id,
+            runner.snapshot.working_dir.clone(),
+            false,
+            None,
+        );
+        let session_id = AgentSessionId::new();
+        let prompt_id = AgentPromptId::new();
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
+        let _cmd_tx_keepalive = cmd_tx.clone();
+
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let (ack_tx, ack_rx) = oneshot::channel();
+            cmd_tx
+                .send(AgentConnectionCommand::Cancel {
+                    session_id,
+                    prompt_id,
+                    result_tx: ack_tx,
+                })
+                .await
+                .expect("send cancel");
+            assert!(
+                !ack_rx.await.expect("cancel ack"),
+                "failed interrupt returns false"
+            );
+        });
+
+        let mut char_acc = 0usize;
+        let disconnected = tokio::time::timeout(
+            Duration::from_secs(2),
+            runner.drive_native_prompt_with_timeouts(
+                driver,
+                &handle,
+                false,
+                session_id,
+                prompt_id,
+                vec![AgentContentBlock::Text {
+                    text: "run".into(),
+                }],
+                None,
+                &[],
+                &mut char_acc,
+                &mut cmd_rx,
+                NativePromptTimeouts {
+                    idle_timeout: Some(Duration::from_secs(60)),
+                    tool_silence_ceiling: Some(Duration::from_secs(90)),
+                    watchdog_interval: Duration::from_millis(20),
+                    failed_interrupt_deadline: Duration::from_millis(60),
+                },
+            ),
+        )
+        .await
+        .expect("turn must terminate cleanly after failed interrupt deadline");
+        cancel_task.await.expect("cancel task");
+        assert!(
+            disconnected,
+            "turn must retire connection after failed interrupt cancel deadline"
+        );
+        assert!(runner.active_prompt.lock().await.is_none());
+
+        let mut saw_cancel_unacked = false;
+        while let Ok(ev) = event_rx.try_recv() {
+            if matches!(
+                ev.event,
+                AgentEvent::Error { ref error }
+                    if error.code.as_deref() == Some("cancel_unacknowledged")
+            ) {
+                saw_cancel_unacked = true;
+            }
+        }
+        assert!(
+            saw_cancel_unacked,
+            "expected cancel_unacknowledged Error event when interrupt fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_watchdog_fires_on_silent_hung_tool_and_renews_on_active_output() {
+        let (event_tx, mut event_rx) = manager_event_channel();
+        let runner = test_native_runner(event_tx);
+        let (engine_tx, engine_rx) = mpsc::unbounded_channel::<EngineEvent>();
+        let driver: Arc<dyn NativeEngineDriver> =
+            Arc::new(FaultNativeDriver::new(engine_rx, false));
+        let handle = EngineHandle::for_engine(
+            runner.snapshot.connection_id.0,
+            driver.engine_id(),
+            runner.snapshot.workspace_id,
+            runner.snapshot.working_dir.clone(),
+            false,
+            None,
+        );
+        let session_id = AgentSessionId::new();
+        let prompt_id = AgentPromptId::new();
+        let (_cmd_tx, mut cmd_rx) = mpsc::channel(8);
+
+        let producer = tokio::spawn(async move {
+            // Start a long-running tool.
+            engine_tx
+                .send(EngineEvent::ToolCall {
+                    prompt_id: None,
+                    session_id: None,
+                    parent_tool_use_id: None,
+                    tool_use_id: Some("tool-build-1".to_string()),
+                    tool_name: "Bash".to_string(),
+                    input: json!({ "command": "cargo build" }),
+                })
+                .expect("send tool call");
+            // Emit active output at 60ms and 120ms (total > 120ms ceiling,
+            // while per-interval silence stays < 120ms so progress renews).
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            engine_tx
+                .send(EngineEvent::TerminalOutputDelta {
+                    prompt_id: None,
+                    session_id: None,
+                    call_id: Some("tool-build-1".to_string()),
+                    delta: "Compiling step 1\n".to_string(),
+                })
+                .expect("send output 1");
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            engine_tx
+                .send(EngineEvent::TerminalOutputDelta {
+                    prompt_id: None,
+                    session_id: None,
+                    call_id: Some("tool-build-1".to_string()),
+                    delta: "Compiling step 2\n".to_string(),
+                })
+                .expect("send output 2");
+            // Keep channel alive with total silence — watchdog MUST fire after ceiling.
+            std::future::pending::<()>().await;
+        });
+
+        let started = Instant::now();
+        let mut char_acc = 0usize;
+        let disconnected = tokio::time::timeout(
+            Duration::from_secs(2),
+            runner.drive_native_prompt_with_timeouts(
+                driver,
+                &handle,
+                false,
+                session_id,
+                prompt_id,
+                vec![AgentContentBlock::Text {
+                    text: "build".into(),
+                }],
+                None,
+                &[],
+                &mut char_acc,
+                &mut cmd_rx,
+                NativePromptTimeouts {
+                    idle_timeout: Some(Duration::from_millis(80)),
+                    tool_silence_ceiling: Some(Duration::from_millis(120)),
+                    watchdog_interval: Duration::from_millis(20),
+                    failed_interrupt_deadline: Duration::from_millis(60),
+                },
+            ),
+        )
+        .await
+        .expect("silent hung tool must be terminated by tool silence watchdog");
+        let total_elapsed = started.elapsed();
+        producer.abort();
+
+        assert!(disconnected, "silent hung tool must retire connection");
+        // Must have stayed alive past 120ms (two 60ms output pulses) + 120ms silence = 240ms.
+        assert!(
+            total_elapsed >= Duration::from_millis(220),
+            "active tool output should renew silence window; elapsed={total_elapsed:?}"
+        );
+        let mut saw_tool_silence = false;
+        while let Ok(ev) = event_rx.try_recv() {
+            if matches!(
+                ev.event,
+                AgentEvent::Error { ref error }
+                    if error.code.as_deref() == Some("tool_silence_timeout")
+            ) {
+                saw_tool_silence = true;
+            }
+        }
+        assert!(
+            saw_tool_silence,
+            "expected tool_silence_timeout Error event after silent hung tool"
+        );
     }
 }

@@ -544,7 +544,10 @@ pub(crate) fn prepare_native_engine_launch_env(
         ))
     })?;
     runtime_temp.bind_env(&mut launch_env);
-    runtime_temp.record_owner_pid(std::process::id());
+    // Do NOT record `std::process::id()` (dimo-server's own PID) into
+    // `.dimo-runtime-owner`: live in-process sessions are protected by
+    // `AgentRuntimeTempSession`'s active set while alive and immediately
+    // reclaimable on drop without waiting for a server restart.
 
     let mut scrubbed_keys = Vec::new();
     for key in crate::built_in_auth_mode_scrubbed_env_keys(agent_id, snapshot_env) {

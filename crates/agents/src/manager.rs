@@ -341,17 +341,26 @@ impl ManagerEventReceiver {
     }
 }
 
-fn manager_event_is_sheddable(event: &AgentEvent) -> bool {
+fn tool_call_status_is_terminal(status: Option<&str>) -> bool {
     matches!(
-        event,
-        AgentEvent::MessageChunk { .. }
-            | AgentEvent::ToolCallUpdate { .. }
-            | AgentEvent::ThoughtChunk { .. }
-            | AgentEvent::Usage { .. }
-            | AgentEvent::RawAcpDiagnostic { .. }
-            | AgentEvent::RequestActivity { .. }
-            | AgentEvent::TerminalOutput { .. }
+        status.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("completed" | "failed" | "cancelled" | "canceled" | "denied" | "error")
     )
+}
+
+fn manager_event_is_sheddable(event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::ToolCallUpdate { update } => {
+            !tool_call_status_is_terminal(update.status.as_deref())
+        }
+        AgentEvent::MessageChunk { .. }
+        | AgentEvent::ThoughtChunk { .. }
+        | AgentEvent::Usage { .. }
+        | AgentEvent::RawAcpDiagnostic { .. }
+        | AgentEvent::RequestActivity { .. }
+        | AgentEvent::TerminalOutput { .. } => true,
+        _ => false,
+    }
 }
 
 impl ManagerEventSender {
@@ -2076,6 +2085,89 @@ mod p0_stability_tests {
             event_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
+    }
+
+    #[tokio::test]
+    async fn manager_event_sender_never_sheds_terminal_tool_call_updates_under_full_channel() {
+        let (event_tx, mut event_rx) = manager_event_channel();
+        let connection_id = AgentConnectionId::new();
+        let session_id = AgentSessionId::new();
+        let prompt_id = AgentPromptId::new();
+
+        for idx in 0..MANAGER_EVENT_BUFFER {
+            event_tx.emit(AgentConnectionManagerEvent {
+                connection_id,
+                session_id: Some(session_id),
+                prompt_id: Some(prompt_id),
+                event: AgentEvent::Error {
+                    error: AgentErrorEvent {
+                        message: format!("fill-{idx}"),
+                        code: None,
+                        raw: None,
+                    },
+                },
+            });
+        }
+
+        // Non-terminal ToolCallUpdate frames are still shed under backpressure.
+        for status in [None, Some("in_progress"), Some("running")] {
+            event_tx.emit(AgentConnectionManagerEvent {
+                connection_id,
+                session_id: Some(session_id),
+                prompt_id: Some(prompt_id),
+                event: AgentEvent::ToolCallUpdate {
+                    update: AgentToolCallUpdate {
+                        id: "tool-streaming".to_string(),
+                        title: None,
+                        status: status.map(str::to_string),
+                        content: Some("chunk".to_string()),
+                        input_preview: None,
+                        meta: None,
+                        images: Vec::new(),
+                    },
+                },
+            });
+        }
+        assert_eq!(event_tx.dropped.load(Ordering::Relaxed), 3);
+
+        // Terminal ToolCallUpdate frames MUST spill to overflow and never be dropped.
+        for (idx, status) in ["completed", "failed", "cancelled"].into_iter().enumerate() {
+            event_tx.emit(AgentConnectionManagerEvent {
+                connection_id,
+                session_id: Some(session_id),
+                prompt_id: Some(prompt_id),
+                event: AgentEvent::ToolCallUpdate {
+                    update: AgentToolCallUpdate {
+                        id: format!("tool-terminal-{idx}"),
+                        title: None,
+                        status: Some(status.to_string()),
+                        content: None,
+                        input_preview: None,
+                        meta: None,
+                        images: Vec::new(),
+                    },
+                },
+            });
+        }
+        assert_eq!(event_tx.dropped.load(Ordering::Relaxed), 3);
+
+        for _ in 0..MANAGER_EVENT_BUFFER {
+            let _ = event_rx.recv().await.expect("fill event");
+        }
+        for (idx, expected_status) in ["completed", "failed", "cancelled"].into_iter().enumerate() {
+            let ev = event_rx
+                .recv()
+                .await
+                .expect("terminal ToolCallUpdate must arrive from overflow");
+            match ev.event {
+                AgentEvent::ToolCallUpdate { update } => {
+                    assert_eq!(update.id, format!("tool-terminal-{idx}"));
+                    assert_eq!(update.status.as_deref(), Some(expected_status));
+                }
+                other => panic!("expected terminal ToolCallUpdate, got {other:?}"),
+            }
+        }
+        assert_eq!(event_tx.overflow_len.load(Ordering::Acquire), 0);
     }
 
     fn p0_test_launch(connection_id: AgentConnectionId) -> AgentConnectionLaunch {

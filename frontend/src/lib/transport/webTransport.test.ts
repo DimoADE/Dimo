@@ -24,7 +24,12 @@ import {
 } from '@/lib/connectivity/webE2ee';
 import { mountBackendTransport } from './transportRegistry';
 import {
+  DEFAULT_CALL_REQUEST_TIMEOUT_MS,
+  MAX_ASYNC_EVENT_QUEUE_SIZE,
   MAX_CONCURRENT_PLUGIN_CALLS,
+  onWebTransportReconnected,
+  STREAM_RECONNECT_EVENT_KIND,
+  StreamOverflowError,
   WEB_SOCKET_KEEPALIVE_MS,
   WebTransport,
   WebTransportError,
@@ -1980,5 +1985,181 @@ describe('WebTransport', () => {
 
     transport.destroy();
     await Promise.all([pending1, pending2]);
+  });
+
+  it('notifies onReconnected hooks and emits synthetic reconnect event to patch_stream on WS reconnect', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const instanceReconnectSpy = vi.fn();
+    const globalReconnectSpy = vi.fn();
+    const unsubInstance = transport.onReconnected(instanceReconnectSpy);
+    const unsubGlobal = onWebTransportReconnected(globalReconnectSpy);
+
+    const stream = transport
+      .subscribe({
+        subscription_id: 'sub-reconnect-signal',
+        resource: 'patch_stream',
+        stream: 'projects',
+        args: {},
+      })
+      [Symbol.asyncIterator]();
+
+    const firstNext = stream.next();
+    await flushMicrotasks();
+    const socket1 = MockWebSocket.instances[0]!;
+    socket1.open();
+
+    // Initial connect must NOT fire reconnect listeners or synthetic reconnect event.
+    expect(instanceReconnectSpy).not.toHaveBeenCalled();
+    expect(globalReconnectSpy).not.toHaveBeenCalled();
+
+    socket1.message({
+      type: 'event',
+      subscription_id: 'sub-reconnect-signal',
+      event: { sequence: 10, kind: 'patch', payload: 'Ready' },
+    });
+    await expect(firstNext).resolves.toEqual({
+      done: false,
+      value: { sequence: 10n, kind: 'patch', payload: 'Ready' },
+    });
+
+    // Drop and reconnect.
+    const afterReconnect = stream.next();
+    socket1.drop();
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const socket2 = MockWebSocket.instances[1]!;
+    socket2.open();
+
+    expect(instanceReconnectSpy).toHaveBeenCalledTimes(1);
+    expect(globalReconnectSpy).toHaveBeenCalledTimes(1);
+    expect(globalReconnectSpy).toHaveBeenCalledWith(transport);
+    await expect(afterReconnect).resolves.toEqual({
+      done: false,
+      value: { sequence: 0n, kind: STREAM_RECONNECT_EVENT_KIND, payload: null },
+    });
+
+    unsubInstance();
+    unsubGlobal();
+    await stream.return?.();
+    transport.destroy();
+  });
+
+  it('rejects with retryable StreamOverflowError and detaches instead of silently dropping patches on queue overflow', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const stream = transport
+      .subscribe({
+        subscription_id: 'sub-overflow-1',
+        resource: 'patch_stream',
+        stream: 'projects',
+        args: {},
+      })
+      [Symbol.asyncIterator]();
+
+    // Prime subscription without pulling from queue.
+    const firstPull = stream.next();
+    await flushMicrotasks();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+
+    // First message satisfies the single awaiting waiter `firstPull`.
+    socket.message({
+      type: 'event',
+      subscription_id: 'sub-overflow-1',
+      event: { sequence: 1, kind: 'patch', payload: { JsonPatch: [] } },
+    });
+    await expect(firstPull).resolves.toMatchObject({
+      done: false,
+      value: { sequence: 1n },
+    });
+
+    // Push MAX_ASYNC_EVENT_QUEUE_SIZE unread patches (fills capacity), then 1 more to overflow.
+    for (let seq = 2; seq <= MAX_ASYNC_EVENT_QUEUE_SIZE + 2; seq += 1) {
+      socket.message({
+        type: 'event',
+        subscription_id: 'sub-overflow-1',
+        event: { sequence: seq, kind: 'patch', payload: { JsonPatch: [] } },
+      });
+    }
+
+    // Server must be told to detach the overflowed subscription.
+    const detachFrame = socket.sent
+      .map((raw) => JSON.parse(raw))
+      .find(
+        (frame) =>
+          frame.type === 'detach' && frame.subscription_id === 'sub-overflow-1'
+      );
+    expect(detachFrame).toBeDefined();
+
+    // Next pull must immediately surface retryable StreamOverflowError instead of broken patches.
+    await expect(stream.next()).rejects.toBeInstanceOf(StreamOverflowError);
+
+    transport.destroy();
+  });
+
+  it('applies default 30s timeout to WebTransport.call while allowing per-call override and long-running opt-out', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(
+              new DOMException('The operation was aborted.', 'AbortError')
+            );
+          });
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    // Default call times out at DEFAULT_CALL_REQUEST_TIMEOUT_MS (30s).
+    const defaultCall = transport.call('conversation_list', {});
+    const defaultExpect = expect(defaultCall).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'request_timeout',
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(DEFAULT_CALL_REQUEST_TIMEOUT_MS);
+    await defaultExpect;
+
+    // Per-call timeoutMs override takes precedence.
+    const shortCall = transport.call(
+      'conversation_list',
+      {},
+      { timeoutMs: 500 }
+    );
+    const shortExpect = expect(shortCall).rejects.toMatchObject({
+      code: 'request_timeout',
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await shortExpect;
+
+    // Explicit `timeoutMs: null` opts out of default 30s timeout.
+    let settled = false;
+    const untimedCall = transport
+      .call('conversation_list', {}, { timeoutMs: null })
+      .finally(() => {
+        settled = true;
+      });
+    await vi.advanceTimersByTimeAsync(DEFAULT_CALL_REQUEST_TIMEOUT_MS * 2);
+    expect(settled).toBe(false);
+    void untimedCall;
   });
 });
