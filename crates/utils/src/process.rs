@@ -16,6 +16,99 @@ use tokio::time::Duration;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
+pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
+#[cfg(windows)]
+pub const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// Configure a `std::process::Command` for a user-launched external application
+/// (editor, browser, file manager) so it starts explicitly detached and outside
+/// any Dimo Job Object. Exiting Dimo will never terminate processes launched
+/// with this helper.
+#[cfg(windows)]
+pub fn configure_std_command_detached_external(
+    command: &mut std::process::Command,
+) -> &mut std::process::Command {
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+}
+
+#[cfg(not(windows))]
+pub fn configure_std_command_detached_external(
+    command: &mut std::process::Command,
+) -> &mut std::process::Command {
+    command
+}
+
+/// Configure a `tokio::process::Command` for a user-launched external application
+/// so it starts explicitly detached and outside any Dimo Job Object.
+#[cfg(windows)]
+pub fn configure_tokio_command_detached_external(
+    command: &mut tokio::process::Command,
+) -> &mut tokio::process::Command {
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+}
+
+#[cfg(not(windows))]
+pub fn configure_tokio_command_detached_external(
+    command: &mut tokio::process::Command,
+) -> &mut tokio::process::Command {
+    command
+}
+
+/// Spawn a detached external user process (editor/browser) explicitly OUTSIDE
+/// Dimo's guardian and per-tree Job Objects.
+///
+/// On Windows, uses `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`.
+/// If Dimo itself runs inside an external non-breakaway Job (e.g. a CI harness) and
+/// `CreateProcess` returns `ERROR_ACCESS_DENIED`, retries with
+/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` while still never assigning the
+/// child to any Dimo Job Object.
+pub fn spawn_detached_external_std(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        configure_std_command_detached_external(command);
+        match command.spawn() {
+            Ok(child) => Ok(child),
+            Err(err) if err.raw_os_error() == Some(5) => {
+                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                command.spawn()
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        command.spawn()
+    }
+}
+
+/// Async equivalent of [`spawn_detached_external_std`].
+pub fn spawn_detached_external_tokio(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    #[cfg(windows)]
+    {
+        configure_tokio_command_detached_external(command);
+        match command.spawn() {
+            Ok(child) => Ok(child),
+            Err(err) if err.raw_os_error() == Some(5) => {
+                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                command.spawn()
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        command.spawn()
+    }
+}
 
 #[cfg(windows)]
 pub fn configure_std_command_no_window(
@@ -367,49 +460,280 @@ unsafe impl Send for GuardianJobHandle {}
 unsafe impl Sync for GuardianJobHandle {}
 
 #[cfg(windows)]
-fn guardian_job_object() -> Option<windows_sys::Win32::Foundation::HANDLE> {
-    use std::sync::OnceLock;
-
+fn create_breakaway_free_win32_job() -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::{
         Foundation::CloseHandle,
         System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject,
         },
     };
 
+    // SAFETY: Creating an unnamed Win32 Job Object configured strictly with
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (explicitly omitting JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    // so managed children and grandchildren cannot escape via CREATE_BREAKAWAY_FROM_JOB).
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = CloseHandle(job);
+            return Err(err);
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+fn guardian_job_object() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use std::sync::OnceLock;
+
     static GUARDIAN_JOB: OnceLock<Option<GuardianJobHandle>> = OnceLock::new();
     GUARDIAN_JOB
-        .get_or_init(|| {
-            // SAFETY: Creating an unnamed Win32 Job Object and configuring extended limits.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    tracing::warn!("Failed to create Windows guardian Job Object");
-                    return None;
-                }
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags =
-                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-                let ok = SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&raw const info).cast(),
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-                if ok == 0 {
-                    tracing::warn!(
-                        "Failed to set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on guardian Job Object"
-                    );
-                    let _ = CloseHandle(job);
-                    return None;
-                }
-                Some(GuardianJobHandle(job))
+        .get_or_init(|| match create_breakaway_free_win32_job() {
+            Ok(job) => Some(GuardianJobHandle(job)),
+            Err(err) => {
+                tracing::warn!(%err, "Failed to create breakaway-free Windows guardian Job Object");
+                None
             }
         })
         .as_ref()
         .map(|h| h.0)
+}
+
+#[cfg(windows)]
+fn resume_suspended_process_threads(pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+
+    // SAFETY: Enumerating threads of a freshly spawned CREATE_SUSPENDED child process
+    // owned by us, opening its suspended primary thread with THREAD_SUSPEND_RESUME,
+    // and calling ResumeThread.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut resumed = 0usize;
+        let mut last_err = None;
+        if Thread32First(snapshot, &mut entry) != 0 {
+            loop {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        let prev = ResumeThread(thread);
+                        let _ = CloseHandle(thread);
+                        if prev != u32::MAX {
+                            resumed += 1;
+                        } else {
+                            last_err = Some(std::io::Error::last_os_error());
+                        }
+                    } else {
+                        last_err = Some(std::io::Error::last_os_error());
+                    }
+                }
+                if Thread32Next(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        if resumed == 0 {
+            return Err(last_err.unwrap_or_else(|| {
+                std::io::Error::other(format!(
+                    "failed to resume suspended primary thread for pid {pid}"
+                ))
+            }));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn assign_suspended_handle_and_resume(
+    proc_handle: windows_sys::Win32::Foundation::HANDLE,
+    pid: u32,
+) -> std::io::Result<ProcessTreeJob> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            JobObjects::{AssignProcessToJobObject, TerminateJobObject},
+            Threading::TerminateProcess,
+        },
+    };
+
+    let tree_job = create_breakaway_free_win32_job()?;
+
+    // SAFETY: `proc_handle` is the valid kernel handle of our newly spawned
+    // CREATE_SUSPENDED child. We assign it to both the host-wide guardian Job
+    // Object and its per-tree Job Object BEFORE resuming a single instruction.
+    // On any failure, the suspended process is immediately terminated before
+    // returning an error so no orphan or un-jobbed process can ever run.
+    unsafe {
+        if let Some(guardian) = guardian_job_object()
+            && AssignProcessToJobObject(guardian, proc_handle) == 0
+        {
+            let err = std::io::Error::last_os_error();
+            let _ = TerminateProcess(proc_handle, 1);
+            let _ = CloseHandle(tree_job);
+            return Err(err);
+        }
+        if AssignProcessToJobObject(tree_job, proc_handle) == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = TerminateProcess(proc_handle, 1);
+            let _ = CloseHandle(tree_job);
+            return Err(err);
+        }
+        if let Err(err) = resume_suspended_process_threads(pid) {
+            let _ = TerminateJobObject(tree_job, 1);
+            let _ = TerminateProcess(proc_handle, 1);
+            let _ = CloseHandle(tree_job);
+            return Err(err);
+        }
+    }
+
+    Ok(ProcessTreeJob {
+        inner: std::sync::Arc::new(ProcessTreeJobInner {
+            handle: std::sync::Mutex::new(Some(SendableJobHandle(tree_job))),
+        }),
+    })
+}
+
+/// Atomically spawn a managed `tokio::process::Command` inside a breakaway-free
+/// Win32 Job Object (`CREATE_SUSPENDED` -> `AssignProcessToJobObject` -> `ResumeThread`),
+/// eliminating the spawn-to-assign race window on Windows.
+///
+/// Apply ONLY to managed subprocesses (Agent engines, MCP servers, Plugin workers,
+/// PTY shells). Never use for user-launched external editors/browsers — use
+/// [`spawn_detached_external_tokio`] instead.
+pub fn spawn_tokio_in_managed_job(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, ProcessTreeJob)> {
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let mut child = command.spawn()?;
+        let pid = child.id().ok_or_else(|| {
+            let _ = child.start_kill();
+            std::io::Error::other("spawned suspended child missing PID")
+        })?;
+        let proc_handle = child
+            .raw_handle()
+            .ok_or_else(|| {
+                let _ = child.start_kill();
+                std::io::Error::other("spawned suspended child missing raw handle")
+            })?
+            as windows_sys::Win32::Foundation::HANDLE;
+        match assign_suspended_handle_and_resume(proc_handle, pid) {
+            Ok(job) => Ok((child, job)),
+            Err(err) => {
+                let _ = child.start_kill();
+                Err(err)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
+        let job = match child.id() {
+            Some(pid) => ProcessTreeJob::create_and_assign(pid),
+            None => ProcessTreeJob::noop(),
+        };
+        Ok((child, job))
+    }
+}
+
+/// Atomically spawn a managed `std::process::Command` inside a breakaway-free
+/// Win32 Job Object (`CREATE_SUSPENDED` -> `AssignProcessToJobObject` -> `ResumeThread`).
+pub fn spawn_std_in_managed_job(
+    command: &mut std::process::Command,
+) -> std::io::Result<(std::process::Child, ProcessTreeJob)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        match assign_suspended_handle_and_resume(proc_handle, pid) {
+            Ok(job) => Ok((child, job)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(err)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        isolate_std_process_group(command);
+        let child = command.spawn()?;
+        let job = ProcessTreeJob::create_and_assign(child.id());
+        Ok((child, job))
+    }
+}
+
+/// Returns `true` if `pid` refers to a currently running OS process.
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, STILL_ACTIVE},
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+        // SAFETY: Querying process exit code with limited read-only permission.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            let _ = CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        nix::sys::signal::kill(Pid::from_raw(raw), None).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -439,12 +763,13 @@ pub fn assign_pid_to_guardian_job(pid: u32) -> bool {
 
 /// Per-connection / per-terminal OS process-tree handle.
 ///
-/// On Windows, wraps a dedicated Win32 Job Object configured with
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK` nested
-/// underneath the host-wide [`GUARDIAN_JOB`]. Calling [`Self::terminate`] (or
+/// On Windows, wraps a dedicated breakaway-free Win32 Job Object configured strictly
+/// with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (no `JOB_OBJECT_LIMIT_BREAKAWAY_OK`)
+/// nested underneath the host-wide [`GUARDIAN_JOB`]. Calling [`Self::terminate`] (or
 /// dropping the final clone) invokes `TerminateJobObject` + `CloseHandle` so the
 /// kernel reaps the entire descendant tree atomically — even if an intermediate
-/// shell (`cmd.exe`, `powershell.exe`, `bash.exe`) has already exited.
+/// shell (`cmd.exe`, `powershell.exe`, `bash.exe`) has already exited or attempted
+/// `CREATE_BREAKAWAY_FROM_JOB`.
 ///
 /// On Unix, tracks the isolated process group ID (`pgid`) created by
 /// `command_group` and signals the entire process group via `killpg`.
@@ -502,40 +827,21 @@ impl ProcessTreeJob {
         use windows_sys::Win32::{
             Foundation::CloseHandle,
             System::{
-                JobObjects::{
-                    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                    JobObjectExtendedLimitInformation, SetInformationJobObject,
-                },
+                JobObjects::AssignProcessToJobObject,
                 Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
             },
         };
 
-        // SAFETY: Creating an unnamed Win32 Job Object, configuring KILL_ON_JOB_CLOSE,
-        // and assigning `pid` into the nested job.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                tracing::warn!(pid, "Failed to create per-tree Win32 Job Object");
-                return Self::noop();
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-            let ok = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        let Ok(job) = create_breakaway_free_win32_job() else {
+            tracing::warn!(
+                pid,
+                "Failed to create breakaway-free per-tree Win32 Job Object"
             );
-            if ok == 0 {
-                tracing::warn!(
-                    pid,
-                    "Failed to set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on per-tree Job Object"
-                );
-                let _ = CloseHandle(job);
-                return Self::noop();
-            }
+            return Self::noop();
+        };
+
+        // SAFETY: Assigning `pid` into the newly created breakaway-free nested job.
+        unsafe {
             let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
             if process.is_null() {
                 // Process may have exited immediately after spawn.
@@ -1615,5 +1921,191 @@ mod tests {
             !is_alive(child_pid),
             "run_command_output_with_timeout must kill grandchild process on timeout"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn managed_job_blocks_breakaway_and_reaps_child_and_grandchild_within_2s() {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, STILL_ACTIVE},
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+
+        let is_alive = |pid: u32| unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            let _ = CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE as u32
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report_file = dir.path().join("breakaway_report.txt");
+        // Child attempts Win32 CreateProcessW with CREATE_BREAKAWAY_FROM_JOB (0x01000000).
+        // Because our managed Job Object omits JOB_OBJECT_LIMIT_BREAKAWAY_OK, Windows MUST
+        // reject the breakaway attempt (ERROR_ACCESS_DENIED = 5). The child then spawns a
+        // grandchild normally (DETACHED_PROCESS) and waits; killing the Job Object must reap
+        // BOTH child and grandchild within 2 seconds.
+        let ps_script = format!(
+            r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class Win32Spawn {{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO {{
+        public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+        public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+        public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;
+        public int dwFlags; public short wShowWindow; public short cbReserved2;
+        public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+    }}
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION {{
+        public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
+    }}
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CreateProcessW(
+        string lpApplicationName, string lpCommandLine, IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags,
+        IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    public static int TryBreakaway() {{
+        var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        PROCESS_INFORMATION pi;
+        uint flags = 0x08000000u | 0x01000000u; // CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
+        bool ok = CreateProcessW(null, "ping.exe -n 60 127.0.0.1", IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, null, ref si, out pi);
+        if (ok) {{ CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return 0; }}
+        return Marshal.GetLastWin32Error();
+    }}
+}}
+"@
+$breakawayErr = [Win32Spawn]::TryBreakaway()
+$gc = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru
+Set-Content -Path '{}' -Value "$breakawayErr,$($gc.Id)" -NoNewline
+Start-Sleep -Seconds 60
+"#,
+            report_file.display()
+        );
+
+        let mut command = new_hidden_tokio_command(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", &ps_script],
+        );
+        let (mut child, job) =
+            super::spawn_tokio_in_managed_job(&mut command).expect("atomic managed job spawn");
+        let child_pid = child.id().expect("child pid");
+        assert!(!job.is_closed(), "managed job handle must be open");
+
+        let mut report = String::new();
+        for _ in 0..200 {
+            if let Ok(content) = fs::read_to_string(&report_file)
+                && !content.is_empty()
+            {
+                report = content;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !report.is_empty(),
+            "child should have written breakaway report and grandchild pid"
+        );
+        let parts: Vec<&str> = report.trim().split(',').collect();
+        assert_eq!(parts.len(), 2, "unexpected report: {report}");
+        let breakaway_err: i32 = parts[0].parse().expect("parse win32 error");
+        let grandchild_pid: u32 = parts[1].parse().expect("parse grandchild pid");
+
+        assert_eq!(
+            breakaway_err, 5,
+            "CREATE_BREAKAWAY_FROM_JOB must fail with ERROR_ACCESS_DENIED (5) inside breakaway-free Job Object"
+        );
+        assert!(is_alive(child_pid), "child must be alive before terminate");
+        assert!(
+            is_alive(grandchild_pid),
+            "grandchild must be alive before terminate"
+        );
+
+        let started = std::time::Instant::now();
+        assert!(job.terminate(), "job.terminate() must succeed");
+
+        while started.elapsed() < std::time::Duration::from_secs(2) {
+            if !is_alive(child_pid) && !is_alive(grandchild_pid) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            !is_alive(child_pid),
+            "managed child must be terminated within 2s"
+        );
+        assert!(
+            !is_alive(grandchild_pid),
+            "grandchild must be terminated within 2s"
+        );
+        let _ = child.wait().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn detached_external_launcher_stays_alive_independently_of_managed_jobs() {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, STILL_ACTIVE},
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+
+        let is_alive = |pid: u32| unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            let _ = CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE as u32
+        };
+
+        // 1. Spawn a detached external process (simulating user editor/browser).
+        let mut external_cmd = std::process::Command::new("ping.exe");
+        external_cmd
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut external_child =
+            super::spawn_detached_external_std(&mut external_cmd).expect("spawn detached external");
+        let external_pid = external_child.id();
+
+        // 2. Spawn and terminate a managed job child.
+        let mut managed_cmd = new_hidden_tokio_command("ping.exe", ["-n", "30", "127.0.0.1"]);
+        let (mut managed_child, managed_job) =
+            super::spawn_tokio_in_managed_job(&mut managed_cmd).expect("spawn managed child");
+        let managed_pid = managed_child.id().expect("managed pid");
+
+        assert!(managed_job.terminate());
+        let _ = managed_child.wait().await;
+        for _ in 0..40 {
+            if !is_alive(managed_pid) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!is_alive(managed_pid), "managed child must be dead");
+        assert!(
+            is_alive(external_pid),
+            "detached external launcher process must stay alive independently of managed jobs"
+        );
+
+        // Clean up external test process explicitly.
+        let _ = external_child.kill();
+        let _ = external_child.wait();
     }
 }

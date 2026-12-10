@@ -167,6 +167,18 @@ pub(super) struct HostedChild {
 }
 
 impl HostedChild {
+    /// Atomically spawns `command` inside a breakaway-free managed Job Object
+    /// (`CREATE_SUSPENDED` -> `AssignProcessToJobObject` -> `ResumeThread` on Windows;
+    /// isolated process group on Unix).
+    pub(super) fn spawn_managed(command: &mut Command) -> std::io::Result<Self> {
+        let (child, process_job) = utils::process::spawn_tokio_in_managed_job(command)?;
+        Ok(Self {
+            child: Some(child),
+            process_job: Some(process_job),
+        })
+    }
+
+    #[allow(dead_code)]
     pub(super) fn from_child(child: Child) -> Self {
         let pid = child.id();
         #[cfg(windows)]
@@ -177,6 +189,19 @@ impl HostedChild {
         Self {
             child: Some(child),
             process_job,
+        }
+    }
+
+    pub(super) fn take_stdio(
+        &mut self,
+    ) -> (
+        Option<tokio::process::ChildStdin>,
+        Option<tokio::process::ChildStdout>,
+        Option<tokio::process::ChildStderr>,
+    ) {
+        match self.child.as_mut() {
+            Some(child) => (child.stdin.take(), child.stdout.take(), child.stderr.take()),
+            None => (None, None, None),
         }
     }
 
@@ -311,22 +336,16 @@ pub(super) fn spawn_hosted_worker(
     runtime: &str,
 ) -> Result<SpawnedWorkerIo, WorkerHostError> {
     let mut command = hosted_worker_command(program, package_root, entrypoint, runtime);
-    let mut child = command
-        .spawn()
+    let mut hosted = HostedChild::spawn_managed(&mut command)
         .map_err(|error| WorkerHostError::new("worker_spawn_failed", error.to_string()))?;
-    let stdin = child.stdin.take().ok_or_else(|| {
+    let (stdin, stdout, stderr) = hosted.take_stdio();
+    let stdin = stdin.ok_or_else(|| {
         WorkerHostError::new("worker_transport_failed", "Worker stdin is unavailable")
     })?;
-    let stdout = child.stdout.take().ok_or_else(|| {
+    let stdout = stdout.ok_or_else(|| {
         WorkerHostError::new("worker_transport_failed", "Worker stdout is unavailable")
     })?;
-    let stderr = child.stderr.take();
-    Ok((
-        HostedChild::from_child(child),
-        Box::new(stdin),
-        Box::new(stdout),
-        stderr,
-    ))
+    Ok((hosted, Box::new(stdin), Box::new(stdout), stderr))
 }
 
 pub(super) fn hosted_worker_command(
