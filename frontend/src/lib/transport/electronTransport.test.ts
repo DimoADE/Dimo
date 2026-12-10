@@ -600,8 +600,17 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     const shell = createMockShell();
     let liveBackend = {
       baseUrl: 'http://127.0.0.1:43210',
-      token: 'old-sidecar-token',
+      incarnation: 'inc-1',
     };
+
+    const issueWsTicket = vi.fn(async () => {
+      ticketCounter += 1;
+      return {
+        ticket: `ws-ticket-${ticketCounter}`,
+        expiresAtMs: Date.now() + 60_000,
+        incarnation: liveBackend.incarnation,
+      };
+    });
 
     (window as unknown as Record<string, unknown>).dimoDesktop = {
       platform: 'win32',
@@ -611,6 +620,18 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
         return liveBackend;
       },
       getBackend: () => liveBackend,
+      hostRpc: {
+        call: vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            operation_id: 'op-1',
+            data: { recovered: true },
+          }),
+          incarnation: liveBackend.incarnation,
+        })),
+        issueWsTicket,
+      },
       invoke: shell.shell.invoke,
       events: shell.shell.events,
       window: {},
@@ -636,7 +657,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     // Preload updates liveBackend before broadcasting sidecar-restarted.
     liveBackend = {
       baseUrl: 'http://127.0.0.1:45555',
-      token: 'new-sidecar-token',
+      incarnation: 'inc-2',
     };
     shell.emitIpcEvent('sidecar-restarted', {
       backend: liveBackend,
@@ -665,20 +686,15 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
       })
     ).toBe(true);
 
-    await transport.call('get_projects', {});
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:45555/api/v1/call/get_projects',
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: 'Bearer new-sidecar-token',
-        }),
-      })
-    );
+    await expect(transport.call('get_projects', {})).resolves.toEqual({
+      recovered: true,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
 
     // Also supports fallback to dimoDesktop.getBackend() when payload lacks inline backend.
     liveBackend = {
       baseUrl: 'http://127.0.0.1:46666',
-      token: 'fallback-sidecar-token',
+      incarnation: 'inc-3',
     };
     shell.emitIpcEvent('sidecar-restarted', { attempt: 2 });
     expect(transport.origin).toBe('http://127.0.0.1:46666');
@@ -694,7 +710,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(MockWebSocket.instances[2]!.readyState).toBe(3);
     liveBackend = {
       baseUrl: 'http://127.0.0.1:47777',
-      token: 'post-unload-token',
+      incarnation: 'inc-4',
     };
     shell.emitIpcEvent('sidecar-restarted', {
       backend: liveBackend,
@@ -782,9 +798,7 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:47770/api/v1/call/get_projects',
       expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: 'Bearer ready-sidecar-token',
-        }),
+        method: 'POST',
       })
     );
   });
@@ -1344,6 +1358,255 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
     expect(statuses).toEqual(['restarting', 'stopped', 'restarting', 'running']);
 
     unsubscribe();
+    transport.destroy();
+  });
+
+  it('parks early-boot hostRpc.call() and hostRpc.requestJson() until sidecar-ready instead of failing with sidecar_unavailable', async () => {
+    const shell = createMockShell();
+    const state: {
+      backend?: { baseUrl: string; incarnation: string };
+      status: 'starting' | 'running' | 'restarting' | 'stopped';
+    } = {
+      status: 'starting',
+    };
+
+    const hostRpcCall = vi.fn(
+      async (req: { command: string; incarnation?: string }) => {
+        if (!state.backend) {
+          return {
+            ok: false as const,
+            code: 'sidecar_unavailable',
+            message: 'dimo-server sidecar is unavailable',
+            retryable: true,
+          };
+        }
+        return {
+          ok: true as const,
+          status: 200,
+          bodyText: JSON.stringify({
+            operation_id: 'op-boot-1',
+            data: { cmd: req.command, incarnation: req.incarnation },
+          }),
+          incarnation: state.backend.incarnation,
+        };
+      }
+    );
+    const hostRpcRequestJson = vi.fn(
+      async (req: { path: string; incarnation?: string }) => {
+        if (!state.backend) {
+          return {
+            ok: false as const,
+            code: 'sidecar_unavailable',
+            message: 'dimo-server sidecar is unavailable',
+            retryable: true,
+          };
+        }
+        return {
+          ok: true as const,
+          status: 200,
+          bodyText: JSON.stringify({
+            path: req.path,
+            incarnation: req.incarnation,
+          }),
+          incarnation: state.backend.incarnation,
+        };
+      }
+    );
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'main',
+      getAppVersion: async () => '0.5.5',
+      get backend() {
+        return state.backend;
+      },
+      getBackend: () => state.backend,
+      get sidecarStatus() {
+        return state.status;
+      },
+      getSidecarStatus: () => state.status,
+      hostRpc: {
+        call: hostRpcCall,
+        cancel: vi.fn(),
+        requestJson: hostRpcRequestJson,
+      },
+      invoke: shell.shell.invoke,
+      events: shell.shell.events,
+    };
+
+    const transport = new ElectronTransport({ shell: shell.shell });
+    await Promise.resolve();
+
+    let callSettled = false;
+    let jsonSettled = false;
+    const callPromise = transport.call('get_projects', {}).then((res) => {
+      callSettled = true;
+      return res;
+    });
+    const jsonPromise = transport
+      .requestJson<{ path: string; incarnation: string }>('/api/v1/health')
+      .then((res) => {
+        jsonSettled = true;
+        return res;
+      });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(callSettled).toBe(false);
+    expect(jsonSettled).toBe(false);
+    expect(hostRpcCall).not.toHaveBeenCalled();
+    expect(hostRpcRequestJson).not.toHaveBeenCalled();
+
+    state.backend = {
+      baseUrl: 'https://127.0.0.1:48100',
+      incarnation: 'inc-boot-1',
+    };
+    state.status = 'running';
+    shell.emitIpcEvent('sidecar-ready', { backend: state.backend });
+
+    await expect(callPromise).resolves.toEqual({
+      cmd: 'get_projects',
+      incarnation: 'inc-boot-1',
+    });
+    await expect(jsonPromise).resolves.toEqual({
+      path: '/api/v1/health',
+      incarnation: 'inc-boot-1',
+    });
+    expect(hostRpcCall).toHaveBeenCalledTimes(1);
+    expect(hostRpcRequestJson).toHaveBeenCalledTimes(1);
+
+    transport.destroy();
+  });
+
+  it('parks hostRpc.call() and hostRpc.requestJson() during auto-restart and resumes on the new incarnation after sidecar-restarted', async () => {
+    const shell = createMockShell();
+    const state: {
+      backend?: { baseUrl: string; incarnation: string };
+      status: 'starting' | 'running' | 'restarting' | 'stopped';
+    } = {
+      backend: {
+        baseUrl: 'https://127.0.0.1:48200',
+        incarnation: 'inc-1',
+      },
+      status: 'running',
+    };
+
+    const hostRpcCall = vi.fn(
+      async (req: { command: string; incarnation?: string }) => {
+        if (!state.backend) {
+          return {
+            ok: false as const,
+            code: 'sidecar_unavailable',
+            message: 'dimo-server sidecar is unavailable',
+            retryable: true,
+          };
+        }
+        return {
+          ok: true as const,
+          status: 200,
+          bodyText: JSON.stringify({
+            operation_id: 'op-restart',
+            data: { cmd: req.command, incarnation: req.incarnation },
+          }),
+          incarnation: state.backend.incarnation,
+        };
+      }
+    );
+    const hostRpcRequestJson = vi.fn(
+      async (req: { path: string; incarnation?: string }) => {
+        if (!state.backend) {
+          return {
+            ok: false as const,
+            code: 'sidecar_unavailable',
+            message: 'dimo-server sidecar is unavailable',
+            retryable: true,
+          };
+        }
+        return {
+          ok: true as const,
+          status: 200,
+          bodyText: JSON.stringify({
+            path: req.path,
+            incarnation: req.incarnation,
+          }),
+          incarnation: state.backend.incarnation,
+        };
+      }
+    );
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'main',
+      getAppVersion: async () => '0.5.5',
+      get backend() {
+        return state.backend;
+      },
+      getBackend: () => state.backend,
+      get sidecarStatus() {
+        return state.status;
+      },
+      getSidecarStatus: () => state.status,
+      hostRpc: {
+        call: hostRpcCall,
+        cancel: vi.fn(),
+        requestJson: hostRpcRequestJson,
+      },
+      invoke: shell.shell.invoke,
+      events: shell.shell.events,
+    };
+
+    const transport = new ElectronTransport({
+      backend: state.backend,
+      shell: shell.shell,
+    });
+    await Promise.resolve();
+
+    // Simulate Preload handling SIDECAR_EXITED_EVENT with willRestart: true
+    state.backend = undefined;
+    state.status = 'restarting';
+    shell.emitIpcEvent('sidecar-exited', { willRestart: true, attempt: 1 });
+
+    let callSettled = false;
+    let jsonSettled = false;
+    const parkedCall = transport.call('get_projects', {}).then((res) => {
+      callSettled = true;
+      return res;
+    });
+    const parkedJson = transport
+      .requestJson<{ path: string; incarnation: string }>('/api/v1/health')
+      .then((res) => {
+        jsonSettled = true;
+        return res;
+      });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(callSettled).toBe(false);
+    expect(jsonSettled).toBe(false);
+    expect(hostRpcCall).not.toHaveBeenCalled();
+    expect(hostRpcRequestJson).not.toHaveBeenCalled();
+
+    // Replacement sidecar comes online with inc-2
+    state.backend = {
+      baseUrl: 'https://127.0.0.1:48201',
+      incarnation: 'inc-2',
+    };
+    state.status = 'running';
+    shell.emitIpcEvent('sidecar-restarted', {
+      backend: state.backend,
+      attempt: 1,
+    });
+
+    await expect(parkedCall).resolves.toEqual({
+      cmd: 'get_projects',
+      incarnation: 'inc-2',
+    });
+    await expect(parkedJson).resolves.toEqual({
+      path: '/api/v1/health',
+      incarnation: 'inc-2',
+    });
+    expect(transport.getIncarnation()).toBe('inc-2');
+
     transport.destroy();
   });
 });

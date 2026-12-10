@@ -2162,4 +2162,62 @@ describe('WebTransport', () => {
     expect(settled).toBe(false);
     void untimedCall;
   });
+
+  it('preserves x-dimo-incarnation across E2EE response decryption and triggers stale incarnation mismatch cleanly', async () => {
+    const host = await createMockE2eeV2Host('host_incarnation_e2ee');
+    let serverIncarnation = 'inc-e2ee-1';
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/e2ee/handshake')) {
+          return host.handleHandshake(init);
+        }
+        if (url.endsWith('/api/v1/call/get_projects')) {
+          const decrypted = await host.decryptRequest(init);
+          const encoded = await encryptE2eePayload(
+            decrypted.key,
+            AAD_RESP,
+            new TextEncoder().encode(
+              JSON.stringify({
+                operation_id: 'op-e2ee-inc',
+                data: ['p1'],
+              })
+            )
+          );
+          return new Response(encoded, {
+            status: 200,
+            headers: {
+              [HEADER_E2EE]: 'v2',
+              'content-type': 'text/plain; charset=utf-8',
+              'x-dimo-incarnation': serverIncarnation,
+            },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new WebTransport({
+      baseUrl: 'https://secure.example.com/dimo',
+      token: 'device-token-secret',
+      hostId: 'host_incarnation_e2ee',
+      incarnation: 'inc-e2ee-1',
+    });
+
+    // Matching incarnation succeeds through E2EE decryption.
+    await expect(transport.call('get_projects', {})).resolves.toEqual(['p1']);
+
+    // Server restarts with a new incarnation: decrypted response retains x-dimo-incarnation,
+    // so IncarnationGuard detects the mismatch instead of silently accepting stale output.
+    serverIncarnation = 'inc-e2ee-2';
+    await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'stale_incarnation',
+      retryable: true,
+    });
+
+    transport.destroy();
+  });
 });

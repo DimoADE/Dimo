@@ -5,18 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TLSSocket } from 'node:tls';
 
-import {
-  DEFAULT_HOST_CALL_TIMEOUT_MS,
-  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
-  resolveHostCallTimeoutMs,
-} from '../shared/ipcContract';
 import type { ServerReadyMessage } from './sidecar';
-
-export {
-  DEFAULT_HOST_CALL_TIMEOUT_MS,
-  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
-  resolveHostCallTimeoutMs,
-};
 
 /**
  * Windows NTSTATUS exit codes emitted by the OS during user logoff / system

@@ -14,7 +14,7 @@ use conversations::{
 use db::{DbPool, models::conversation_event::ConversationEventRecord};
 use uuid::Uuid;
 
-use crate::host::events::HostEventBus;
+use crate::host::events::{DurableWakeTarget, HostEventBus};
 
 /// [`ConversationEventSink`] backed by a [`HostEventBus`].
 ///
@@ -56,6 +56,7 @@ impl ConversationEventSink for HostBusSink {
 /// tests read the same as before the pipeline was extracted.
 pub struct HostRowOpPublisher {
     pipeline: ConversationLivePipeline,
+    events: Arc<HostEventBus>,
 }
 
 impl HostRowOpPublisher {
@@ -68,8 +69,9 @@ impl HostRowOpPublisher {
             pipeline: ConversationLivePipeline::new(
                 pool,
                 projectors,
-                Arc::new(HostBusSink::new(events)),
+                Arc::new(HostBusSink::new(Arc::clone(&events))),
             ),
+            events,
         }
     }
 }
@@ -78,10 +80,20 @@ impl HostRowOpPublisher {
 impl ConversationEventPublisher for HostRowOpPublisher {
     async fn publish(&self, record: &ConversationEventRecord) {
         self.pipeline.publish(record).await;
+        self.events
+            .notify_durable_wake(DurableWakeTarget::Conversation(record.conversation_id));
     }
 
     async fn publish_batch(&self, records: &[ConversationEventRecord]) {
         self.pipeline.publish_batch(records).await;
+        let mut last_cid = None;
+        for record in records {
+            if last_cid != Some(record.conversation_id) {
+                last_cid = Some(record.conversation_id);
+                self.events
+                    .notify_durable_wake(DurableWakeTarget::Conversation(record.conversation_id));
+            }
+        }
     }
 
     async fn publish_unpersisted(&self, record: &ConversationEventRecord) {
@@ -123,7 +135,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::HostRowOpPublisher;
-    use crate::host::events::HostEventBus;
+    use crate::host::events::{DurableWakeTarget, HostEventBus};
 
     async fn test_pool() -> DbPool {
         PluginHostStore::in_memory_migrated_pool_for_tests()
@@ -166,6 +178,7 @@ mod tests {
         let projectors = ConversationRowProjectors::default();
         let bus = Arc::new(HostEventBus::new());
         let mut rx = bus.subscribe();
+        let mut wake_rx = bus.subscribe_durable_wake();
         let publisher = HostRowOpPublisher::new(pool.clone(), projectors, Arc::clone(&bus));
 
         let conversation_id = Uuid::new_v4();
@@ -200,6 +213,10 @@ mod tests {
         )
         .await;
         publisher.publish(&rec1).await;
+        assert_eq!(
+            wake_rx.try_recv().expect("publish emits durable wake"),
+            DurableWakeTarget::Conversation(conversation_id)
+        );
 
         let mut received = Vec::new();
         while let Ok(evt) = rx.try_recv() {

@@ -1,4 +1,11 @@
-use std::{str::FromStr, sync::Arc};
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use db::{
     DBService,
@@ -26,6 +33,40 @@ pub mod types;
 pub use patches::{execution_process_patch, project_patch, scratch_patch, workspace_patch};
 pub use types::{EventError, EventPatch, EventPatchInner, HookTables, RecordTypes};
 
+type DurableCommitWakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+static DURABLE_COMMIT_WAKE_CALLBACKS: OnceLock<
+    std::sync::RwLock<HashMap<usize, DurableCommitWakeCallback>>,
+> = OnceLock::new();
+
+fn durable_commit_wake_registry()
+-> &'static std::sync::RwLock<HashMap<usize, DurableCommitWakeCallback>> {
+    DURABLE_COMMIT_WAKE_CALLBACKS.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn notify_durable_commit_wake(msg_store_key: usize) {
+    let callback = durable_commit_wake_registry()
+        .read()
+        .ok()
+        .and_then(|map| map.get(&msg_store_key).cloned());
+    if let Some(callback) = callback {
+        callback();
+    }
+}
+
+/// RAII guard unregistering a lightweight durable-event SQLite commit wake callback on drop.
+pub struct DurableCommitWakeGuard {
+    msg_store_key: usize,
+}
+
+impl Drop for DurableCommitWakeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = durable_commit_wake_registry().write() {
+            map.remove(&self.msg_store_key);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct EventService {
     msg_store: Arc<MsgStore>,
@@ -52,6 +93,19 @@ impl EventService {
         Ok(())
     }
 
+    /// Registers a lightweight non-blocking callback fired after SQLite commits
+    /// inserts or updates to `conversation_events` or `workflow_events`.
+    pub fn attach_durable_commit_wake(
+        &self,
+        callback: Arc<dyn Fn() + Send + Sync>,
+    ) -> DurableCommitWakeGuard {
+        let msg_store_key = Arc::as_ptr(&self.msg_store) as usize;
+        if let Ok(mut map) = durable_commit_wake_registry().write() {
+            map.insert(msg_store_key, callback);
+        }
+        DurableCommitWakeGuard { msg_store_key }
+    }
+
     /// Creates the writer-only `after_connect` hook function using [`db::ReadPool`]
     /// and [`db::CommitVisibilityFence`] so update hooks never allocate a hidden
     /// secondary SQLite pool and never race ahead of WAL transaction commits.
@@ -69,6 +123,7 @@ impl EventService {
     + 'static {
         move |conn: &mut sqlx::sqlite::SqliteConnection| {
             let msg_store_for_hook = msg_store.clone();
+            let msg_store_key = Arc::as_ptr(&msg_store) as usize;
             let entry_count_for_hook = entry_count.clone();
             let reader_for_hook = reader.clone();
             let commit_fence_for_hook = commit_fence.clone();
@@ -80,6 +135,7 @@ impl EventService {
                 let pending_updates: Arc<
                     std::sync::Mutex<Vec<(HookTables, SqliteOperation, i64)>>,
                 > = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let pending_durable_commit = Arc::new(AtomicBool::new(false));
 
                 handle.set_preupdate_hook({
                     let pending_deletes = pending_deletes.clone();
@@ -129,9 +185,14 @@ impl EventService {
 
                 handle.set_update_hook({
                     let pending_updates = pending_updates.clone();
+                    let pending_durable_commit = pending_durable_commit.clone();
                     move |hook: sqlx::sqlite::UpdateHookResult<'_>| {
                         if hook.operation == SqliteOperation::Delete {
                             // Deletions handled in preupdate hook for reliable data capture
+                            return;
+                        }
+                        if matches!(hook.table, "conversation_events" | "workflow_events") {
+                            pending_durable_commit.store(true, Ordering::Relaxed);
                             return;
                         }
                         if let Ok(table) = HookTables::from_str(hook.table)
@@ -145,7 +206,9 @@ impl EventService {
                 handle.set_rollback_hook({
                     let pending_deletes = pending_deletes.clone();
                     let pending_updates = pending_updates.clone();
+                    let pending_durable_commit = pending_durable_commit.clone();
                     move || {
+                        pending_durable_commit.store(false, Ordering::Relaxed);
                         if let Ok(mut deletes) = pending_deletes.lock() {
                             deletes.clear();
                         }
@@ -156,6 +219,7 @@ impl EventService {
                 });
 
                 handle.set_commit_hook(move || {
+                    let durable_committed = pending_durable_commit.swap(false, Ordering::Relaxed);
                     let deletes = pending_deletes
                         .lock()
                         .map(|mut pending| std::mem::take(&mut *pending))
@@ -164,7 +228,7 @@ impl EventService {
                         .lock()
                         .map(|mut pending| std::mem::take(&mut *pending))
                         .unwrap_or_default();
-                    if deletes.is_empty() && updates.is_empty() {
+                    if deletes.is_empty() && updates.is_empty() && !durable_committed {
                         return true;
                     }
 
@@ -178,6 +242,10 @@ impl EventService {
                         // commit frame and returns to WritePool so ReadPool always observes
                         // committed inserts and non-stale updates.
                         commit_fence.wait_for_commit().await;
+
+                        if durable_committed {
+                            notify_durable_commit_wake(msg_store_key);
+                        }
 
                         for patch in deletes {
                             msg_store.push_patch(patch);

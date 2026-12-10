@@ -11,9 +11,7 @@ import {
   type SidecarStallReport,
 } from '../shared/ipcContract';
 import {
-  DEFAULT_HOST_CALL_TIMEOUT_MS,
   DEFAULT_TLS_PROBE_TIMEOUT_MS,
-  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
   WINDOWS_OS_SHUTDOWN_EXIT_CODES,
   buildWsUrlFromBaseUrl,
   computePemCertSha256Fingerprint,
@@ -27,7 +25,6 @@ import {
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
   resolveEnvDataDir,
-  resolveHostCallTimeoutMs,
   resolvePreRenameBootstrapConfigPath,
   resolveSidecarBinaryPath,
   resolveSidecarStdio,
@@ -39,9 +36,7 @@ import {
 } from './sidecarHelpers';
 
 export {
-  DEFAULT_HOST_CALL_TIMEOUT_MS,
   DEFAULT_TLS_PROBE_TIMEOUT_MS,
-  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
   WINDOWS_OS_SHUTDOWN_EXIT_CODES,
   buildWsUrlFromBaseUrl,
   computePemCertSha256Fingerprint,
@@ -55,7 +50,6 @@ export {
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
   resolveEnvDataDir,
-  resolveHostCallTimeoutMs,
   resolvePreRenameBootstrapConfigPath,
   resolveSidecarBinaryPath,
   resolveSidecarStdio,

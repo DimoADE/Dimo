@@ -364,10 +364,10 @@ impl HeadlessDelegationRuntime {
             runtime_features,
         ));
         let listen_path = socket_path.clone();
-        // Bind the loopback MCP HTTP gateway synchronously before returning so
-        // `official_mcp.http_base()` is always populated before any Agent session
-        // starts or native MCP sync runs.
-        if let Err(error) = crate::start_product_mcp_gateway_with_orchestration_and_secrets(
+        // Register the product MCP gateway state in-process without binding an
+        // extra standalone loopback port; requests route through the single main
+        // server port under `/api/v1/product-mcp` once bound.
+        crate::register_product_mcp_gateway(
             listener.clone(),
             tokens.clone(),
             official_mcp.clone(),
@@ -378,11 +378,7 @@ impl HeadlessDelegationRuntime {
             command_host,
             Some(orchestration),
             broker.secret_vault(),
-        )
-        .await
-        {
-            tracing::warn!(%error, "product MCP HTTP gateway failed to bind");
-        }
+        );
         let service = DelegationService::new(listener.clone(), listen_path);
         DelegationService::install(service.clone());
         let start_service = service.clone();

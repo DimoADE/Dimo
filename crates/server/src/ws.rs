@@ -23,12 +23,16 @@ use tokio::{
 
 use crate::{
     AuthenticatedCredential,
-    host::events::{EventLane, SharedHostEvent},
+    host::events::{DurableWakeTarget, EventLane, SharedHostEvent},
     runtime::ServerState,
 };
 
-/// Safety-net durable subscription reconciliation cadence (push wakeups handle live events).
+/// Safety-net durable subscription reconciliation cadence when SQLite commit-hook
+/// push wakeups are attached.
 const LIVE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+/// Fallback durable reconciliation cadence for standalone `ServerRuntime` instances
+/// without a wired DB commit-hook wakeup producer (e.g. bare in-memory test pools).
+const LIVE_FALLBACK_RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 /// Safety-net credential revocation reconciliation cadence (in-process push handles revocations).
 const REVOCATION_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -410,9 +414,14 @@ async fn handle_socket<R>(
     let mut patch_streams = PatchStreamRegistry::new(&state.events);
     let mut topic_mux = WsTopicMux::new();
 
+    let live_interval = if state.events.has_durable_wake_producer() {
+        LIVE_RECONCILE_INTERVAL
+    } else {
+        LIVE_FALLBACK_RECONCILE_INTERVAL
+    };
     let mut live_ticker = tokio::time::interval_at(
-        tokio::time::Instant::now() + LIVE_RECONCILE_INTERVAL,
-        LIVE_RECONCILE_INTERVAL,
+        tokio::time::Instant::now() + live_interval,
+        live_interval,
     );
     live_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut revocation_ticker = tokio::time::interval_at(
@@ -440,10 +449,10 @@ async fn handle_socket<R>(
                 last_client_activity = tokio::time::Instant::now();
                 let text = match message {
                     Message::Close(_) => break,
-                    Message::Ping(payload) => {
-                        if writer.try_send_control(Message::Pong(payload)).is_err() {
-                            break;
-                        }
+                    Message::Ping(_) => {
+                        // axum / tokio-tungstenite automatically queues and flushes the
+                        // protocol Pong reply for incoming Ping frames; sending a second
+                        // Pong through WsWriterActor would duplicate the control frame.
                         continue;
                     }
                     Message::Pong(_) => continue,
@@ -539,7 +548,7 @@ async fn handle_socket<R>(
                                 state.as_ref(),
                                 &principal,
                                 &mut subscriptions,
-                                None,
+                                DurableWakeTarget::All,
                                 &writer,
                                 ws_e2ee_key.as_ref(),
                             )
@@ -606,10 +615,16 @@ async fn handle_socket<R>(
                                 return;
                             }
                         }
-                        if let Some(target_conv) = conversation_wake_target(&event.channel)
-                            && subscriptions.values().any(|sub| match sub {
-                                ActiveSubscription::Conversation { conversation_id, .. } => {
-                                    target_conv.is_none_or(|cid| cid == conversation_id.as_uuid())
+                        if let Some(target) = conversation_wake_target(&event.channel)
+                            && subscriptions.values().any(|sub| match (sub, target) {
+                                (
+                                    ActiveSubscription::Conversation {
+                                        conversation_id, ..
+                                    },
+                                    DurableWakeTarget::Conversation(cid),
+                                ) => cid == conversation_id.as_uuid(),
+                                (ActiveSubscription::Conversation { .. }, DurableWakeTarget::All) => {
+                                    true
                                 }
                                 _ => false,
                             })
@@ -617,7 +632,7 @@ async fn handle_socket<R>(
                                 state.as_ref(),
                                 &principal,
                                 &mut subscriptions,
-                                Some(target_conv),
+                                target,
                                 &writer,
                                 ws_e2ee_key.as_ref(),
                             )
@@ -630,16 +645,18 @@ async fn handle_socket<R>(
                 }
             }
             wake = durable_wake_rx.recv(), if has_durable_subscriptions(&subscriptions) => {
-                let target_conv = match wake {
-                    Ok(target) => Some(target),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                let target = match wake {
+                    Ok(target) => target,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        DurableWakeTarget::All
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 if reconcile_durable_subscriptions(
                     state.as_ref(),
                     &principal,
                     &mut subscriptions,
-                    target_conv,
+                    target,
                     &writer,
                     ws_e2ee_key.as_ref(),
                 )
@@ -662,7 +679,7 @@ async fn handle_socket<R>(
                     state.as_ref(),
                     &principal,
                     &mut subscriptions,
-                    None,
+                    DurableWakeTarget::All,
                     &writer,
                     ws_e2ee_key.as_ref(),
                 )
@@ -802,21 +819,42 @@ where
     Ok(())
 }
 
-fn conversation_wake_target(channel: &str) -> Option<Option<uuid::Uuid>> {
+fn conversation_wake_target(channel: &str) -> Option<DurableWakeTarget> {
     if channel == "conversation-events" {
-        return Some(None);
+        return Some(DurableWakeTarget::All);
     }
     channel
         .strip_prefix("conversation-events:")
         .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
-        .map(Some)
+        .map(DurableWakeTarget::Conversation)
+}
+
+fn matches_durable_wake_target(
+    subscription: &ActiveSubscription,
+    wake_target: DurableWakeTarget,
+) -> bool {
+    match (subscription, wake_target) {
+        (ActiveSubscription::HostEvent { .. } | ActiveSubscription::PatchStream { .. }, _) => false,
+        (
+            ActiveSubscription::Conversation {
+                conversation_id, ..
+            },
+            DurableWakeTarget::Conversation(target),
+        ) => conversation_id.as_uuid() == target,
+        (ActiveSubscription::Conversation { .. }, DurableWakeTarget::WorkflowRun(_)) => false,
+        (ActiveSubscription::WorkflowRun { run_id, .. }, DurableWakeTarget::WorkflowRun(target)) => {
+            *run_id == target
+        }
+        (ActiveSubscription::WorkflowRun { .. }, DurableWakeTarget::Conversation(_)) => false,
+        (_, DurableWakeTarget::All) => true,
+    }
 }
 
 async fn reconcile_durable_subscriptions<R>(
     state: &ServerState<R>,
     principal: &Principal,
     subscriptions: &mut HashMap<SubscriptionId, ActiveSubscription>,
-    conversation_filter: Option<Option<uuid::Uuid>>,
+    wake_target: DurableWakeTarget,
     writer: &WsWriterActor,
     e2ee_key: Option<&[u8; 32]>,
 ) -> Result<bool, WriterSendError>
@@ -825,23 +863,7 @@ where
 {
     let active = subscriptions
         .iter()
-        .filter(
-            |(_, subscription)| match (subscription, conversation_filter) {
-                (
-                    ActiveSubscription::HostEvent { .. } | ActiveSubscription::PatchStream { .. },
-                    _,
-                ) => false,
-                (
-                    ActiveSubscription::Conversation {
-                        conversation_id, ..
-                    },
-                    Some(Some(target)),
-                ) => conversation_id.as_uuid() == target,
-                (ActiveSubscription::Conversation { .. }, Some(None)) => true,
-                (ActiveSubscription::WorkflowRun { .. }, Some(_)) => false,
-                (_, None) => true,
-            },
-        )
+        .filter(|(_, subscription)| matches_durable_wake_target(subscription, wake_target))
         .map(|(id, subscription)| (*id, subscription.clone()))
         .collect::<Vec<_>>();
     let mut emitted_any = false;

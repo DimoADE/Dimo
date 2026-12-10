@@ -966,14 +966,21 @@ export class WebTransport implements BackendTransport {
       activeSession &&
       (respE2eeHeader === 'v1' || respE2eeHeader === 'v2')
     ) {
+      const respIncarnation = response.headers?.get('x-dimo-incarnation');
       const decryptedText = await decryptResponseBodyText(
         activeSession,
         response
       );
+      const decryptedHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (respIncarnation) {
+        decryptedHeaders['x-dimo-incarnation'] = respIncarnation;
+      }
       response = new Response(decryptedText, {
         status: response.status,
         statusText: response.statusText,
-        headers: { 'Content-Type': 'application/json' },
+        headers: decryptedHeaders,
       });
     }
 

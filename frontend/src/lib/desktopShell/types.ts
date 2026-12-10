@@ -144,9 +144,20 @@ export interface DesktopShellBridge {
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
 
+export type ElectronSidecarEffectiveScheme = 'https' | 'http';
+export type ElectronSidecarProtocolMode =
+  | 'h2-tls'
+  | 'http1-fallback'
+  | 'http1-legacy';
+
 export interface ElectronBackendConnectionInfo {
   baseUrl: string;
-  token: string;
+  wsUrl?: string;
+  /** Optional for legacy test mocks; real Electron Preload NEVER exposes raw tokens. */
+  token?: string;
+  incarnation?: string;
+  protocolMode?: ElectronSidecarProtocolMode;
+  effectiveScheme?: ElectronSidecarEffectiveScheme;
   dataDir?: string;
 }
 
@@ -166,6 +177,7 @@ export interface ElectronHostRpcRequest {
   operationId?: string;
   requestId?: string;
   timeoutMs?: number;
+  incarnation?: string;
 }
 
 export type ElectronHostRpcResponse =
@@ -173,6 +185,7 @@ export type ElectronHostRpcResponse =
       ok: true;
       status: number;
       bodyText: string;
+      incarnation?: string;
     }
   | {
       ok: false;
@@ -182,14 +195,82 @@ export type ElectronHostRpcResponse =
       retryable: boolean;
       operationId?: string;
       details?: unknown;
+      incarnation?: string;
     };
+
+export interface ElectronHostJsonRequest {
+  path: string;
+  method?: string;
+  body?: unknown;
+  timeoutMs?: number;
+  incarnation?: string;
+}
+
+export type ElectronHostJsonResponse =
+  | {
+      ok: true;
+      status: number;
+      bodyText: string;
+      incarnation?: string;
+    }
+  | {
+      ok: false;
+      status?: number;
+      code: string;
+      message: string;
+      retryable: boolean;
+      details?: unknown;
+      incarnation?: string;
+    };
+
+export interface ElectronHostWsTicketResult {
+  ticket: string;
+  expiresAtMs?: number;
+  incarnation?: string;
+}
+
+export type ElectronHostPluginArtifactResponse =
+  | {
+      ok: true;
+      status: number;
+      text: string;
+      contentType?: string;
+      incarnation?: string;
+    }
+  | {
+      ok: false;
+      status?: number;
+      code: string;
+      message: string;
+      retryable: boolean;
+      incarnation?: string;
+    };
+
+export interface ElectronSidecarStallReport {
+  reason?: string;
+  inFlightCount?: number;
+  silentMs?: number;
+  incarnation?: string;
+}
 
 export interface ElectronHostRpcBridge {
   call(request: ElectronHostRpcRequest): Promise<ElectronHostRpcResponse>;
   cancel?(requestId: string): void;
+  requestJson?(
+    request: ElectronHostJsonRequest
+  ): Promise<ElectronHostJsonResponse>;
+  issueWsTicket?(options?: {
+    e2eeSessionId?: string;
+  }): Promise<ElectronHostWsTicketResult>;
+  healthPing?(options?: {
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; status?: number; incarnation?: string }>;
   capabilities?(options?: {
     forceRefresh?: boolean;
   }): Promise<ElectronCachedServerCapabilities>;
+  fetchPluginArtifact?(
+    urlOrPath: string
+  ): Promise<ElectronHostPluginArtifactResponse>;
 }
 
 export type ElectronSidecarStatus =
@@ -213,6 +294,9 @@ export interface ElectronDesktopBridge {
   readonly sidecarStatus?: ElectronSidecarStatus;
   getSidecarStatus?: () => ElectronSidecarStatus;
   restartSidecar?: () => Promise<ElectronBackendConnectionInfo>;
+  reportSidecarStall?: (
+    report?: ElectronSidecarStallReport
+  ) => Promise<{ triggeredRestart: boolean; incarnation?: string }>;
   getAppVersion(): Promise<string>;
   getWindowLabel(): string;
   readonly window: Omit<DesktopShellWindowApi, 'getLabel'> & {

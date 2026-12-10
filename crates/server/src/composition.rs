@@ -150,7 +150,7 @@ pub struct HeadlessServer {
     startup_recovery_task: Option<JoinHandle<()>>,
     plugin_startup_task: Option<JoinHandle<()>>,
     backfill_task: Option<JoinHandle<()>>,
-    wal_checkpoint_task: Option<JoinHandle<()>>,
+    _durable_commit_wake: services::services::events::DurableCommitWakeGuard,
     host_background_tasks: Vec<JoinHandle<()>>,
     developer_link_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
     web_service_autostart_task: Option<JoinHandle<()>>,
@@ -217,6 +217,13 @@ impl HeadlessServer {
         let application_deployment: Arc<dyn Deployment> = deployment.clone();
         let row_projectors = Arc::new(Mutex::new(HashMap::new()));
         let events = Arc::new(crate::HostEventBus::new());
+        events.mark_durable_wake_producer_attached();
+        let durable_commit_wake = {
+            let events = events.clone();
+            deployment.events().attach_durable_commit_wake(Arc::new(move || {
+                events.notify_durable_wake(crate::host::events::DurableWakeTarget::All);
+            }))
+        };
         let allow_primary_checkout_access = Arc::new(std::sync::atomic::AtomicBool::new(
             deployment
                 .config()
@@ -594,6 +601,12 @@ impl HeadlessServer {
                 config.data_dir.clone(),
             )
             .await;
+        if config.server.listen_addr.port() != 0 {
+            crate::product_mcp::bind_main_port_base(format!(
+                "http://127.0.0.1:{}/api/v1/product-mcp",
+                config.server.listen_addr.port()
+            ));
+        }
         collaboration_host.install_companion_memory(companion_memory.clone());
         let plugin_startup_ctx = PluginStartupContext {
             plugin_control_plane: plugin_control_plane.clone(),
@@ -931,49 +944,6 @@ impl HeadlessServer {
             runtime = runtime.with_plugin_dev_router(dev_router);
         }
 
-        let wal_checkpoint_task = {
-            let pool = pool.clone();
-            let shutdown = Arc::clone(&shutdown_notify);
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(60));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                // Skip the immediate first tick so startup does not contend on WritePool.
-                interval.tick().await;
-                loop {
-                    tokio::select! {
-                        _ = interval.tick() => {
-                            match sqlx::query_as::<_, (i64, i64, i64)>(
-                                "PRAGMA wal_checkpoint(PASSIVE)",
-                            )
-                            .fetch_one(&pool)
-                            .await
-                            {
-                                Ok((busy, log, checkpointed)) => {
-                                    if busy != 0 && log > 0 {
-                                        tracing::debug!(
-                                            busy,
-                                            log_frames = log,
-                                            checkpointed_frames = checkpointed,
-                                            "periodic passive WAL checkpoint left frames uncheckpointed"
-                                        );
-                                    }
-                                }
-                                Err(error) => {
-                                    if pool.is_closed() {
-                                        break;
-                                    }
-                                    tracing::warn!(
-                                        %error,
-                                        "periodic passive WAL checkpoint failed"
-                                    );
-                                }
-                            }
-                        }
-                        _ = shutdown.notified() => break,
-                    }
-                }
-            })
-        };
         let db = deployment.db().clone();
         Ok(Self {
             db,
@@ -1001,7 +971,7 @@ impl HeadlessServer {
             startup_recovery_task,
             plugin_startup_task,
             backfill_task,
-            wal_checkpoint_task: Some(wal_checkpoint_task),
+            _durable_commit_wake: durable_commit_wake,
             host_background_tasks,
             developer_link_slot,
             web_service_autostart_task,
@@ -1193,7 +1163,6 @@ impl HeadlessServer {
             self.idle_recycle_task.take(),
             self.local_discovery_task.take(),
             self.backfill_task.take(),
-            self.wal_checkpoint_task.take(),
             developer_link_task,
             self.web_service_autostart_task.take(),
         ]
@@ -1245,8 +1214,14 @@ impl HeadlessServer {
             crate::desktop::kill_companion_processes_on_exit();
         }
 
-        // 6. Close ReadPool BEFORE WAL truncation so idle read connections do not
+        // 6. Close the conversation search sidecar and ReadPool BEFORE WAL truncation
+        //    so file handles release cleanly on Windows and idle read connections do not
         //    block `PRAGMA wal_checkpoint(TRUNCATE)`.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            conversations::search::close_sidecar_for_dir(&self.data_dir),
+        )
+        .await;
         let reader_closed_cleanly =
             match tokio::time::timeout(Duration::from_secs(1), self.db.close_reader()).await {
                 Ok(()) => true,
@@ -1573,7 +1548,6 @@ impl Drop for HeadlessServer {
             self.idle_recycle_task.take(),
             self.local_discovery_task.take(),
             self.backfill_task.take(),
-            self.wal_checkpoint_task.take(),
             self.agent_event_task.take(),
             self.catalog_event_task.take(),
             self.bot_event_bridge_task.take(),
@@ -1586,6 +1560,12 @@ impl Drop for HeadlessServer {
         .chain(std::mem::take(&mut self.host_background_tasks))
         {
             task.abort();
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let data_dir = self.data_dir.clone();
+            handle.spawn(async move {
+                conversations::search::close_sidecar_for_dir(&data_dir).await;
+            });
         }
     }
 }

@@ -115,10 +115,11 @@ pub use host::{
     collaboration::HostCollaborationHost,
     connectivity::host_identity,
     events::{
-        BOT_V2_HOST_EVENT, COLLABORATION_SPACE_CHANGED_EVENT, HOST_EVENT_CHANNELS,
-        PROJECT_LINKS_CHANGED_EVENT, ProjectLinksChanged, SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT,
-        SessionExtraDirectoriesChanged, TerminalBridgeRegistry, WORKSPACE_REPOS_CHANGED_EVENT,
-        WorkspaceReposChanged, current_host_events,
+        BOT_V2_HOST_EVENT, COLLABORATION_SPACE_CHANGED_EVENT, DurableWakeTarget,
+        HOST_EVENT_CHANNELS, PROJECT_LINKS_CHANGED_EVENT, ProjectLinksChanged,
+        SESSION_EXTRA_DIRECTORIES_CHANGED_EVENT, SessionExtraDirectoriesChanged,
+        TerminalBridgeRegistry, WORKSPACE_REPOS_CHANGED_EVENT, WorkspaceReposChanged,
+        current_host_events,
     },
     local_history::assemble_local_history_scan_page,
     native, patch_stream_channel, patch_stream_subscribe_command, patch_stream_task_key,
@@ -145,7 +146,8 @@ pub use preview_proxy::{
 pub use product_mcp::{
     ProductMcpCommandHost, ProductMcpSessionLookup, bot_coordinator_scopes,
     bot_coordinator_token_permissions, bot_worker_scopes, bot_worker_token_permissions,
-    start_product_mcp_gateway, start_product_mcp_gateway_with_orchestration,
+    register_product_mcp_gateway, start_product_mcp_gateway,
+    start_product_mcp_gateway_with_orchestration,
     start_product_mcp_gateway_with_orchestration_and_secrets,
 };
 pub use pulse_connectors::{bridge_feishu_inbound_to_pulse, trigger_pulse_poll_for_source};
