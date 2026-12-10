@@ -1104,11 +1104,7 @@ pub async fn add_to_space_collection_with(
     let created_at = now_stamp();
     let file_path_str = dest_path.to_string_lossy().replace('\\', "/");
     {
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let add_outcome = async {
             sqlx::query(
                 r#"INSERT INTO collaboration_space_collection_items
@@ -1130,10 +1126,10 @@ pub async fn add_to_space_collection_with(
             .bind(byte_size)
             .bind(&note)
             .bind(&created_at)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 space_id,
                 "space",
                 None,
@@ -1147,7 +1143,7 @@ pub async fn add_to_space_collection_with(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, add_outcome).await?;
+        finish_tx(tx, add_outcome).await?;
     }
 
     let audience = if input.caller_id.is_some() {

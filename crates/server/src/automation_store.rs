@@ -477,31 +477,14 @@ impl SqliteAutomationStore {
         now: DateTime<Utc>,
         run_trigger: &str,
     ) -> Result<Vec<ClaimedRun>, EngineError> {
-        let mut connection = self
-            .pool
-            .acquire()
+        let mut tx = db::begin_immediate_tx(&self.pool)
             .await
             .map_err(|error| EngineError::ClaimStore(error.to_string()))?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
+        let claimed = self.claim_on_connection(&mut tx, now, run_trigger).await?;
+        tx.commit()
             .await
             .map_err(|error| EngineError::ClaimStore(error.to_string()))?;
-        let result = self
-            .claim_on_connection(&mut connection, now, run_trigger)
-            .await;
-        match result {
-            Ok(claimed) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *connection).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                    return Err(EngineError::ClaimStore(error.to_string()));
-                }
-                Ok(claimed)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
-        }
+        Ok(claimed)
     }
 
     async fn claim_on_connection(

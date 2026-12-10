@@ -355,14 +355,10 @@ pub(crate) async fn post_to_space_inner_with_extra(
         conversation_id: sender,
         extra,
     });
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let inserted = async {
         if sender.is_none() && is_real_group_space && is_round {
-            supersede_open_rounds_tx(&mut conn, &input.space_id, &published).await?;
+            supersede_open_rounds_tx(&mut tx, &input.space_id, &published).await?;
         }
         if let (Some(rid), Some(deadline)) = (&round_id, &round_deadline) {
             sqlx::query(
@@ -376,11 +372,11 @@ pub(crate) async fn post_to_space_inner_with_extra(
             .bind(deadline)
             .bind(&published)
             .bind(&published)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         }
         let seq = insert_space_message_tx(
-            &mut conn,
+            &mut tx,
             &input.space_id,
             &message_id,
             &envelope,
@@ -412,7 +408,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                 .bind(open_rid)
                 .bind(conversation_id)
                 .bind(space_message_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
                 if res.rows_affected() == 0 {
                     sqlx::query(
@@ -427,7 +423,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                     .bind(&published)
                     .bind(open_rid)
                     .bind(ordinal)
-                    .execute(&mut *conn)
+                    .execute(&mut *tx)
                     .await?;
                 }
             } else {
@@ -440,7 +436,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                 .bind(open_round.as_ref().map(|round| round.id.as_str()))
                 .bind(conversation_id)
                 .bind(space_message_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             }
         }
@@ -451,7 +447,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM collaboration_space_events WHERE space_id = ?",
             )
             .bind(&input.space_id)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
             let payload = json!({
                 "action": "round_opened",
@@ -470,7 +466,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
             .bind(&message_id)
             .bind(payload.to_string())
             .bind(&published)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         }
         let is_card_post = content.trim_start().starts_with("<card ");
@@ -529,7 +525,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
             .bind(&input.space_id)
             .bind(seq)
             .bind(&input.space_id)
-            .fetch_all(&mut *conn)
+            .fetch_all(&mut *tx)
             .await?;
             for closed_msg_id in &closed_deliveries {
                 sqlx::query(
@@ -542,7 +538,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                 .bind(&published)
                 .bind(sender.to_string())
                 .bind(closed_msg_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
                 sqlx::query(
                     r#"UPDATE collaboration_turns
@@ -554,7 +550,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                 .bind(&published)
                 .bind(sender.to_string())
                 .bind(closed_msg_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             }
             if space_tracks_events(&input.space_id) {
@@ -563,7 +559,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                         "SELECT COALESCE(MAX(seq), 0) + 1 FROM collaboration_space_events WHERE space_id = ?",
                     )
                     .bind(&input.space_id)
-                    .fetch_one(&mut *conn)
+                    .fetch_one(&mut *tx)
                     .await?;
                     let payload = json!({
                         "action": "finished",
@@ -581,7 +577,7 @@ pub(crate) async fn post_to_space_inner_with_extra(
                     .bind(&closed_msg_id)
                     .bind(payload.to_string())
                     .bind(&published)
-                    .execute(&mut *conn)
+                    .execute(&mut *tx)
                     .await?;
                 }
             }
@@ -591,18 +587,14 @@ pub(crate) async fn post_to_space_inner_with_extra(
     .await;
     let seq = match inserted {
         Ok(seq) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
             seq
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(db(error));
         }
     };
-    drop(conn);
     if round_id.is_some() {
         notify_round_sweep();
     }
@@ -1065,13 +1057,9 @@ pub(crate) async fn insert_collaboration_limit_notice(
         conversation_id: None,
         extra,
     });
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let inserted = insert_space_message_tx(
-        &mut conn,
+        &mut tx,
         space_id,
         &message_id,
         &envelope,
@@ -1084,13 +1072,10 @@ pub(crate) async fn insert_collaboration_limit_notice(
     .await;
     match inserted {
         Ok(_) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(db(error));
         }
     }
@@ -1182,13 +1167,9 @@ pub(crate) async fn insert_group_created_event(
         conversation_id: None,
         extra,
     });
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let inserted = insert_space_message_tx(
-        &mut conn,
+        &mut tx,
         space_id,
         &message_id,
         &envelope,
@@ -1201,13 +1182,10 @@ pub(crate) async fn insert_group_created_event(
     .await;
     match inserted {
         Ok(_) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(db(error));
         }
     }
@@ -1236,18 +1214,14 @@ pub(crate) async fn record_member_added_event(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
 
     let outcome: Result<(), CollaborationError> = async {
         let total_messages: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM collaboration_space_messages WHERE space_id = ?",
         )
         .bind(space_id)
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
 
@@ -1260,7 +1234,7 @@ pub(crate) async fn record_member_added_event(
                    LIMIT 1"#,
             )
             .bind(space_id)
-            .fetch_optional(&mut *conn)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
 
@@ -1331,12 +1305,12 @@ pub(crate) async fn record_member_added_event(
                         )
                         .bind(env.to_string())
                         .bind(&row_id)
-                        .execute(&mut *conn)
+                        .execute(&mut *tx)
                         .await
                         .map_err(db)?;
                         let stamp = now_stamp();
                         append_space_event_tx(
-                            &mut conn,
+                            &mut tx,
                             space_id,
                             "message",
                             Some(&row_id),
@@ -1379,7 +1353,7 @@ pub(crate) async fn record_member_added_event(
             extra,
         });
         insert_space_message_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             &message_id,
             &envelope,
@@ -1395,7 +1369,7 @@ pub(crate) async fn record_member_added_event(
     }
     .await;
 
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub(crate) async fn attach_provision_activity_to_latest_agent_message(
@@ -1437,21 +1411,17 @@ pub(crate) async fn attach_provision_activity_to_latest_agent_message(
     if let Some(obj) = env.as_object_mut() {
         obj.insert("provisionActivity".to_string(), json!(activity));
     }
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome: Result<(), CollaborationError> = async {
         sqlx::query("UPDATE collaboration_space_messages SET envelope_json = ? WHERE id = ?")
             .bind(env.to_string())
             .bind(&msg_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
         let stamp = now_stamp();
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             "message",
             Some(&msg_id),
@@ -1462,7 +1432,7 @@ pub(crate) async fn attach_provision_activity_to_latest_agent_message(
         Ok(())
     }
     .await;
-    finish_tx(&mut conn, outcome).await?;
+    finish_tx(tx, outcome).await?;
     Ok(true)
 }
 

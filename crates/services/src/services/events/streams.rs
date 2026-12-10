@@ -458,9 +458,9 @@ mod tests {
 
         // Hold the sole writer connection inside an active IMMEDIATE write transaction
         // simulating heavy post-update startup reconciliation.
-        let mut writer_conn = db.pool.acquire().await.expect("acquire writer");
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *writer_conn)
+        let writer_tx = db
+            .writer()
+            .begin_immediate()
             .await
             .expect("begin immediate");
 
@@ -487,10 +487,7 @@ mod tests {
         let second = stream.next().await.expect("ready msg").expect("ok ready");
         assert!(matches!(second, LogMsg::Ready));
 
-        sqlx::query("ROLLBACK")
-            .execute(&mut *writer_conn)
-            .await
-            .expect("rollback");
+        writer_tx.rollback().await.expect("rollback");
     }
 
     #[tokio::test]
@@ -500,9 +497,9 @@ mod tests {
         let msg_store = Arc::new(MsgStore::new());
         let events = EventService::new(db.clone(), msg_store);
 
-        let mut writer_conn = db.pool.acquire().await.expect("acquire writer");
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *writer_conn)
+        let writer_tx = db
+            .writer()
+            .begin_immediate()
             .await
             .expect("begin immediate");
 
@@ -520,11 +517,7 @@ mod tests {
         let second = stream.next().await.expect("ready msg").expect("ok ready");
         assert!(matches!(second, LogMsg::Ready));
 
-        sqlx::query("ROLLBACK")
-            .execute(&mut *writer_conn)
-            .await
-            .expect("rollback");
-        drop(writer_conn);
+        writer_tx.rollback().await.expect("rollback");
     }
 
     #[tokio::test]

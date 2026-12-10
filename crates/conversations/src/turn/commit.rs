@@ -179,8 +179,7 @@ impl ConversationSessionService {
             let created_key = format!("turn:{turn_id}:created");
             let dispatched_id = Uuid::new_v4();
             let created_id = Uuid::new_v4();
-            let mut conn = pool.acquire().await?;
-            sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+            let mut tx = db::begin_immediate_tx(pool).await?;
             let transaction = async {
                 let active_status: Option<String> = sqlx::query_scalar(
                     r#"SELECT status
@@ -190,7 +189,7 @@ impl ConversationSessionService {
                        )"#,
                 )
                 .bind(input.conversation_id)
-                .fetch_optional(&mut *conn)
+                .fetch_optional(&mut *tx)
                 .await?;
                 if active_status
                     .as_deref()
@@ -203,14 +202,14 @@ impl ConversationSessionService {
 
                 if !is_internal_event {
                     ConversationRecord::capture_initial_prompt_on_connection(
-                        &mut conn,
+                        &mut tx,
                         input.conversation_id,
                         &display_text,
                     )
                     .await?;
                 }
                 let turn = ConversationTurnRecord::create_pending_on_connection(
-                    &mut conn,
+                    &mut tx,
                     turn_id,
                     CreateConversationTurn {
                         conversation_id: input.conversation_id,
@@ -221,17 +220,17 @@ impl ConversationSessionService {
                 )
                 .await?;
                 if origin != crate::commit_reminder::USER_ORIGIN {
-                    ConversationTurnRecord::set_origin_on_connection(&mut conn, turn.id, origin)
+                    ConversationTurnRecord::set_origin_on_connection(&mut tx, turn.id, origin)
                         .await?;
                 }
                 ConversationRecord::update_active_turn_on_connection(
-                    &mut conn,
+                    &mut tx,
                     input.conversation_id,
                     Some(turn.id),
                 )
                 .await?;
                 let dispatched = ConversationEventAppender::append_and_apply(
-                    &mut conn,
+                    &mut tx,
                     AppendConversationEvent {
                         id: dispatched_id,
                         conversation_id: input.conversation_id,
@@ -248,7 +247,7 @@ impl ConversationSessionService {
                 )
                 .await?;
                 let created = ConversationEventAppender::append_and_apply(
-                    &mut conn,
+                    &mut tx,
                     AppendConversationEvent {
                         id: created_id,
                         conversation_id: input.conversation_id,
@@ -269,18 +268,14 @@ impl ConversationSessionService {
             .await;
             let (turn, dispatched, created) = match transaction {
                 Ok(committed) => {
-                    if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                        return Err(error.into());
-                    }
+                    tx.commit().await?;
                     committed
                 }
                 Err(error) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    let _ = tx.rollback().await;
                     return Err(error);
                 }
             };
-            drop(conn);
             self.ctx.event_publisher.publish(&dispatched).await;
             self.ctx.event_publisher.publish(&created).await;
             (turn, created)
@@ -682,6 +677,49 @@ pub async fn preview_checkpoint_file_changes<D: Deployment + ?Sized>(
     })
 }
 
+/// Parsed view of `conversation_checkpoints.diff_summary_json`, falling back to
+/// the `before_snapshot_json` column for rows written without an embedded `"before"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointDiffSummary {
+    pub file_count: usize,
+    pub summary: String,
+    pub before: Option<String>,
+}
+
+/// Build `conversation_checkpoints.diff_summary_json` without re-embedding the
+/// full `before_snapshot_json` blob (which already lives in its own column).
+pub fn build_checkpoint_diff_summary_json(
+    file_count: usize,
+    summary: &str,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&serde_json::json!({
+        "fileCount": file_count,
+        "summary": summary,
+    }))
+}
+
+/// Parse `conversation_checkpoints.diff_summary_json` with full backward and
+/// forward compatibility: legacy rows embed `"before"` inside `diff_summary_json`,
+/// while new rows omit it and read from the `before_snapshot_json` column.
+pub fn read_checkpoint_diff_summary(
+    diff_summary_json: &str,
+    before_snapshot_json: Option<&str>,
+) -> Option<CheckpointDiffSummary> {
+    let parsed: serde_json::Value = serde_json::from_str(diff_summary_json).ok()?;
+    let file_count = usize::try_from(parsed.get("fileCount")?.as_u64()?).ok()?;
+    let summary = parsed.get("summary")?.as_str()?.to_string();
+    let before = parsed
+        .get("before")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .or_else(|| before_snapshot_json.map(str::to_string));
+    Some(CheckpointDiffSummary {
+        file_count,
+        summary,
+        before,
+    })
+}
+
 /// Pre-computed git checkpoint diff result produced outside `BEGIN IMMEDIATE`.
 #[derive(Debug, Clone)]
 pub struct PreparedCheckpointFileChanges {
@@ -723,11 +761,7 @@ pub async fn prepare_checkpoint_file_changes<D: Deployment + ?Sized>(
     })
     .to_string();
     let diff_summary = checkpoint_file_change_summary(&files);
-    let diff_summary_json = serde_json::to_string(&serde_json::json!({
-        "fileCount": files.len(),
-        "summary": diff_summary,
-        "before": checkpoint.before_snapshot_json,
-    }))?;
+    let diff_summary_json = build_checkpoint_diff_summary_json(files.len(), &diff_summary)?;
 
     let metadata = CheckpointMetadataUpdate {
         checkpoint_id: checkpoint.id,
@@ -1265,5 +1299,44 @@ mod workspace_lock_tests {
                 .try_write()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn checkpoint_diff_summary_omits_embedded_before_and_reads_legacy_and_new_identically() {
+        let before_snapshot = r#"{"ordinal":1,"repos":[{"path":"repo","head":"abc123","patch":"huge diff"}]}"#;
+        let summary_text = "2 files changed (+10, -4)";
+
+        let new_diff_summary_json =
+            build_checkpoint_diff_summary_json(2, summary_text).expect("serialize new summary");
+        let parsed_new: serde_json::Value =
+            serde_json::from_str(&new_diff_summary_json).expect("valid json");
+        assert!(
+            parsed_new.get("before").is_none(),
+            "new diff_summary_json must not double-embed before_snapshot_json: {new_diff_summary_json}"
+        );
+        assert_eq!(parsed_new["fileCount"], 2);
+        assert_eq!(parsed_new["summary"], summary_text);
+
+        let legacy_diff_summary_json = serde_json::json!({
+            "fileCount": 2,
+            "summary": summary_text,
+            "before": before_snapshot,
+        })
+        .to_string();
+
+        let from_new = read_checkpoint_diff_summary(&new_diff_summary_json, Some(before_snapshot))
+            .expect("read new row");
+        let from_legacy_with_col =
+            read_checkpoint_diff_summary(&legacy_diff_summary_json, Some(before_snapshot))
+                .expect("read legacy row with column");
+        let from_legacy_without_col =
+            read_checkpoint_diff_summary(&legacy_diff_summary_json, None)
+                .expect("read legacy row without column");
+
+        assert_eq!(from_new, from_legacy_with_col);
+        assert_eq!(from_new, from_legacy_without_col);
+        assert_eq!(from_new.file_count, 2);
+        assert_eq!(from_new.summary, summary_text);
+        assert_eq!(from_new.before.as_deref(), Some(before_snapshot));
     }
 }

@@ -84,22 +84,9 @@ impl ConversationEventRecord {
         // `append_conversation_event_on_connection`) plus the UNIQUE index; the
         // previous pool-level pre-check added a redundant SELECT on the hot
         // append path, whose common case is a brand-new event.
-        let mut conn = pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-
-        let record = match append_conversation_event_on_connection(&mut conn, input).await {
-            Ok(record) => record,
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(error);
-            }
-        };
-
-        if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(error);
-        }
-
+        let mut tx = crate::begin_immediate_tx(pool).await?;
+        let record = append_conversation_event_on_connection(&mut tx, input).await?;
+        tx.commit().await?;
         Ok(record)
     }
 
@@ -305,19 +292,10 @@ impl ConversationEventRecord {
             return Ok(0);
         }
 
-        let mut conn = write_pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-        let result = apply_compacted_event_payloads(&mut conn, &planned).await;
-        match result {
-            Ok(reclaimed) => {
-                sqlx::query("COMMIT").execute(&mut *conn).await?;
-                Ok(reclaimed)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                Err(error)
-            }
-        }
+        let mut tx = crate::begin_immediate_tx(write_pool).await?;
+        let reclaimed = apply_compacted_event_payloads(&mut tx, &planned).await?;
+        tx.commit().await?;
+        Ok(reclaimed)
     }
 
     /// Fetch all raw events for a single turn in causal sequence order using
@@ -691,6 +669,9 @@ fn plan_compacted_event_payloads(
             &row.normalized_json,
             row.raw_json.as_deref(),
         );
+        if normalized.as_ref() == row.normalized_json && raw.as_deref() == row.raw_json.as_deref() {
+            continue;
+        }
         let after = normalized.len() + raw.as_ref().map_or(0, |value| value.len());
         planned.push(CompactedEventPayloadUpdate {
             id: row.id,

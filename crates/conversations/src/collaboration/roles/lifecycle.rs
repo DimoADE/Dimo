@@ -397,11 +397,7 @@ pub async fn delete_space_member(
     affected_spaces.sort();
     let direct_thread_id = identity::direct_thread_id(&identity_member_id);
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
         for (sid, seat_id) in &seats {
             sqlx::query(
@@ -409,7 +405,7 @@ pub async fn delete_space_member(
             )
             .bind(sid)
             .bind(seat_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         }
         for conversation in &conversations {
@@ -417,23 +413,23 @@ pub async fn delete_space_member(
                 "DELETE FROM collaboration_space_prompt_injections WHERE conversation_id = ?",
             )
             .bind(conversation)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             if let Ok(conv_id) = Uuid::parse_str(conversation) {
                 sqlx::query(
                     "UPDATE sessions SET status = 'archived', updated_at = datetime('now', 'subsec') WHERE id = ?",
                 )
                 .bind(conv_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             }
         }
         for sid in &affected_spaces {
-            let generation = bump_space_generation_tx(&mut conn, sid).await?;
+            let generation = bump_space_generation_tx(&mut tx, sid).await?;
             let current_lead: Option<String> =
                 sqlx::query_scalar("SELECT lead_member_id FROM collaboration_spaces WHERE id = ?")
                     .bind(sid)
-                    .fetch_optional(&mut *conn)
+                    .fetch_optional(&mut *tx)
                     .await?
                     .flatten();
             let cleared = current_lead.as_deref().is_some_and(|lead_id| {
@@ -444,10 +440,10 @@ pub async fn delete_space_member(
             if cleared {
                 sqlx::query("UPDATE collaboration_spaces SET lead_member_id = NULL WHERE id = ?")
                     .bind(sid)
-                    .execute(&mut *conn)
+                    .execute(&mut *tx)
                     .await?;
                 append_space_event_tx(
-                    &mut conn,
+                    &mut tx,
                     sid,
                     "roster",
                     None,
@@ -457,7 +453,7 @@ pub async fn delete_space_member(
                 .await?;
             }
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 sid,
                 "roster",
                 None,
@@ -473,25 +469,24 @@ pub async fn delete_space_member(
         }
         sqlx::query("DELETE FROM collaboration_thread_reads WHERE thread_id = ?")
             .bind(&direct_thread_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM collaboration_thread_members WHERE member_id = ?")
             .bind(&identity_member_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM collaboration_threads WHERE id = ?")
             .bind(&direct_thread_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM collaboration_members WHERE id = ?")
             .bind(&identity_member_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
         Ok::<(), CollaborationError>(())
     }
     .await;
-    finish_tx(&mut conn, outcome).await?;
-    drop(conn);
+    finish_tx(tx, outcome).await?;
 
     let result = json!({
         "deleted": true,

@@ -460,23 +460,19 @@ pub async fn set_space_tag_color(
     space_id: &str,
     tag_color: Option<&str>,
 ) -> Result<(), CollaborationError> {
-    let mut conn = pool.acquire().await.map_err(db_err)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
     let res = async {
         let updated = sqlx::query("UPDATE collaboration_spaces SET tag_color = ? WHERE id = ?")
             .bind(tag_color)
             .bind(space_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
         if updated.rows_affected() == 0 {
             return Err(CollaborationError::new("not_found", "space was not found"));
         }
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             "space",
             None,
@@ -493,14 +489,11 @@ pub async fn set_space_tag_color(
     .await;
     match res {
         Ok(()) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
             Ok(())
         }
         Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             Err(err)
         }
     }
@@ -597,16 +590,12 @@ pub async fn update_member_profile(
     avatar: Option<&str>,
     color: Option<&str>,
 ) -> Result<(), CollaborationError> {
-    let mut conn = pool.acquire().await.map_err(db_err)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
     let res = async {
         let exists: Option<String> =
             sqlx::query_scalar("SELECT id FROM collaboration_members WHERE id = ?")
                 .bind(member_id)
-                .fetch_optional(&mut *conn)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(db_err)?;
         if exists.is_none() {
@@ -616,14 +605,14 @@ pub async fn update_member_profile(
             sqlx::query("UPDATE collaboration_members SET name = ? WHERE id = ?")
                 .bind(name)
                 .bind(member_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
             let direct_tid = identity::direct_thread_id(member_id);
             sqlx::query("UPDATE collaboration_threads SET title = ? WHERE id = ?")
                 .bind(name)
                 .bind(&direct_tid)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
             sqlx::query(
@@ -637,7 +626,7 @@ pub async fn update_member_profile(
             .bind(name)
             .bind(member_id)
             .bind(member_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
             sqlx::query(
@@ -649,7 +638,7 @@ pub async fn update_member_profile(
             )
             .bind(name)
             .bind(member_id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
         }
@@ -665,7 +654,7 @@ pub async fn update_member_profile(
             sqlx::query("UPDATE collaboration_members SET avatar = ? WHERE id = ?")
                 .bind(blank(avatar))
                 .bind(member_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
         }
@@ -673,7 +662,7 @@ pub async fn update_member_profile(
             sqlx::query("UPDATE collaboration_members SET color = ? WHERE id = ?")
                 .bind(blank(color))
                 .bind(member_id)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
         }
@@ -681,7 +670,7 @@ pub async fn update_member_profile(
             "SELECT DISTINCT thread_id FROM collaboration_thread_members WHERE member_id = ? AND status = 'active'",
         )
         .bind(member_id)
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db_err)?;
         let now = now_stamp();
@@ -691,7 +680,7 @@ pub async fn update_member_profile(
             "name": name,
         });
         for tid in threads {
-            append_space_event_tx(&mut conn, &tid, "roster", None, &payload, &now)
+            append_space_event_tx(&mut tx, &tid, "roster", None, &payload, &now)
                 .await
                 .map_err(db_err)?;
         }
@@ -700,14 +689,11 @@ pub async fn update_member_profile(
     .await;
     match res {
         Ok(()) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
             Ok(())
         }
         Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             Err(err)
         }
     }
@@ -1111,11 +1097,7 @@ pub async fn set_workspace_supervisor(
         None => None,
     };
 
-    let mut conn = pool.acquire().await.map_err(db_err)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db_err)?;
     let res = async {
         sqlx::query(
             r#"UPDATE collaboration_members
@@ -1129,13 +1111,13 @@ pub async fn set_workspace_supervisor(
                  )"#,
         )
         .bind(&workspace_str)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
         if let Some(ref mid) = target_member_id {
             sqlx::query("UPDATE collaboration_members SET is_supervisor = 1 WHERE id = ?")
                 .bind(mid)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_err)?;
         }
@@ -1144,14 +1126,11 @@ pub async fn set_workspace_supervisor(
     .await;
     match res {
         Ok(out) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *conn)
-                .await
-                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
             Ok(out)
         }
         Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             Err(err)
         }
     }
