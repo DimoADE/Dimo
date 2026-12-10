@@ -1,3 +1,4 @@
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import { normalizeFilePath } from '@/utils/filePaths';
 
 export const MAX_LOCAL_VISUAL_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -100,12 +101,7 @@ export function resolveLocalVisualImagePath(
   if (!cleaned || SKIP_URL_RE.test(cleaned)) return null;
   if (hasControlChars(cleaned)) return null;
 
-  let decoded = cleaned;
-  try {
-    decoded = decodeURIComponent(cleaned);
-  } catch {
-    decoded = cleaned;
-  }
+  const decoded = safeDecodeURIComponent(cleaned);
   const normalizedRef = decoded.replaceAll('\\', '/');
   if (!IMAGE_EXT_RE.test(normalizedRef)) return null;
 

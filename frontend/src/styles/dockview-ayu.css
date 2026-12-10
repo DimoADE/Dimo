@@ -340,6 +340,25 @@
   -webkit-backdrop-filter: blur(18px) saturate(1.2);
 }
 
+html.host-windows [class*='dockview-theme-ayu'] .dv-tabs-and-actions-container,
+html.host-linux [class*='dockview-theme-ayu'] .dv-tabs-and-actions-container,
+html[data-gpu-mode='software']
+  [class*='dockview-theme-ayu']
+  .dv-tabs-and-actions-container,
+:where(.reduced-transparency)
+  [class*='dockview-theme-ayu']
+  .dv-tabs-and-actions-container {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root [class*='dockview-theme-ayu'] .dv-tabs-and-actions-container {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
 [class*='dockview-theme-ayu'] .dv-content-container {
   background-color: var(--dv-connected-chrome, var(--dv-theme-bg)) !important;
 }

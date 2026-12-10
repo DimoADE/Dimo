@@ -976,6 +976,27 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
     }
   }, [disposeEditorModel, isDiffMode, showingSource]);
 
+  const language = filePath ? getLanguageFromPath(filePath) : 'plaintext';
+  const monacoEditorOptions = useMemo(
+    () => ({
+      readOnly: false,
+      contextmenu: false,
+      minimap: { enabled: false },
+      fontSize: 12,
+      lineNumbers: 'on' as const,
+      wordWrap: 'on' as const,
+      scrollBeyondLastLine: false,
+      automaticLayout: true,
+      tabSize: language === 'python' || language === 'rust' ? 4 : 2,
+      detectIndentation: true,
+      insertSpaces: true,
+      renderWhitespace: 'selection' as const,
+      bracketPairColorization: { enabled: true },
+      inlineSuggest: { enabled: true },
+    }),
+    [language]
+  );
+
   if (!filePath) {
     const imageSource =
       params.imageUrl ??
@@ -1044,7 +1065,6 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
     );
   }
 
-  const language = getLanguageFromPath(filePath);
   const isDiffLoading =
     isDiffMode &&
     ((shouldFetchFileContent && isLoading) ||
@@ -1571,22 +1591,7 @@ function DockviewPreviewPanel(props: IDockviewPanelProps) {
             }
             beforeMount={handleEditorBeforeMount}
             onMount={handleEditorMount}
-            options={{
-              readOnly: false,
-              contextmenu: false,
-              minimap: { enabled: false },
-              fontSize: 12,
-              lineNumbers: 'on',
-              wordWrap: 'on',
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              tabSize: language === 'python' || language === 'rust' ? 4 : 2,
-              detectIndentation: true,
-              insertSpaces: true,
-              renderWhitespace: 'selection',
-              bracketPairColorization: { enabled: true },
-              inlineSuggest: { enabled: true },
-            }}
+            options={monacoEditorOptions}
           />
         )}
       </div>

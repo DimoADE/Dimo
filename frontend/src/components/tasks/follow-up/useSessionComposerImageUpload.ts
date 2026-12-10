@@ -16,6 +16,7 @@ import {
 
 export function useSessionComposerImageUpload({
   workspaceId,
+  sessionId,
   draftMessage,
   executorProfile,
   saveToScratch,
@@ -43,12 +44,16 @@ export function useSessionComposerImageUpload({
   }, []);
 
   const latestRef = useRef({
+    workspaceId,
+    sessionId,
     draftMessage,
     executorProfile,
     saveToScratch,
     onError,
   });
   latestRef.current = {
+    workspaceId,
+    sessionId,
     draftMessage,
     executorProfile,
     saveToScratch,
@@ -58,16 +63,32 @@ export function useSessionComposerImageUpload({
   const handleAttachImages = useCallback(
     async (files: File[]) => {
       if (!workspaceId) return;
+      const targetWorkspaceId = workspaceId;
+      const targetSessionId = sessionId;
+      const isTargetStillActive = () =>
+        mountedRef.current &&
+        latestRef.current.workspaceId === targetWorkspaceId &&
+        latestRef.current.sessionId === targetSessionId;
 
       for (const file of files) {
+        if (!isTargetStillActive()) {
+          return;
+        }
         try {
-          const response = await imagesApi.uploadForAttempt(workspaceId, file);
-          if (!mountedRef.current) {
+          const response = await imagesApi.uploadForAttempt(
+            targetWorkspaceId,
+            file
+          );
+          if (!isTargetStillActive()) {
             return;
           }
           const previewUrl = URL.createObjectURL(file);
 
           setAttachedImages((prev) => {
+            if (!isTargetStillActive()) {
+              URL.revokeObjectURL(previewUrl);
+              return prev;
+            }
             const {
               draftMessage: currentDraft,
               executorProfile: currentExecutorProfile,
@@ -92,7 +113,7 @@ export function useSessionComposerImageUpload({
             return nextApplication.attachments;
           });
         } catch (error) {
-          if (!mountedRef.current) {
+          if (!isTargetStillActive()) {
             return;
           }
           const message = getInvokeErrorMessage(error).trim();
@@ -100,7 +121,7 @@ export function useSessionComposerImageUpload({
         }
       }
     },
-    [setAttachedImages, workspaceId]
+    [sessionId, setAttachedImages, workspaceId]
   );
 
   return { handleAttachImages };

@@ -1,4 +1,5 @@
 import { backendCall } from '@/lib/backendTransport';
+import { safeBase64ToBytes, tryDecodeURIComponent } from '@/lib/safeDecode';
 import { fileExtension, mimeForMediaExtension } from '@/utils/mediaAttachments';
 
 type HostFileBlob = {
@@ -30,24 +31,20 @@ export function blobSrcFromDataUrl(dataUrl: string): string | null {
   const payload = match[3] ?? '';
 
   try {
-    const bytes = isBase64
-      ? decodeBase64Bytes(payload)
-      : new TextEncoder().encode(decodeURIComponent(payload));
+    let bytes: Uint8Array | null;
+    if (isBase64) {
+      bytes = safeBase64ToBytes(payload);
+    } else {
+      const decoded = tryDecodeURIComponent(payload);
+      bytes = decoded === null ? null : new TextEncoder().encode(decoded);
+    }
+    if (!bytes) return null;
     return URL.createObjectURL(
       new Blob([bytesToArrayBuffer(bytes)], { type: mime })
     );
   } catch {
     return null;
   }
-}
-
-function decodeBase64Bytes(encoded: string): Uint8Array {
-  const binary = atob(encoded);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
 }
 
 function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -119,10 +116,14 @@ async function createHostFileBlobUrl(path: string): Promise<string> {
     result.mime_type ||
     mimeForMediaExtension(fileExtension(path)) ||
     'application/octet-stream';
+  const bytes = safeBase64ToBytes(encoded);
+  if (!bytes) {
+    throw new Error('Binary asset contains invalid base64');
+  }
   // Do not insert into `blobUrls` here. A refs:0 entry lets an unmounting
   // caller revoke the blob before hostFileSrc claims it, which is the
   // blank-thumbnail / dead-click path on user messages.
   return URL.createObjectURL(
-    new Blob([bytesToArrayBuffer(decodeBase64Bytes(encoded))], { type: mime })
+    new Blob([bytesToArrayBuffer(bytes)], { type: mime })
   );
 }

@@ -178,12 +178,14 @@ export function GeneratedImagesBlock({
       return;
     }
     let cancelled = false;
+    let acquiredPath: string | null = null;
     void hostFileSrc(hostSrcPath)
       .then((url) => {
         if (cancelled) {
           releaseHostFileSrc(hostSrcPath);
           return;
         }
+        acquiredPath = hostSrcPath;
         setHostSrcUrl(url);
       })
       .catch(() => {
@@ -191,7 +193,10 @@ export function GeneratedImagesBlock({
       });
     return () => {
       cancelled = true;
-      releaseHostFileSrc(hostSrcPath);
+      if (acquiredPath) {
+        releaseHostFileSrc(acquiredPath);
+        acquiredPath = null;
+      }
     };
   }, [hostSrcPath]);
   const openImagePreview = useOpenImagePreview();

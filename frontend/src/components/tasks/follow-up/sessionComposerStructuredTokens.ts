@@ -1,4 +1,5 @@
 import type { MemberBotAvatarConfig } from '@/features/collaboration/MemberBotAvatar';
+import { tryDecodeURIComponent } from '@/lib/safeDecode';
 import {
   createAgentMentionCodeContextScanner,
   serializeAgentMention,
@@ -393,10 +394,8 @@ function parseAgentMentionAt(
   const kindEnd = source.indexOf(')', kindStart);
   if (kindEnd < 0 || kindEnd === kindStart) return null;
 
-  let agentKind: string;
-  try {
-    agentKind = decodeURIComponent(source.slice(kindStart, kindEnd));
-  } catch {
+  const agentKind = tryDecodeURIComponent(source.slice(kindStart, kindEnd));
+  if (agentKind === null) {
     return null;
   }
   const raw = source.slice(start, kindEnd + 1);
@@ -456,9 +455,9 @@ function decodeLegacyPreviewElementPayload(
   encoded: string
 ): PreviewElementTokenPayload | null {
   try {
-    const parsed = JSON.parse(
-      decodeURIComponent(encoded)
-    ) as Partial<PreviewElementTokenPayload>;
+    const decoded = tryDecodeURIComponent(encoded);
+    if (decoded === null) return null;
+    const parsed = JSON.parse(decoded) as Partial<PreviewElementTokenPayload>;
     if (
       typeof parsed.componentName !== 'string' ||
       typeof parsed.filePath !== 'string' ||

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getDesktopShell } from '@/lib/desktopShell';
 import { pickHostFile } from '@/lib/hostFs';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1296,7 +1297,7 @@ function CoreFoundationRow({
 
 export function PluginDetailPage() {
   const { pluginId = '' } = useParams();
-  const decodedId = decodeURIComponent(pluginId);
+  const decodedId = safeDecodeURIComponent(pluginId);
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
   const transport = useBackendTransport();
@@ -1621,8 +1622,8 @@ function PluginDetailConfig({
 
 export function MarketplacePluginDetailPage() {
   const { owner = '', pluginName = '' } = useParams();
-  const decodedOwner = decodeURIComponent(owner);
-  const decodedName = decodeURIComponent(pluginName);
+  const decodedOwner = safeDecodeURIComponent(owner);
+  const decodedName = safeDecodeURIComponent(pluginName);
   const { t } = useTranslation('settings');
   const navigate = useNavigate();
   const { supports } = useBackendCapabilities();

@@ -12,6 +12,7 @@ import FileIcon from '@/components/FileIcon';
 import type { FileOpenLocation } from '@/components/file-tree/file-tree-types';
 import { useOptionalPanelActionsContext } from '@/contexts/PanelActionsContext';
 import { useOpenLink } from '@/hooks/useOpenLink';
+import { safeDecodeURIComponent } from '@/lib/safeDecode';
 import {
   deriveRelativeFilePath,
   resolveFilePathFromRoot,
@@ -86,14 +87,6 @@ function isSameAppOriginUrl(url: URL): boolean {
     url.origin === window.location.origin ||
     (url.protocol === window.location.protocol && isLoopbackHost(url.hostname))
   );
-}
-
-function safeDecodeURIComponent(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 function filePathFromFileUrl(url: URL): string {

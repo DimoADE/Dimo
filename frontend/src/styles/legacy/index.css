@@ -4422,7 +4422,7 @@ html.dark {
     box-shadow: none;
   }
 
-  /* Flowing blue gradient for the selected option's name. */
+  /* Static blue gradient for the selected option's name. */
   .composer-option-flow {
     background-image: linear-gradient(
       90deg,
@@ -4432,19 +4432,10 @@ html.dark {
       hsl(var(--live-blue-deep))
     );
     background-size: 250% 100%;
+    background-position: 50% 50%;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: composer-option-flow 2.6s linear infinite;
-  }
-
-  @keyframes composer-option-flow {
-    from {
-      background-position: 0% 50%;
-    }
-    to {
-      background-position: -250% 50%;
-    }
   }
 
   /* Fast mode is carried by the model label instead of a trailing icon, so
@@ -4458,63 +4449,18 @@ html.dark {
       hsl(var(--live-blue))
     );
     background-size: 240% 100%;
+    background-position: 50% 50%;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: composer-fast-model-flow 2.4s linear infinite;
   }
 
-  @keyframes composer-fast-model-flow {
-    from {
-      background-position: 0% 50%;
-    }
-    to {
-      background-position: -240% 50%;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .composer-option-flow,
-    .composer-fast-model-flow {
-      animation: none;
-      background-position: 50% 50%;
-    }
-  }
-
-  /* Browser share chip: read is solid blue; control reuses Fast's
-     blue-violet flow on the label, with a matching hue on the glyph. */
+  /* Browser share chip: read is solid blue; control uses a static indigo
+     glyph alongside the blue-violet label gradient. */
   .browser-share-grant-read {
     color: hsl(var(--live-read));
   }
   .browser-share-grant-control-icon {
-    color: hsl(var(--live-indigo));
-    animation: browser-share-grant-control-icon 2.4s linear infinite;
-  }
-  @keyframes browser-share-grant-control-icon {
-    0%,
-    100% {
-      color: hsl(var(--live-blue));
-    }
-    45% {
-      color: hsl(var(--live-indigo));
-    }
-    70% {
-      color: hsl(var(--live-violet));
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .browser-share-grant-control-icon {
-      animation: none;
-      color: hsl(var(--live-indigo));
-    }
-  }
-  html[data-gpu-mode='software'] .composer-option-flow,
-  html[data-gpu-mode='software'] .composer-fast-model-flow {
-    animation: none;
-    background-position: 50% 50%;
-  }
-  html[data-gpu-mode='software'] .browser-share-grant-control-icon {
-    animation: none;
     color: hsl(var(--live-indigo));
   }
 
@@ -10938,6 +10884,7 @@ html.host-windows
   .dv-tabs-and-actions-container,
 html.host-windows :where(.legacy-design) .settings-titlebar,
 html.host-windows :where(.legacy-design) .settings-sidebar,
+html.host-windows :where(.legacy-design) .settings-page .settings-action-bar__stage,
 html.host-windows :where(.legacy-design) .branch-info-liquid-glass .glass__warp,
 html.host-windows
   :where(.legacy-design)
@@ -10956,6 +10903,9 @@ html.host-windows :where(.legacy-design) .kanban-usage-card--green,
 html.host-windows :where(.legacy-design) .kanban-usage-card--red,
 html.host-windows :where(.legacy-design) .dialog-backdrop,
 html.host-windows :where(.legacy-design) .collaboration-thread-overlay,
+html.host-windows .collaboration-thread-overlay,
+html.host-windows .collaboration-settings-modal-overlay,
+html.host-windows .bot-glass-capsule:not(.is-in-header),
 html.host-windows :where(.legacy-design) .vu-toast-surface,
 html.host-linux :where(.legacy-design) .tahoe-glass,
 html.host-linux :where(.legacy-design) .tahoe-popover,
@@ -10967,6 +10917,7 @@ html.host-linux
   .dv-tabs-and-actions-container,
 html.host-linux :where(.legacy-design) .settings-titlebar,
 html.host-linux :where(.legacy-design) .settings-sidebar,
+html.host-linux :where(.legacy-design) .settings-page .settings-action-bar__stage,
 html.host-linux :where(.legacy-design) .branch-info-liquid-glass .glass__warp,
 html.host-linux :where(.legacy-design) .project-rail-liquid-glass .glass__warp,
 html.host-linux :where(.legacy-design) .settings-action-bar__glass .glass__warp,
@@ -10979,6 +10930,9 @@ html.host-linux :where(.legacy-design) .kanban-usage-card--green,
 html.host-linux :where(.legacy-design) .kanban-usage-card--red,
 html.host-linux :where(.legacy-design) .dialog-backdrop,
 html.host-linux :where(.legacy-design) .collaboration-thread-overlay,
+html.host-linux .collaboration-thread-overlay,
+html.host-linux .collaboration-settings-modal-overlay,
+html.host-linux .bot-glass-capsule:not(.is-in-header),
 html.host-linux :where(.legacy-design) .vu-toast-surface,
 html[data-gpu-mode='software'] :where(.legacy-design) .tahoe-glass,
 html[data-gpu-mode='software'] :where(.legacy-design) .tahoe-popover,
@@ -10990,6 +10944,10 @@ html[data-gpu-mode='software']
   .dv-tabs-and-actions-container,
 html[data-gpu-mode='software'] :where(.legacy-design) .settings-titlebar,
 html[data-gpu-mode='software'] :where(.legacy-design) .settings-sidebar,
+html[data-gpu-mode='software']
+  :where(.legacy-design)
+  .settings-page
+  .settings-action-bar__stage,
 html[data-gpu-mode='software']
   :where(.legacy-design)
   .branch-info-liquid-glass
@@ -11013,6 +10971,9 @@ html[data-gpu-mode='software'] :where(.legacy-design) .dialog-backdrop,
 html[data-gpu-mode='software']
   :where(.legacy-design)
   .collaboration-thread-overlay,
+html[data-gpu-mode='software'] .collaboration-thread-overlay,
+html[data-gpu-mode='software'] .collaboration-settings-modal-overlay,
+html[data-gpu-mode='software'] .bot-glass-capsule:not(.is-in-header),
 html[data-gpu-mode='software'] :where(.legacy-design) .vu-toast-surface {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -11087,6 +11048,7 @@ html[data-gpu-mode='software']
     .dv-tabs-and-actions-container,
   :where(.legacy-design) .settings-titlebar,
   :where(.legacy-design) .settings-sidebar,
+  :where(.legacy-design) .settings-page .settings-action-bar__stage,
   :where(.legacy-design) .branch-info-liquid-glass .glass__warp,
   :where(.legacy-design) .project-rail-liquid-glass .glass__warp,
   :where(.legacy-design) .settings-action-bar__glass .glass__warp,
@@ -11096,6 +11058,7 @@ html[data-gpu-mode='software']
   :where(.legacy-design) .kanban-usage-card--red,
   :where(.legacy-design) .dialog-backdrop,
   :where(.legacy-design) .collaboration-thread-overlay,
+  .collaboration-thread-overlay,
   :where(.legacy-design) .vu-toast-surface {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -11144,6 +11107,9 @@ html[data-gpu-mode='software']
 :where(.legacy-design.reduced-transparency) .settings-titlebar,
 :where(.legacy-design.reduced-transparency) .settings-sidebar,
 :where(.legacy-design.reduced-transparency)
+  .settings-page
+  .settings-action-bar__stage,
+:where(.legacy-design.reduced-transparency)
   .branch-info-liquid-glass
   .glass__warp,
 :where(.legacy-design.reduced-transparency)
@@ -11153,6 +11119,7 @@ html[data-gpu-mode='software']
   .settings-action-bar__glass
   .glass__warp,
 :where(.legacy-design.reduced-transparency) .dialog-backdrop,
+:where(.legacy-design.reduced-transparency) .collaboration-thread-overlay,
 :where(.legacy-design.reduced-transparency) .vu-toast-surface,
 :where(.app.reduced-transparency .legacy-design) .tahoe-glass,
 :where(.app.reduced-transparency .legacy-design) .tahoe-popover,
@@ -11164,6 +11131,9 @@ html[data-gpu-mode='software']
 :where(.app.reduced-transparency .legacy-design) .settings-titlebar,
 :where(.app.reduced-transparency .legacy-design) .settings-sidebar,
 :where(.app.reduced-transparency .legacy-design)
+  .settings-page
+  .settings-action-bar__stage,
+:where(.app.reduced-transparency .legacy-design)
   .branch-info-liquid-glass
   .glass__warp,
 :where(.app.reduced-transparency .legacy-design)
@@ -11173,6 +11143,7 @@ html[data-gpu-mode='software']
   .settings-action-bar__glass
   .glass__warp,
 :where(.app.reduced-transparency .legacy-design) .dialog-backdrop,
+:where(.app.reduced-transparency .legacy-design) .collaboration-thread-overlay,
 :where(.app.reduced-transparency .legacy-design) .vu-toast-surface {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -18490,32 +18461,10 @@ html[data-gpu-mode='software']
     animation: canvas-breathe-opacity 1.5s ease-in-out infinite;
   }
 
-  .canvas-surface .canvas-session-group.is-reviewing::after,
-  .canvas-surface .canvas-session-window.is-reviewing::after,
-  .canvas-surface
-    :is(
-      .canvas-session-card.is-reviewing .session-hub-card,
-      .canvas-session-card.session-hub-card.is-reviewing
-    )::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    z-index: 2;
-    box-shadow: inset 0 0 0 1.5px var(--session-status-inreview);
-    animation: canvas-breathe-opacity 1.5s ease-in-out infinite;
-  }
-
   .canvas-surface
     :is(
       .canvas-session-card.is-running .session-hub-card,
       .canvas-session-card.session-hub-card.is-running
-    )::after,
-  .canvas-surface
-    :is(
-      .canvas-session-card.is-reviewing .session-hub-card,
-      .canvas-session-card.session-hub-card.is-reviewing
     )::after {
     animation-duration: 1.35s;
   }

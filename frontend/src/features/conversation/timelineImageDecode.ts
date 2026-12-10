@@ -1,5 +1,7 @@
 /** Decoded timeline images, capped per panel. Bytes stay out of the row. */
 
+import { safeBase64ToBytes } from '@/lib/safeDecode';
+
 export const MAX_DECODED_TIMELINE_IMAGES = 2;
 const DIMO_IMAGE_PREFIX = 'dimo-image:';
 
@@ -89,12 +91,7 @@ export function objectUrlForBytes(bytes: Uint8Array, mimeType: string): string {
 }
 
 export function decodeBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
+  return safeBase64ToBytes(data) ?? new Uint8Array(0);
 }
 
 function notify(): void {

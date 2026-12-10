@@ -1746,4 +1746,131 @@ describe('WebTransport', () => {
       requestedUrls.some((u) => u.includes('/api/v1/call/get_projects'))
     ).toBe(false);
   });
+
+  it('reconnects immediately on missed pong even when socket.close() stays stuck in CLOSING without firing onclose', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        // Simulate Chromium holding readyState === CLOSING (2) for 30-120s
+        // without firing onclose on a dead TCP link.
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iterator = transport
+      .subscribe({
+        subscription_id: 'sub-closing-pong-1',
+        resource: 'conversation',
+        conversation_id: 'conv-closing-1',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await flushMicrotasks();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+
+    // First keepalive sends ping; second keepalive sees missed pong.
+    vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
+    vi.advanceTimersByTime(WEB_SOCKET_KEEPALIVE_MS);
+
+    // Socket is stuck in CLOSING (2) and its handlers were detached.
+    expect(first.readyState).toBe(2);
+    expect(first.onclose).toBeNull();
+    expect(first.onerror).toBeNull();
+
+    // Transport must still reconnect immediately (after initial 300ms backoff),
+    // without waiting 30-120s for first.onclose.
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1]!.open();
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('reconnects immediately on socket.onerror even when socket.close() stays stuck in CLOSING', async () => {
+    vi.useFakeTimers();
+
+    class StuckClosingWebSocket extends MockWebSocket {
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      override close() {
+        this.readyState = 2;
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StuckClosingWebSocket);
+    vi.stubGlobal('fetch', createWsTicketFetchMock());
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    const iterator = transport
+      .subscribe({
+        subscription_id: 'sub-closing-err-1',
+        resource: 'conversation',
+        conversation_id: 'conv-closing-2',
+        after_sequence: 0n,
+      })
+      [Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await flushMicrotasks();
+
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+    first.onerror?.();
+
+    expect(first.readyState).toBe(2);
+    expect(first.onclose).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(350);
+    await flushMicrotasks();
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('wraps malformed JSON responses in a retryable WebTransportError instead of throwing raw SyntaxError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => '<html>502 Bad Gateway</html>',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      }))
+    );
+
+    const transport = new WebTransport({
+      baseUrl: 'http://127.0.0.1:17891',
+      token: 'remote-secret',
+    });
+
+    await expect(transport.call('get_projects', {})).rejects.toMatchObject({
+      name: 'WebTransportError',
+      code: 'invalid_json',
+      retryable: true,
+    });
+  });
 });

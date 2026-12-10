@@ -36,8 +36,10 @@ import {
 } from '@/contexts/PanelActionsContext';
 import { useViews } from '@dimoai/plugin-sdk';
 import { useUserSystem } from '@/components/ConfigProvider';
+import { PluginBoundary } from '@/components/plugins/PluginBoundary';
 import { PluginOverlays } from '@/components/plugins/PluginOverlays';
 import { PluginRemoteView } from '@/components/plugins/PluginRemoteView';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { useActiveSurfaceHidesBottomDock } from '@/hooks/useActiveSurfaceDockPolicy';
 import { useAutoOpenCreatedFilePreviews } from '@/hooks/useAutoOpenCreatedFilePreviews';
 import { useAutoOpenCreatedPreviews } from '@/lib/autoOpenCreatedPreviews';
@@ -1274,10 +1276,19 @@ export function IDELayout({
 
           {ActiveSdkTabComponent ? (
             <div className="kanban-overlay absolute inset-0 z-10">
-              <ActiveSdkTabComponent
-                workspaceId={surfaceWorkspaceId}
-                projectId={projectId ?? null}
-              />
+              <PluginBoundary
+                pluginId={
+                  activeSdkTabView?.pluginId ??
+                  activeSdkTabView?.id ??
+                  'sdk-tab'
+                }
+                slot="app.tab"
+              >
+                <ActiveSdkTabComponent
+                  workspaceId={surfaceWorkspaceId}
+                  projectId={projectId ?? null}
+                />
+              </PluginBoundary>
             </div>
           ) : null}
 
@@ -1317,7 +1328,12 @@ export function IDELayout({
 
       {hasProject && rightPanelContent && sessionContentHost ? (
         <RightPanelSlotContext.Provider value={sessionPlacement}>
-          {createPortal(rightPanelContent, sessionContentHost)}
+          {createPortal(
+            <ConversationErrorBoundary resetKey={surfaceWorkspaceId}>
+              {rightPanelContent}
+            </ConversationErrorBoundary>,
+            sessionContentHost
+          )}
         </RightPanelSlotContext.Provider>
       ) : null}
 

@@ -54,6 +54,7 @@ export function useDecodedTimelineImage(input: {
         .then((image) => {
           if (cancelled) return;
           const bytes = decodeBase64(image.data_base64);
+          if (bytes.length === 0) return;
           const url = objectUrlForBytes(
             bytes,
             image.mime_type || mimeType || 'application/octet-stream'
@@ -64,11 +65,14 @@ export function useDecodedTimelineImage(input: {
     } else if (/^https?:\/\//i.test(uri ?? '')) {
       claimTimelineImage(panelId, imageKey, uri ?? '', false);
     } else if (data) {
-      const url = objectUrlForBytes(
-        decodeBase64(data),
-        mimeType || 'application/octet-stream'
-      );
-      claimTimelineImage(panelId, imageKey, url, url.startsWith('blob:'));
+      const bytes = decodeBase64(data);
+      if (bytes.length > 0) {
+        const url = objectUrlForBytes(
+          bytes,
+          mimeType || 'application/octet-stream'
+        );
+        claimTimelineImage(panelId, imageKey, url, url.startsWith('blob:'));
+      }
     }
     return () => {
       cancelled = true;

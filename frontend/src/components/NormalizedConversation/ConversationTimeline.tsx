@@ -154,6 +154,8 @@ import {
   turnCopyText,
 } from './timelineMemoHelpers';
 import { TimelineVirtualRowItem } from './TimelineVirtualRowItem';
+import { ConversationItemErrorBoundary } from './ConversationErrorBoundary';
+import { SurfaceVisibilityProvider } from '@/contexts/SurfaceVisibilityContext';
 import { useTimelineContextSync } from './useTimelineContextSync';
 import { useTimelineScrollController } from './useTimelineScrollController';
 
@@ -615,9 +617,13 @@ const AgentTimelineConversation = forwardRef<
     [open, panelActions, t]
   );
 
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+
   const handleForkFromTurn = useCallback(
     async (turnId?: string, targetAgentId?: string) => {
       if (!sessionId) return;
+      const currentTimeline = timelineRef.current;
       const fromAgent =
         attempt.session?.agent_id ??
         attempt.session?.executor ??
@@ -625,13 +631,13 @@ const AgentTimelineConversation = forwardRef<
         'claude_code';
       const toAgent = targetAgentId ?? fromAgent;
       const turnModel = turnId
-        ? timeline.find(
+        ? currentTimeline.find(
             (r) =>
               r.turn.role === 'assistant' &&
               dimoTurnIdFromTimelineRowId(r.turn.id) === turnId
           )?.turn.model
         : null;
-      const fallbackModel = timeline.reduce<string | null>(
+      const fallbackModel = currentTimeline.reduce<string | null>(
         (acc, r) =>
           r.turn.role === 'assistant' && r.turn.model ? r.turn.model : acc,
         null
@@ -686,7 +692,6 @@ const AgentTimelineConversation = forwardRef<
       queryClient,
       sessionId,
       t,
-      timeline,
     ]
   );
   // The Nth user turn maps to the Nth checkpoint ordinal (see G-R1).
@@ -1188,6 +1193,26 @@ const AgentTimelineConversation = forwardRef<
     visibleTimelineItems,
   ]);
 
+  const streamRuntimeValue = useMemo(
+    () =>
+      inlineRuntimePresentation.status
+        ? {
+            status: inlineRuntimePresentation.status,
+            onReveal: scrollTailOverlayIntoView,
+            onReconnect: conversationReconnectAndReload,
+            onCancel: handleCancelRuntimeRequest,
+            onRetry: handleRetryLatestTurn,
+          }
+        : null,
+    [
+      conversationReconnectAndReload,
+      handleCancelRuntimeRequest,
+      handleRetryLatestTurn,
+      inlineRuntimePresentation.status,
+      scrollTailOverlayIntoView,
+    ]
+  );
+
   return (
     <div ref={panelRef} className="relative flex h-full min-h-0 flex-col">
       {findOpen ? (
@@ -1413,190 +1438,200 @@ const AgentTimelineConversation = forwardRef<
                         </button>
                       </div>
                     ) : null}
-                    <TimelineImagePanel>
-                      <div
-                        ref={virtualListRef}
-                        className="relative w-full"
-                        style={{ height: `${listHeight}px` }}
-                      >
+                    <SurfaceVisibilityProvider visible={surfaceActive}>
+                      <TimelineImagePanel>
                         <div
-                          ref={virtualWindowRef}
-                          className="absolute top-0 left-0 w-full"
-                          style={{
-                            transform: getVirtualWindowTranslateY(
-                              virtualRows[0]?.start,
-                              scrollMargin
-                            ),
-                          }}
+                          ref={virtualListRef}
+                          className="relative w-full"
+                          style={{ height: `${listHeight}px` }}
                         >
-                          {virtualRows.map((virtualRow) => {
-                            const entry = virtualEntries[virtualRow.index];
-                            if (!entry) return null;
-                            const item =
-                              visibleTimelineItems[entry.timelineIndex];
-                            if (!item) return null;
-                            const globalTimelineIndex =
-                              entry.timelineIndex + visibleTimelineStartIndex;
-                            const row =
-                              item.kind === 'message' ? item.item : null;
-                            const turnId = row
-                              ? dimoTurnIdFromTimelineRowId(row.turn.id)
-                              : null;
-                            const isCurrentFindMatch =
-                              row != null &&
-                              currentFindMatch != null &&
-                              timeline[currentFindMatch.rowIndex]?.key ===
-                                row.key;
-                            const foldEdge = virtualRowFoldEdge(
-                              virtualEntries,
-                              virtualRow.index
-                            );
-                            const isStreamingStatsRow =
-                              Boolean(row) &&
-                              entry.isLast &&
-                              row?.phase === 'streaming' &&
-                              streamingStatusInfo?.rowKey === row.key;
-                            const jumpTarget =
-                              row?.turn.role === 'assistant' && entry.isLast
-                                ? findPreviousUserMessageVirtualIndex(
-                                    userMessageIndexes,
-                                    virtualRow.index
-                                  )
+                          <div
+                            ref={virtualWindowRef}
+                            className="absolute top-0 left-0 w-full"
+                            style={{
+                              transform: getVirtualWindowTranslateY(
+                                virtualRows[0]?.start,
+                                scrollMargin
+                              ),
+                            }}
+                          >
+                            {virtualRows.map((virtualRow) => {
+                              const entry = virtualEntries[virtualRow.index];
+                              if (!entry) return null;
+                              const item =
+                                visibleTimelineItems[entry.timelineIndex];
+                              if (!item) return null;
+                              const globalTimelineIndex =
+                                entry.timelineIndex + visibleTimelineStartIndex;
+                              const row =
+                                item.kind === 'message' ? item.item : null;
+                              const turnId = row
+                                ? dimoTurnIdFromTimelineRowId(row.turn.id)
                                 : null;
-                            const fileChanges =
-                              row?.turn.role === 'assistant' &&
-                              entry.isLast &&
-                              turnId
-                                ? (fileChangesByTurnId.get(turnId) ?? null)
-                                : null;
-                            const hasTurnError = row
-                              ? turnIdsWithErrors.has(turnId!) ||
-                                inlineRuntimePresentation.isConnectionRecovering
-                              : false;
-                            const suppressStatusRowPadding =
-                              entry.slice?.kind === 'status' &&
-                              inlineRuntimePresentation.suppressAssistantStreamingStatus;
-                            const hideAssistantStats = Boolean(
-                              row &&
+                              const isCurrentFindMatch =
+                                row != null &&
+                                currentFindMatch != null &&
+                                timeline[currentFindMatch.rowIndex]?.key ===
+                                  row.key;
+                              const foldEdge = virtualRowFoldEdge(
+                                virtualEntries,
+                                virtualRow.index
+                              );
+                              const isStreamingStatsRow =
+                                Boolean(row) &&
                                 entry.isLast &&
-                                row.phase === 'streaming' &&
-                                row.turn.blocks.length === 0 &&
-                                inlineRuntimePresentation.placement ===
-                                  'stream' &&
-                                inlineRuntimePresentation.status != null
-                            );
-                            return (
-                              <TimelineVirtualRowItem
-                                key={virtualRow.key}
-                                virtualIndex={virtualRow.index}
-                                measureElement={rowVirtualizer.measureElement}
-                                item={item}
-                                timeline={
-                                  item.kind === 'side' &&
-                                  item.row.row.kind === 'question_request'
-                                    ? timeline
-                                    : EMPTY_TIMELINE_FOR_ROW
-                                }
-                                slice={entry.slice}
-                                isLastSlice={entry.isLast}
-                                foldEdge={foldEdge}
-                                isActiveNavTarget={
-                                  activeNavEntry?.index === globalTimelineIndex
-                                }
-                                isCurrentFindMatch={isCurrentFindMatch}
-                                attempt={attempt}
-                                task={task}
-                                workspacePath={workspaceRoot}
-                                collapseProcess={collapseProcess}
-                                expandFileChanges={expandFileChanges}
-                                delegations={delegations}
-                                questions={timelineQuestions}
-                                dismissedQuestionIds={dismissedQuestionIds}
-                                onDismissQuestion={handleDismissQuestion}
-                                onOpenChild={handleOpenChild}
-                                onOpenConversation={
-                                  handleOpenLinkedConversation
-                                }
-                                contextCompact={
-                                  row
-                                    ? (contextCompactByRowKey.get(row.key) ??
-                                      null)
-                                    : null
-                                }
-                                hasTurnError={hasTurnError}
-                                userOrdinal={
-                                  row?.turn.role === 'user'
-                                    ? (userOrdinalByKey.get(row.key) ?? 0)
-                                    : 0
-                                }
-                                isEditableUser={
-                                  row
-                                    ? isEditableUserTimelineRow(
-                                        row,
-                                        lastUserRowKey
-                                      )
-                                    : false
-                                }
-                                onRetryTurn={handleRetry}
-                                onRespondQuestion={handleRespondQuestion}
-                                isRespondingQuestion={
-                                  item.kind === 'side' &&
-                                  item.row.row.kind === 'question_request' &&
-                                  respondingQuestionId ===
-                                    item.row.row.request.question_id
-                                }
-                                fileChanges={fileChanges}
-                                onUndoTurnChanges={handleUndoTurnChanges}
-                                isTurnInFlight={isTurnInFlight}
-                                forkAgents={forkAgents}
-                                jumpTarget={jumpTarget}
-                                onJumpToVirtualIndex={handleJumpToVirtualIndex}
-                                onForkFromTurn={handleForkFromTurn}
-                                inlinePendingFork={
-                                  pendingFork?.afterTurnId &&
-                                  turnId === pendingFork.afterTurnId
-                                    ? pendingFork
-                                    : null
-                                }
-                                liveStatsFallback={
-                                  row?.key === lastAssistantKey &&
-                                  !isStreamingStatsRow
-                                    ? liveStats
-                                    : null
-                                }
-                                streamingLiveStatus={
-                                  isStreamingStatsRow
-                                    ? (streamingStatusInfo?.status ?? null)
-                                    : null
-                                }
-                                suppressStreamingStatus={
-                                  inlineRuntimePresentation.suppressAssistantStreamingStatus
-                                }
-                                suppressStatusRowPadding={
-                                  suppressStatusRowPadding
-                                }
-                                hideAssistantStats={hideAssistantStats}
-                                hideThinking={hideThinking}
-                                streamRuntime={
-                                  virtualRow.index === streamRuntimeEntryIndex &&
-                                  inlineRuntimePresentation.status
-                                    ? {
-                                        status:
-                                          inlineRuntimePresentation.status,
-                                        onReveal: scrollTailOverlayIntoView,
-                                        onReconnect:
-                                          conversationReconnectAndReload,
-                                        onCancel: handleCancelRuntimeRequest,
-                                        onRetry: handleRetryLatestTurn,
-                                      }
-                                    : null
-                                }
-                              />
-                            );
-                          })}
+                                row?.phase === 'streaming' &&
+                                streamingStatusInfo?.rowKey === row.key;
+                              const jumpTarget =
+                                row?.turn.role === 'assistant' && entry.isLast
+                                  ? findPreviousUserMessageVirtualIndex(
+                                      userMessageIndexes,
+                                      virtualRow.index
+                                    )
+                                  : null;
+                              const fileChanges =
+                                row?.turn.role === 'assistant' &&
+                                entry.isLast &&
+                                turnId
+                                  ? (fileChangesByTurnId.get(turnId) ?? null)
+                                  : null;
+                              const hasTurnError = row
+                                ? turnIdsWithErrors.has(turnId!) ||
+                                  inlineRuntimePresentation.isConnectionRecovering
+                                : false;
+                              const suppressStatusRowPadding =
+                                entry.slice?.kind === 'status' &&
+                                inlineRuntimePresentation.suppressAssistantStreamingStatus;
+                              const hideAssistantStats = Boolean(
+                                row &&
+                                  entry.isLast &&
+                                  row.phase === 'streaming' &&
+                                  row.turn.blocks.length === 0 &&
+                                  inlineRuntimePresentation.placement ===
+                                    'stream' &&
+                                  inlineRuntimePresentation.status != null
+                              );
+                              return (
+                                <ConversationItemErrorBoundary
+                                  key={virtualRow.key}
+                                  resetKey={`${virtualRow.key}:${row?.phase ?? ''}:${row?.turn.blocks.length ?? 0}`}
+                                  kind="row"
+                                  dataIndex={virtualRow.index}
+                                  fallbackText={
+                                    row ? turnCopyText(row.turn) : undefined
+                                  }
+                                >
+                                  <TimelineVirtualRowItem
+                                    virtualIndex={virtualRow.index}
+                                    measureElement={
+                                      rowVirtualizer.measureElement
+                                    }
+                                    item={item}
+                                    timeline={
+                                      item.kind === 'side' &&
+                                      item.row.row.kind === 'question_request'
+                                        ? timeline
+                                        : EMPTY_TIMELINE_FOR_ROW
+                                    }
+                                    slice={entry.slice}
+                                    isLastSlice={entry.isLast}
+                                    foldEdge={foldEdge}
+                                    isActiveNavTarget={
+                                      activeNavEntry?.index ===
+                                      globalTimelineIndex
+                                    }
+                                    isCurrentFindMatch={isCurrentFindMatch}
+                                    attempt={attempt}
+                                    task={task}
+                                    workspacePath={workspaceRoot}
+                                    collapseProcess={collapseProcess}
+                                    expandFileChanges={expandFileChanges}
+                                    delegations={delegations}
+                                    questions={timelineQuestions}
+                                    dismissedQuestionIds={dismissedQuestionIds}
+                                    onDismissQuestion={handleDismissQuestion}
+                                    onOpenChild={handleOpenChild}
+                                    onOpenConversation={
+                                      handleOpenLinkedConversation
+                                    }
+                                    contextCompact={
+                                      row
+                                        ? (contextCompactByRowKey.get(
+                                            row.key
+                                          ) ?? null)
+                                        : null
+                                    }
+                                    hasTurnError={hasTurnError}
+                                    userOrdinal={
+                                      row?.turn.role === 'user'
+                                        ? (userOrdinalByKey.get(row.key) ?? 0)
+                                        : 0
+                                    }
+                                    isEditableUser={
+                                      row
+                                        ? isEditableUserTimelineRow(
+                                            row,
+                                            lastUserRowKey
+                                          )
+                                        : false
+                                    }
+                                    onRetryTurn={handleRetry}
+                                    onRespondQuestion={handleRespondQuestion}
+                                    isRespondingQuestion={
+                                      item.kind === 'side' &&
+                                      item.row.row.kind ===
+                                        'question_request' &&
+                                      respondingQuestionId ===
+                                        item.row.row.request.question_id
+                                    }
+                                    fileChanges={fileChanges}
+                                    onUndoTurnChanges={handleUndoTurnChanges}
+                                    isTurnInFlight={isTurnInFlight}
+                                    forkAgents={forkAgents}
+                                    jumpTarget={jumpTarget}
+                                    onJumpToVirtualIndex={
+                                      handleJumpToVirtualIndex
+                                    }
+                                    onForkFromTurn={handleForkFromTurn}
+                                    inlinePendingFork={
+                                      pendingFork?.afterTurnId &&
+                                      turnId === pendingFork.afterTurnId
+                                        ? pendingFork
+                                        : null
+                                    }
+                                    liveStatsFallback={
+                                      row?.key === lastAssistantKey &&
+                                      !isStreamingStatsRow
+                                        ? liveStats
+                                        : null
+                                    }
+                                    streamingLiveStatus={
+                                      isStreamingStatsRow
+                                        ? (streamingStatusInfo?.status ?? null)
+                                        : null
+                                    }
+                                    suppressStreamingStatus={
+                                      inlineRuntimePresentation.suppressAssistantStreamingStatus
+                                    }
+                                    suppressStatusRowPadding={
+                                      suppressStatusRowPadding
+                                    }
+                                    hideAssistantStats={hideAssistantStats}
+                                    hideThinking={hideThinking}
+                                    streamRuntime={
+                                      virtualRow.index ===
+                                      streamRuntimeEntryIndex
+                                        ? streamRuntimeValue
+                                        : null
+                                    }
+                                  />
+                                </ConversationItemErrorBoundary>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    </TimelineImagePanel>
+                      </TimelineImagePanel>
+                    </SurfaceVisibilityProvider>
                     <ConversationTailHandoff
                       sessionId={sessionId}
                       hasMessages={timeline.length > 0}
