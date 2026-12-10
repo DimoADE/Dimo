@@ -5585,3 +5585,107 @@ async fn delayed_input_promoter_skips_edit_locked_scheduled_input_until_unlocked
     assert_eq!(status_after_unlock, "promoted");
 }
 
+#[tokio::test]
+async fn open_tool_call_detected_from_conversation_events_without_legacy_table() {
+    let pool = setup_pool().await;
+    let workspace = Uuid::new_v4();
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    create_session(&pool, a, workspace, Some("小A")).await;
+    create_session(&pool, b, workspace, Some("小B")).await;
+    create_session(&pool, c, workspace, Some("小C")).await;
+    let space = space_of(&pool, a).await;
+    add_space_member(&pool, a, &space, b, "小B", Uuid::new_v4())
+        .await
+        .unwrap();
+    add_space_member(&pool, a, &space, c, "小C", Uuid::new_v4())
+        .await
+        .unwrap();
+    let a_member: String = sqlx::query_scalar(
+        "SELECT member_id FROM collaboration_space_members WHERE space_id = ? AND conversation_id = ?",
+    )
+    .bind(&space)
+    .bind(a.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    crate::collaboration::roles::set_space_lead(&pool, &space, Some(a_member.as_str()))
+        .await
+        .unwrap();
+
+    let before_c = input_count(&pool, c).await;
+    let multi = post_as(
+        &pool,
+        None,
+        &space,
+        "@小C @小B @小A 请依次汇报",
+        &["小C", "小B", "小A"],
+    )
+    .await;
+    let round_id: String =
+        sqlx::query_scalar("SELECT id FROM collaboration_rounds WHERE root_message_id = ?")
+            .bind(&multi.message_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    mark_processing(&pool, &multi.message_id, a).await;
+    clear_space_turn_tool_started(a);
+    let turn_id = mark_running(&pool, a).await;
+
+    // Emit a running ToolCallUpsert via conversation_events (zero writes to conversation_tool_calls).
+    let running_event = agents::conversation::ConversationEvent::ToolCallUpsert {
+        tool_call: agents::conversation::ConversationToolCallPatch {
+            tool_call_id: "read-auth-ev".into(),
+            title: Some("Read auth".into()),
+            kind: Some("read".into()),
+            status: Some("running".into()),
+            raw_input: None,
+            raw_output: None,
+            raw_output_append: None,
+            content: None,
+            locations: None,
+            metadata: None,
+            images: Vec::new(),
+        },
+    };
+    let running_json = serde_json::to_string(&running_event).unwrap();
+    crate::ConversationEventAppender::append(
+        &pool,
+        db::models::conversation_event::AppendConversationEvent {
+            id: Uuid::new_v4(),
+            conversation_id: a,
+            turn_id: Some(turn_id),
+            binding_id: None,
+            connection_id: None,
+            prompt_id: None,
+            source: "acp",
+            event_kind: "tool_call_upsert",
+            normalized_json: &running_json,
+            raw_json: None,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let legacy_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM conversation_tool_calls WHERE conversation_id = ?",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(legacy_count, 0, "conversation_tool_calls must remain empty");
+
+    advance_round(&pool, &round_id, &DeliveryContext::default())
+        .await
+        .unwrap();
+    let ordinal: i64 =
+        sqlx::query_scalar("SELECT current_ordinal FROM collaboration_rounds WHERE id = ?")
+            .bind(&round_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ordinal, 2);
+    assert_eq!(input_count(&pool, c).await, before_c + 1);
+}
+

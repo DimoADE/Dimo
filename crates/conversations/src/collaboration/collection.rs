@@ -123,7 +123,30 @@ pub(crate) fn dimo_team_spaces_root_dir() -> std::path::PathBuf {
             return std::path::PathBuf::from(trimmed);
         }
     }
-    utils::path::expand_tilde("~/.dimo")
+    #[cfg(test)]
+    {
+        static TEST_SPACES_ROOT: std::sync::OnceLock<std::path::PathBuf> =
+            std::sync::OnceLock::new();
+        TEST_SPACES_ROOT
+            .get_or_init(|| {
+                std::env::temp_dir().join(format!(
+                    "dimo-test-spaces-{}-{}",
+                    std::process::id(),
+                    Uuid::new_v4().simple()
+                ))
+            })
+            .clone()
+    }
+    #[cfg(not(test))]
+    {
+        utils::path::expand_tilde("~/.dimo")
+    }
+}
+
+/// Synthetic `unassigned:<workspace_id>` spaces represent workspace members not
+/// currently assigned to a group and must never materialize directories on disk.
+pub fn is_synthetic_unassigned_space_id(space_id: &str) -> bool {
+    space_id.trim().starts_with("unassigned:")
 }
 
 pub(crate) fn sanitize_collection_segment(raw: &str, fallback: &str) -> String {
@@ -169,6 +192,12 @@ pub fn legacy_space_collection_dir(project_id: &str, space_id: &str) -> std::pat
 pub fn ensure_space_collection_dir(
     space_id: &str,
 ) -> Result<std::path::PathBuf, CollaborationError> {
+    if is_synthetic_unassigned_space_id(space_id) {
+        return Err(CollaborationError::new(
+            "invalid_argument",
+            "synthetic unassigned spaces cannot own a filesystem collection directory",
+        ));
+    }
     let dir = space_collection_dir(space_id);
     std::fs::create_dir_all(&dir).map_err(|error| {
         CollaborationError::new(
@@ -182,6 +211,12 @@ pub fn ensure_space_collection_dir(
 pub async fn ensure_space_collection_dir_async(
     space_id: &str,
 ) -> Result<std::path::PathBuf, CollaborationError> {
+    if is_synthetic_unassigned_space_id(space_id) {
+        return Err(CollaborationError::new(
+            "invalid_argument",
+            "synthetic unassigned spaces cannot own a filesystem collection directory",
+        ));
+    }
     let dir = space_collection_dir(space_id);
     tokio::fs::create_dir_all(&dir).await.map_err(|error| {
         CollaborationError::new(
@@ -190,6 +225,94 @@ pub async fn ensure_space_collection_dir_async(
         )
     })?;
     Ok(dir)
+}
+
+const PRUNE_MAX_DEPTH: usize = 8;
+
+/// Returns `true` iff `dir` contains strictly zero regular files and zero
+/// symlinks recursively (only directories up to `PRUNE_MAX_DEPTH`).
+fn dir_is_strictly_empty_recursive(dir: &std::path::Path, depth: usize) -> bool {
+    if depth > PRUNE_MAX_DEPTH {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            return false;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        // Never follow symlinks and never treat any non-directory entry as empty.
+        if ft.is_symlink() || !ft.is_dir() {
+            return false;
+        }
+        if !dir_is_strictly_empty_recursive(&entry.path(), depth + 1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Removes an empty directory tree bottom-up using atomic `remove_dir` calls
+/// (never `remove_dir_all`) so any concurrent file write aborts removal safely.
+fn remove_empty_dir_tree_bottom_up(dir: &std::path::Path, depth: usize) -> bool {
+    if depth > PRUNE_MAX_DEPTH {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            return false;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            return false;
+        }
+        if !remove_empty_dir_tree_bottom_up(&entry.path(), depth + 1) {
+            return false;
+        }
+    }
+    std::fs::remove_dir(dir).is_ok()
+}
+
+/// Safely prunes provably empty legacy space directories under `spaces_root`
+/// (e.g. empty `unassigned_*`/`direct_*` stubs with at most an empty
+/// `collection/` directory). Directories containing any file or symlink are
+/// never touched. Returns the number of top-level empty space directories pruned.
+pub fn prune_empty_legacy_space_dirs_in(spaces_root: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(spaces_root) else {
+        return 0;
+    };
+    let mut pruned = 0usize;
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if dir_is_strictly_empty_recursive(&path, 0) && remove_empty_dir_tree_bottom_up(&path, 0) {
+            pruned += 1;
+        }
+    }
+    pruned
+}
+
+/// Safely prunes provably empty legacy space directories under
+/// `<spaces_root>/spaces/`.
+pub fn prune_empty_legacy_space_dirs() -> usize {
+    prune_empty_legacy_space_dirs_in(&dimo_team_spaces_root_dir().join("spaces"))
 }
 
 pub fn collection_dir_display(dir: &std::path::Path) -> String {
@@ -376,6 +499,9 @@ async fn migrate_legacy_collection_files(
     workspace_id: &str,
     dest: &std::path::Path,
 ) {
+    if is_synthetic_unassigned_space_id(space_id) {
+        return;
+    }
     let project_id = resolve_space_project_id(pool, workspace_id).await;
     let src = legacy_space_collection_dir(&project_id, space_id);
     if !src.exists() || src == dest {
@@ -384,6 +510,7 @@ async fn migrate_legacy_collection_files(
     let Ok(mut entries) = tokio::fs::read_dir(&src).await else {
         return;
     };
+    let mut dest_ready = dest.exists();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let path = entry.path();
         let Ok(metadata) = entry.metadata().await else {
@@ -397,6 +524,12 @@ async fn migrate_legacy_collection_files(
         };
         if name.to_string_lossy().starts_with('.') {
             continue;
+        }
+        if !dest_ready {
+            if tokio::fs::create_dir_all(dest).await.is_err() {
+                return;
+            }
+            dest_ready = true;
         }
         let dest_path = dest.join(name);
         if dest_path.exists() {
@@ -504,12 +637,22 @@ async fn collect_space_collection_rows(
     space_id: &str,
     workspace_id: &str,
 ) -> Result<(std::path::PathBuf, Vec<SpaceCollectionItemRow>), CollaborationError> {
-    let collection_dir = ensure_space_collection_dir_async(space_id).await?;
-    migrate_legacy_collection_files(pool, space_id, workspace_id, &collection_dir).await;
+    let collection_dir = space_collection_dir(space_id);
+    if !is_synthetic_unassigned_space_id(space_id) {
+        migrate_legacy_collection_files(pool, space_id, workspace_id, &collection_dir).await;
+    }
     let project_id = resolve_space_project_id(pool, workspace_id).await;
-    let scanned = scan_collection_files(&collection_dir).await;
+    let scanned = if is_synthetic_unassigned_space_id(space_id) {
+        Vec::new()
+    } else {
+        scan_collection_files(&collection_dir).await
+    };
     let db_rows = load_db_collection_rows(pool, space_id).await?;
-    let sidecar_notes = read_sidecar_notes(&collection_dir).await;
+    let sidecar_notes = if is_synthetic_unassigned_space_id(space_id) {
+        std::collections::HashMap::new()
+    } else {
+        read_sidecar_notes(&collection_dir).await
+    };
     let mut by_name = std::collections::HashMap::<String, SpaceCollectionItemRow>::new();
     let mut by_path = std::collections::HashMap::<String, SpaceCollectionItemRow>::new();
     for row in db_rows {
@@ -973,9 +1116,13 @@ pub async fn add_to_space_collection_with(
         ));
     }
 
+    if is_synthetic_unassigned_space_id(space_id) {
+        return Err(CollaborationError::new(
+            "invalid_argument",
+            "synthetic unassigned spaces cannot own a filesystem collection directory",
+        ));
+    }
     let project_id = resolve_space_project_id(pool, &space.workspace_id).await;
-    let collection_dir = ensure_space_collection_dir_async(space_id).await?;
-    migrate_legacy_collection_files(pool, space_id, &space.workspace_id, &collection_dir).await;
 
     let item_id = input.operation_id.to_string();
     let (file_name, dest_path, mime_type, item_kind, byte_size) = if has_source {
@@ -1001,6 +1148,8 @@ pub async fn add_to_space_collection_with(
                 "file exceeds maximum allowed size of 200MB",
             ));
         }
+        let collection_dir = ensure_space_collection_dir_async(space_id).await?;
+        migrate_legacy_collection_files(pool, space_id, &space.workspace_id, &collection_dir).await;
         let desired_name = input
             .file_name
             .as_deref()
@@ -1042,6 +1191,8 @@ pub async fn add_to_space_collection_with(
                 "file exceeds maximum allowed size of 200MB",
             ));
         }
+        let collection_dir = ensure_space_collection_dir_async(space_id).await?;
+        migrate_legacy_collection_files(pool, space_id, &space.workspace_id, &collection_dir).await;
         let desired_name = input
             .file_name
             .as_deref()
@@ -1072,6 +1223,8 @@ pub async fn add_to_space_collection_with(
                 "content exceeds maximum allowed size of 200MB",
             ));
         }
+        let collection_dir = ensure_space_collection_dir_async(space_id).await?;
+        migrate_legacy_collection_files(pool, space_id, &space.workspace_id, &collection_dir).await;
         let mut title_end = 8.min(item_id.len());
         while title_end > 0 && !item_id.is_char_boundary(title_end) {
             title_end -= 1;
@@ -1433,7 +1586,9 @@ pub async fn remove_space_collection_item_with(
     if named.exists() {
         let _ = tokio::fs::remove_file(&named).await;
     }
-    let _ = write_sidecar_note(&dir, &row.file_name, "").await;
+    if dir.join(COLLECTION_NOTES_FILE).exists() {
+        let _ = write_sidecar_note(&dir, &row.file_name, "").await;
+    }
 
     sqlx::query("DELETE FROM collaboration_space_collection_reads WHERE item_id = ?")
         .bind(&row.id)
@@ -1481,6 +1636,15 @@ mod tests {
     async fn space_collection_stores_address_only_for_agents_and_tracks_read_receipts() {
         let pool = setup_pool().await;
         let workspace = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, task_id, branch, created_at, updated_at, archived, pinned) \
+             VALUES (?, ?, 'main', datetime('now'), datetime('now'), 0, 0)",
+        )
+        .bind(workspace)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
         create_session(&pool, a, workspace, Some("小A")).await;
@@ -1576,6 +1740,15 @@ mod tests {
     async fn space_collection_item_can_be_removed() {
         let pool = setup_pool().await;
         let workspace = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, task_id, branch, created_at, updated_at, archived, pinned) \
+             VALUES (?, ?, 'main', datetime('now'), datetime('now'), 0, 0)",
+        )
+        .bind(workspace)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
         let a = Uuid::new_v4();
         create_session(&pool, a, workspace, Some("小A")).await;
         let space = space_of(&pool, a).await;
@@ -1613,6 +1786,15 @@ mod tests {
     async fn list_space_collection_scans_files_written_directly_to_disk() {
         let pool = setup_pool().await;
         let workspace = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, task_id, branch, created_at, updated_at, archived, pinned) \
+             VALUES (?, ?, 'main', datetime('now'), datetime('now'), 0, 0)",
+        )
+        .bind(workspace)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
         let a = Uuid::new_v4();
         create_session(&pool, a, workspace, Some("小A")).await;
         let space = space_of(&pool, a).await;
@@ -1642,5 +1824,136 @@ mod tests {
             .unwrap();
         assert!(remaining.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn read_paths_create_zero_directories_and_unassigned_is_forbidden() {
+        let pool = setup_pool().await;
+        let workspace = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, task_id, branch, created_at, updated_at, archived, pinned) \
+             VALUES (?, ?, 'main', datetime('now'), datetime('now'), 0, 0)",
+        )
+        .bind(workspace)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let a = Uuid::new_v4();
+        create_session(&pool, a, workspace, Some("小A")).await;
+        let space = space_of(&pool, a).await;
+        let unassigned = unassigned_space_id(workspace);
+        let direct_id = format!("direct:{}", Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO collaboration_threads (id, kind, workspace_id, created_at) VALUES (?, 'direct', ?, ?)",
+        )
+        .bind(&direct_id)
+        .bind(workspace.to_string())
+        .bind(now_stamp())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let space_root = space_collection_dir(&space).parent().unwrap().to_path_buf();
+        let unassigned_root = space_collection_dir(&unassigned)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let direct_root = space_collection_dir(&direct_id)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        assert!(!space_root.exists());
+        assert!(!unassigned_root.exists());
+        assert!(!direct_root.exists());
+
+        // Read/validation paths must create 0 directories on disk.
+        let _ = load_space_or_unassigned(&pool, &space).await.unwrap();
+        let _ = load_space_or_unassigned(&pool, &unassigned).await.unwrap();
+        let _ = load_space_or_unassigned(&pool, &direct_id).await.unwrap();
+        let spaces = list_workspace_spaces(&pool, workspace).await.unwrap();
+        assert!(!spaces.is_empty());
+        let _ = list_space_collection(&pool, &space, None, None, MessageAudience::User)
+            .await
+            .unwrap();
+        let _ = list_space_collection(&pool, &unassigned, None, None, MessageAudience::User)
+            .await
+            .unwrap();
+        let _ = list_space_collection(&pool, &direct_id, None, None, MessageAudience::User)
+            .await
+            .unwrap();
+
+        assert!(
+            !space_root.exists(),
+            "read/list paths must not create group space dir"
+        );
+        assert!(
+            !unassigned_root.exists(),
+            "read/list paths must not create unassigned space dir"
+        );
+        assert!(
+            !direct_root.exists(),
+            "read/list paths must not create direct space dir"
+        );
+
+        // Synthetic unassigned:* spaces must be forbidden from creating directories on write.
+        let err = ensure_space_collection_dir(&unassigned).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        let add_err = add_to_space_collection(
+            &pool,
+            AddSpaceCollectionItem {
+                caller_id: None,
+                space_id: unassigned.clone(),
+                content: Some("should fail".to_string()),
+                source_path: None,
+                base64_data: None,
+                file_name: Some("note.md".to_string()),
+                note: None,
+                operation_id: Uuid::new_v4(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(add_err.code, "invalid_argument");
+        assert!(!unassigned_root.exists());
+    }
+
+    #[test]
+    fn prune_empty_legacy_space_dirs_only_removes_strictly_empty_dirs() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "dimo-prune-legacy-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        let spaces_root = temp_root.join("spaces");
+        std::fs::create_dir_all(spaces_root.join("unassigned_ws1").join("collection")).unwrap();
+        std::fs::create_dir_all(spaces_root.join("direct_m1").join("collection")).unwrap();
+        std::fs::create_dir_all(spaces_root.join("empty_group")).unwrap();
+
+        // Non-empty directories that must NEVER be removed:
+        let with_collection_file = spaces_root.join("group_with_file").join("collection");
+        std::fs::create_dir_all(&with_collection_file).unwrap();
+        std::fs::write(with_collection_file.join("doc.md"), "keep me").unwrap();
+
+        let with_hidden_file = spaces_root.join("group_with_hidden").join("collection");
+        std::fs::create_dir_all(&with_hidden_file).unwrap();
+        std::fs::write(with_hidden_file.join(".dimo-collection-notes.json"), "{}").unwrap();
+
+        let with_memory_file = spaces_root.join("direct_with_memory");
+        std::fs::create_dir_all(with_memory_file.join("collection")).unwrap();
+        std::fs::write(with_memory_file.join("MEMORY.md"), "# facts").unwrap();
+
+        let pruned = prune_empty_legacy_space_dirs_in(&spaces_root);
+        assert_eq!(pruned, 3);
+
+        assert!(!spaces_root.join("unassigned_ws1").exists());
+        assert!(!spaces_root.join("direct_m1").exists());
+        assert!(!spaces_root.join("empty_group").exists());
+
+        assert!(with_collection_file.join("doc.md").exists());
+        assert!(with_hidden_file.join(".dimo-collection-notes.json").exists());
+        assert!(with_memory_file.join("MEMORY.md").exists());
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

@@ -41,6 +41,7 @@ use self::{
         conversation_event_source, in_flight_active_turn_id, is_terminal_conversation_event,
         is_turn_scoped_content, is_unpersisted_conversation_event, map_agent_event,
         persist_session_linked_external_id, request_activity_turn_id, resolve_agent_event_turn_id,
+        should_publish_unpersisted_diagnostic,
     },
 };
 use crate::{
@@ -65,6 +66,7 @@ pub struct ConversationAgentEventRecorder {
     cached_binding_epoch: u64,
     pending_step_text: HashMap<Uuid, String>,
     turn_had_tool_call: HashSet<Uuid>,
+    last_available_commands_digest: HashMap<Uuid, [u8; 32]>,
     #[cfg(test)]
     turn_db_lookups: usize,
 }
@@ -128,6 +130,7 @@ impl ConversationAgentEventRecorder {
             cached_binding_epoch: db::models::conversation::active_binding_mutation_epoch(),
             pending_step_text: HashMap::new(),
             turn_had_tool_call: HashSet::new(),
+            last_available_commands_digest: HashMap::new(),
             #[cfg(test)]
             turn_db_lookups: 0,
         }
@@ -147,6 +150,7 @@ impl ConversationAgentEventRecorder {
             cached_binding_epoch: db::models::conversation::active_binding_mutation_epoch(),
             pending_step_text: HashMap::new(),
             turn_had_tool_call: HashSet::new(),
+            last_available_commands_digest: HashMap::new(),
             #[cfg(test)]
             turn_db_lookups: 0,
         }
@@ -205,6 +209,61 @@ impl ConversationAgentEventRecorder {
     ) -> Result<RecordedConversationBatch, RuntimeEventRecordError> {
         let records = self.coalescer.flush_conversation(conversation_id);
         self.append_records(records).await
+    }
+
+    async fn is_duplicate_available_commands(
+        &mut self,
+        conversation_id: Uuid,
+        normalized_json: &str,
+    ) -> Result<bool, sqlx::Error> {
+        use sha2::{Digest, Sha256};
+
+        let (capped, _) = db::models::conversation_event::cap_stored_event_payloads(
+            "available_commands_updated",
+            normalized_json,
+            None,
+        );
+        let digest: [u8; 32] = Sha256::digest(capped.as_bytes()).into();
+        if self.last_available_commands_digest.get(&conversation_id) == Some(&digest) {
+            return Ok(true);
+        }
+
+        if let Some(latest) = ConversationEventRecord::latest_of_kind(
+            &self.read_pool,
+            conversation_id,
+            "available_commands_updated",
+        )
+        .await?
+        {
+            let handoff_seq = ConversationEventRecord::latest_agent_handoff_sequence(
+                &self.read_pool,
+                conversation_id,
+            )
+            .await?;
+            if latest.sequence > handoff_seq {
+                let latest_digest: [u8; 32] =
+                    Sha256::digest(latest.normalized_json.as_bytes()).into();
+                if latest_digest == digest {
+                    self.remember_available_commands_digest(conversation_id, digest);
+                    return Ok(true);
+                }
+            }
+        }
+
+        self.remember_available_commands_digest(conversation_id, digest);
+        Ok(false)
+    }
+
+    fn remember_available_commands_digest(&mut self, conversation_id: Uuid, digest: [u8; 32]) {
+        if self.last_available_commands_digest.len() >= 512
+            && !self
+                .last_available_commands_digest
+                .contains_key(&conversation_id)
+        {
+            self.last_available_commands_digest.clear();
+        }
+        self.last_available_commands_digest
+            .insert(conversation_id, digest);
     }
 
     async fn active_binding_cached(
@@ -431,6 +490,7 @@ impl ConversationAgentEventRecorder {
                     agent_id,
                 )
                 .await?;
+                self.last_available_commands_digest.remove(&conversation_id);
             }
         }
 
@@ -449,7 +509,9 @@ impl ConversationAgentEventRecorder {
             || is_coalesceable_conversation_event(&event)
             || matches!(
                 envelope.event,
-                AgentEvent::ConnectionStatusChanged { .. } | AgentEvent::RequestActivity { .. }
+                AgentEvent::ConnectionStatusChanged { .. }
+                    | AgentEvent::RequestActivity { .. }
+                    | AgentEvent::AvailableCommands { .. }
             ) {
             None
         } else {
@@ -508,12 +570,38 @@ impl ConversationAgentEventRecorder {
             if self.observe_space_mid_turn(&mapped) {
                 streaming_updated_conversations.insert(mapped.conversation_id);
             }
+            if let ConversationEvent::RawDiagnosticRecorded { label, payload } = &mapped.event {
+                tracing::debug!(
+                    conversation_id = %mapped.conversation_id,
+                    label = %label,
+                    "skipping SQLite persistence for raw_diagnostic_recorded"
+                );
+                if should_publish_unpersisted_diagnostic(label, payload.as_ref())
+                    && let Some(publisher) = &self.event_publisher
+                {
+                    let normalized_json = serde_json::to_string(&mapped.event)?;
+                    let record = ephemeral_record(&mapped, &normalized_json);
+                    publisher.publish_unpersisted(&record).await;
+                }
+                continue;
+            }
             let normalized_json = serde_json::to_string(&mapped.event)?;
             if is_unpersisted_conversation_event(&mapped.event) {
                 if let Some(publisher) = &self.event_publisher {
                     let record = ephemeral_record(&mapped, &normalized_json);
                     publisher.publish_unpersisted(&record).await;
                 }
+                continue;
+            }
+            if matches!(mapped.event, ConversationEvent::AvailableCommandsUpdated { .. })
+                && self
+                    .is_duplicate_available_commands(mapped.conversation_id, &normalized_json)
+                    .await?
+            {
+                tracing::debug!(
+                    conversation_id = %mapped.conversation_id,
+                    "skipping duplicate consecutive available_commands_updated"
+                );
                 continue;
             }
 

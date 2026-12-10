@@ -1429,17 +1429,37 @@ async fn handle_memory_read(
     }
 }
 
+const MAX_BOT_MEMORY_WRITE_LOCKS: usize = 1024;
+
+type BotMemoryWriteLockMap = HashMap<String, (Arc<tokio::sync::Mutex<()>>, std::time::Instant)>;
+
 fn bot_memory_write_lock(bot_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    > = std::sync::OnceLock::new();
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<BotMemoryWriteLockMap>> =
+        std::sync::OnceLock::new();
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(
-        guard
-            .entry(bot_id.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-    )
+    let now = std::time::Instant::now();
+    if let Some((lock, last_used)) = guard.get_mut(bot_id) {
+        *last_used = now;
+        return Arc::clone(lock);
+    }
+    if guard.len() >= MAX_BOT_MEMORY_WRITE_LOCKS {
+        // Evict the oldest idle (uncontended) entries first so active locks stay intact.
+        while guard.len() >= MAX_BOT_MEMORY_WRITE_LOCKS {
+            let Some(oldest_idle) = guard
+                .iter()
+                .filter(|(_, (lock, _))| Arc::strong_count(lock) == 1)
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_idle);
+        }
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(bot_id.to_string(), (Arc::clone(&lock), now));
+    lock
 }
 
 async fn handle_memory_write(

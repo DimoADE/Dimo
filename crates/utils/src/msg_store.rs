@@ -9,7 +9,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{log_msg::LogMsg, stream_lines::LinesStreamExt};
 
-const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+const HISTORY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct StoredMsg {
@@ -49,7 +49,7 @@ impl MsgStore {
         let _ = self.sender.send(msg.clone()); // live listeners
         let bytes = msg.approx_bytes();
 
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         while inner.total_bytes.saturating_add(bytes) > HISTORY_BYTES {
             if let Some(front) = inner.history.pop_front() {
                 inner.total_bytes = inner.total_bytes.saturating_sub(front.bytes);
@@ -81,7 +81,7 @@ impl MsgStore {
     pub fn get_history(&self) -> Vec<LogMsg> {
         self.inner
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .history
             .iter()
             .map(|s| s.msg.clone())
@@ -151,5 +151,27 @@ impl MsgStore {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msg_store_caps_history_at_two_mib() {
+        assert_eq!(HISTORY_BYTES, 2 * 1024 * 1024);
+        let store = MsgStore::new();
+        let chunk = "a".repeat(256 * 1024);
+        for _ in 0..16 {
+            store.push_stdout(chunk.clone());
+        }
+        let history = store.get_history();
+        let total: usize = history.iter().map(LogMsg::approx_bytes).sum();
+        assert!(
+            total <= HISTORY_BYTES,
+            "stored history bytes ({total}) must stay <= {HISTORY_BYTES}"
+        );
+        assert!(history.len() < 16);
     }
 }

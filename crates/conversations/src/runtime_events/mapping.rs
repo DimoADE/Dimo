@@ -52,14 +52,44 @@ pub(super) fn is_terminal_tool_status(status: Option<&str>) -> bool {
     )
 }
 
-/// Pure transient UI hints bypass `conversation_events` persistence and publish live only.
-/// Content and state events (`AssistantTextDelta`, `AssistantReasoningDelta`,
-/// `AssistantContentAppended`, `PlanUpdated`, `ToolCallUpsert`, etc.) remain persisted in SQLite.
+/// Pure transient UI hints and ACP runtime diagnostics bypass `conversation_events`
+/// SQLite persistence. Content and state events (`AssistantTextDelta`,
+/// `AssistantReasoningDelta`, `AssistantContentAppended`, `PlanUpdated`,
+/// `ToolCallUpsert`, etc.) remain persisted in SQLite.
 pub(super) fn is_unpersisted_conversation_event(event: &ConversationEvent) -> bool {
     matches!(
         event,
         ConversationEvent::PromptSuggestionUpdated { .. }
             | ConversationEvent::RequestActivityChanged { .. }
+            | ConversationEvent::RawDiagnosticRecorded { .. }
+    )
+}
+
+/// Returns `true` when an unpersisted runtime `RawDiagnosticRecorded` carries a
+/// user-visible session notice that should still be published live to connected UI
+/// subscribers (without being persisted into SQLite `conversation_events`).
+pub(super) fn should_publish_unpersisted_diagnostic(
+    label: &str,
+    payload: Option<&serde_json::Value>,
+) -> bool {
+    let kind = payload
+        .and_then(|value| {
+            value
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    value
+                        .get("sessionUpdate")
+                        .and_then(serde_json::Value::as_str)
+                })
+        })
+        .unwrap_or(label);
+    matches!(
+        kind,
+        agents::AGENT_SESSION_NOTICE_KIND
+            | agents::SESSION_RECONNECT_PROGRESS_KIND
+            | agents::SESSION_CONNECT_ERROR_KIND
+            | "session_config_override_skipped"
     )
 }
 

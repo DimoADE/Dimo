@@ -6,7 +6,7 @@ use std::{
     fs,
     path::Path,
     sync::{LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -17,8 +17,52 @@ use super::{
     paths::{configured_dir, home_dir_or_default},
 };
 
-pub(super) static DISCOVERED_MCP_TOOLS_CACHE: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+const MAX_DISCOVERED_MCP_TOOLS_CACHE: usize = 1024;
+const DISCOVERED_MCP_TOOLS_TTL: Duration = Duration::from_secs(3600);
+
+type DiscoveredMcpToolsMap = HashMap<String, (Vec<String>, Instant)>;
+
+pub(super) static DISCOVERED_MCP_TOOLS_CACHE: LazyLock<Mutex<DiscoveredMcpToolsMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn get_cached_discovered_mcp_tools(key: &str) -> Option<Vec<String>> {
+    let now = Instant::now();
+    let mut guard = DISCOVERED_MCP_TOOLS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (tools, cached_at) = guard.get(key)?;
+    if now.saturating_duration_since(*cached_at) >= DISCOVERED_MCP_TOOLS_TTL {
+        guard.remove(key);
+        return None;
+    }
+    (!tools.is_empty()).then(|| tools.clone())
+}
+
+pub(super) fn cache_discovered_mcp_tools(key: String, tools: Vec<String>) {
+    if tools.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut guard = DISCOVERED_MCP_TOOLS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !guard.contains_key(&key) && guard.len() >= MAX_DISCOVERED_MCP_TOOLS_CACHE {
+        guard.retain(|_, (_, cached_at)| {
+            now.saturating_duration_since(*cached_at) < DISCOVERED_MCP_TOOLS_TTL
+        });
+        while guard.len() >= MAX_DISCOVERED_MCP_TOOLS_CACHE {
+            let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (_, cached_at))| *cached_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_key);
+        }
+    }
+    guard.insert(key, (tools, now));
+}
 
 pub(super) fn mcp_tools_cache_key(server_id: &str, spec: &Value) -> String {
     let serialized = serde_json::to_string(spec).unwrap_or_default();
@@ -301,11 +345,8 @@ pub(super) fn builtin_fallback_mcp_tools(server_id: &str, spec: &Value) -> Vec<S
 
 pub(super) fn resolve_fast_local_tools(server_id: &str, spec: &Value) -> Vec<String> {
     let key = mcp_tools_cache_key(server_id, spec);
-    if let Ok(guard) = DISCOVERED_MCP_TOOLS_CACHE.lock()
-        && let Some(cached) = guard.get(&key)
-        && !cached.is_empty()
-    {
-        return cached.clone();
+    if let Some(cached) = get_cached_discovered_mcp_tools(&key) {
+        return cached;
     }
 
     let declared = extract_declared_tools_from_spec(spec);
@@ -316,9 +357,7 @@ pub(super) fn resolve_fast_local_tools(server_id: &str, spec: &Value) -> Vec<Str
     let gemini_home = configured_dir("GEMINI_HOME", home_dir_or_default().join(".gemini"));
     let from_schema = scan_cached_agent_mcp_schemas_in(&gemini_home, server_id);
     if !from_schema.is_empty() {
-        if let Ok(mut guard) = DISCOVERED_MCP_TOOLS_CACHE.lock() {
-            guard.insert(key, from_schema.clone());
-        }
+        cache_discovered_mcp_tools(key, from_schema.clone());
         return from_schema;
     }
 
@@ -508,27 +547,20 @@ pub(super) async fn probe_http_mcp_tools(spec: &Value) -> Vec<String> {
 
 pub(super) async fn discover_server_tools(server_id: &str, spec: &Value) -> Vec<String> {
     let key = mcp_tools_cache_key(server_id, spec);
-    if let Ok(guard) = DISCOVERED_MCP_TOOLS_CACHE.lock()
-        && let Some(cached) = guard.get(&key)
-        && !cached.is_empty()
-    {
-        return cached.clone();
+    if let Some(cached) = get_cached_discovered_mcp_tools(&key) {
+        return cached;
     }
 
     let declared = extract_declared_tools_from_spec(spec);
     if !declared.is_empty() {
-        if let Ok(mut guard) = DISCOVERED_MCP_TOOLS_CACHE.lock() {
-            guard.insert(key, declared.clone());
-        }
+        cache_discovered_mcp_tools(key, declared.clone());
         return declared;
     }
 
     let gemini_home = configured_dir("GEMINI_HOME", home_dir_or_default().join(".gemini"));
     let from_schema = scan_cached_agent_mcp_schemas_in(&gemini_home, server_id);
     if !from_schema.is_empty() {
-        if let Ok(mut guard) = DISCOVERED_MCP_TOOLS_CACHE.lock() {
-            guard.insert(key, from_schema.clone());
-        }
+        cache_discovered_mcp_tools(key, from_schema.clone());
         return from_schema;
     }
 
@@ -537,17 +569,34 @@ pub(super) async fn discover_server_tools(server_id: &str, spec: &Value) -> Vec<
         _ => probe_stdio_mcp_tools(spec).await,
     };
     if !probed.is_empty() {
-        if let Ok(mut guard) = DISCOVERED_MCP_TOOLS_CACHE.lock() {
-            guard.insert(key, probed.clone());
-        }
+        cache_discovered_mcp_tools(key, probed.clone());
         return probed;
     }
 
     let fallback = builtin_fallback_mcp_tools(server_id, spec);
-    if !fallback.is_empty()
-        && let Ok(mut guard) = DISCOVERED_MCP_TOOLS_CACHE.lock()
-    {
-        guard.insert(key, fallback.clone());
+    if !fallback.is_empty() {
+        cache_discovered_mcp_tools(key, fallback.clone());
     }
     fallback
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn discovered_mcp_tools_cache_evicts_beyond_cap() {
+        let prefix = format!("cap-test-{}", uuid::Uuid::new_v4().simple());
+        for i in 0..(MAX_DISCOVERED_MCP_TOOLS_CACHE + 64) {
+            cache_discovered_mcp_tools(format!("{prefix}-{i}"), vec!["tool_a".into()]);
+        }
+        let len = DISCOVERED_MCP_TOOLS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            len <= MAX_DISCOVERED_MCP_TOOLS_CACHE,
+            "cache len {len} exceeded cap {MAX_DISCOVERED_MCP_TOOLS_CACHE}"
+        );
+    }
 }

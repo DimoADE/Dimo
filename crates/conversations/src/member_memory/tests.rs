@@ -1536,3 +1536,35 @@ async fn collect_review_prompt_output_denies_permissions_and_declines_elicitatio
     assert_eq!(elicits[0].elicitation_id, elicit_id);
     assert_eq!(elicits[0].response, AgentElicitationResponse::Decline);
 }
+
+#[test]
+fn member_memory_static_maps_enforce_bounded_caps() {
+    let prefix = format!("mem-cap-{}", Uuid::new_v4().simple());
+    for i in 0..(MAX_MEMBER_KNOWN_SPACES_MEMBERS + 32) {
+        remember_member_space(&format!("{prefix}-m-{i}"), &format!("{prefix}-s-{i}"));
+    }
+    let known_len = MEMBER_KNOWN_SPACES
+        .get()
+        .expect("initialized")
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert!(
+        known_len <= MAX_MEMBER_KNOWN_SPACES_MEMBERS,
+        "MEMBER_KNOWN_SPACES len {known_len} exceeded cap {MAX_MEMBER_KNOWN_SPACES_MEMBERS}"
+    );
+
+    for i in 0..(MAX_SPACE_REVIEW_LOCKS + 32) {
+        let _lock = space_review_lock(&format!("{prefix}-lock-{i}"));
+    }
+    let locks_len = SPACE_REVIEW_LOCKS
+        .get()
+        .expect("initialized")
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert!(
+        locks_len <= MAX_SPACE_REVIEW_LOCKS,
+        "SPACE_REVIEW_LOCKS len {locks_len} exceeded cap {MAX_SPACE_REVIEW_LOCKS}"
+    );
+}

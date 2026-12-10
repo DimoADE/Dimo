@@ -16,7 +16,6 @@ use db::models::{
     conversation_snapshot::ConversationProjectionSnapshotRecord,
     conversation_steering::ConversationSteeringRecord,
     conversation_timeline_row::{ConversationTimelineRowRecord, SORT_INDEX_SLOT_SPAN},
-    conversation_tool::{ConversationToolCallRecord, UpsertConversationToolCall},
     conversation_turn::ConversationTurnRecord,
 };
 use serde::Serialize;
@@ -893,38 +892,10 @@ impl ConversationStateApplier {
                     .await?;
                 }
             }
-            ConversationEvent::ToolCallUpsert { tool_call } => {
-                if let Some(turn_id) = record.turn_id {
-                    let raw_input_json = json_string_ref(&tool_call.raw_input)?;
-                    let raw_output_json = json_string_ref(&tool_call.raw_output)?;
-                    let content_json = json_string_ref(&tool_call.content)?;
-                    let locations_json = json_string_ref(&tool_call.locations)?;
-                    let metadata_json = json_string_ref(&tool_call.metadata)?;
-                    let images_json = if tool_call.images.is_empty() {
-                        None
-                    } else {
-                        Some(json_string(&tool_call.images)?)
-                    };
-                    ConversationToolCallRecord::upsert(
-                        &mut *conn,
-                        UpsertConversationToolCall {
-                            id: Uuid::new_v4(),
-                            conversation_id: record.conversation_id,
-                            turn_id,
-                            tool_call_id: &tool_call.tool_call_id,
-                            title: tool_call.title.as_deref(),
-                            kind: tool_call.kind.as_deref(),
-                            status: tool_call.status.as_deref(),
-                            raw_input_json: raw_input_json.as_deref(),
-                            raw_output_json: raw_output_json.as_deref(),
-                            content_json: content_json.as_deref(),
-                            locations_json: locations_json.as_deref(),
-                            metadata_json: metadata_json.as_deref(),
-                            images_json: images_json.as_deref(),
-                        },
-                    )
-                    .await?;
-                }
+            ConversationEvent::ToolCallUpsert { .. } => {
+                // `conversation_tool_calls` is retired for new writes; `conversation_events`
+                // and `conversation_timeline_rows` are the sole authority for tool calls.
+                // The table remains in schema for backward/downgrade read compatibility.
             }
             ConversationEvent::PermissionRequested { request } => {
                 if let Some(turn_id) = record.turn_id {

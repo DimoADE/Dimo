@@ -791,7 +791,6 @@ pub(crate) async fn load_space_or_unassigned(
                 "workspace was not found",
             ));
         }
-        let _ = ensure_space_collection_dir(space_id);
         return Ok(SpaceRow {
             workspace_id: workspace_id.to_string(),
         });
@@ -805,7 +804,6 @@ pub(crate) async fn load_space_or_unassigned(
         .await
         .map_err(db)?;
         if let Some(workspace_id) = from_thread.flatten().filter(|id| !id.trim().is_empty()) {
-            let _ = ensure_space_collection_dir(space_id);
             return Ok(SpaceRow { workspace_id });
         }
         let conv_str: Option<String> = sqlx::query_scalar(
@@ -823,7 +821,6 @@ pub(crate) async fn load_space_or_unassigned(
                     .await
                     .map_err(db)?;
             if let Some(workspace_id) = from_session {
-                let _ = ensure_space_collection_dir(space_id);
                 return Ok(SpaceRow {
                     workspace_id: workspace_id.to_string(),
                 });
@@ -831,9 +828,7 @@ pub(crate) async fn load_space_or_unassigned(
         }
         return Err(CollaborationError::new("not_found", "space was not found"));
     }
-    let row = load_space(pool, space_id).await?;
-    let _ = ensure_space_collection_dir(space_id);
-    Ok(row)
+    load_space(pool, space_id).await
 }
 
 pub(crate) fn require_name(name: &str) -> Result<String, CollaborationError> {

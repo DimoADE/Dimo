@@ -3,6 +3,12 @@
 //! Prevents destructive `git checkout` / working-tree restores from colliding with concurrent
 //! agent turns, overlapping rollback operations, or shared non-isolated working directories.
 
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+};
+
 use chrono::Utc;
 use db::models::{
     conversation::ConversationAgentBindingRecord, conversation_turn::ConversationTurnRecord,
@@ -122,18 +128,61 @@ impl Drop for WorkspaceRollbackLeaseGuard {
 /// Stateless coordinator for checkpoint rollback pre-flight checks and workspace leases.
 pub struct CheckpointRollbackSafety;
 
+static VERIFIED_WORKSPACE_LEASES_DB_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn persistent_sqlite_path(pool: &SqlitePool) -> Option<PathBuf> {
+    let filename = pool.connect_options().get_filename().to_path_buf();
+    let lossy = filename.to_string_lossy();
+    if filename.as_os_str().is_empty() || lossy == ":memory:" || lossy.starts_with("file::memory:")
+    {
+        None
+    } else {
+        Some(filename)
+    }
+}
+
 /// Idempotently ensure the `workspace_leases` table exists.
+///
+/// Production databases receive `workspace_leases` from migration
+/// `20261116000000_phase2_rewind_and_instances.sql`; hot paths rely on that
+/// migration directly without executing runtime DDL.
 pub async fn ensure_workspace_leases_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS workspace_leases (
-               workspace_id TEXT PRIMARY KEY,
-               lease_holder TEXT NOT NULL,
-               acquired_at INTEGER NOT NULL,
-               expires_at INTEGER NOT NULL
-           )"#,
+    let cache_key = persistent_sqlite_path(pool);
+    if let Some(ref path) = cache_key {
+        let guard = VERIFIED_WORKSPACE_LEASES_DB_PATHS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.contains(path) {
+            return Ok(());
+        }
+    }
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_leases' LIMIT 1",
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
+    if exists.is_none() {
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS workspace_leases (
+                   workspace_id TEXT PRIMARY KEY,
+                   lease_holder TEXT NOT NULL,
+                   acquired_at INTEGER NOT NULL,
+                   expires_at INTEGER NOT NULL
+               )"#,
+        )
+        .execute(pool)
+        .await?;
+    }
+    if let Some(path) = cache_key {
+        let mut guard = VERIFIED_WORKSPACE_LEASES_DB_PATHS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(path);
+    }
     Ok(())
 }
 
@@ -144,8 +193,6 @@ impl CheckpointRollbackSafety {
         conversation_id: Uuid,
         checkpoint_id: &str,
     ) -> Result<RollbackSafetyReport, RollbackSafetyError> {
-        ensure_workspace_leases_schema(pool).await?;
-
         let session = Session::find_by_id(pool, conversation_id)
             .await?
             .ok_or(RollbackSafetyError::ConversationNotFound(conversation_id))?;
@@ -255,7 +302,6 @@ impl CheckpointRollbackSafety {
         lease_holder: &str,
         ttl_secs: i64,
     ) -> Result<WorkspaceRollbackLeaseGuard, RollbackSafetyError> {
-        ensure_workspace_leases_schema(pool).await?;
         let holder = lease_holder.trim();
         let holder = if holder.is_empty() {
             "rollback"
@@ -328,7 +374,6 @@ impl CheckpointRollbackSafety {
         workspace_id: Uuid,
         lease_holder: &str,
     ) -> Result<(), sqlx::Error> {
-        ensure_workspace_leases_schema(pool).await?;
         sqlx::query("DELETE FROM workspace_leases WHERE workspace_id = ? AND lease_holder = ?")
             .bind(workspace_id.to_string())
             .bind(lease_holder.trim())

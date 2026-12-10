@@ -743,9 +743,28 @@ pub struct ImAckHandle {
     pub emoji: String,
 }
 
-fn pending_ack_registry() -> &'static StdMutex<HashMap<String, ImAckHandle>> {
-    static REGISTRY: OnceLock<StdMutex<HashMap<String, ImAckHandle>>> = OnceLock::new();
+const MAX_PENDING_ACKS: usize = 1024;
+const PENDING_ACK_TTL: Duration = Duration::from_secs(3600);
+
+type PendingAckMap = HashMap<String, (ImAckHandle, Instant)>;
+
+fn pending_ack_registry() -> &'static StdMutex<PendingAckMap> {
+    static REGISTRY: OnceLock<StdMutex<PendingAckMap>> = OnceLock::new();
     REGISTRY.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn evict_pending_acks(map: &mut PendingAckMap, now: Instant) {
+    map.retain(|_, (_, inserted_at)| now.saturating_duration_since(*inserted_at) < PENDING_ACK_TTL);
+    while map.len() >= MAX_PENDING_ACKS {
+        let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, (_, inserted_at))| *inserted_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest_key);
+    }
 }
 
 /// Canonical lookup key for correlating an inbound ack reaction with its final outbound reply.
@@ -761,9 +780,14 @@ pub fn pending_ack_key(platform: ImPlatform, chat_id: &str, message_id: &str) ->
 /// Stores an active ack handle until final reply delivery clears it.
 pub fn register_pending_ack(handle: ImAckHandle) {
     let key = pending_ack_key(handle.platform, &handle.chat_id, &handle.message_id);
-    if let Ok(mut map) = pending_ack_registry().lock() {
-        map.insert(key, handle);
+    let now = Instant::now();
+    let mut map = pending_ack_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !map.contains_key(&key) {
+        evict_pending_acks(&mut map, now);
     }
+    map.insert(key, (handle, now));
 }
 
 /// Removes and returns a pending ack handle for `(platform, chat_id, message_id)`.
@@ -773,10 +797,11 @@ pub fn take_pending_ack(
     message_id: &str,
 ) -> Option<ImAckHandle> {
     let key = pending_ack_key(platform, chat_id, message_id);
-    pending_ack_registry()
+    let mut map = pending_ack_registry()
         .lock()
-        .ok()
-        .and_then(|mut map| map.remove(&key))
+        .unwrap_or_else(|e| e.into_inner());
+    let (handle, inserted_at) = map.remove(&key)?;
+    (Instant::now().saturating_duration_since(inserted_at) < PENDING_ACK_TTL).then_some(handle)
 }
 
 /// Trait abstracting IM platform ack-reaction add/remove hooks for production HTTP and tests.
@@ -2570,5 +2595,28 @@ mod tests {
                 "QQ reply_to_message_id `{bad_qq_id}` must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn pending_ack_registry_evicts_beyond_cap() {
+        let prefix = format!("ack-cap-{}", Uuid::new_v4().simple());
+        for i in 0..(MAX_PENDING_ACKS + 32) {
+            register_pending_ack(ImAckHandle {
+                platform: ImPlatform::Feishu,
+                channel_id: "ch-1".into(),
+                chat_id: format!("{prefix}-chat"),
+                message_id: format!("msg-{i}"),
+                reaction_id: None,
+                emoji: DEFAULT_ACK_EMOJI.into(),
+            });
+        }
+        let len = pending_ack_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            len <= MAX_PENDING_ACKS,
+            "pending_ack_registry len {len} exceeded cap {MAX_PENDING_ACKS}"
+        );
     }
 }

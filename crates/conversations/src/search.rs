@@ -104,20 +104,6 @@ pub fn extract_row_searchable_text(row: &TimelineRow) -> Option<(&'static str, S
 const FTS_ROWID_INDEX_META_CONV: &str = "__meta__";
 const FTS_ROWID_INDEX_META_ROW: &str = "backfilled_v1";
 
-async fn ensure_fts_rowid_index_on_conn(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS conversation_fts_rowids (
-            conversation_id TEXT NOT NULL,
-            row_id TEXT NOT NULL,
-            fts_rowid INTEGER NOT NULL,
-            PRIMARY KEY (conversation_id, row_id)
-        )",
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 async fn fts_rowid_index_is_backfilled(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
     let exists: i64 = sqlx::query_scalar(
         "SELECT EXISTS(
@@ -196,7 +182,6 @@ pub async fn delete_fts_row_on_conn(
     conversation_id: Uuid,
     row_id: &str,
 ) -> Result<(), sqlx::Error> {
-    ensure_fts_rowid_index_on_conn(&mut *conn).await?;
     let conv_id_str = conversation_id.to_string();
     let indexed_rowid: Option<i64> = sqlx::query_scalar(
         "SELECT fts_rowid FROM conversation_fts_rowids
@@ -287,7 +272,6 @@ pub async fn delete_from_index(
     conn: &mut SqliteConnection,
     conversation_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    ensure_fts_rowid_index_on_conn(&mut *conn).await?;
     let conv_id_str = conversation_id.to_string();
     let rowids: Vec<i64> = sqlx::query_scalar(
         "SELECT fts_rowid FROM conversation_fts_rowids WHERE conversation_id = ?",
@@ -601,7 +585,6 @@ pub async fn reindex_from_projection(
 pub async fn backfill_missing(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
     {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        ensure_fts_rowid_index_on_conn(&mut tx).await?;
         if !fts_rowid_index_is_backfilled(&mut tx).await? {
             // Remove any legacy duplicate (conversation_id, row_id) entries in
             // `conversation_fts` (keeping the newest rowid) so the companion
