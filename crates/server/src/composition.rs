@@ -550,6 +550,21 @@ impl HeadlessServer {
             pool.clone(),
             conversation_context.clone(),
         ));
+        tracked_tasks.push(tokio::spawn(async {
+            match tokio::task::spawn_blocking(
+                conversations::collaboration::prune_empty_legacy_space_dirs,
+            )
+            .await
+            {
+                Ok(pruned) if pruned > 0 => {
+                    tracing::info!(pruned, "pruned empty legacy space directories on startup");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "empty legacy space directory prune task failed");
+                }
+            }
+        }));
         if !config.desktop_mode {
             application::WorkflowStoreExecutionPort::with_conversations(
                 pool.clone(),

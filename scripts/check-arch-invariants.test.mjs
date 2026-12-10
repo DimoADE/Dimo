@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   checkExecutorsFreeze,
+  checkStabilityInvariants,
   runAllRules,
 } from "./check-arch-invariants.mjs";
 import { checkCatalog } from "./check-arch-catalog.mjs";
@@ -392,6 +393,51 @@ test("I5 hits executor spawn regressions and legacy Claude/Codex ACP profile shi
     assert.match(messages(violations), /CodingAgentInitialRequest/);
     assert.match(messages(violations), /claude-agent-acp/);
     assert.match(messages(violations), /codex-acp/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("I6 exhaustively flags stability redlines and ignores #[cfg(test)]", () => {
+  const rustPath = "crates/server/src/bad.rs";
+  const rustSource = [
+    "pub fn bad(m: &std::sync::Mutex<()>) {",
+    "    let _g = m.lock().unwrap();",
+    "    std::thread::sleep(std::time::Duration::from_millis(10));",
+    '    let _ = reqwest::get("http://example.com");',
+    "}",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    fn ok(m: &std::sync::Mutex<()>) {",
+    "        let _g = m.lock().unwrap();",
+    "    }",
+    "}",
+  ].join("\n");
+  const tsPath = "frontend/src/bad.ts";
+  const tsSource = [
+    "const leaked = new Set<HTMLElement>();",
+    "const obs = new MutationObserver(() => {});",
+    "obs.observe(document.body, { childList: true, subtree: true });",
+    ...Array.from({ length: 12 }, (_, i) => `export const v${i} = ${i};`),
+  ].join("\n");
+  const root = fixture({
+    [rustPath]: rustSource,
+    [tsPath]: tsSource,
+  });
+  try {
+    const { violations } = checkStabilityInvariants({
+      rootDir: root,
+      ratchet: {},
+      lineLimit: 10,
+    });
+    const text = messages(violations);
+    assert.equal(violations.length, 7, text);
+    assert.match(text, /锁 unwrap\(\)/);
+    assert.match(text, /std::thread::sleep/);
+    assert.match(text, /裸 reqwest 客户端/);
+    assert.match(text, /全局子树 MutationObserver/);
+    assert.match(text, /强引用 DOM Set/);
+    assert.match(text, /超过 10 行上限/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

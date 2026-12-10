@@ -143,8 +143,8 @@ pub async fn probe_provider(
     match provider {
         BuiltinConnectorProvider::GitHub => {
             gh_cli_installed = probe_gh_cli_installed().await;
-            if let Some(token) = read_local_github_token(gh_cli_installed).await {
-                if let Ok(Ok(label)) = tokio::time::timeout(
+            if let Some(token) = read_local_github_token(gh_cli_installed).await
+                && let Ok(Ok(label)) = tokio::time::timeout(
                     TOKEN_VERIFY_PROBE_TIMEOUT,
                     verify_provider_token(
                         oauth.http_client(),
@@ -154,9 +154,8 @@ pub async fn probe_provider(
                     ),
                 )
                 .await
-                {
-                    detected_account_label = Some(label);
-                }
+            {
+                detected_account_label = Some(label);
             }
         }
         BuiltinConnectorProvider::Slack => {
@@ -695,7 +694,7 @@ fn build_background_command(program: &str) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = cmd;
         cmd.creation_flags(CREATE_NO_WINDOW);
-        return cmd;
+        cmd
     }
     #[cfg(not(windows))]
     {

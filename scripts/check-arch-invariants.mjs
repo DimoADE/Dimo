@@ -10,6 +10,9 @@
 //   I5 执行器收口 — crates/executors is frozen to passive config + ScriptRequest;
 //                   coding-agent execution routes exclusively via agents::AgentRuntime
 //                   (ADR-0087 / docs/specs/agent-driver-engine.md §2.2.3)
+//   I6 稳定性红线 — guardrails against mutex poison panics, blocking sleeps, bare
+//                   reqwest clients, root subtree MutationObservers, strong DOM Sets,
+//                   and new >1,500-line production monoliths (maiden-skill)
 //
 // Gate Governance (maiden-skill / Anti-Bloat Rules):
 //   1. Exhaustive reporting (No Fail-Fast): every rule and file scan must
@@ -39,11 +42,15 @@ import {
   fileExists,
   formatLocation,
   lineOfIndex,
+  loadRatchet,
+  matchLines,
   readText,
   walkFiles,
 } from "./check-arch-shared.mjs";
 
 export const RULE_I5 = "I5";
+export const RULE_I6 = "I6";
+export const PROD_FILE_LINE_LIMIT = 1500;
 export const EXECUTORS_SUBDIR = "crates/executors/src/executors";
 export const EXECUTORS_ACTIONS_MOD = "crates/api-types/src/executor.rs";
 export const NATIVE_ENGINE_PROFILE_FILES = [
@@ -196,6 +203,205 @@ export function checkExecutorsFreeze({
   };
 }
 
+const RUST_LOCK_UNWRAP_PATTERN = /\.(?:lock|read|write)\(\)\.unwrap\(\)/g;
+const RUST_THREAD_SLEEP_PATTERN = /std::thread::sleep\s*\(/g;
+const SERVER_BARE_REQWEST_PATTERN = /reqwest::(?:get|Client::new)\s*\(/g;
+const FRONTEND_ROOT_SUBTREE_OBSERVER_PATTERN =
+  /\.observe\(\s*(?:document\.body|document\.documentElement|document)\b[^)]{0,200}subtree\s*:\s*true/gs;
+const FRONTEND_STRONG_DOM_SET_PATTERN =
+  /new\s+Set<\s*(?:HTML[A-Za-z]*Element|SVG[A-Za-z]*Element|Element)\b/g;
+
+function isRustTestFile(file) {
+  return /(?:^|\/)tests?(?:\/|_|\.rs$)|_tests?\.rs$|\/test_[^/]+\.rs$/.test(
+    file
+  );
+}
+
+function isTsTestFile(file) {
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$|\/__tests__\/|\.d\.ts$/.test(file);
+}
+
+function stripRustCfgTestAndLineComments(source) {
+  const cfgTestIndex = source.search(/^\s*#\[cfg\(test\)\]/m);
+  const prod = cfgTestIndex === -1 ? source : source.slice(0, cfgTestIndex);
+  return prod
+    .split("\n")
+    .map((line) => (line.trim().startsWith("//") ? "" : line))
+    .join("\n");
+}
+
+function checkRatchetedPattern({
+  file,
+  source,
+  pattern,
+  ratchetMap,
+  label,
+  guidance,
+  violations,
+  warnings,
+}) {
+  const matches = matchLines(source, pattern);
+  const allowed = ratchetMap.get(file) ?? 0;
+  if (matches.length > allowed) {
+    for (const match of matches.slice(allowed)) {
+      violations.push({
+        rule: RULE_I6,
+        file,
+        line: match.line,
+        message: `${label}超出稳定性红线（允许 ${allowed}，当前 ${matches.length}）：${guidance}`,
+      });
+    }
+  } else if (matches.length < allowed) {
+    warnings.push({
+      rule: RULE_I6,
+      file,
+      line: 0,
+      message: `${label}已降到 ${matches.length}（白名单 ${allowed}），可收紧 i6Stability ratchet`,
+    });
+  }
+  return matches.length;
+}
+
+const DEFAULT_I6_RATCHET = loadRatchet().i6Stability ?? {};
+
+export function checkStabilityInvariants({
+  rootDir,
+  ratchet = DEFAULT_I6_RATCHET,
+  lineLimit = PROD_FILE_LINE_LIMIT,
+} = {}) {
+  const violations = [];
+  const warnings = [];
+  const lockUnwrapRatchet = new Map(Object.entries(ratchet.lockUnwrap ?? {}));
+  const threadSleepRatchet = new Map(Object.entries(ratchet.threadSleep ?? {}));
+  const bareReqwestRatchet = new Map(Object.entries(ratchet.bareReqwest ?? {}));
+  const rootObserverRatchet = new Map(
+    Object.entries(ratchet.rootSubtreeObserver ?? {})
+  );
+  const strongDomSetRatchet = new Map(
+    Object.entries(ratchet.strongDomSet ?? {})
+  );
+  const oversizedAllowlist = new Set(ratchet.oversizedFiles ?? []);
+
+  const rustFiles = walkFiles(rootDir, "crates", ".rs").filter(
+    (file) => /\/src\//.test(file) && !isRustTestFile(file)
+  );
+  const tsFiles = [
+    ...walkFiles(rootDir, "frontend/src", ".ts"),
+    ...walkFiles(rootDir, "frontend/src", ".tsx"),
+    ...walkFiles(rootDir, "electron/src", ".ts"),
+    ...walkFiles(rootDir, "electron/src", ".tsx"),
+  ]
+    .filter((file) => !isTsTestFile(file))
+    .sort();
+
+  let lockUnwrapTotal = 0;
+  let threadSleepTotal = 0;
+  let bareReqwestTotal = 0;
+  let rootObserverTotal = 0;
+  let strongDomSetTotal = 0;
+  let oversizedTotal = 0;
+
+  for (const file of rustFiles) {
+    const raw = readText(rootDir, file);
+    const lineCount = raw.split("\n").length;
+    if (lineCount > lineLimit) {
+      oversizedTotal += 1;
+      if (!oversizedAllowlist.has(file)) {
+        violations.push({
+          rule: RULE_I6,
+          file,
+          line: lineLimit + 1,
+          message: `生产源文件达到 ${lineCount} 行（超过 ${lineLimit} 行上限），禁止新增巨石文件，请按职责拆分模块`,
+        });
+      }
+    }
+    const prod = stripRustCfgTestAndLineComments(raw);
+    lockUnwrapTotal += checkRatchetedPattern({
+      file,
+      source: prod,
+      pattern: RUST_LOCK_UNWRAP_PATTERN,
+      ratchetMap: lockUnwrapRatchet,
+      label: "锁 unwrap()",
+      guidance: "使用 unwrap_or_else(|e| e.into_inner()) 或显式错误处理避免毒锁雪崩",
+      violations,
+      warnings,
+    });
+    threadSleepTotal += checkRatchetedPattern({
+      file,
+      source: prod,
+      pattern: RUST_THREAD_SLEEP_PATTERN,
+      ratchetMap: threadSleepRatchet,
+      label: "std::thread::sleep",
+      guidance: "异步路径禁止阻塞 Tokio worker，请使用 tokio::time::sleep 或专用阻塞线程",
+      violations,
+      warnings,
+    });
+    if (file.startsWith("crates/server/src/")) {
+      bareReqwestTotal += checkRatchetedPattern({
+        file,
+        source: prod,
+        pattern: SERVER_BARE_REQWEST_PATTERN,
+        ratchetMap: bareReqwestRatchet,
+        label: "裸 reqwest 客户端",
+        guidance: "请复用 crate::http_client 共享连接池客户端并显式配置超时",
+        violations,
+        warnings,
+      });
+    }
+  }
+
+  for (const file of tsFiles) {
+    const raw = readText(rootDir, file);
+    const lineCount = raw.split("\n").length;
+    if (lineCount > lineLimit) {
+      oversizedTotal += 1;
+      if (!oversizedAllowlist.has(file)) {
+        violations.push({
+          rule: RULE_I6,
+          file,
+          line: lineLimit + 1,
+          message: `生产源文件达到 ${lineCount} 行（超过 ${lineLimit} 行上限），禁止新增巨石文件，请按职责拆分模块`,
+        });
+      }
+    }
+    rootObserverTotal += checkRatchetedPattern({
+      file,
+      source: raw,
+      pattern: FRONTEND_ROOT_SUBTREE_OBSERVER_PATTERN,
+      ratchetMap: rootObserverRatchet,
+      label: "全局子树 MutationObserver",
+      guidance: "禁止对 document/document.body 挂载 subtree: true 全树监听，请收窄观察根节点或事件驱动",
+      violations,
+      warnings,
+    });
+    strongDomSetTotal += checkRatchetedPattern({
+      file,
+      source: raw,
+      pattern: FRONTEND_STRONG_DOM_SET_PATTERN,
+      ratchetMap: strongDomSetRatchet,
+      label: "强引用 DOM Set",
+      guidance: "请改用 WeakSet<Element> 避免 Detached DOM 节点泄漏",
+      violations,
+      warnings,
+    });
+  }
+
+  return {
+    violations,
+    warnings,
+    metrics: {
+      rustFiles: rustFiles.length,
+      tsFiles: tsFiles.length,
+      lockUnwrap: lockUnwrapTotal,
+      threadSleep: threadSleepTotal,
+      bareReqwest: bareReqwestTotal,
+      rootObservers: rootObserverTotal,
+      strongDomSets: strongDomSetTotal,
+      oversizedFiles: oversizedTotal,
+    },
+  };
+}
+
 export const RULES = [
   {
     id: "I1",
@@ -221,6 +427,11 @@ export const RULES = [
     id: RULE_I5,
     title: "执行器收口（crates/executors 禁止编码 Agent 执行路径）",
     run: checkExecutorsFreeze,
+  },
+  {
+    id: RULE_I6,
+    title: "稳定性红线（毒锁 / 阻塞 sleep / 裸 HTTP / 全树监听 / 巨石文件）",
+    run: checkStabilityInvariants,
   },
 ];
 

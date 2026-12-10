@@ -3252,24 +3252,28 @@ impl BotRuntime {
                 target_dirs.push(dir);
             }
         };
-        if let Some(ws) = workspace.as_ref() {
-            if let Some(container_ref) = ws.container_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let container_path = PathBuf::from(container_ref);
-                if let Some(agent_dir) = ws
-                    .agent_working_dir
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let agent_path = PathBuf::from(agent_dir);
-                    if agent_path.is_absolute() {
-                        push_dir(agent_path);
-                    } else {
-                        push_dir(container_path.join(agent_path));
-                    }
+        if let Some(ws) = workspace.as_ref()
+            && let Some(container_ref) = ws
+                .container_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let container_path = PathBuf::from(container_ref);
+            if let Some(agent_dir) = ws
+                .agent_working_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let agent_path = PathBuf::from(agent_dir);
+                if agent_path.is_absolute() {
+                    push_dir(agent_path);
+                } else {
+                    push_dir(container_path.join(agent_path));
                 }
-                push_dir(container_path);
             }
+            push_dir(container_path);
         }
         push_dir(fallback_working_dir.to_path_buf());
 
