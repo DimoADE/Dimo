@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   IPC_CHANNELS,
+  SIDECAR_EXITED_EVENT,
   SIDECAR_READY_EVENT,
   SIDECAR_RESTARTED_EVENT,
   type ElectronPublicBackendInfo,
@@ -73,6 +74,23 @@ interface ExposedBridge {
       protocol_version: string;
       capabilities: string[];
     }>;
+    fetchPluginArtifact: (urlOrPath: string) => Promise<
+      | {
+          ok: true;
+          status: number;
+          text: string;
+          contentType?: string;
+          incarnation?: string;
+        }
+      | {
+          ok: false;
+          status?: number;
+          code: string;
+          message: string;
+          retryable: boolean;
+          incarnation?: string;
+        }
+    >;
   };
 }
 
@@ -327,5 +345,184 @@ describe('Preload scoped closure security & direct data-plane RPC', () => {
     });
     expect('token' in restarted).toBe(false);
     expect(JSON.stringify(restarted)).not.toContain('secret-3');
+  });
+
+  it('aborts in-flight direct calls and clears backend on SIDECAR_EXITED_EVENT with willRestart: true until SIDECAR_RESTARTED_EVENT arrives', async () => {
+    const SECRET_OLD = 'old-incarnation-secret-token-value';
+    const SECRET_NEW = 'new-incarnation-secret-token-value';
+    const bridge = await loadPreloadBridge({
+      platform: 'win32',
+      windowLabel: 'main',
+      appVersion: '0.5.5',
+      gpuMode: 'hardware',
+      sidecarStatus: 'running',
+      backend: {
+        baseUrl: 'https://127.0.0.1:41240',
+        wsUrl: 'wss://127.0.0.1:41240/api/v1/ws',
+        token: SECRET_OLD,
+        incarnation: 'inc-old',
+        protocolMode: 'h2-tls',
+        effectiveScheme: 'https',
+      },
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://127.0.0.1:41240/')) {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ operation_id: 'op-new', data: { ok: true } }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-dimo-incarnation': 'inc-new',
+          },
+        })
+      );
+    }) as typeof fetch;
+
+    const inFlight = bridge.hostRpc.call({
+      command: 'get_projects',
+      requestId: 'req-inflight-1',
+      incarnation: 'inc-old',
+    });
+    await Promise.resolve();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    const eventsListener = ipcMocks.onListeners.get(IPC_CHANNELS.EVENTS_MESSAGE)!;
+    eventsListener(
+      {},
+      {
+        event: SIDECAR_EXITED_EVENT,
+        payload: { willRestart: true, attempt: 1, maxAttempts: 5 },
+      }
+    );
+
+    // Backend must be cleared immediately and in-flight call must abort with stale_incarnation.
+    expect(bridge.backend).toBeUndefined();
+    expect(bridge.getBackend()).toBeUndefined();
+    expect(capturedSignal?.aborted).toBe(true);
+    await expect(inFlight).resolves.toMatchObject({
+      ok: false,
+      code: 'stale_incarnation',
+      retryable: true,
+    });
+
+    // Direct preload calls during restart return sidecar_unavailable (caller parks on readyWaiters).
+    const duringRestart = await bridge.hostRpc.call({ command: 'get_projects' });
+    expect(duringRestart).toMatchObject({
+      ok: false,
+      code: 'sidecar_unavailable',
+      retryable: true,
+    });
+
+    // Once SIDECAR_RESTARTED_EVENT installs the replacement backend, calls succeed against the new incarnation.
+    eventsListener(
+      {},
+      {
+        event: SIDECAR_RESTARTED_EVENT,
+        payload: {
+          backend: {
+            baseUrl: 'https://127.0.0.1:41241',
+            wsUrl: 'wss://127.0.0.1:41241/api/v1/ws',
+            token: SECRET_NEW,
+            incarnation: 'inc-new',
+            protocolMode: 'h2-tls',
+            effectiveScheme: 'https',
+          },
+          attempt: 1,
+        },
+      }
+    );
+    expect(bridge.backend?.incarnation).toBe('inc-new');
+    const recovered = await bridge.hostRpc.call({
+      command: 'get_projects',
+      incarnation: 'inc-new',
+    });
+    expect(recovered).toMatchObject({
+      ok: true,
+      status: 200,
+      incarnation: 'inc-new',
+    });
+  });
+
+  it('fetches authenticated runtime plugin artifacts via hostRpc.fetchPluginArtifact without exposing bearer tokens and blocks unsafe targets', async () => {
+    const SECRET = 'plugin-artifact-secret-token-value';
+    const bridge = await loadPreloadBridge({
+      platform: 'win32',
+      windowLabel: 'main',
+      appVersion: '0.5.5',
+      gpuMode: 'hardware',
+      sidecarStatus: 'running',
+      backend: {
+        baseUrl: 'https://127.0.0.1:41250',
+        wsUrl: 'wss://127.0.0.1:41250/api/v1/ws',
+        token: SECRET,
+        incarnation: 'inc-art',
+        protocolMode: 'h2-tls',
+        effectiveScheme: 'https',
+      },
+    });
+
+    const fetched: Array<{ url: string; auth?: string }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      fetched.push({ url: String(input), auth: headers.Authorization });
+      return new Response('export const pluginOk = true;\n', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'x-dimo-incarnation': 'inc-art',
+        },
+      });
+    }) as typeof fetch;
+
+    // Supports http://127.0.0.1:<same-port> URLs (normalizing to pinned conn.baseUrl) and relative paths.
+    const fromHttpUrl = await bridge.hostRpc.fetchPluginArtifact(
+      'http://127.0.0.1:41250/api/v1/plugin-artifacts/demo.plugin/app/main.js?v=1'
+    );
+    expect(fromHttpUrl).toEqual({
+      ok: true,
+      status: 200,
+      text: 'export const pluginOk = true;\n',
+      contentType: 'text/javascript; charset=utf-8',
+      incarnation: 'inc-art',
+    });
+    expect(fetched[0]).toEqual({
+      url: 'https://127.0.0.1:41250/api/v1/plugin-artifacts/demo.plugin/app/main.js?v=1',
+      auth: `Bearer ${SECRET}`,
+    });
+
+    const fromRelative = await bridge.hostRpc.fetchPluginArtifact(
+      '/api/v1/plugin-artifacts/demo.plugin/app/chunk.js'
+    );
+    expect(fromRelative).toMatchObject({ ok: true, status: 200 });
+    expect(fetched[1]?.url).toBe(
+      'https://127.0.0.1:41250/api/v1/plugin-artifacts/demo.plugin/app/chunk.js'
+    );
+
+    // Rejects remote origins, different loopback ports, non-artifact API routes, and traversal.
+    for (const unsafe of [
+      'https://evil.example/api/v1/plugin-artifacts/demo/main.js',
+      'http://127.0.0.1:9999/api/v1/plugin-artifacts/demo/main.js',
+      '/api/v1/capabilities',
+      '/api/v1/plugin-artifacts/demo/../../secret.txt',
+      'https://127.0.0.1:41250/api/v1/call/get_projects',
+    ]) {
+      const rejected = await bridge.hostRpc.fetchPluginArtifact(unsafe);
+      expect(rejected).toMatchObject({
+        ok: false,
+        status: 400,
+        code: 'bad_request',
+      });
+    }
+    expect(fetched).toHaveLength(2);
   });
 });

@@ -86,13 +86,13 @@ const STATIC_ASSET_EXTENSIONS = new Set([
  */
 export const APP_CONTENT_SECURITY_POLICY = [
   "default-src 'self' dimo-app://localhost",
-  "script-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* blob: 'wasm-unsafe-eval'",
-  "style-src 'self' dimo-app://localhost http://127.0.0.1:* http://localhost:* 'unsafe-inline'",
+  "script-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* blob: 'wasm-unsafe-eval'",
+  "style-src 'self' dimo-app://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* 'unsafe-inline'",
   "img-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* https: http: data: blob:",
   "media-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* https: data: blob:",
-  "font-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* data:",
+  "font-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* data:",
   "connect-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss: http: ws: blob: data:",
-  "worker-src 'self' dimo-app://localhost http://127.0.0.1:* http://localhost:* blob:",
+  "worker-src 'self' dimo-app://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* blob:",
   "frame-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* https: http: blob: data:",
   "object-src 'none'",
   "base-uri 'self'",

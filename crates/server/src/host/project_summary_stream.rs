@@ -23,7 +23,10 @@ use serde_json::Value;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::domains::{ServerApplicationDomains, internal_error, serialize};
+use crate::{
+    domains::{ServerApplicationDomains, internal_error, serialize},
+    host::events::{SharedHostEvent, TopicSubscription},
+};
 
 /// Host event bus channel for aggregated project summary snapshots and deltas.
 /// Uses the registered `projects-stream` prefix with `:summaries` suffix so
@@ -342,18 +345,47 @@ pub(crate) async fn subscribe_project_summaries(
     })
 }
 
+/// Topic prefixes watched by the project summary aggregator so it stays on
+/// `HostEventBus`'s zero-copy `Arc<str>` topic-partitioned fast path instead of
+/// attaching a global `subscribe()` receiver.
+const SUMMARY_INVALIDATION_TOPICS: [&str; 7] = [
+    "projects-stream",
+    "desktop-session-attention",
+    "conversation-events",
+    "workspace-sessions-changed",
+    "project-workspaces-stream",
+    "session-workspace-switched",
+    "execution-processes-stream",
+];
+
+async fn recv_summary_topic(
+    subs: &mut [TopicSubscription; 7],
+) -> Result<SharedHostEvent, tokio::sync::broadcast::error::RecvError> {
+    let [s0, s1, s2, s3, s4, s5, s6] = subs;
+    tokio::select! {
+        r = s0.recv() => r,
+        r = s1.recv() => r,
+        r = s2.recv() => r,
+        r = s3.recv() => r,
+        r = s4.recv() => r,
+        r = s5.recv() => r,
+        r = s6.recv() => r,
+    }
+}
+
 async fn run_project_summary_publisher(
     domains: ServerApplicationDomains,
     mut last_summaries: Vec<ProjectSummaryEntry>,
 ) {
-    let mut bus_rx = domains.events.subscribe();
+    let mut topic_subs =
+        SUMMARY_INVALIDATION_TOPICS.map(|topic| domains.events.subscribe_topic(topic));
     let mut safety_ticker = tokio::time::interval(SUMMARY_SAFETY_POLL_INTERVAL);
     safety_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = false;
 
     loop {
         tokio::select! {
-            recv = bus_rx.recv() => {
+            recv = recv_summary_topic(&mut topic_subs) => {
                 match recv {
                     Ok(event) => {
                         if is_summary_invalidation_channel(&event.channel) {
@@ -381,7 +413,9 @@ async fn run_project_summary_publisher(
 
         // Coalesce bursts of rapid conversation / workspace events before querying.
         tokio::time::sleep(SUMMARY_COALESCE_DELAY).await;
-        while bus_rx.try_recv().is_ok() {}
+        for sub in &mut topic_subs {
+            while sub.try_recv().is_ok() {}
+        }
         dirty = false;
 
         if !domains.events.has_subscribers() {
@@ -635,5 +669,41 @@ mod tests {
         let decoded: ProjectSummariesEvent =
             serde_json::from_value(event.payload).expect("valid summary event");
         assert_eq!(decoded, snapshot);
+    }
+
+    #[tokio::test]
+    async fn summary_topic_subscriptions_stay_on_zero_copy_topic_path() {
+        let bus = HostEventBus::new();
+        let mut subs = SUMMARY_INVALIDATION_TOPICS.map(|topic| bus.subscribe_topic(topic));
+        assert_eq!(bus.active_topic_count(), SUMMARY_INVALIDATION_TOPICS.len());
+
+        let conv_id = Uuid::new_v4();
+        bus.emit(
+            format!("conversation-events:{conv_id}"),
+            serde_json::json!({ "kind": "rowOps" }),
+        );
+        let received = tokio::time::timeout(Duration::from_millis(50), recv_summary_topic(&mut subs))
+            .await
+            .expect("topic delivery timeout")
+            .expect("topic delivery ok");
+        assert!(is_summary_invalidation_channel(&received.channel));
+
+        // Unrelated channels (e.g. logs://appended) never wake summary topic subscriptions.
+        bus.emit("logs://appended", serde_json::json!({ "line": "noisy" }));
+        for sub in &mut subs {
+            assert!(sub.try_recv().is_err());
+        }
+
+        // Self-channel projects-stream:summaries is filtered out to prevent feedback loops.
+        bus.emit(PROJECT_SUMMARIES_CHANNEL, serde_json::json!({ "kind": "delta" }));
+        let self_event =
+            tokio::time::timeout(Duration::from_millis(50), recv_summary_topic(&mut subs))
+                .await
+                .expect("self topic delivery timeout")
+                .expect("self topic delivery ok");
+        assert!(!is_summary_invalidation_channel(&self_event.channel));
+
+        drop(subs);
+        assert_eq!(bus.active_topic_count(), 0);
     }
 }

@@ -1,20 +1,8 @@
 import { getBackendTransport } from '@/lib/transport';
 
-interface ElectronBackendInfo {
-  baseUrl?: string;
-  token?: string;
-}
-
-type ElectronDesktopWindow = Window & {
-  dimoDesktop?: {
-    backend?: ElectronBackendInfo;
-    getBackend?: () => ElectronBackendInfo | undefined;
-  };
-};
-
-function readElectronBackend(): { baseUrl: string; token: string } | null {
+function readElectronBackend(): { baseUrl: string } | null {
   if (typeof window === 'undefined') return null;
-  const desktop = (window as ElectronDesktopWindow).dimoDesktop;
+  const desktop = window.dimoDesktop;
   if (!desktop) return null;
   const info =
     typeof desktop.getBackend === 'function'
@@ -23,13 +11,10 @@ function readElectronBackend(): { baseUrl: string; token: string } | null {
   if (
     info &&
     typeof info.baseUrl === 'string' &&
-    info.baseUrl.trim().length > 0 &&
-    typeof info.token === 'string' &&
-    info.token.trim().length > 0
+    info.baseUrl.trim().length > 0
   ) {
     return {
       baseUrl: info.baseUrl.replace(/\/+$/, ''),
-      token: info.token,
     };
   }
   return null;
@@ -90,12 +75,29 @@ export async function hostRequestJson<T>(
     }
   }
 
+  const hostRpc =
+    typeof window !== 'undefined' ? window.dimoDesktop?.hostRpc : undefined;
+  if (typeof hostRpc?.requestJson === 'function') {
+    const response = await hostRpc.requestJson({
+      path,
+      method: init?.method,
+      body: init?.body,
+      timeoutMs: init?.timeoutMs,
+    });
+    if (!response.ok) {
+      throw new Error(
+        response.message || `HTTP ${response.status ?? 'error'}`
+      );
+    }
+    if (!response.bodyText.trim()) {
+      return undefined as T;
+    }
+    return JSON.parse(response.bodyText) as T;
+  }
+
   const desktopBackend = readElectronBackend();
   const baseUrl = desktopBackend ? desktopBackend.baseUrl : '';
   const headers: Record<string, string> = {};
-  if (desktopBackend?.token) {
-    headers.Authorization = `Bearer ${desktopBackend.token}`;
-  }
   if (init?.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }

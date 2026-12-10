@@ -1,4 +1,5 @@
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const PLUGIN_ARTIFACT_PREFIX = '/api/v1/plugin-artifacts/';
 
 const RELATIVE_STATIC_IMPORT_RE =
   /(\b(?:import|export)\b[^'"\n;]*?\bfrom\s*)(['"])(\.\.?\/[^'"]+)\2/g;
@@ -6,13 +7,15 @@ const RELATIVE_SIDE_EFFECT_IMPORT_RE = /(\bimport\s*)(['"])(\.\.?\/[^'"]+)\2/g;
 const RELATIVE_DYNAMIC_IMPORT_RE =
   /(\bimport\s*\(\s*)(['"])(\.\.?\/[^'"]+)\2(\s*\))/g;
 
+function resolveUrlBase(): string {
+  return typeof window !== 'undefined' && window.location?.href
+    ? window.location.href
+    : 'http://localhost/';
+}
+
 export function isLoopbackOrLocalEsmUrl(entryUrl: string): boolean {
   try {
-    const base =
-      typeof window !== 'undefined' && window.location?.href
-        ? window.location.href
-        : 'http://localhost/';
-    const parsed = new URL(entryUrl, base);
+    const parsed = new URL(entryUrl, resolveUrlBase());
     if (parsed.protocol === 'blob:') {
       return true;
     }
@@ -23,9 +26,21 @@ export function isLoopbackOrLocalEsmUrl(entryUrl: string): boolean {
       return true;
     }
     return (
-      parsed.protocol === 'http:' &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
       LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
     );
+  } catch {
+    return false;
+  }
+}
+
+export function isPluginArtifactEsmUrl(entryUrl: string): boolean {
+  if (!isLoopbackOrLocalEsmUrl(entryUrl)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(entryUrl, resolveUrlBase());
+    return parsed.pathname.startsWith(PLUGIN_ARTIFACT_PREFIX);
   } catch {
     return false;
   }
@@ -76,34 +91,22 @@ export async function loadEsmUrlModule(
   const importModule =
     options.importModule ??
     ((url: string) => import(/* @vite-ignore */ url) as Promise<unknown>);
+  const createBlobUrl =
+    options.createBlobUrl ??
+    (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? (code: string) =>
+          URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+      : undefined);
+  const revokeBlobUrl =
+    options.revokeBlobUrl ??
+    (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function'
+      ? (url: string) => URL.revokeObjectURL(url)
+      : undefined);
 
-  try {
-    return await importModule(entryUrl);
-  } catch (directError) {
-    const fetchImpl =
-      options.fetchImpl ??
-      (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
-    const createBlobUrl =
-      options.createBlobUrl ??
-      (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-        ? (code: string) =>
-            URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
-        : undefined);
-    const revokeBlobUrl =
-      options.revokeBlobUrl ??
-      (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function'
-        ? (url: string) => URL.revokeObjectURL(url)
-        : undefined);
-
-    if (!fetchImpl || !createBlobUrl || !isLoopbackOrLocalEsmUrl(entryUrl)) {
-      throw directError;
+  const importViaBlob = async (rawCode: string): Promise<unknown> => {
+    if (!createBlobUrl) {
+      throw new Error('Blob URL creation is unavailable in this runtime');
     }
-
-    const response = await fetchImpl(entryUrl);
-    if (!response.ok) {
-      throw directError;
-    }
-    const rawCode = await response.text();
     const rewritten = rewriteRelativeEsmSpecifiers(
       options.rewriteBareImports(rawCode),
       entryUrl
@@ -115,5 +118,44 @@ export async function loadEsmUrlModule(
     } finally {
       revokeBlobUrl?.(blobUrl);
     }
+  };
+
+  // In Electron Desktop, `/api/v1/plugin-artifacts/` requires a bearer token
+  // held exclusively inside the isolated Preload closure. Fetch via
+  // `hostRpc.fetchPluginArtifact` directly so modules load without 401s or
+  // exposing `DIMO_DESKTOP_TOKEN` to `window`.
+  const fetchPluginArtifact =
+    !options.fetchImpl &&
+    typeof window !== 'undefined' &&
+    typeof window.dimoDesktop?.hostRpc?.fetchPluginArtifact === 'function'
+      ? window.dimoDesktop.hostRpc.fetchPluginArtifact
+      : undefined;
+  if (fetchPluginArtifact && createBlobUrl && isPluginArtifactEsmUrl(entryUrl)) {
+    const artifact = await fetchPluginArtifact(entryUrl);
+    if (!artifact.ok) {
+      throw new Error(
+        `Failed to fetch plugin artifact "${entryUrl}": ${artifact.message}`
+      );
+    }
+    return importViaBlob(artifact.text);
+  }
+
+  try {
+    return await importModule(entryUrl);
+  } catch (directError) {
+    const fetchImpl =
+      options.fetchImpl ??
+      (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
+
+    if (!fetchImpl || !createBlobUrl || !isLoopbackOrLocalEsmUrl(entryUrl)) {
+      throw directError;
+    }
+
+    const response = await fetchImpl(entryUrl);
+    if (!response.ok) {
+      throw directError;
+    }
+    const rawCode = await response.text();
+    return importViaBlob(rawCode);
   }
 }

@@ -194,6 +194,36 @@ struct GatewayState {
     secret_vault: Arc<SecretVault>,
 }
 
+/// Registers the active product MCP gateway state without binding a standalone TCP listener
+/// or spawning a detached `axum::serve` task. Requests are served through the single main
+/// server port under `/api/v1/product-mcp` once [`bind_main_port_base`] populates the base URL.
+#[allow(clippy::too_many_arguments)]
+pub fn register_product_mcp_gateway(
+    listener: Arc<DelegationListener>,
+    tokens: Arc<TokenRegistry>,
+    gate: Arc<OfficialMcpRuntime>,
+    sessions: Arc<dyn ProductMcpSessionLookup>,
+    command_host: ProductMcpCommandHost,
+    orchestration: Option<Arc<OrchestrationService>>,
+    secret_vault: Arc<SecretVault>,
+) {
+    let state = GatewayState {
+        listener,
+        tokens,
+        gate,
+        sessions,
+        command_host,
+        orchestration,
+        bot_tools: global_bot_mcp_tools_host(),
+        bot_sessions: global_bot_session_tokens(),
+        browser_tools: global_browser_mcp_tools_host(),
+        secret_vault,
+    };
+    *active_product_mcp_state_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(state);
+}
+
 pub async fn start_product_mcp_gateway(
     listener: Arc<DelegationListener>,
     tokens: Arc<TokenRegistry>,

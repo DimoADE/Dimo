@@ -307,16 +307,16 @@ describe('dimo-app:// CSP & dimo-asset:// CORS/OPTIONS protocol handlers', () =>
       APP_CONTENT_SECURITY_POLICY
     );
     expect(APP_CONTENT_SECURITY_POLICY).toContain(
-      "script-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* blob: 'wasm-unsafe-eval'"
+      "script-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* blob: 'wasm-unsafe-eval'"
     );
     expect(APP_CONTENT_SECURITY_POLICY).toContain(
-      "style-src 'self' dimo-app://localhost http://127.0.0.1:* http://localhost:* 'unsafe-inline'"
+      "style-src 'self' dimo-app://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* 'unsafe-inline'"
     );
     expect(APP_CONTENT_SECURITY_POLICY).toContain(
-      "font-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* http://localhost:* data:"
+      "font-src 'self' dimo-app://localhost dimo-asset://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* data:"
     );
     expect(APP_CONTENT_SECURITY_POLICY).toContain(
-      "worker-src 'self' dimo-app://localhost http://127.0.0.1:* http://localhost:* blob:"
+      "worker-src 'self' dimo-app://localhost http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* blob:"
     );
     expect(APP_CONTENT_SECURITY_POLICY).toContain("object-src 'none'");
     expect(APP_CONTENT_SECURITY_POLICY).not.toContain("'unsafe-eval'");

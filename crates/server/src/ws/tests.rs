@@ -537,3 +537,215 @@ async fn push_revocation_signal_wakes_immediately_without_polling() {
         .expect("revocation channel open");
     assert!(start.elapsed() < Duration::from_millis(20));
 }
+
+#[test]
+fn durable_wake_target_matches_workflow_run_and_conversation_accurately() {
+    let conv_a = uuid::Uuid::new_v4();
+    let conv_b = uuid::Uuid::new_v4();
+    let run_a = uuid::Uuid::new_v4();
+    let run_b = uuid::Uuid::new_v4();
+
+    let conv_sub = ActiveSubscription::Conversation {
+        conversation_id: ConversationId::from_uuid(conv_a),
+        after_sequence: 0,
+    };
+    let run_sub = ActiveSubscription::WorkflowRun {
+        run_id: run_a,
+        after_sequence: 0,
+    };
+    let host_sub = ActiveSubscription::HostEvent {
+        channel: "theme-changed".to_string(),
+        after_sequence: 0,
+        exact: false,
+    };
+
+    assert!(matches_durable_wake_target(
+        &conv_sub,
+        DurableWakeTarget::Conversation(conv_a)
+    ));
+    assert!(!matches_durable_wake_target(
+        &conv_sub,
+        DurableWakeTarget::Conversation(conv_b)
+    ));
+    assert!(!matches_durable_wake_target(
+        &conv_sub,
+        DurableWakeTarget::WorkflowRun(run_a)
+    ));
+    assert!(matches_durable_wake_target(
+        &conv_sub,
+        DurableWakeTarget::All
+    ));
+
+    assert!(matches_durable_wake_target(
+        &run_sub,
+        DurableWakeTarget::WorkflowRun(run_a)
+    ));
+    assert!(!matches_durable_wake_target(
+        &run_sub,
+        DurableWakeTarget::WorkflowRun(run_b)
+    ));
+    assert!(!matches_durable_wake_target(
+        &run_sub,
+        DurableWakeTarget::Conversation(conv_a)
+    ));
+    assert!(matches_durable_wake_target(
+        &run_sub,
+        DurableWakeTarget::All
+    ));
+
+    assert!(!matches_durable_wake_target(
+        &host_sub,
+        DurableWakeTarget::All
+    ));
+}
+
+#[tokio::test]
+async fn sqlite_commit_hook_wakes_durable_ws_subscription_without_polling_delay() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use db::models::conversation_event::{AppendConversationEvent, ConversationEventRecord};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as ClientMessage, client::IntoClientRequest, http::HeaderValue},
+    };
+
+    let data_dir = tempfile::tempdir().expect("temp data dir");
+    let desktop_token = "desktop-durable-wake-token-with-at-least-32-bytes";
+    let headless = crate::HeadlessServer::bootstrap(
+        crate::ServerBootstrapConfig::new(data_dir.path())
+            .with_desktop_mode(true)
+            .with_desktop_token(crate::ServerToken::new(desktop_token))
+            .with_autostart_web_service(false),
+    )
+    .await
+    .expect("bootstrap desktop headless server");
+
+    // Verify durable commit-hook producer is registered (so live_ticker uses 30s safety interval).
+    assert!(headless.domains().events.has_durable_wake_producer());
+
+    let app = headless.runtime().router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let mut request = format!("ws://{address}/api/v1/ws")
+        .into_client_request()
+        .expect("request");
+    let encoded = URL_SAFE_NO_PAD.encode(desktop_token);
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_str(&format!("dimo.v1, dimo.token.{encoded}")).expect("protocol"),
+    );
+    let (mut socket, _) = connect_async(request).await.expect("websocket connect");
+
+    // Create a minimal conversation session row so foreign keys stay satisfied.
+    let project_id = uuid::Uuid::new_v4();
+    let task_id = uuid::Uuid::new_v4();
+    let workspace_id = uuid::Uuid::new_v4();
+    let conversation_id = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects (id, name) VALUES (?, ?)")
+        .bind(project_id)
+        .bind("Wake Test Project")
+        .execute(headless.pool())
+        .await
+        .expect("insert project");
+    sqlx::query("INSERT INTO tasks (id, project_id, title, status) VALUES (?, ?, ?, 'todo')")
+        .bind(task_id)
+        .bind(project_id)
+        .bind("Wake Test Task")
+        .execute(headless.pool())
+        .await
+        .expect("insert task");
+    sqlx::query("INSERT INTO workspaces (id, task_id, branch) VALUES (?, ?, 'main')")
+        .bind(workspace_id)
+        .bind(task_id)
+        .execute(headless.pool())
+        .await
+        .expect("insert workspace");
+    sqlx::query("INSERT INTO sessions (id, workspace_id, executor) VALUES (?, ?, 'CODEX')")
+        .bind(conversation_id)
+        .bind(workspace_id)
+        .execute(headless.pool())
+        .await
+        .expect("insert session");
+
+    let subscription_id = SubscriptionId::new();
+    socket
+        .send(ClientMessage::Text(
+            serde_json::to_string(&SubscriptionClientMessage::Attach {
+                request: remote_protocol::SubscriptionRequest {
+                    subscription_id,
+                    resource: SubscriptionResource::Conversation {
+                        conversation_id: ConversationId::from_uuid(conversation_id),
+                        after_sequence: 0,
+                    },
+                },
+            })
+            .expect("attach")
+            .into(),
+        ))
+        .await
+        .expect("send attach");
+
+    for _ in 0..3 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("bootstrap timeout")
+            .expect("socket open")
+            .expect("valid frame");
+        let msg: SubscriptionServerMessage =
+            serde_json::from_slice(&frame.into_data()).expect("parse server msg");
+        if matches!(msg, SubscriptionServerMessage::Live { .. }) {
+            break;
+        }
+    }
+
+    // Directly append to SQLite without calling HostRowOpPublisher: the SQLite
+    // commit hook must wake the WS subscriber far below the 30s fallback cadence.
+    let started = tokio::time::Instant::now();
+    ConversationEventRecord::append(
+        headless.pool(),
+        AppendConversationEvent {
+            id: uuid::Uuid::new_v4(),
+            conversation_id,
+            turn_id: None,
+            binding_id: None,
+            connection_id: None,
+            prompt_id: None,
+            source: "host",
+            event_kind: "commit_hook_wake_probe",
+            normalized_json: r#"{"kind":"commit_hook_wake_probe"}"#,
+            raw_json: None,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .expect("direct sqlite append");
+
+    let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("durable commit hook must wake WS within 2s (not 30s fallback)")
+        .expect("socket open")
+        .expect("valid frame");
+    let msg: SubscriptionServerMessage =
+        serde_json::from_slice(&frame.into_data()).expect("parse wake event");
+    assert!(
+        matches!(
+            msg,
+            SubscriptionServerMessage::Event {
+                subscription_id: id,
+                ref event,
+            } if id == subscription_id && event.kind == "commit_hook_wake_probe"
+        ),
+        "expected commit_hook_wake_probe event, got {msg:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "durable commit wake took {:?}, expected sub-second push",
+        started.elapsed()
+    );
+
+    server.abort();
+    drop(headless);
+}

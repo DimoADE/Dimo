@@ -7,6 +7,7 @@ import {
 import {
   getDesktopShell,
   hasElectronDesktopRuntime,
+  type ElectronBackendConnectionInfo,
   type ElectronHostRpcBridge,
   type ElectronSidecarStatus,
 } from '@/lib/desktopShell';
@@ -55,76 +56,7 @@ const SHELL_ONLY_EVENTS = new Set<string>([
 ]);
 const DUAL_BUS_EVENTS = new Set<string>(['theme-changed']);
 
-export interface ElectronPublicBackendConnectionInfo {
-  baseUrl: string;
-  wsUrl?: string;
-  /** Optional for legacy test mocks; real Electron Preload NEVER exposes raw tokens. */
-  token?: string;
-  incarnation?: string;
-  protocolMode?: 'h2-tls' | 'http1-fallback' | 'http1-legacy';
-  effectiveScheme?: 'https' | 'http';
-  dataDir?: string;
-}
-
-type ExtendedElectronHostRpcBridge = Omit<ElectronHostRpcBridge, 'call'> & {
-  call(request: {
-    command: string;
-    args?: Record<string, unknown>;
-    operationId?: string;
-    requestId?: string;
-    timeoutMs?: number;
-    incarnation?: string;
-  }): Promise<
-    | { ok: true; status: number; bodyText: string; incarnation?: string }
-    | {
-        ok: false;
-        status?: number;
-        code: string;
-        message: string;
-        retryable: boolean;
-        operationId?: string;
-        details?: unknown;
-        incarnation?: string;
-      }
-  >;
-  requestJson?(request: {
-    path: string;
-    method?: string;
-    body?: unknown;
-    timeoutMs?: number;
-    incarnation?: string;
-  }): Promise<
-    | { ok: true; status: number; bodyText: string; incarnation?: string }
-    | {
-        ok: false;
-        status?: number;
-        code: string;
-        message: string;
-        retryable: boolean;
-        details?: unknown;
-        incarnation?: string;
-      }
-  >;
-  issueWsTicket?(options?: {
-    e2eeSessionId?: string;
-  }): Promise<{ ticket: string; expiresAtMs?: number; incarnation?: string }>;
-  healthPing?(options?: {
-    timeoutMs?: number;
-  }): Promise<{ ok: boolean; status?: number; incarnation?: string }>;
-};
-
-type ElectronDesktopBridgeWithGetBackend = NonNullable<
-  Window['dimoDesktop']
-> & {
-  getBackend?: () => ElectronPublicBackendConnectionInfo | undefined;
-  hostRpc?: ExtendedElectronHostRpcBridge;
-  reportSidecarStall?: (report?: {
-    reason?: string;
-    inFlightCount?: number;
-    silentMs?: number;
-    incarnation?: string;
-  }) => Promise<{ triggeredRestart: boolean; incarnation?: string }>;
-};
+export type ElectronPublicBackendConnectionInfo = ElectronBackendConnectionInfo;
 
 type SidecarRestartedEventPayload = {
   backend?: Partial<ElectronPublicBackendConnectionInfo> | null;
@@ -166,7 +98,7 @@ function readCurrentElectronBackend():
   if (typeof window === 'undefined' || !window.dimoDesktop) {
     return undefined;
   }
-  const desktop = window.dimoDesktop as ElectronDesktopBridgeWithGetBackend;
+  const desktop = window.dimoDesktop;
   const candidate =
     typeof desktop.getBackend === 'function'
       ? desktop.getBackend()
@@ -199,9 +131,6 @@ function extractBackendFromRestartPayload(
         baseUrl: candidate.baseUrl,
         ...(typeof candidate.wsUrl === 'string'
           ? { wsUrl: candidate.wsUrl }
-          : {}),
-        ...(typeof candidate.token === 'string'
-          ? { token: candidate.token }
           : {}),
         ...(typeof candidate.incarnation === 'string'
           ? { incarnation: candidate.incarnation }
@@ -254,12 +183,11 @@ function readCachedElectronCapabilities(): ServerCapabilities | null {
   return normalizeElectronCapabilities(cached as ServerCapabilities);
 }
 
-function readElectronHostRpc(): ExtendedElectronHostRpcBridge | undefined {
+function readElectronHostRpc(): ElectronHostRpcBridge | undefined {
   if (typeof window === 'undefined' || !window.dimoDesktop) {
     return undefined;
   }
-  const hostRpc = (window.dimoDesktop as ElectronDesktopBridgeWithGetBackend)
-    .hostRpc;
+  const hostRpc = window.dimoDesktop.hostRpc;
   if (!hostRpc || typeof hostRpc.call !== 'function') {
     return undefined;
   }
@@ -376,7 +304,7 @@ export class ElectronTransport implements BackendTransport {
     const hostRpc = readElectronHostRpc();
     return new WebTransport({
       baseUrl: backend.baseUrl,
-      token: backend.token ?? '',
+      token: '',
       incarnation: backend.incarnation,
       issueWsTicket:
         typeof hostRpc?.issueWsTicket === 'function'
@@ -424,9 +352,7 @@ export class ElectronTransport implements BackendTransport {
     if (this.destroyed || typeof window === 'undefined') {
       return;
     }
-    const desktop = window.dimoDesktop as
-      | ElectronDesktopBridgeWithGetBackend
-      | undefined;
+    const desktop = window.dimoDesktop;
     if (typeof desktop?.reportSidecarStall === 'function') {
       void desktop
         .reportSidecarStall({
@@ -496,8 +422,7 @@ export class ElectronTransport implements BackendTransport {
     }
     this.emitSidecarStatus({ status: 'restarting', willRestart: true });
     try {
-      const backend =
-        (await restartFn()) as unknown as ElectronPublicBackendConnectionInfo;
+      const backend = await restartFn();
       if (!this.destroyed && isValidBackendConnectionInfo(backend)) {
         this.applyBackend(backend);
         this.emitSidecarStatus({ status: 'running' });
@@ -643,45 +568,17 @@ export class ElectronTransport implements BackendTransport {
     }
   }
 
-  private applyBackend(
-    backend: ElectronPublicBackendConnectionInfo
-  ): WebTransport {
-    this.sidecarPermanentlyExited = false;
-    this.channelBudget.reopen();
-    if (!this.web) {
-      this.incarnationGuard.setIncarnation(backend.incarnation ?? null);
-      const created = this.createInternalWebTransport(backend);
-      this.web = created;
-      this.onReconfigure?.(backend);
-      this.resolveReadyWaiters(created);
-      return created;
+  private isSidecarTransitioning(): boolean {
+    if (
+      this.sidecarStatus.status === 'starting' ||
+      this.sidecarStatus.status === 'restarting'
+    ) {
+      return true;
     }
-    this.reconfigure(backend);
-    return this.web;
+    return !this.web && isElectronSidecarStarting();
   }
 
-  private ensureWebTransport(): Promise<WebTransport> {
-    if (this.web) {
-      return Promise.resolve(this.web);
-    }
-    if (this.destroyed) {
-      return Promise.reject(
-        new Error('ElectronTransport was destroyed before sidecar became ready')
-      );
-    }
-    if (this.sidecarPermanentlyExited) {
-      return Promise.reject(
-        new WebTransportError(
-          'dimo-server sidecar exited permanently',
-          'sidecar_exited',
-          false
-        )
-      );
-    }
-    const liveBackend = readCurrentElectronBackend();
-    if (liveBackend) {
-      return Promise.resolve(this.applyBackend(liveBackend));
-    }
+  private waitForSidecarReady(): Promise<WebTransport> {
     return new Promise<WebTransport>((resolve, reject) => {
       const waiter: {
         resolve: (web: WebTransport) => void;
@@ -708,6 +605,56 @@ export class ElectronTransport implements BackendTransport {
     });
   }
 
+  private applyBackend(
+    backend: ElectronPublicBackendConnectionInfo
+  ): WebTransport {
+    this.sidecarPermanentlyExited = false;
+    this.channelBudget.reopen();
+    if (!this.web) {
+      this.incarnationGuard.setIncarnation(backend.incarnation ?? null);
+      const created = this.createInternalWebTransport(backend);
+      this.web = created;
+      this.onReconfigure?.(backend);
+      this.resolveReadyWaiters(created);
+      return created;
+    }
+    this.reconfigure(backend);
+    return this.web;
+  }
+
+  private ensureWebTransport(options?: {
+    requireLiveBackend?: boolean;
+  }): Promise<WebTransport> {
+    if (this.destroyed) {
+      return Promise.reject(
+        new Error('ElectronTransport was destroyed before sidecar became ready')
+      );
+    }
+    if (this.sidecarPermanentlyExited) {
+      return Promise.reject(
+        new WebTransportError(
+          'dimo-server sidecar exited permanently',
+          'sidecar_exited',
+          false
+        )
+      );
+    }
+    if (this.isSidecarTransitioning()) {
+      return this.waitForSidecarReady();
+    }
+    if (options?.requireLiveBackend && !readCurrentElectronBackend()) {
+      return this.waitForSidecarReady();
+    }
+    if (this.web) {
+      return Promise.resolve(this.web);
+    }
+    const liveBackend = readCurrentElectronBackend();
+    if (liveBackend) {
+      return Promise.resolve(this.applyBackend(liveBackend));
+    }
+    return this.waitForSidecarReady();
+  }
+
   reconfigure(backend: ElectronPublicBackendConnectionInfo): void {
     if (this.destroyed) {
       return;
@@ -725,7 +672,6 @@ export class ElectronTransport implements BackendTransport {
     if (typeof this.web.reconfigure === 'function') {
       this.web.reconfigure({
         baseUrl: backend.baseUrl,
-        token: backend.token,
         incarnation: backend.incarnation,
         issueWsTicket:
           typeof hostRpc?.issueWsTicket === 'function'
@@ -734,6 +680,7 @@ export class ElectronTransport implements BackendTransport {
       });
     }
     this.onReconfigure?.(backend);
+    this.resolveReadyWaiters(this.web);
   }
 
   private getShell() {
@@ -779,6 +726,23 @@ export class ElectronTransport implements BackendTransport {
             'sidecar_exited',
             false
           );
+        }
+        if (!readCurrentElectronBackend() || this.isSidecarTransitioning()) {
+          await this.ensureWebTransport({ requireLiveBackend: true });
+          if (this.destroyed) {
+            throw new WebTransportError(
+              'transport destroyed',
+              'transport_closed',
+              true
+            );
+          }
+          if (this.sidecarPermanentlyExited) {
+            throw new WebTransportError(
+              'dimo-server sidecar exited permanently',
+              'sidecar_exited',
+              false
+            );
+          }
         }
         const channel = classifyCommandChannel(command);
         const releaseSlot = await this.channelBudget.acquire(channel);
@@ -881,6 +845,23 @@ export class ElectronTransport implements BackendTransport {
           'sidecar_exited',
           false
         );
+      }
+      if (!readCurrentElectronBackend() || this.isSidecarTransitioning()) {
+        await this.ensureWebTransport({ requireLiveBackend: true });
+        if (this.destroyed) {
+          throw new WebTransportError(
+            'transport destroyed',
+            'transport_closed',
+            true
+          );
+        }
+        if (this.sidecarPermanentlyExited) {
+          throw new WebTransportError(
+            'dimo-server sidecar exited permanently',
+            'sidecar_exited',
+            false
+          );
+        }
       }
       const stamp = this.incarnationGuard.capture();
       const finishStallTrack = this.stallWatch.beginRequest();
@@ -1219,13 +1200,13 @@ export function getElectronBackendTransport(): ElectronTransport {
     cachedBackendKey = null;
     cachedTransport = new ElectronTransport({
       onReconfigure: (nextBackend) => {
-        cachedBackendKey = `${nextBackend.baseUrl}|${nextBackend.incarnation ?? nextBackend.token ?? ''}`;
+        cachedBackendKey = `${nextBackend.baseUrl}|${nextBackend.incarnation ?? ''}`;
       },
     });
     attachUnloadTeardown();
     return cachedTransport;
   }
-  const key = `${backend.baseUrl}|${backend.incarnation ?? backend.token ?? ''}`;
+  const key = `${backend.baseUrl}|${backend.incarnation ?? ''}`;
   if (cachedTransport) {
     if (cachedBackendKey !== key) {
       cachedBackendKey = key;
@@ -1237,7 +1218,7 @@ export function getElectronBackendTransport(): ElectronTransport {
   cachedTransport = new ElectronTransport({
     backend,
     onReconfigure: (nextBackend) => {
-      cachedBackendKey = `${nextBackend.baseUrl}|${nextBackend.incarnation ?? nextBackend.token ?? ''}`;
+      cachedBackendKey = `${nextBackend.baseUrl}|${nextBackend.incarnation ?? ''}`;
     },
   });
   attachUnloadTeardown();

@@ -589,12 +589,16 @@ async fn invoke_desktop_command(
         }
         "revoke_host_device" => {
             let parsed: RequestArg<RevokeHostDeviceRequest> = parse_args(args)?;
-            to_json(
-                web_service::revoke_host_device(&state.web_service.pool, parsed.request).await?,
-            )?
+            let revoked =
+                web_service::revoke_host_device(&state.web_service.pool, parsed.request).await?;
+            state.events.notify_credential_revoked();
+            to_json(revoked)?
         }
         "revoke_account_linked_devices" => {
-            to_json(web_service::revoke_account_linked_devices(&state.web_service.pool).await?)?
+            let revoked =
+                web_service::revoke_account_linked_devices(&state.web_service.pool).await?;
+            state.events.notify_credential_revoked();
+            to_json(revoked)?
         }
 
         // Host tunnel

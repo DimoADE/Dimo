@@ -34,7 +34,11 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { IPC_CHANNELS } from '../shared/ipcContract';
+import {
+  DEFAULT_HOST_CALL_TIMEOUT_MS,
+  IPC_CHANNELS,
+  resolveHostCallTimeoutMs,
+} from '../shared/ipcContract';
 import {
   RENDERER_AUTO_RELOAD_MAX_ATTEMPTS,
   RendererCrashRecovery,
@@ -42,12 +46,7 @@ import {
 } from './crashReporter';
 import { registerIpcHandlers, type IpcContext } from './ipc';
 import { PreviewAssetScope } from './protocol';
-import {
-  DEFAULT_HOST_CALL_TIMEOUT_MS,
-  SidecarManager,
-  isWindowsOsShutdownExitCode,
-  resolveHostCallTimeoutMs,
-} from './sidecar';
+import { SidecarManager, isWindowsOsShutdownExitCode } from './sidecar';
 
 interface FakeChildHandle {
   child: ChildProcess;

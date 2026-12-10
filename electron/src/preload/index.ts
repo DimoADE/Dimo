@@ -36,6 +36,71 @@ const ALLOWED_HOST_COMMANDS = new Set<string>(HOST_COMMANDS);
 const HOST_PROTOCOL_VERSION = '1.0';
 const DEFAULT_HEALTH_PING_TIMEOUT_MS = 5_000;
 const DEFAULT_JSON_TIMEOUT_MS = 30_000;
+const PLUGIN_ARTIFACT_PREFIX = '/api/v1/plugin-artifacts/';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+type HostPluginArtifactResponse =
+  | {
+      ok: true;
+      status: number;
+      text: string;
+      contentType?: string;
+      incarnation?: string;
+    }
+  | {
+      ok: false;
+      status?: number;
+      code: string;
+      message: string;
+      retryable: boolean;
+      incarnation?: string;
+    };
+
+function resolveSafePluginArtifactPath(
+  urlOrPath: unknown,
+  connBaseUrl: string
+): string | null {
+  if (typeof urlOrPath !== 'string') {
+    return null;
+  }
+  const trimmed = urlOrPath.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.startsWith('/')) {
+    if (
+      !trimmed.startsWith(PLUGIN_ARTIFACT_PREFIX) ||
+      !isSafeHostApiPath(trimmed)
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
+  let parsed: URL;
+  let connUrl: URL;
+  try {
+    parsed = new URL(trimmed);
+    connUrl = new URL(connBaseUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return null;
+  }
+  if (parsed.port !== connUrl.port) {
+    return null;
+  }
+  if (
+    !parsed.pathname.startsWith(PLUGIN_ARTIFACT_PREFIX) ||
+    !isSafeHostApiPath(parsed.pathname)
+  ) {
+    return null;
+  }
+  return `${parsed.pathname}${parsed.search}`;
+}
 
 interface DragDropPosition {
   x: number;
@@ -321,9 +386,10 @@ ipcRenderer.on(
       );
       currentSidecarStatus = willRestart ? 'restarting' : 'stopped';
       currentCapabilities = null;
-      if (!willRestart) {
-        updatePrivateBackend(undefined);
-      }
+      // Always clear privateBackend + abort in-flight direct calls on exit
+      // (including willRestart: true) so new RPCs park cleanly until
+      // SIDECAR_RESTARTED_EVENT installs the replacement backend & incarnation.
+      updatePrivateBackend(undefined);
     }
     if (message.event === GPU_MODE_CHANGED_EVENT) {
       const mode = (message.payload as { mode?: unknown } | undefined)?.mode;
@@ -1003,6 +1069,8 @@ const dimoDesktopBridge = {
         };
       }
       const controller = new AbortController();
+      const trackingId = randomOperationId();
+      activeDirectCalls.set(trackingId, { controller, incarnation });
       const timeoutMs =
         typeof request.timeoutMs === 'number' &&
         Number.isFinite(request.timeoutMs) &&
@@ -1030,13 +1098,15 @@ const dimoDesktopBridge = {
           body: hasBody ? JSON.stringify(request.body) : undefined,
           signal: controller.signal,
         });
+        const responseIncarnation =
+          response.headers?.get?.('x-dimo-incarnation') || incarnation;
         const bodyText = await response.text();
         if (response.ok) {
           return {
             ok: true,
             status: response.status,
             bodyText,
-            incarnation,
+            incarnation: responseIncarnation,
           };
         }
         let envelope: {
@@ -1060,7 +1130,7 @@ const dimoDesktopBridge = {
             envelope.message ?? `Dimo Server returned HTTP ${response.status}`,
           retryable: Boolean(envelope.retryable ?? false),
           details: envelope.details,
-          incarnation,
+          incarnation: responseIncarnation,
         };
       } catch (error) {
         if (timedOut) {
@@ -1068,6 +1138,20 @@ const dimoDesktopBridge = {
             ok: false,
             code: 'request_timeout',
             message: `Dimo Server request timed out after ${timeoutMs}ms`,
+            retryable: true,
+            incarnation,
+          };
+        }
+        if (controller.signal.aborted) {
+          const stale =
+            Boolean(incarnation) &&
+            privateBackend?.incarnation !== incarnation;
+          return {
+            ok: false,
+            code: stale ? 'stale_incarnation' : 'request_aborted',
+            message: stale
+              ? 'Dimo Server sidecar restarted during request'
+              : 'Dimo Server request was cancelled',
             retryable: true,
             incarnation,
           };
@@ -1084,6 +1168,119 @@ const dimoDesktopBridge = {
         };
       } finally {
         clearTimeout(timer);
+        activeDirectCalls.delete(trackingId);
+      }
+    },
+
+    fetchPluginArtifact: async (
+      urlOrPath: string
+    ): Promise<HostPluginArtifactResponse> => {
+      if (!isLocalDesktopWindow) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'forbidden',
+          message:
+            'Direct plugin artifact fetch is restricted to trusted local windows',
+          retryable: false,
+        };
+      }
+      const conn = privateBackend;
+      if (!conn) {
+        return {
+          ok: false,
+          code: 'sidecar_unavailable',
+          message: 'dimo-server sidecar is unavailable',
+          retryable: true,
+        };
+      }
+      const artifactPath = resolveSafePluginArtifactPath(
+        urlOrPath,
+        conn.baseUrl
+      );
+      if (!artifactPath) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'bad_request',
+          message:
+            'Plugin artifact URL must target the local sidecar /api/v1/plugin-artifacts/ route',
+          retryable: false,
+        };
+      }
+      const incarnation = conn.incarnation ?? '';
+      const controller = new AbortController();
+      const trackingId = randomOperationId();
+      activeDirectCalls.set(trackingId, { controller, incarnation });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, DEFAULT_JSON_TIMEOUT_MS);
+      try {
+        const response = await fetch(`${conn.baseUrl}${artifactPath}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${conn.token}`,
+            'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
+            ...(incarnation ? { 'X-Dimo-Incarnation': incarnation } : {}),
+          },
+          signal: controller.signal,
+        });
+        const responseIncarnation =
+          response.headers?.get?.('x-dimo-incarnation') || incarnation;
+        const text = await response.text();
+        if (response.ok) {
+          const contentType =
+            response.headers?.get?.('content-type') ?? undefined;
+          return {
+            ok: true,
+            status: response.status,
+            text,
+            ...(contentType ? { contentType } : {}),
+            incarnation: responseIncarnation,
+          };
+        }
+        return {
+          ok: false,
+          status: response.status,
+          code: 'remote_http_error',
+          message: `Plugin artifact fetch failed with HTTP ${response.status}`,
+          retryable: response.status >= 500,
+          incarnation: responseIncarnation,
+        };
+      } catch (error) {
+        if (timedOut) {
+          return {
+            ok: false,
+            code: 'request_timeout',
+            message: `Plugin artifact fetch timed out after ${DEFAULT_JSON_TIMEOUT_MS}ms`,
+            retryable: true,
+            incarnation,
+          };
+        }
+        if (controller.signal.aborted) {
+          return {
+            ok: false,
+            code: 'request_aborted',
+            message: 'Plugin artifact fetch was cancelled',
+            retryable: true,
+            incarnation,
+          };
+        }
+        return {
+          ok: false,
+          code: 'network_error',
+          message:
+            error instanceof Error
+              ? error.message
+              : String(error ?? 'Network error'),
+          retryable: true,
+          incarnation,
+        };
+      } finally {
+        clearTimeout(timer);
+        activeDirectCalls.delete(trackingId);
       }
     },
 
