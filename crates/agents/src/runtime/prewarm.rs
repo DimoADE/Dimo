@@ -404,8 +404,8 @@ struct PrewarmPoolState {
     slots_by_engine: HashMap<String, StandbySlot>,
     /// Secondary lookup from connection ID back to its engine bucket.
     engine_by_connection: HashMap<AgentConnectionId, String>,
-    /// At most 1 in-flight replenishment task per engine bucket.
-    in_flight_by_engine: HashMap<String, tokio::task::JoinHandle<()>>,
+    /// At most 1 in-flight replenishment task per engine bucket, paired with its target CWD.
+    in_flight_by_engine: HashMap<String, (PathBuf, tokio::task::JoinHandle<()>)>,
     /// Per-engine last replenish attempt timestamp for cooldown gating.
     last_replenish_at: HashMap<String, Instant>,
     /// Set to `true` on shutdown so racing replenishments self-terminate cleanly.
@@ -742,7 +742,7 @@ impl AgentPrewarmPool {
         if state
             .in_flight_by_engine
             .get(&bucket)
-            .is_some_and(|task| !task.is_finished())
+            .is_some_and(|(_, task)| !task.is_finished())
         {
             return false;
         }
@@ -756,6 +756,7 @@ impl AgentPrewarmPool {
 
         let pool = Arc::clone(self);
         let bucket_for_task = bucket.clone();
+        let target_cwd = key.canonical_cwd.clone();
         let task = handle.spawn(async move {
             let permit = if driver_enabled {
                 let semaphore = {
@@ -786,12 +787,12 @@ impl AgentPrewarmPool {
             if guard
                 .in_flight_by_engine
                 .get(&bucket_for_task)
-                .is_some_and(|task| task.is_finished())
+                .is_some_and(|(_, task)| task.is_finished())
             {
                 guard.in_flight_by_engine.remove(&bucket_for_task);
             }
         });
-        state.in_flight_by_engine.insert(bucket, task);
+        state.in_flight_by_engine.insert(bucket, (target_cwd, task));
         true
     }
 
@@ -805,7 +806,7 @@ impl AgentPrewarmPool {
         let bucket = canonical_prewarm_engine_id(agent_id);
         let evicted = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(task) = state.in_flight_by_engine.remove(&bucket) {
+            if let Some((_, task)) = state.in_flight_by_engine.remove(&bucket) {
                 task.abort();
             }
             state.last_replenish_at.remove(&bucket);
@@ -820,6 +821,59 @@ impl AgentPrewarmPool {
         };
         let _ = connection_manager.disconnect(slot.connection_id).await;
         1
+    }
+
+    /// Immediately evicts and terminates any parked standby slot (and aborts any
+    /// in-flight replenish) whose working directory equals or lives inside `dir`,
+    /// releasing OS CWD handles on Windows before a worktree/directory is deleted.
+    pub async fn invalidate_working_dir(
+        &self,
+        connection_manager: &AgentConnectionManager,
+        dir: &Path,
+    ) -> usize {
+        let target_dir = canonicalize_cwd(dir);
+        let to_disconnect: Vec<AgentConnectionId> = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let matching_in_flight: Vec<String> = state
+                .in_flight_by_engine
+                .iter()
+                .filter(|(_, (cwd, _))| working_dir_matches_or_is_descendant(cwd, &target_dir))
+                .map(|(bucket, _)| bucket.clone())
+                .collect();
+            for bucket in matching_in_flight {
+                if let Some((_, task)) = state.in_flight_by_engine.remove(&bucket) {
+                    task.abort();
+                }
+                state.last_replenish_at.remove(&bucket);
+            }
+
+            let matching_buckets: Vec<String> = state
+                .slots_by_engine
+                .iter()
+                .filter(|(_, slot)| {
+                    working_dir_matches_or_is_descendant(&slot.key.canonical_cwd, &target_dir)
+                })
+                .map(|(bucket, _)| bucket.clone())
+                .collect();
+
+            let mut disconnected = Vec::with_capacity(matching_buckets.len());
+            for bucket in matching_buckets {
+                state.last_replenish_at.remove(&bucket);
+                if let Some(slot) = state.slots_by_engine.remove(&bucket) {
+                    state.engine_by_connection.remove(&slot.connection_id);
+                    state.metrics.evictions_invalidated =
+                        state.metrics.evictions_invalidated.saturating_add(1);
+                    disconnected.push(slot.connection_id);
+                }
+            }
+            disconnected
+        };
+
+        let count = to_disconnect.len();
+        for connection_id in to_disconnect {
+            let _ = connection_manager.disconnect(connection_id).await;
+        }
+        count
     }
 
     /// Sweeps expired or dead standby slots and trims excess slots under pressure.
@@ -903,7 +957,7 @@ impl AgentPrewarmPool {
         let connection_ids = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.shutting_down = true;
-            for (_, task) in state.in_flight_by_engine.drain() {
+            for (_, (_, task)) in state.in_flight_by_engine.drain() {
                 task.abort();
             }
             let ids: Vec<AgentConnectionId> = state
@@ -928,7 +982,7 @@ impl AgentPrewarmPool {
     pub fn abort_and_clear_on_exit(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.shutting_down = true;
-        for (_, task) in state.in_flight_by_engine.drain() {
+        for (_, (_, task)) in state.in_flight_by_engine.drain() {
             task.abort();
         }
         state.slots_by_engine.clear();
@@ -944,6 +998,35 @@ impl AgentPrewarmPool {
             slot.created_at = backdated;
             slot.last_touched_at = backdated;
         }
+    }
+}
+
+fn working_dir_matches_or_is_descendant(candidate: &Path, target_dir: &Path) -> bool {
+    let norm_cand = workspace_utils::path::normalize_windows_extended_path_prefix(candidate);
+    let norm_target = workspace_utils::path::normalize_windows_extended_path_prefix(target_dir);
+    #[cfg(windows)]
+    {
+        let cand_str = norm_cand
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let target_str = norm_target
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        if target_str.is_empty() {
+            return false;
+        }
+        cand_str == target_str
+            || cand_str
+                .strip_prefix(&target_str)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+    #[cfg(not(windows))]
+    {
+        norm_cand == norm_target || norm_cand.starts_with(&norm_target)
     }
 }
 
@@ -1336,5 +1419,60 @@ mod tests {
         assert!(runtime.prewarm_pool().metrics().rejected_ineligible >= 1);
 
         let _ = runtime.shutdown_prewarm_pool().await;
+    }
+
+    #[tokio::test]
+    async fn invalidate_working_dir_evicts_matching_and_nested_standby_slots_only() {
+        let (event_tx, _event_rx) = manager_event_channel();
+        let manager = Arc::new(AgentConnectionManager::new_with_driver(event_tx, false));
+        let pool = Arc::new(AgentPrewarmPool::new(PrewarmPoolConfig::default()));
+
+        let wt_parent = tempfile::tempdir().expect("wt_parent");
+        let wt_root = wt_parent.path().join("worktree-a");
+        let wt_nested = wt_root.join("packages").join("app");
+        let other_dir = wt_parent.path().join("worktree-b");
+        std::fs::create_dir_all(&wt_nested).expect("mkdir wt_nested");
+        std::fs::create_dir_all(&other_dir).expect("mkdir other_dir");
+
+        assert!(
+            pool.prewarm_slot(
+                &manager,
+                None,
+                test_connect_input("codex", wt_root.clone(), HashMap::new()),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            pool.prewarm_slot(
+                &manager,
+                None,
+                test_connect_input("claude_code", wt_nested.clone(), HashMap::new()),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            pool.prewarm_slot(
+                &manager,
+                None,
+                test_connect_input("opencode", other_dir.clone(), HashMap::new()),
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(pool.slot_count(), 3);
+
+        let evicted = pool.invalidate_working_dir(&manager, &wt_root).await;
+        assert_eq!(
+            evicted, 2,
+            "must evict both exact worktree root and nested subdir standby slots"
+        );
+        assert_eq!(pool.slot_count_for_engine("codex"), 0);
+        assert_eq!(pool.slot_count_for_engine("claude_code"), 0);
+        assert_eq!(pool.slot_count_for_engine("opencode"), 1);
+        assert_eq!(manager.list_connections().await.len(), 1);
+
+        let _ = pool.shutdown(&manager).await;
     }
 }

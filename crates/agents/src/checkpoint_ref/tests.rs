@@ -485,7 +485,12 @@ async fn l2_mid_rollback_failure_atomically_restores_workspace_from_raw_backup()
 
     // 1. Fault-inject an I/O PermissionDenied failure right after post-checkpoint files are removed.
     let err = checkpoints
-        .restore_internal(root, &h1, Some(std::io::ErrorKind::PermissionDenied))
+        .restore_internal(
+            root,
+            &h1,
+            Some(std::io::ErrorKind::PermissionDenied),
+            super::MAX_CHECKPOINT_FILE_BYTES,
+        )
         .await
         .expect_err("simulated mid-rollback failure must return Err");
     assert!(
@@ -825,4 +830,252 @@ async fn materialize_from_base_and_entries_verifies_bytes_before_publish() {
         std::fs::read_to_string(root.join("added_legacy.txt")).expect("read added"),
         "legacy-added-content\n"
     );
+}
+
+/// P0-C1 regression test: a full real Git capture + diff + restore (including read-only
+/// Git loose objects `0444` and a read-only post-checkpoint file) leaves ZERO lingering
+/// `.git/dimo-quarantine-*` or `.git/dimo-rollback-backup-*` directories on Windows/Unix.
+#[tokio::test]
+async fn real_capture_and_restore_leave_zero_lingering_quarantine_or_backup_dirs() {
+    let repo = init_temp_repo().await;
+    let root = repo.path();
+    let checkpoints = CheckpointRef::new();
+    let conv_id = Uuid::new_v4();
+
+    std::fs::write(root.join("tracked.txt"), "turn-1-body\n").expect("write tracked");
+    std::fs::write(root.join("new_file.txt"), "brand-new-blob-contents\n").expect("write new");
+
+    let handle = checkpoints
+        .capture(root, conv_id, 1)
+        .await
+        .expect("real capture succeeds");
+
+    // Verify 0 lingering dimo-quarantine-* dirs immediately after real capture (which wrote 0444 objects!).
+    let lingering_after_capture: Vec<_> = std::fs::read_dir(root.join(".git"))
+        .expect("read .git")
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("dimo-quarantine-") || name.starts_with("dimo-rollback-backup-")
+        })
+        .collect();
+    assert!(
+        lingering_after_capture.is_empty(),
+        "real capture must leave 0 lingering quarantine/backup dirs in .git/: {lingering_after_capture:?}"
+    );
+
+    // Create a read-only post-checkpoint file and mutate tracked.txt, then restore.
+    let ro_file = root.join("post_turn_readonly.txt");
+    std::fs::write(&ro_file, "readonly-post-turn\n").expect("write ro_file");
+    let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&ro_file, perms).expect("set readonly");
+
+    std::fs::write(root.join("tracked.txt"), "turn-2-mutated\n").expect("mutate tracked");
+
+    checkpoints
+        .restore(root, &handle)
+        .await
+        .expect("restore must cleanly remove read-only post-checkpoint file");
+
+    assert!(
+        !ro_file.exists(),
+        "read-only post-checkpoint file must be removed cleanly on restore"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt")).expect("read tracked"),
+        "turn-1-body\n"
+    );
+
+    let lingering_after_restore: Vec<_> = std::fs::read_dir(root.join(".git"))
+        .expect("read .git")
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("dimo-quarantine-") || name.starts_with("dimo-rollback-backup-")
+        })
+        .collect();
+    assert!(
+        lingering_after_restore.is_empty(),
+        "restore must leave 0 lingering quarantine/backup dirs in .git/: {lingering_after_restore:?}"
+    );
+}
+
+/// P0-C2 regression test: an untracked file exceeding `max_file_bytes` (which `capture`
+/// excludes from checkpoint staging) MUST survive `CheckpointRef::restore` untouched, while
+/// ordinary post-checkpoint untracked files are still removed cleanly.
+#[tokio::test]
+async fn l2_oversized_untracked_file_survives_checkpoint_restore_untouched() {
+    let repo = init_temp_repo().await;
+    let root = repo.path();
+    let checkpoints = CheckpointRef::new();
+    let breaker = CheckpointCircuitBreaker::new();
+    let conv_id = Uuid::new_v4();
+    let threshold: u64 = 1024;
+
+    // Pre-existing oversized untracked user dataset (> threshold) + normal tracked change.
+    let precious_bytes = vec![b'D'; 2048];
+    std::fs::write(root.join("precious_dataset.bin"), &precious_bytes).expect("write oversized");
+    std::fs::write(root.join("tracked.txt"), "turn-1-state\n").expect("write tracked");
+
+    let ref_name = CheckpointRef::turn_ref_name(conv_id, Uuid::new_v4());
+    let outcome = checkpoints
+        .capture_into_ref(
+            root,
+            conv_id,
+            1,
+            &ref_name,
+            CaptureOptions {
+                max_file_bytes: threshold,
+                ..CaptureOptions::default()
+            },
+            &breaker,
+            Instant::now(),
+        )
+        .await;
+    let handle = outcome.handle().expect("captured handle").clone();
+
+    // Turn 2 mutates tracked.txt and adds an ordinary post-checkpoint untracked file.
+    std::fs::write(root.join("tracked.txt"), "turn-2-state\n").expect("mutate tracked");
+    std::fs::write(root.join("ephemeral_small.txt"), "remove-me\n").expect("write small");
+
+    // Rewind to Turn 1 with the same threshold.
+    checkpoints
+        .restore_internal(root, &handle, None, threshold)
+        .await
+        .expect("restore succeeds");
+
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt")).expect("read tracked"),
+        "turn-1-state\n"
+    );
+    assert!(
+        !root.join("ephemeral_small.txt").exists(),
+        "ordinary post-checkpoint untracked file must be removed on rewind"
+    );
+    assert_eq!(
+        std::fs::read(root.join("precious_dataset.bin")).expect("oversized file must survive"),
+        precious_bytes,
+        "pre-existing oversized untracked file excluded by capture MUST NOT be deleted on rewind"
+    );
+}
+
+/// P2-C12 regression test: `CheckpointRef::prune` groups refs by `turn_ordinal`, so when
+/// each turn has both `<ordinal>` and `turn-<uuid>` aliases, 30 full turns (60 refs) are kept.
+#[tokio::test]
+async fn prune_groups_by_turn_ordinal_so_dual_aliased_turns_retain_full_cap() {
+    let repo = init_temp_repo().await;
+    let root = repo.path();
+    let checkpoints = CheckpointRef::new();
+    let conv_id = Uuid::new_v4();
+    let t = Duration::from_secs(10);
+    let head_tree = String::from_utf8_lossy(
+        &run_git(root, None, &["rev-parse", "HEAD^{tree}"], &[], t)
+            .await
+            .expect("head tree"),
+    )
+    .trim()
+    .to_string();
+
+    // Seed 35 turns, each with BOTH `<ordinal>` AND `turn-<uuid>` refs (70 refs total).
+    let mut update_stdin = String::new();
+    for ordinal in 1..=35 {
+        let msg = format!("dimo checkpoint {conv_id} turn-{ordinal}");
+        let commit_oid = String::from_utf8_lossy(
+            &run_git(
+                root,
+                None,
+                &["commit-tree", &head_tree, "-m", &msg],
+                &[
+                    ("GIT_AUTHOR_NAME", "Dimo Test"),
+                    ("GIT_AUTHOR_EMAIL", "test@dimo.local"),
+                    ("GIT_COMMITTER_NAME", "Dimo Test"),
+                    ("GIT_COMMITTER_EMAIL", "test@dimo.local"),
+                ],
+                t,
+            )
+            .await
+            .expect("commit-tree"),
+        )
+        .trim()
+        .to_string();
+        let ord_ref = CheckpointRef::ref_name(conv_id, ordinal);
+        let turn_ref = CheckpointRef::turn_ref_name(conv_id, Uuid::new_v4());
+        update_stdin.push_str(&format!("update {ord_ref} {commit_oid}\n"));
+        update_stdin.push_str(&format!("update {turn_ref} {commit_oid}\n"));
+    }
+    super::run_git_with_stdin(
+        root,
+        None,
+        &["update-ref", "--stdin"],
+        &[],
+        update_stdin.as_bytes(),
+        t,
+    )
+    .await
+    .expect("seed 70 dual-aliased checkpoint refs");
+
+    let before = checkpoints
+        .list_checkpoints(root, conv_id)
+        .await
+        .expect("list before prune");
+    assert_eq!(before.len(), 70);
+
+    let deleted = checkpoints
+        .prune(root, conv_id, 30)
+        .await
+        .expect("prune keeping 30 turns");
+    assert_eq!(deleted, 10, "expected 5 oldest turns x 2 refs = 10 deleted refs");
+
+    let remaining = checkpoints
+        .list_checkpoints(root, conv_id)
+        .await
+        .expect("list after prune");
+    let mut distinct_ordinals: Vec<i32> = remaining.iter().map(|h| h.turn_ordinal).collect();
+    distinct_ordinals.sort_unstable();
+    distinct_ordinals.dedup();
+    assert_eq!(
+        distinct_ordinals.len(),
+        30,
+        "must retain all 30 newest distinct turns, not 15"
+    );
+    assert_eq!(distinct_ordinals.first().copied(), Some(6));
+    assert_eq!(distinct_ordinals.last().copied(), Some(35));
+    assert_eq!(remaining.len(), 60);
+}
+
+#[test]
+fn raw_workspace_backup_restores_removed_symlinks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let target = root.join("target.txt");
+    std::fs::write(&target, "symlink-target-body\n").expect("write target");
+
+    let link_path = root.join("link_to_target.txt");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&target, &link_path);
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file(&target, &link_path);
+    if let Err(err) = created {
+        if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314) {
+            // Windows without Developer Mode / Administrator privilege cannot create symlinks
+            // (ERROR_PRIVILEGE_NOT_HELD = 1314).
+            return;
+        }
+        panic!("unexpected symlink creation error: {err}");
+    }
+
+    let backup = super::RawWorkspaceBackup::capture(root, None, ["link_to_target.txt"])
+        .expect("capture backup including symlink");
+    assert_eq!(backup.entry_count(), 1);
+
+    // Simulate rollback removing the symlink before a mid-rollback failure.
+    std::fs::remove_file(&link_path).expect("remove symlink");
+    assert!(std::fs::symlink_metadata(&link_path).is_err());
+
+    let errors = backup.restore_all(root);
+    assert!(errors.is_empty(), "expected clean symlink restore, got {errors:?}");
+    let meta = std::fs::symlink_metadata(&link_path).expect("restored symlink metadata");
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(std::fs::read_link(&link_path).expect("read_link"), target);
 }

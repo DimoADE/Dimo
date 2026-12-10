@@ -26,7 +26,7 @@ use super::{
         activity_now_ms, exchange, is_fatal_exchange_error, lock_id_held, runtime_host_version,
     },
     shared_node::{
-        MountedSlotSpec, SharedNodeWorkerHost, exchange_muxed, mount_and_activate_slot_muxed,
+        MountedSlotSpec, SharedNodeWorkerHost, mount_and_activate_slot_muxed,
         remount_survivor_slot, spawn_fresh_shared_node_process, unmount_slot_muxed,
         unmount_slot_muxed_checked,
     },
@@ -625,7 +625,11 @@ impl WorkerHost {
     }
 
     pub(crate) fn is_reentrant_lock_held(&self) -> bool {
-        self.lock_id().is_some_and(lock_id_held)
+        if self.lock_id().is_some_and(lock_id_held) {
+            return true;
+        }
+        matches!(self.backend, WorkerBackend::SharedNode { .. })
+            && lock_id_held(Arc::as_ptr(&self.broker) as usize)
     }
 
     pub(crate) fn mark_terminal(&self) {
@@ -766,7 +770,6 @@ impl WorkerHost {
                 if terminal.load(Ordering::Acquire) || terminal_error.lock().await.is_some() {
                     return Ok(false);
                 }
-                let lock_id = host.lock_id();
                 let mux = {
                     let mut guard = host.inner.lock().await;
                     let Some(process) = guard.as_mut() else {
@@ -784,6 +787,7 @@ impl WorkerHost {
                     }
                     Arc::clone(&process.mux)
                 };
+                // Pass `lock_id = 0` because `host.inner` was released before awaiting the RPC.
                 let _ = mux
                     .exchange(
                         &self.broker,
@@ -791,7 +795,7 @@ impl WorkerHost {
                         "config.volatile-update",
                         json!({ "config": config }),
                         Duration::from_secs(5),
-                        lock_id,
+                        0,
                     )
                     .await?;
                 Ok(true)
@@ -926,6 +930,8 @@ impl WorkerHost {
                     }
                     Arc::clone(&process.mux)
                 };
+                // Pass `lock_id = 0` because `host.inner` was released before awaiting the RPC,
+                // allowing sibling plugins to be invoked concurrently via `host.call`.
                 let result = mux
                     .exchange(
                         &self.broker,
@@ -933,7 +939,7 @@ impl WorkerHost {
                         "invoke",
                         json!({ "handler": handler, "input": input }),
                         request_timeout,
-                        lock_id,
+                        0,
                     )
                     .await;
                 if let Err(error) = &result
@@ -1062,16 +1068,17 @@ impl WorkerHost {
                 );
                 process.slot_specs.remove(&slot_key);
                 if process.mounted_slots.remove(&slot_key) {
-                    let _ = exchange_muxed(
-                        process,
-                        &self.broker,
-                        self.frame_codec,
-                        "dispose",
-                        json!({ "reason": reason }),
-                        Duration::from_secs(5),
-                        lock_id,
-                    )
-                    .await;
+                    let _ = process
+                        .mux
+                        .exchange(
+                            &self.broker,
+                            self.frame_codec,
+                            "dispose",
+                            json!({ "reason": reason }),
+                            Duration::from_secs(5),
+                            lock_id,
+                        )
+                        .await;
                     let _ = unmount_slot_muxed(
                         process,
                         &self.activation.plugin_id,
@@ -1089,5 +1096,329 @@ impl WorkerHost {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_node_mux_tests {
+    use std::{
+        path::PathBuf,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use dimo_plugin_sdk::protocol::{FrameCodec, MAX_LOGICAL_MESSAGE_BYTES};
+    use serde_json::{Value, json};
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::time::timeout;
+
+    use super::{
+        super::{
+            capability::{CapabilityBroker, ScopedCapabilityBroker, WorkerHostError},
+            process::stdout_line_max_bytes,
+            shared_node::{
+                MountedSlotSpec, SharedNodeMux, SharedNodeWorkerHost,
+                mount_and_activate_slot_muxed, spawn_fresh_shared_node_process,
+            },
+        },
+    };
+
+    struct NoopBroker;
+
+    #[async_trait::async_trait]
+    impl CapabilityBroker for NoopBroker {
+        async fn call(
+            &self,
+            _plugin_id: &str,
+            _generation: u64,
+            _capability: &str,
+            _operation: &str,
+            _input: Value,
+        ) -> Result<Value, WorkerHostError> {
+            Ok(Value::Null)
+        }
+    }
+
+    fn node_executable() -> PathBuf {
+        if let Ok(path) = std::env::var("DIMO_TEST_NODE")
+            && !path.trim().is_empty()
+        {
+            return PathBuf::from(path);
+        }
+        PathBuf::from("node")
+    }
+
+    #[tokio::test]
+    async fn mux_sticky_terminal_error_wakes_all_waiters_and_fails_immediately_after_eof() {
+        let (mut peer_out, client_in) = tokio::io::duplex(256);
+        let (client_out, _peer_in) = tokio::io::duplex(256);
+        let mux = SharedNodeMux::new(Box::new(client_out), Box::new(client_in));
+
+        let temp_dir = std::env::temp_dir();
+        let pkg = crate::PluginPackage::for_test(
+            "p",
+            "P",
+            "1.0.0",
+            crate::PluginSourceKind::Snapshot,
+            &temp_dir,
+        );
+        let broker = Arc::new(
+            ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::new(NoopBroker)).expect("broker"),
+        );
+        mux.register_slot("p", 1, Arc::clone(&broker), FrameCodec::protocol());
+
+        let m1 = Arc::clone(&mux);
+        let b1 = Arc::clone(&broker);
+        let w1 = tokio::spawn(async move {
+            m1.exchange(&b1, FrameCodec::protocol(), "op1", json!({}), Duration::from_secs(5), 0)
+                .await
+        });
+        let m2 = Arc::clone(&mux);
+        let b2 = Arc::clone(&broker);
+        let w2 = tokio::spawn(async move {
+            m2.exchange(&b2, FrameCodec::protocol(), "op2", json!({}), Duration::from_secs(5), 0)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        peer_out.shutdown().await.ok();
+        drop(peer_out);
+
+        for handle in [w1, w2] {
+            let err = timeout(Duration::from_millis(500), handle)
+                .await
+                .expect("waiter must wake immediately on EOF")
+                .expect("join")
+                .expect_err("must fail with worker_closed");
+            assert_eq!(err.code(), "worker_closed");
+        }
+
+        let started = Instant::now();
+        let err = mux
+            .exchange(
+                &broker,
+                FrameCodec::protocol(),
+                "op3",
+                json!({}),
+                Duration::from_secs(5),
+                0,
+            )
+            .await
+            .expect_err("sticky terminal error must fail immediately");
+        assert_eq!(err.code(), "worker_closed");
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[tokio::test]
+    async fn mux_drop_breaks_arc_cycle_and_aborts_io_tasks() {
+        let (_peer_out, client_in) = tokio::io::duplex(256);
+        let (client_out, _peer_in) = tokio::io::duplex(256);
+        let mux = SharedNodeMux::new(Box::new(client_out), Box::new(client_in));
+        let weak = Arc::downgrade(&mux);
+
+        drop(mux);
+        assert!(
+            weak.upgrade().is_none(),
+            "SharedNodeMux leaked due to strong Arc cycle with reader task"
+        );
+    }
+
+    #[tokio::test]
+    async fn mux_oversized_frame_drains_both_pending_rpc_and_pending_control() {
+        let (mut peer_out, client_in) = tokio::io::duplex(256 * 1024);
+        let (client_out, _peer_in) = tokio::io::duplex(256 * 1024);
+        let mux = SharedNodeMux::new(Box::new(client_out), Box::new(client_in));
+
+        let temp_dir = std::env::temp_dir();
+        let pkg = crate::PluginPackage::for_test(
+            "p",
+            "P",
+            "1.0.0",
+            crate::PluginSourceKind::Snapshot,
+            &temp_dir,
+        );
+        let broker = Arc::new(
+            ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::new(NoopBroker)).expect("broker"),
+        );
+        mux.register_slot("p", 1, Arc::clone(&broker), FrameCodec::protocol());
+
+        let m_rpc = Arc::clone(&mux);
+        let b_rpc = Arc::clone(&broker);
+        let rpc_task = tokio::spawn(async move {
+            m_rpc
+                .exchange(&b_rpc, FrameCodec::protocol(), "op", json!({}), Duration::from_secs(5), 0)
+                .await
+        });
+
+        let m_ctrl = Arc::clone(&mux);
+        let ctrl_task = tokio::spawn(async move {
+            m_ctrl
+                .send_control_and_wait(
+                    "p",
+                    1,
+                    "mounted",
+                    json!({ "__mux": 1, "action": "mount", "pluginId": "p", "generation": 1 }),
+                    Duration::from_secs(5),
+                    "control timeout",
+                )
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let max_bytes = stdout_line_max_bytes(MAX_LOGICAL_MESSAGE_BYTES);
+        let chunk = vec![b'A'; 64 * 1024];
+        let mut written = 0usize;
+        while written <= max_bytes + 1024 {
+            peer_out.write_all(&chunk).await.expect("write oversized chunk");
+            written += chunk.len();
+        }
+        peer_out.write_all(b"\n").await.expect("write newline");
+        peer_out.flush().await.expect("flush");
+
+        let rpc_err = timeout(Duration::from_secs(2), rpc_task)
+            .await
+            .expect("rpc waiter must wake immediately on oversized line")
+            .expect("join rpc")
+            .expect_err("rpc must fail with worker_frame_too_large");
+        assert_eq!(rpc_err.code(), "worker_frame_too_large");
+
+        let ctrl_err = timeout(Duration::from_secs(2), ctrl_task)
+            .await
+            .expect("control waiter must wake immediately on oversized line")
+            .expect("join ctrl")
+            .expect_err("control must fail with worker_frame_too_large");
+        assert_eq!(ctrl_err.code(), "worker_frame_too_large");
+    }
+
+    #[tokio::test]
+    async fn shared_node_plugin_a_host_call_invoking_sibling_plugin_b_succeeds() {
+        struct SiblingCallBroker {
+            host: Arc<SharedNodeWorkerHost>,
+        }
+
+        #[async_trait::async_trait]
+        impl CapabilityBroker for SiblingCallBroker {
+            async fn call(
+                &self,
+                _plugin_id: &str,
+                _generation: u64,
+                _capability: &str,
+                operation: &str,
+                input: Value,
+            ) -> Result<Value, WorkerHostError> {
+                match operation {
+                    "invoke_sibling" => {
+                        let target = input["target"].as_str().unwrap_or("test.sib-b");
+                        let handler = input["handler"].as_str().unwrap_or("ping");
+                        self.host
+                            .invoke_slot(
+                                target,
+                                1,
+                                handler,
+                                json!({ "from": "sib-a" }),
+                                Duration::from_secs(5),
+                            )
+                            .await
+                    }
+                    _ => Err(WorkerHostError::new("unsupported", operation)),
+                }
+            }
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dimo-shared-node-sibling-call-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let entry_a = temp_dir.join("a.mjs");
+        let entry_b = temp_dir.join("b.mjs");
+
+        std::fs::write(
+            &entry_a,
+            r#"export default { setup(r, env) {
+              r.handle("call_b", async () => {
+                const res = await env.host.call("bridge", "invoke_sibling", { target: "test.sib-b", handler: "ping" });
+                return { viaSibling: res };
+              });
+              r.handle("call_self", async () => {
+                try {
+                  await env.host.call("bridge", "invoke_sibling", { target: "test.sib-a", handler: "call_self" });
+                  return { ok: true };
+                } catch (err) {
+                  return { ok: false, code: err?.code ?? "unknown" };
+                }
+              });
+            } };"#,
+        )
+        .expect("write a.mjs");
+        std::fs::write(
+            &entry_b,
+            r#"export default { setup(r) { r.handle("ping", async (i) => ({ pong: true, from: i?.from ?? null })); } };"#,
+        )
+        .expect("write b.mjs");
+
+        let host = Arc::new(SharedNodeWorkerHost::new());
+        let broker_impl: Arc<dyn CapabilityBroker> = Arc::new(SiblingCallBroker {
+            host: Arc::clone(&host),
+        });
+        let lock_id = host.lock_id();
+        let mut process =
+            spawn_fresh_shared_node_process(&node_executable()).expect("spawn shared node");
+
+        for (plugin_id, entry) in [("test.sib-a", &entry_a), ("test.sib-b", &entry_b)] {
+            let pkg = crate::PluginPackage::for_test(
+                plugin_id,
+                plugin_id,
+                "1.0.0",
+                crate::PluginSourceKind::Snapshot,
+                &temp_dir,
+            );
+            let scoped = Arc::new(
+                ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::clone(&broker_impl)).expect("broker"),
+            );
+            let spec = MountedSlotSpec {
+                plugin_id: plugin_id.to_string(),
+                generation: 1,
+                publisher: "test".to_string(),
+                plugin_version: "1.0.0".to_string(),
+                package_digest: format!("sha256:{plugin_id}"),
+                package_class: "full-trust".to_string(),
+                worker_runtime: "node".to_string(),
+                entrypoint: entry.clone(),
+                package_root: temp_dir.clone(),
+                frame_codec: FrameCodec::protocol(),
+                broker: scoped,
+                initial_config: json!({}),
+            };
+            let slot_key = (plugin_id.to_string(), 1u64);
+            process.brokers.insert(slot_key.clone(), Arc::clone(&spec.broker));
+            mount_and_activate_slot_muxed(&mut process, &spec, lock_id)
+                .await
+                .expect("mount slot");
+            process.mounted_slots.insert(slot_key.clone());
+            process.slot_specs.insert(slot_key, spec);
+        }
+        *host.inner.lock().await = Some(process);
+
+        let sib_res = host
+            .invoke_slot("test.sib-a", 1, "call_b", json!({}), Duration::from_secs(5))
+            .await
+            .expect("Plugin A -> sibling Plugin B via host.call must succeed");
+        assert_eq!(sib_res["viaSibling"]["pong"], json!(true));
+        assert_eq!(sib_res["viaSibling"]["from"], json!("sib-a"));
+
+        let self_res = host
+            .invoke_slot("test.sib-a", 1, "call_self", json!({}), Duration::from_secs(5))
+            .await
+            .expect("self call returns handled error");
+        assert_eq!(self_res["ok"], json!(false));
+        assert_eq!(self_res["code"], json!("worker_reentrant_invoke"));
+
+        if let Some(mut proc) = host.inner.lock().await.take() {
+            let _ = proc.child.kill().await;
+            let _ = proc.child.wait().await;
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

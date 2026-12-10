@@ -290,6 +290,10 @@ impl ClaudeSidecarPool {
         count
     }
 
+    pub fn max_idle(&self) -> usize {
+        self.max_idle
+    }
+
     pub fn idle_len(&self) -> usize {
         self.idle.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
@@ -517,5 +521,111 @@ mod tests {
         assert!(sidecar.is_poisoned());
         assert!(!sidecar.is_alive());
         let _ = peer.await;
+    }
+
+    #[tokio::test]
+    async fn claude_pool_rejects_active_turn_sidecar_and_resets_idle_sidecar_before_reuse() {
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+        use crate::engine::{ClaudeNativeDriver, NativeEngineDriver};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let spec = make_spec(Some("inst-reset"), "sk-key-reset", dir.path(), "workspace-write");
+        let pool = Arc::new(ClaudeSidecarPool::new(4, Duration::from_secs(600)));
+        let driver = ClaudeNativeDriver::with_pool(Arc::clone(&pool));
+
+        // 1. A sidecar with an active turn MUST NOT be reusable and MUST be killed on shutdown.
+        let (busy_sidecar, busy_peer) = spawn_mock_sidecar();
+        busy_sidecar.note_turn_started("prompt-busy-1");
+        assert!(busy_sidecar.has_active_turns());
+        assert!(
+            !busy_sidecar.is_reusable_for_pool(),
+            "sidecar with an active turn must never be reusable for pool"
+        );
+        let busy_handle = driver.bind_existing_sidecar(spec.clone(), Arc::clone(&busy_sidecar), None);
+        driver.shutdown(busy_handle).await.expect("shutdown busy");
+        assert_eq!(
+            pool.idle_len(),
+            0,
+            "busy sidecar must NEVER be returned to ClaudeSidecarPool"
+        );
+        assert!(
+            !busy_sidecar.is_alive(),
+            "busy sidecar must be terminated immediately on shutdown"
+        );
+        busy_peer.abort();
+
+        // 2. An idle sidecar MUST call `session/reset` before pooling, clear Rust caches,
+        //    and re-call `initialize` when re-acquired via `ClaudeNativeDriver::start()`.
+        let methods_seen: StdArc<StdMutex<Vec<String>>> = StdArc::new(StdMutex::new(Vec::new()));
+        let methods_for_peer = StdArc::clone(&methods_seen);
+        let (mut peer_out, client_in) = tokio::io::duplex(8192);
+        let (client_out, peer_in) = tokio::io::duplex(8192);
+        let peer = tokio::spawn(async move {
+            let mut reader = BufReader::new(peer_in);
+            let mut line = String::new();
+            while let Ok(n) = reader.read_line(&mut line).await {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(req) = serde_json::from_str::<Value>(line.trim()) {
+                    if let Some(method) = req.get("method").and_then(Value::as_str) {
+                        methods_for_peer
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(method.to_string());
+                    }
+                    if let Some(id) = req.get("id") {
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "ok": true,
+                                "reset": true,
+                                "officialAnthropicSession": true,
+                                "models": [],
+                                "modelsProbeSkipped": true,
+                            }
+                        });
+                        let encoded = format!("{}\n", serde_json::to_string(&reply).unwrap());
+                        if peer_out.write_all(encoded.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        let _ = peer_out.flush().await;
+                    }
+                }
+                line.clear();
+            }
+        });
+
+        let clean_sidecar = ClaudeSidecarClient::connect_over_io(client_in, client_out, None, true);
+        let handle = driver.bind_existing_sidecar(spec.clone(), Arc::clone(&clean_sidecar), None);
+        driver.shutdown(handle).await.expect("shutdown idle sidecar");
+
+        assert_eq!(pool.idle_len(), 1, "reset idle sidecar should enter warm pool");
+        assert!(clean_sidecar.is_alive());
+        assert!(clean_sidecar.latest_cache_status().is_none());
+        assert!(clean_sidecar.latest_rate_limits().is_none());
+        {
+            let seen = methods_seen.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                seen.iter().any(|m| m == "session/reset"),
+                "shutdown must invoke session/reset before pooling; saw {seen:?}"
+            );
+        }
+
+        // Re-acquiring via `driver.start(spec)` must re-invoke `initialize` on the pooled sidecar!
+        let reacquired = driver.start(spec).await.expect("start reuses pooled sidecar");
+        assert_eq!(pool.idle_len(), 0);
+        {
+            let seen = methods_seen.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                seen.iter().any(|m| m == "initialize"),
+                "re-acquired pooled sidecar must re-apply initialize; saw {seen:?}"
+            );
+        }
+        let _ = driver.shutdown(reacquired).await;
+        let _ = pool.invalidate_and_shutdown_all().await;
+        peer.abort();
     }
 }

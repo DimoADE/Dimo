@@ -65,9 +65,87 @@ impl QuarantineDirGuard {
     }
 }
 
+/// Clears the read-only attribute on a single non-symlink file or directory so
+/// subsequent removal succeeds on Windows (where Git creates `0444` loose objects)
+/// and Unix.
+pub(crate) fn clear_readonly_attr(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(perms.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+        }
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    clear_readonly_attr(path);
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+/// Removes a file or symlink, clearing any read-only attribute first on retry so
+/// Windows `ERROR_ACCESS_DENIED` on read-only files/Git objects never leaks.
+pub(crate) fn remove_file_force(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            clear_readonly_attr(path);
+            match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(retry_err) if retry_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(retry_err) => Err(retry_err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Recursively removes a directory tree even when it contains read-only files
+/// (such as Git's `0444` loose objects on Windows).
+pub(crate) fn remove_dir_all_force(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            clear_readonly_recursive(path);
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => Ok(()),
+                Err(retry_err) if retry_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(retry_err) => Err(retry_err),
+            }
+        }
+    }
+}
+
 impl Drop for QuarantineDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = remove_dir_all_force(&self.root);
     }
 }
 
@@ -155,13 +233,13 @@ fn publish_single_object(src: &Path, dst: &Path) -> Result<bool, CheckpointRefEr
     let tmp_name = format!(".dimo-tmp-obj-{}", Uuid::new_v4());
     let tmp_dst = parent.join(tmp_name);
     if let Err(err) = std::fs::copy(src, &tmp_dst) {
-        let _ = std::fs::remove_file(&tmp_dst);
+        let _ = remove_file_force(&tmp_dst);
         return Err(err.into());
     }
     match std::fs::rename(&tmp_dst, dst) {
         Ok(()) => Ok(true),
         Err(err) => {
-            let _ = std::fs::remove_file(&tmp_dst);
+            let _ = remove_file_force(&tmp_dst);
             if dst.exists() {
                 Ok(false)
             } else {

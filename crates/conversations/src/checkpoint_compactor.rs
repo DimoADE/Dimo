@@ -696,7 +696,10 @@ pub async fn collect_database_maintenance_stats(
             .and_then(|dir| available_disk_space_bytes(dir).ok()),
     };
 
-    let required_disk_bytes = sizes.db_size_bytes.saturating_mul(2);
+    let required_disk_bytes = sizes
+        .db_size_bytes
+        .saturating_add(sizes.wal_size_bytes)
+        .saturating_mul(2);
     let can_compact = available_disk_bytes.is_some_and(|free| free > required_disk_bytes);
 
     let legacy_inline_checkpoint_rows: u64 =
@@ -733,7 +736,7 @@ pub async fn collect_database_maintenance_stats(
 }
 
 /// Explicitly compacts the SQLite database on user demand:
-/// 1. Strictly enforces **free disk space > 2× current DB file size**.
+/// 1. Strictly enforces **free disk space > 2× (current DB file size + WAL file size)**.
 /// 2. Runs resumable, lossless [`compact_legacy_checkpoints`].
 /// 3. Executes `PRAGMA wal_checkpoint(TRUNCATE)`, `PRAGMA auto_vacuum = INCREMENTAL`,
 ///    `VACUUM`, and a final `PRAGMA wal_checkpoint(TRUNCATE)` on a single `WritePool` connection.
@@ -752,7 +755,10 @@ pub async fn compact_database_now(
             "could not inspect free space on the database volume".to_string(),
         )
     })?;
-    let required_bytes = before.db_size_bytes.saturating_mul(2);
+    let required_bytes = before
+        .db_size_bytes
+        .saturating_add(before.wal_size_bytes)
+        .saturating_mul(2);
     if available_bytes <= required_bytes {
         return Err(DatabaseMaintenanceError::InsufficientDiskSpace {
             available_bytes,
@@ -992,3 +998,72 @@ pub fn available_disk_space_bytes(path: &Path) -> std::io::Result<u64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wal_disk_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn compact_database_disk_guard_accounts_for_wal_size_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DBService::new_at(dir.path()).await.expect("open db");
+
+        // Create a sizeable uncheckpointed WAL so `wal_size_bytes > 0` while keeping db small.
+        sqlx::query("CREATE TABLE IF NOT EXISTS wal_probe (id INTEGER PRIMARY KEY, payload TEXT)")
+            .execute(db.writer().as_pool())
+            .await
+            .expect("create wal_probe");
+        let blob = "W".repeat(32 * 1024);
+        for i in 0..8i64 {
+            sqlx::query("INSERT INTO wal_probe (id, payload) VALUES (?, ?)")
+                .bind(i)
+                .bind(&blob)
+                .execute(db.writer().as_pool())
+                .await
+                .expect("insert wal row");
+        }
+
+        let probe = collect_database_maintenance_stats(&db, Some(dir.path()), Some(u64::MAX))
+            .await
+            .expect("collect stats");
+        assert!(
+            probe.wal_size_bytes > 0,
+            "expected non-empty WAL file for disk-guard test"
+        );
+        let expected_required = probe
+            .db_size_bytes
+            .saturating_add(probe.wal_size_bytes)
+            .saturating_mul(2);
+        assert_eq!(probe.required_disk_bytes, expected_required);
+
+        // Offer free space strictly above `2 * db_size_bytes` yet below `2 * (db + wal)`.
+        let between_db_and_db_plus_wal = probe.db_size_bytes.saturating_mul(2).saturating_add(1);
+        assert!(between_db_and_db_plus_wal < expected_required);
+
+        let stats_low = collect_database_maintenance_stats(
+            &db,
+            Some(dir.path()),
+            Some(between_db_and_db_plus_wal),
+        )
+        .await
+        .expect("stats with tight disk");
+        assert!(
+            !stats_low.can_compact,
+            "can_compact must be false when free disk space <= 2 * (db + wal)"
+        );
+
+        let err = compact_database_now(&db, Some(dir.path()), Some(between_db_and_db_plus_wal))
+            .await
+            .expect_err("compact_database_now must reject insufficient disk when WAL is large");
+        assert!(
+            matches!(
+                err,
+                DatabaseMaintenanceError::InsufficientDiskSpace {
+                    required_bytes,
+                    ..
+                } if required_bytes == expected_required
+            ),
+            "expected InsufficientDiskSpace with required_bytes == 2*(db+wal), got {err:?}"
+        );
+    }
+}

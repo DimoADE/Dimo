@@ -701,7 +701,11 @@ export class ClaudeNativeSidecarServer {
         : {};
 
     this.sdkPromise = null;
+    this.pendingSessionState.clear();
+    this.establishedSessions.clear();
     this.sessionAdditionalDirectories.clear();
+    this.lastAdditionalDirectoriesRefreshed = false;
+    this.latestRateLimits = null;
     this.config = {
       workspaceId: readString(params.workspaceId) ?? null,
       workingDir: readString(params.workingDir ?? params.cwd) ?? this.config.workingDir,
@@ -732,6 +736,10 @@ export class ClaudeNativeSidecarServer {
       env: mergedEnv,
       auth: this.config.auth,
       configOverrides: this.config.configOverrides,
+    });
+    this.cacheTracker = new PromptCacheTtlTracker({
+      officialSession: this.officialSession,
+      now: this.now,
     });
     this.cacheTracker.defaultTier = this.config.cacheTtl;
     this.cacheTracker.setOfficialSession(this.officialSession);
@@ -1314,6 +1322,48 @@ export class ClaudeNativeSidecarServer {
     return { ok: true, permissionMode, appliedImmediately };
   }
 
+  async handleSessionReset() {
+    if (this.activeTurn) {
+      await this.handlePromptInterrupt({ reason: 'session_reset' });
+    }
+    for (const [permissionId, pending] of this.pendingPermissions.entries()) {
+      this.pendingPermissions.delete(permissionId);
+      pending.resolve({
+        behavior: 'deny',
+        message: 'Session reset before pool reuse',
+        interrupt: true,
+      });
+    }
+    for (const [requestId, pending] of this.pendingQuestions.entries()) {
+      this.pendingQuestions.delete(requestId);
+      if (pending.isElicitation) {
+        pending.resolve({ action: 'cancel' });
+      } else {
+        pending.resolve({
+          behavior: 'deny',
+          message: 'Session reset before pool reuse',
+          interrupt: true,
+        });
+      }
+    }
+    this.pendingSessionState.clear();
+    this.establishedSessions.clear();
+    this.sessionAdditionalDirectories.clear();
+    this.lastAdditionalDirectoriesRefreshed = false;
+    this.config.permissionMode = undefined;
+    this.config.model = undefined;
+    this.config.effort = undefined;
+    this.config.workspaceId = null;
+    this.config.additionalDirectories = [];
+    this.latestRateLimits = null;
+    this.emittedLiveModels = false;
+    this.cacheTracker = new PromptCacheTtlTracker({
+      officialSession: this.officialSession,
+      now: this.now,
+    });
+    return { ok: true, reset: true };
+  }
+
   async handleStatusGet() {
     return {
       officialAnthropicSession: this.officialSession,
@@ -1398,6 +1448,9 @@ export class ClaudeNativeSidecarServer {
           break;
         case 'session/set_mode':
           result = await this.handleSessionSetMode(params);
+          break;
+        case 'session/reset':
+          result = await this.handleSessionReset(params);
           break;
         case 'permission/respond':
           result = await this.handlePermissionRespond(params);

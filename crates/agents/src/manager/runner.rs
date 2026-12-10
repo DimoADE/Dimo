@@ -40,6 +40,7 @@ pub(in crate::manager) type ActiveTurnProbeSlot =
 #[derive(Debug, Clone)]
 pub(in crate::manager) struct AgentConnectionRunner {
     pub(in crate::manager) snapshot: ManagedAgentConnectionSnapshot,
+    pub(in crate::manager) workspace_id: Arc<std::sync::Mutex<uuid::Uuid>>,
     pub(in crate::manager) event_tx: ManagerEventSender,
     pub(in crate::manager) session_map: Arc<RwLock<HashMap<AgentSessionId, String>>>,
     pub(in crate::manager) session_controls:
@@ -329,12 +330,14 @@ impl AgentConnectionRunner {
         event_tx: ManagerEventSender,
         delegation_injector: Option<Arc<dyn DelegationInjector>>,
     ) -> Self {
+        let workspace_id = Arc::new(std::sync::Mutex::new(snapshot.workspace_id));
         let auto_approve_mode = Arc::new(Mutex::new(snapshot.auto_approve_mode));
         let additional_directories = Arc::new(RwLock::new(normalize_additional_directories(
             &snapshot.additional_directories,
         )));
         Self {
             snapshot,
+            workspace_id,
             event_tx,
             session_map: Arc::new(RwLock::new(HashMap::new())),
             session_controls: Arc::new(RwLock::new(HashMap::new())),
@@ -375,6 +378,13 @@ impl AgentConnectionRunner {
             bound_additional_directories: Arc::new(RwLock::new(HashMap::new())),
             last_failed_additional_directories: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub(in crate::manager) fn current_workspace_id(&self) -> uuid::Uuid {
+        *self
+            .workspace_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub(in crate::manager) async fn current_additional_directories(&self) -> Vec<PathBuf> {
@@ -749,7 +759,7 @@ impl AgentConnectionRunner {
                 snapshot: AgentConnectionSnapshot {
                     id: self.snapshot.connection_id,
                     agent_id: self.snapshot.agent_id.clone(),
-                    workspace_id: self.snapshot.workspace_id,
+                    workspace_id: self.current_workspace_id(),
                     status,
                     working_dir: self.snapshot.working_dir.display().to_string(),
                     status_message,

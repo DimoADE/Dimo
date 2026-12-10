@@ -3394,13 +3394,73 @@ impl SharedPluginMcpRelayState {
         }
         let server_key = server_key.into();
         let fingerprint = compute_stdio_fingerprint(&spec.command, &spec.args, None, &spec.env);
-        let mut specs = self
-            .inner
+        let replaced_fingerprint = {
+            let mut specs = self
+                .inner
+                .specs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let old = specs
+                .insert(server_key, (spec, fingerprint.clone()))
+                .map(|(_, old_fp)| old_fp);
+            old.filter(|old_fp| {
+                old_fp != &fingerprint && !specs.values().any(|(_, fp)| fp == old_fp)
+            })
+        };
+        if let Some(old_fp) = replaced_fingerprint {
+            self.evict_backend_by_fingerprint(&old_fp);
+        }
+        Ok(fingerprint)
+    }
+
+    /// Unregisters `server_key` and terminates its shared backend process if no
+    /// other registered server key references the same backend fingerprint.
+    pub fn unregister_stateless_server(&self, server_key: &str) -> bool {
+        let (removed, orphaned_fingerprint) = {
+            let mut specs = self
+                .inner
+                .specs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some((_, fp)) = specs.remove(server_key) else {
+                return false;
+            };
+            let still_referenced = specs.values().any(|(_, other_fp)| other_fp == &fp);
+            (true, (!still_referenced).then_some(fp))
+        };
+        if let Some(fp) = orphaned_fingerprint {
+            self.evict_backend_by_fingerprint(&fp);
+        }
+        removed
+    }
+
+    /// Returns `true` if `server_key` is currently registered in this relay.
+    pub fn is_registered(&self, server_key: &str) -> bool {
+        self.inner
             .specs
             .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(server_key)
+    }
+
+    fn evict_backend_by_fingerprint(&self, fingerprint: &str) {
+        let removed = {
+            let mut backends = self
+                .inner
+                .backends
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            backends.remove(fingerprint)
+        };
+        if let Some(old) = removed {
+            old.terminate_sync();
+        }
+        let mut locks = self
+            .inner
+            .spawn_locks
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        specs.insert(server_key, (spec, fingerprint.clone()));
-        Ok(fingerprint)
+        locks.remove(fingerprint);
     }
 
     /// Builds a standard Streamable HTTP MCP client config pointing at this relay's
@@ -3589,6 +3649,26 @@ pub async fn start_shared_plugin_mcp_relay(
         }
     });
     Ok(base_url)
+}
+
+/// Process-wide [`SharedPluginMcpRelayState`] singleton used by plugin MCP
+/// projection to converge stateless plugin MCP servers behind a single loopback
+/// HTTP endpoint instead of per-session Node stdio spawns.
+pub fn global_shared_plugin_mcp_relay() -> &'static SharedPluginMcpRelayState {
+    static RELAY: std::sync::OnceLock<SharedPluginMcpRelayState> = std::sync::OnceLock::new();
+    RELAY.get_or_init(SharedPluginMcpRelayState::new)
+}
+
+/// Lazily binds and starts the process-wide shared stateless plugin HTTP MCP
+/// relay once on `127.0.0.1:0`, returning its base URL.
+pub async fn ensure_global_shared_plugin_mcp_relay_url() -> Result<String, std::io::Error> {
+    static BASE_URL: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    BASE_URL
+        .get_or_try_init(|| async {
+            start_shared_plugin_mcp_relay(global_shared_plugin_mcp_relay().clone()).await
+        })
+        .await
+        .cloned()
 }
 
 async fn handle_shared_plugin_mcp_jsonrpc(

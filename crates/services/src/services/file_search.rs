@@ -155,6 +155,31 @@ impl FileSearchService {
         }
     }
 
+    /// Evicts any cached indexes (and aborts their watcher tasks, releasing
+    /// `ReadDirectoryChangesW` OS handles on Windows) whose root equals or lives
+    /// inside `root`.
+    pub fn evict_path(&self, root: &Path) -> usize {
+        let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let norm_root = utils::path::normalize_windows_extended_path_prefix(&canonical);
+        let mut guard = self
+            .cache
+            .indexes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let to_remove: Vec<(PathBuf, SearchMode)> = guard
+            .keys()
+            .filter(|(cached_root, _)| {
+                filesystem_watcher::strip_root_prefix(cached_root, &norm_root).is_some()
+            })
+            .cloned()
+            .collect();
+        let count = to_remove.len();
+        for key in to_remove {
+            guard.remove(&key);
+        }
+        count
+    }
+
     pub async fn search_repo(
         &self,
         repo_path: &Path,
@@ -426,9 +451,11 @@ fn compute_incremental_deltas(
     paths: Vec<PathBuf>,
 ) -> Vec<IndexDelta> {
     let mut deltas = Vec::with_capacity(paths.len());
+    let mut emitted_upserts = 0usize;
     for raw_path in paths {
-        let canonical = dunce::canonicalize(&raw_path).unwrap_or(raw_path);
-        let Ok(relative) = canonical.strip_prefix(watched_root) else {
+        let resolved = dunce::canonicalize(&raw_path).unwrap_or(raw_path);
+        let canonical = utils::path::normalize_windows_extended_path_prefix(resolved);
+        let Some(relative) = filesystem_watcher::strip_root_prefix(&canonical, watched_root) else {
             continue;
         };
         let rel_str = relative.to_string_lossy().replace('\\', "/");
@@ -440,18 +467,39 @@ fn compute_incremental_deltas(
                 if meta.file_type().is_symlink() {
                     // Verify symlink target is readable without aborting on broken links.
                     if let Ok(target_meta) = std::fs::metadata(&canonical) {
-                        deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
-                            rel_str,
-                            target_meta.is_file(),
-                        )));
+                        if emitted_upserts < MAX_INDEX_ENTRIES {
+                            deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
+                                rel_str,
+                                target_meta.is_file(),
+                            )));
+                            emitted_upserts += 1;
+                        }
                     } else {
                         deltas.push(IndexDelta::Remove(rel_str));
                     }
-                } else {
+                } else if meta.is_dir() {
+                    if emitted_upserts < MAX_INDEX_ENTRIES {
+                        deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
+                            rel_str,
+                            false,
+                        )));
+                        emitted_upserts += 1;
+                    }
+                    // Walk newly created or renamed directories so nested files are indexed
+                    // even when the OS watcher only emits the top-level directory event.
+                    if emitted_upserts < MAX_INDEX_ENTRIES {
+                        let remaining_budget = MAX_INDEX_ENTRIES - emitted_upserts;
+                        let nested =
+                            walk_subdirectory_entries(watched_root, &canonical, mode, remaining_budget);
+                        emitted_upserts += nested.len();
+                        deltas.extend(nested.into_iter().map(IndexDelta::Upsert));
+                    }
+                } else if emitted_upserts < MAX_INDEX_ENTRIES {
                     deltas.push(IndexDelta::Upsert(IndexedEntry::from_relative(
                         rel_str,
                         meta.is_file(),
                     )));
+                    emitted_upserts += 1;
                 }
             }
             Err(_) => {
@@ -460,6 +508,69 @@ fn compute_incremental_deltas(
         }
     }
     deltas
+}
+
+fn walk_subdirectory_entries(
+    watched_root: &Path,
+    dir: &Path,
+    mode: SearchMode,
+    budget: usize,
+) -> Vec<IndexedEntry> {
+    if budget == 0 {
+        return Vec::new();
+    }
+    let mut builder = WalkBuilder::new(dir);
+    builder.follow_links(false).hidden(false);
+    match mode {
+        SearchMode::Settings => {
+            builder
+                .git_ignore(false)
+                .git_global(false)
+                .git_exclude(false);
+        }
+        SearchMode::TaskForm => {
+            builder
+                .git_ignore(true)
+                .git_global(true)
+                .git_exclude(true);
+        }
+    }
+    builder.filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        let Some(name) = entry.file_name().to_str() else {
+            return true;
+        };
+        !should_skip_entry_name(name, mode)
+    });
+
+    let mut out = Vec::new();
+    for entry_res in builder.build() {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let path = entry.path();
+        if path == dir {
+            continue;
+        }
+        let Some(relative) = filesystem_watcher::strip_root_prefix(path, watched_root) else {
+            continue;
+        };
+        let rel_str = relative.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() || relative_path_has_skipped_component(&rel_str, mode) {
+            continue;
+        }
+        let is_file = entry.file_type().map_or_else(
+            || std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()),
+            |ft| ft.is_file(),
+        );
+        out.push(IndexedEntry::from_relative(rel_str, is_file));
+        if out.len() >= budget {
+            break;
+        }
+    }
+    out
 }
 
 fn match_entries(items: &IndexMap, query_lower: &str) -> Vec<SearchResult> {
@@ -722,5 +833,59 @@ mod tests {
             .expect("search must not fail when a sibling subdirectory is unreadable");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].path, "src/valid_sibling.rs");
+    }
+
+    #[tokio::test]
+    async fn evict_path_drops_watcher_and_deltas_handle_renamed_dirs_and_windows_prefixes() {
+        let repo = tempfile::tempdir().expect("temp repo");
+        let canonical_root = dunce::canonicalize(repo.path()).expect("canonicalize");
+        std::fs::create_dir_all(canonical_root.join("src")).expect("mkdir src");
+        std::fs::write(canonical_root.join("src/initial.rs"), "fn init() {}").expect("write");
+
+        let service = FileSearchService::new();
+        let initial = service
+            .search_repo(&canonical_root, "initial", SearchMode::TaskForm)
+            .await
+            .expect("prime index");
+        assert_eq!(initial.len(), 1);
+
+        // Evict cached index + watcher handle so directory deletion can proceed cleanly on Windows.
+        assert_eq!(service.evict_path(&canonical_root), 1);
+        assert_eq!(service.evict_path(&canonical_root), 0);
+
+        // Newly created / renamed directory must be walked incrementally to index nested files.
+        let moved_dir = canonical_root.join("packages").join("newly_moved");
+        std::fs::create_dir_all(moved_dir.join("nested")).expect("mkdir moved");
+        std::fs::write(moved_dir.join("nested").join("deep_widget.ts"), "export {};")
+            .expect("write nested file");
+        let deltas = super::compute_incremental_deltas(
+            &canonical_root,
+            SearchMode::TaskForm,
+            vec![moved_dir.clone()],
+        );
+        assert!(
+            deltas.iter().any(|d| matches!(
+                d,
+                super::IndexDelta::Upsert(e) if e.path == "packages/newly_moved/nested/deep_widget.ts" && e.is_file
+            )),
+            "directory delta must walk and index nested files"
+        );
+
+        // Deleted file reported with Windows `\\?\` prefix must produce IndexDelta::Remove.
+        let deleted_extended = std::path::PathBuf::from(format!(
+            r"\\?\{}\src\removed_file.rs",
+            canonical_root.display()
+        ));
+        let remove_deltas = super::compute_incremental_deltas(
+            &canonical_root,
+            SearchMode::TaskForm,
+            vec![deleted_extended],
+        );
+        assert!(
+            remove_deltas
+                .iter()
+                .any(|d| matches!(d, super::IndexDelta::Remove(p) if p == "src/removed_file.rs")),
+            "deleted path with \\\\?\\ prefix must emit IndexDelta::Remove"
+        );
     }
 }

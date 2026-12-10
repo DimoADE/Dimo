@@ -34,6 +34,7 @@ mod quarantine;
 mod tests;
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -59,7 +60,7 @@ use git_ops::{
 };
 #[cfg(test)]
 use git_ops::try_rev_parse_head;
-use quarantine::{QuarantineDirGuard, collect_excluded_paths};
+use quarantine::{QuarantineDirGuard, collect_excluded_paths, remove_file_force};
 
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/dimo/checkpoints";
 /// Maximum checkpoints retained per conversation session before batch pruning.
@@ -705,7 +706,8 @@ impl CheckpointRef {
         worktree: &Path,
         handle: &CheckpointRefHandle,
     ) -> Result<GitDiffSummary, CheckpointRefError> {
-        self.restore_internal(worktree, handle, None).await
+        self.restore_internal(worktree, handle, None, MAX_CHECKPOINT_FILE_BYTES)
+            .await
     }
 
     async fn restore_internal(
@@ -713,6 +715,7 @@ impl CheckpointRef {
         worktree: &Path,
         handle: &CheckpointRefHandle,
         fault_inject_after_removals: Option<std::io::ErrorKind>,
+        max_file_bytes: u64,
     ) -> Result<GitDiffSummary, CheckpointRefError> {
         let dirs = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
         let target_commit = verify_checkpoint_commit(worktree, handle).await?;
@@ -725,6 +728,13 @@ impl CheckpointRef {
         let paths_to_remove: Vec<String> = current_paths
             .iter()
             .filter(|rel| !target_paths.contains(*rel))
+            .filter(|rel| {
+                // Never delete pre-existing oversized files that `capture` excluded
+                // from checkpoint staging (> `max_file_bytes`).
+                let full_path = worktree.join(rel);
+                !std::fs::symlink_metadata(&full_path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() > max_file_bytes)
+            })
             .cloned()
             .collect();
 
@@ -737,7 +747,7 @@ impl CheckpointRef {
             for rel_path in &paths_to_remove {
                 let full_path = worktree.join(rel_path);
                 if full_path.is_file() || full_path.is_symlink() {
-                    std::fs::remove_file(&full_path)?;
+                    remove_file_force(&full_path)?;
                     prune_empty_parent_dirs(&full_path, worktree);
                     removed_files.push(rel_path.clone());
                 }
@@ -892,28 +902,32 @@ impl CheckpointRef {
     }
 
     /// Prunes older checkpoint refs for `conversation_id`, keeping the newest `keep_recent`
-    /// checkpoints by `turn_ordinal` (across both new and legacy namespaces) via a SINGLE
-    /// atomic `git update-ref --stdin` invocation. Returns the number of deleted refs.
+    /// distinct turns grouped by `turn_ordinal` (across both new and legacy namespaces, so
+    /// turns with both `<ordinal>` and `turn-<uuid>` aliases retain all `keep_recent` full turns)
+    /// via a SINGLE atomic `git update-ref --stdin` invocation. Returns the number of deleted refs.
     pub async fn prune(
         &self,
         worktree: &Path,
         conversation_id: Uuid,
         keep_recent: usize,
     ) -> Result<usize, CheckpointRefError> {
-        let mut handles = self.list_checkpoints(worktree, conversation_id).await?;
-        handles.sort_by(|a, b| {
-            b.turn_ordinal
-                .cmp(&a.turn_ordinal)
-                .then_with(|| b.ref_name.cmp(&a.ref_name))
-        });
+        let handles = self.list_checkpoints(worktree, conversation_id).await?;
+        let mut distinct_ordinals: Vec<i32> = handles.iter().map(|h| h.turn_ordinal).collect();
+        distinct_ordinals.sort_unstable_by(|a, b| b.cmp(a));
+        distinct_ordinals.dedup();
 
-        if handles.len() <= keep_recent {
+        if distinct_ordinals.len() <= keep_recent {
             return Ok(0);
         }
 
+        let kept_ordinals: HashSet<i32> = distinct_ordinals
+            .into_iter()
+            .take(keep_recent)
+            .collect();
+
         let to_delete: Vec<String> = handles
             .into_iter()
-            .skip(keep_recent)
+            .filter(|h| !kept_ordinals.contains(&h.turn_ordinal))
             .map(|h| h.ref_name)
             .collect();
         batch_delete_refs(worktree, &to_delete).await
