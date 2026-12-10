@@ -5,6 +5,7 @@ pub mod collaboration;
 pub mod connectivity;
 pub mod conversation;
 pub mod conversation_handoff;
+pub mod database_maintenance;
 pub mod db_health;
 pub mod events;
 pub mod local_history;

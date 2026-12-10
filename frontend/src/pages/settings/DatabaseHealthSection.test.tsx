@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { DbHealthApi, DbHealthReport } from '@/lib/dbHealthApi';
+import type {
+  DatabaseMaintenanceStats,
+  DbHealthApi,
+  DbHealthReport,
+} from '@/lib/dbHealthApi';
 import { DatabaseHealthSection } from './DatabaseHealthSection';
 
 const FRAGMENTED_REPORT: DbHealthReport = {
@@ -106,5 +110,127 @@ describe('DatabaseHealthSection', () => {
     expect(foldBanner).toHaveTextContent('120');
     expect(foldBanner).toHaveTextContent('48');
     expect(foldBanner).toHaveTextContent('8.0 MB');
+  });
+
+  it('renders Database Storage & Compaction card, disables when free disk <= 2x DB size, and compacts on click', async () => {
+    const GIB = 1024 * 1024 * 1024;
+    let stats: DatabaseMaintenanceStats = {
+      dbSizeBytes: 3 * GIB,
+      walSizeBytes: 256 * 1024 * 1024,
+      shmSizeBytes: 32 * 1024,
+      totalSizeBytes: 3 * GIB + 256 * 1024 * 1024,
+      pageCount: 786432,
+      pageSize: 4096,
+      freelistCount: 500000,
+      freelistBytes: 2 * GIB,
+      autoVacuumMode: 'NONE',
+      availableDiskBytes: 5 * GIB, // <= 2x (6 GB) -> disabled
+      requiredDiskBytes: 6 * GIB,
+      canCompact: false,
+      legacyInlineCheckpointRows: 142,
+    };
+
+    const lowDiskApi: DbHealthApi = {
+      getHealthReport: vi.fn(async () => FRAGMENTED_REPORT),
+      optimizeDatabase: vi.fn(async () => ({
+        walSizeBefore: 0,
+        walSizeAfter: 0,
+        bytesReclaimed: 0,
+      })),
+      triggerEventFolding: vi.fn(async () => ({
+        conversationsScanned: 0,
+        eventsBefore: 0,
+        eventsAfter: 0,
+        bytesReclaimed: 0,
+        foldOperations: 0,
+      })),
+      getMaintenanceStats: vi.fn(async () => stats),
+      compactDatabase: vi.fn(),
+    };
+
+    const { unmount } = render(<DatabaseHealthSection api={lowDiskApi} />);
+
+    const lowDiskWarning = await screen.findByTestId(
+      'db-compact-low-disk-warning'
+    );
+    expect(lowDiskWarning).toHaveClass('tabular-nums');
+    expect(lowDiskWarning).toHaveTextContent('6.00 GB');
+    expect(lowDiskWarning).toHaveTextContent('5.00 GB');
+    expect(screen.getByTestId('db-compact-now-btn')).toBeDisabled();
+    expect(screen.getByTestId('db-legacy-checkpoints-stat')).toHaveTextContent(
+      '142'
+    );
+
+    unmount();
+
+    // Sufficient disk space -> button enabled and compacts cleanly
+    stats = {
+      ...stats,
+      availableDiskBytes: 20 * GIB,
+      canCompact: true,
+    };
+    const compactMock = vi.fn(async () => {
+      stats = {
+        ...stats,
+        dbSizeBytes: 420 * 1024 * 1024,
+        walSizeBytes: 0,
+        totalSizeBytes: 420 * 1024 * 1024,
+        freelistCount: 0,
+        freelistBytes: 0,
+        autoVacuumMode: 'INCREMENTAL',
+        legacyInlineCheckpointRows: 0,
+      };
+      return {
+        beforeDbSizeBytes: 3 * GIB,
+        beforeWalSizeBytes: 256 * 1024 * 1024,
+        beforeShmSizeBytes: 32 * 1024,
+        beforeTotalSizeBytes: 3 * GIB + 256 * 1024 * 1024,
+        afterDbSizeBytes: 420 * 1024 * 1024,
+        afterWalSizeBytes: 0,
+        afterShmSizeBytes: 0,
+        afterTotalSizeBytes: 420 * 1024 * 1024,
+        bytesReclaimed: 3 * GIB + 256 * 1024 * 1024 - 420 * 1024 * 1024,
+        autoVacuumMode: 'INCREMENTAL',
+        compaction: {
+          rowsScanned: 142,
+          rowsCompacted: 142,
+          bytesReclaimedEstimate: 2 * GIB,
+          duplicateEventsPruned: 30,
+          diagnosticsTrimmed: 5,
+          skippedReasons: {},
+        },
+        durationMs: 1200,
+      };
+    });
+
+    const ampleDiskApi: DbHealthApi = {
+      ...lowDiskApi,
+      getMaintenanceStats: vi.fn(async () => stats),
+      compactDatabase: compactMock,
+    };
+
+    render(<DatabaseHealthSection api={ampleDiskApi} />);
+
+    const compactBtn = await screen.findByTestId('db-compact-now-btn');
+    await waitFor(() => {
+      expect(compactBtn).not.toBeDisabled();
+    });
+    expect(screen.getByTestId('db-free-disk-stat')).toHaveTextContent(
+      '20.00 GB'
+    );
+
+    fireEvent.click(compactBtn);
+
+    const compactResult = await screen.findByTestId('db-compact-result');
+    expect(compactMock).toHaveBeenCalledTimes(1);
+    expect(compactResult).toHaveClass('tabular-nums');
+    expect(compactResult).toHaveTextContent('3.25 GB');
+    expect(compactResult).toHaveTextContent('420.0 MB');
+    expect(compactResult).toHaveTextContent('INCREMENTAL');
+    await waitFor(() => {
+      expect(screen.getByTestId('db-auto-vacuum-mode')).toHaveTextContent(
+        'INCREMENTAL'
+      );
+    });
   });
 });

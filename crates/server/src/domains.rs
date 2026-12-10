@@ -466,6 +466,9 @@ impl ServerApplicationDomains {
             DomainCommand::TriggerEventFolding => {
                 Box::pin(crate::host::db_health::trigger_event_folding(self))
             }
+            DomainCommand::DatabaseMaintenanceStats | DomainCommand::DatabaseCompactNow => {
+                self.product_command(command, args)
+            }
             DomainCommand::ProviderInstancesList => {
                 Box::pin(crate::host::provider_instances::list(self, args))
             }

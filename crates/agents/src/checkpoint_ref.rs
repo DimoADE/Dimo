@@ -1,22 +1,70 @@
-//! Zero-index-pollution Git checkpoint refs (`refs/dimo/checkpoints/{conversation_id}/{turn_ordinal}`).
+//! Orca-grade zero-index-pollution Git checkpoint refs.
 //!
-//! Captures dirty working-tree edits plus untracked files before each turn using an
-//! isolated temporary `GIT_INDEX_FILE` inside `<git_dir>/dimo-tmp-index-{uuid}`
-//! (supporting both standard repositories and linked git worktrees where `.git` is
-//! a gitfile). Never mutates `.git/index`, `HEAD`, or user branches.
+//! Stores immutable workspace snapshots under the private GC-immune namespace
+//! `refs/dimo/checkpoints/<session_hash>/...` (invisible to `git branch` and
+//! `git push`, immune to `git gc --prune=now`) while preserving full dual-read
+//! compatibility with legacy `refs/dimo/checkpoints/<conversation_uuid>/<ordinal>` refs.
+//!
+//! # Six-Pattern Reliability Architecture
+//! 1. **Private GC-Immune Ref Namespace**: `refs/dimo/checkpoints/<session_hash>/turn-<turn_id>`
+//!    and `refs/dimo/checkpoints/<session_hash>/<turn_ordinal>`.
+//! 2. **Quarantine Temp Object Dir + Atomic Hardlink Publish**: stages blobs, trees, and
+//!    commits in `<git_common_dir>/dimo-quarantine-<uuid>/objects` via `GIT_OBJECT_DIRECTORY`
+//!    + `GIT_ALTERNATE_OBJECT_DIRECTORIES`; only publishes via `fs::hard_link` (fallback
+//!    atomic rename) after staging finishes within budget. Timeout/cancellation leaves
+//!    **zero** orphan objects in `.git/objects/`.
+//! 3. **5s Capture Budget + 2-Strike 5m Cooldown Circuit Breaker + `copyRefIfUnchanged`**:
+//!    reuses unchanged checkpoints in <5ms; trips a 5-minute per-workspace cooldown after
+//!    2 consecutive timeouts so slow/huge repos never stall turns.
+//! 4. **LFS-Safe & Non-Git Graceful Degradation**: disables LFS smudge/clean filters,
+//!    skips oversized files (>50 MiB) and nested `.git` submodules, and gracefully skips
+//!    non-Git directories without ever creating `.git/`.
+//! 5. **Per-Session Retention Cap (30 Checkpoints)**: atomically batch-prunes oldest refs
+//!    via a single `git update-ref --stdin` invocation.
+//! 6. **`RawWorkspaceBackup` Atomic Rollback Safety**: snapshots every target file
+//!    byte-for-byte before mutating the workspace during rollback and atomically restores
+//!    them if any mid-rollback write fails.
+
+pub mod backup;
+pub mod circuit_breaker;
+mod git_ops;
+mod quarantine;
+
+#[cfg(test)]
+mod tests;
 
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use workspace_utils::process::{new_hidden_tokio_command, run_command_output_with_timeout};
+
+pub use backup::RawWorkspaceBackup;
+pub use circuit_breaker::{
+    CIRCUIT_BREAKER_COOLDOWN, CIRCUIT_BREAKER_STRIKE_LIMIT, CheckpointCircuitBreaker,
+    DEFAULT_CAPTURE_BUDGET,
+};
+pub use quarantine::MAX_CHECKPOINT_FILE_BYTES;
+
+use circuit_breaker::compute_workspace_fingerprint;
+use git_ops::{
+    batch_delete_refs, compute_diff_against_tree, list_commit_paths,
+    list_worktree_non_ignored_paths, parse_ordinal_from_ref_tail, prune_empty_parent_dirs,
+    resolve_git_dirs, resolve_ref_commit, resolve_tree_oid, run_git, run_git_with_stdin,
+    should_check_retention_prune, try_rev_parse_head_fast, verify_checkpoint_commit,
+    verify_commit_oid,
+};
+#[cfg(test)]
+use git_ops::try_rev_parse_head;
+use quarantine::{QuarantineDirGuard, collect_excluded_paths};
 
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/dimo/checkpoints";
-const CHECKPOINT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum checkpoints retained per conversation session before batch pruning.
+pub const DEFAULT_RETENTION_CAP: usize = 30;
+pub(crate) const CHECKPOINT_RESTORE_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointRefError {
@@ -26,8 +74,26 @@ pub enum CheckpointRefError {
     #[error("Checkpoint ref `{0}` was not found")]
     CheckpointNotFound(String),
 
+    #[error("Git checkpoint capture timed out after {elapsed_ms}ms (budget {budget_ms}ms)")]
+    CaptureTimedOut { elapsed_ms: u64, budget_ms: u64 },
+
+    #[error(
+        "Git checkpoint circuit breaker active for `{}` ({remaining_secs}s remaining)",
+        worktree.display()
+    )]
+    CircuitBreakerOpen {
+        worktree: PathBuf,
+        remaining_secs: u64,
+    },
+
     #[error("Git command `git {args}` failed: {stderr}")]
     GitCommandFailed { args: String, stderr: String },
+
+    #[error("Rollback failed ({cause}); workspace restored from RawWorkspaceBackup")]
+    RollbackFailedRestored {
+        cause: String,
+        restore_errors: Vec<String>,
+    },
 
     #[error("I/O error during Git checkpoint operation: {0}")]
     Io(#[from] std::io::Error),
@@ -45,6 +111,110 @@ pub struct CheckpointRefHandle {
     pub head_commit_oid: Option<String>,
 }
 
+/// Rich outcome of an Orca-grade non-blocking checkpoint capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// Captured a fresh checkpoint commit via quarantine + atomic hardlink publish.
+    Captured {
+        handle: CheckpointRefHandle,
+        tree_oid: String,
+    },
+    /// Fast-path `copyRefIfUnchanged`: working tree matched previous checkpoint; ref copied in <5ms.
+    Reused {
+        handle: CheckpointRefHandle,
+        tree_oid: String,
+    },
+    /// Gracefully skipped without failing the user's turn.
+    Skipped(CaptureSkipReason),
+}
+
+impl CaptureOutcome {
+    pub fn handle(&self) -> Option<&CheckpointRefHandle> {
+        match self {
+            Self::Captured { handle, .. } | Self::Reused { handle, .. } => Some(handle),
+            Self::Skipped(_) => None,
+        }
+    }
+
+    pub fn tree_oid(&self) -> Option<&str> {
+        match self {
+            Self::Captured { tree_oid, .. } | Self::Reused { tree_oid, .. } => {
+                Some(tree_oid.as_str())
+            }
+            Self::Skipped(_) => None,
+        }
+    }
+
+    pub fn status_label(&self) -> &'static str {
+        match self {
+            Self::Captured { .. } => "captured",
+            Self::Reused { .. } => "reused",
+            Self::Skipped(reason) => reason.status_label(),
+        }
+    }
+}
+
+/// Non-fatal reason a checkpoint capture was skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureSkipReason {
+    NotAGitRepository,
+    Timeout {
+        elapsed_ms: u64,
+        consecutive_timeouts: u32,
+        cooldown_activated: bool,
+    },
+    CircuitBreakerCooldown {
+        remaining_secs: u64,
+    },
+    GitError(String),
+}
+
+impl CaptureSkipReason {
+    pub fn status_label(&self) -> &'static str {
+        match self {
+            Self::NotAGitRepository => "skipped_non_git",
+            Self::Timeout { .. } => "skipped_timeout",
+            Self::CircuitBreakerCooldown { .. } => "skipped_cooldown",
+            Self::GitError(_) => "skipped_error",
+        }
+    }
+}
+
+/// Configuration for [`CheckpointRef`] captures (allows custom budgets/breakers in tests).
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureOptions {
+    pub capture_budget: Duration,
+    pub retention_cap: usize,
+    pub max_file_bytes: u64,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            capture_budget: DEFAULT_CAPTURE_BUDGET,
+            retention_cap: DEFAULT_RETENTION_CAP,
+            max_file_bytes: MAX_CHECKPOINT_FILE_BYTES,
+        }
+    }
+}
+
+/// One file patch entry used to materialize a legacy inline checkpoint into a Git tree.
+#[derive(Debug, Clone)]
+pub struct LegacySnapshotPatchEntry {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub deleted: bool,
+    pub content: Option<Vec<u8>>,
+}
+
+/// Result of materializing a legacy inline snapshot into a private Git checkpoint ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterializedCheckpointRef {
+    pub ref_name: String,
+    pub commit_oid: String,
+    pub tree_oid: String,
+}
+
 /// Summary of working-tree changes between current disk state and a checkpoint tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,28 +226,6 @@ pub struct GitDiffSummary {
     pub removed_files: Vec<String>,
 }
 
-struct TempIndexGuard {
-    path: PathBuf,
-}
-
-impl TempIndexGuard {
-    fn new(git_dir: &Path) -> Self {
-        Self {
-            path: git_dir.join(format!("dimo-tmp-index-{}", Uuid::new_v4())),
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempIndexGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 /// Stateless service managing hidden Git checkpoint refs for multi-turn Rewind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CheckpointRef;
@@ -87,180 +235,644 @@ impl CheckpointRef {
         Self
     }
 
+    /// Deterministic compact session hash used in `refs/dimo/checkpoints/<session_hash>/...`.
+    pub fn session_hash(conversation_id: Uuid) -> String {
+        let digest = Sha256::digest(conversation_id.to_string().as_bytes());
+        let mut out = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
+
+    /// Private ordinal checkpoint ref under `refs/dimo/checkpoints/<session_hash>/<turn_ordinal>`.
     pub fn ref_name(conversation_id: Uuid, turn_ordinal: i32) -> String {
+        format!(
+            "{CHECKPOINT_REF_PREFIX}/{}/{turn_ordinal}",
+            Self::session_hash(conversation_id)
+        )
+    }
+
+    /// Private per-turn checkpoint ref under `refs/dimo/checkpoints/<session_hash>/turn-<turn_id>`.
+    pub fn turn_ref_name(conversation_id: Uuid, turn_id: Uuid) -> String {
+        format!(
+            "{CHECKPOINT_REF_PREFIX}/{}/turn-{turn_id}",
+            Self::session_hash(conversation_id)
+        )
+    }
+
+    /// Private per-ordinal `turn-` ref under `refs/dimo/checkpoints/<session_hash>/turn-<ordinal>`.
+    pub fn turn_ordinal_ref_name(conversation_id: Uuid, turn_ordinal: i32) -> String {
+        format!(
+            "{CHECKPOINT_REF_PREFIX}/{}/turn-{turn_ordinal}",
+            Self::session_hash(conversation_id)
+        )
+    }
+
+    /// Legacy v1/v2 checkpoint ref format preserved for seamless backward-compatible reads.
+    pub fn legacy_ref_name(conversation_id: Uuid, turn_ordinal: i32) -> String {
         format!("{CHECKPOINT_REF_PREFIX}/{conversation_id}/{turn_ordinal}")
     }
 
     /// Captures all tracked modifications, deletions, and non-ignored untracked files
-    /// in `worktree` into `refs/dimo/checkpoints/{conversation_id}/{turn_ordinal}`
-    /// without touching `.git/index` or `HEAD`.
+    /// in `worktree` into `refs/dimo/checkpoints/<session_hash>/<turn_ordinal>` using
+    /// quarantine object staging, atomic hardlink publish, 5s budget, circuit breaker,
+    /// `copyRefIfUnchanged`, LFS-safe flags, and automatic 30-checkpoint retention pruning.
     pub async fn capture(
         &self,
         worktree: &Path,
         conversation_id: Uuid,
         turn_ordinal: i32,
     ) -> Result<CheckpointRefHandle, CheckpointRefError> {
-        let git_dir = resolve_git_dir(worktree).await?;
-        let head_oid = try_rev_parse_head(worktree).await;
+        let ref_name = Self::ref_name(conversation_id, turn_ordinal);
+        match self
+            .capture_into_ref(
+                worktree,
+                conversation_id,
+                turn_ordinal,
+                &ref_name,
+                CaptureOptions::default(),
+                CheckpointCircuitBreaker::global(),
+                Instant::now(),
+            )
+            .await
+        {
+            CaptureOutcome::Captured { handle, .. } | CaptureOutcome::Reused { handle, .. } => {
+                Ok(handle)
+            }
+            CaptureOutcome::Skipped(CaptureSkipReason::NotAGitRepository) => {
+                Err(CheckpointRefError::NotAGitRepository(worktree.to_path_buf()))
+            }
+            CaptureOutcome::Skipped(CaptureSkipReason::Timeout { elapsed_ms, .. }) => {
+                Err(CheckpointRefError::CaptureTimedOut {
+                    elapsed_ms,
+                    budget_ms: DEFAULT_CAPTURE_BUDGET.as_millis() as u64,
+                })
+            }
+            CaptureOutcome::Skipped(CaptureSkipReason::CircuitBreakerCooldown {
+                remaining_secs,
+            }) => Err(CheckpointRefError::CircuitBreakerOpen {
+                worktree: worktree.to_path_buf(),
+                remaining_secs,
+            }),
+            CaptureOutcome::Skipped(CaptureSkipReason::GitError(msg)) => {
+                Err(CheckpointRefError::GitCommandFailed {
+                    args: "checkpoint capture".to_string(),
+                    stderr: msg,
+                })
+            }
+        }
+    }
 
-        let temp_index = TempIndexGuard::new(&git_dir);
-        let idx = temp_index.path();
+    /// Non-blocking Orca-grade capture for a turn under
+    /// `refs/dimo/checkpoints/<session_hash>/turn-<turn_id>`.
+    ///
+    /// Never fails on non-Git directories, timeouts, or active circuit-breaker cooldowns —
+    /// instead returns [`CaptureOutcome::Skipped`].
+    pub async fn capture_turn_outcome(
+        &self,
+        worktree: &Path,
+        conversation_id: Uuid,
+        turn_ordinal: i32,
+        turn_id: Uuid,
+    ) -> CaptureOutcome {
+        let ref_name = Self::turn_ref_name(conversation_id, turn_id);
+        self.capture_into_ref(
+            worktree,
+            conversation_id,
+            turn_ordinal,
+            &ref_name,
+            CaptureOptions::default(),
+            CheckpointCircuitBreaker::global(),
+            Instant::now(),
+        )
+        .await
+    }
 
-        if let Some(ref head) = head_oid {
-            run_git(worktree, Some(idx), &["read-tree", head], &[]).await?;
+    /// Captures into an arbitrary private ref with explicit budget, breaker, and clock.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn capture_into_ref(
+        &self,
+        worktree: &Path,
+        conversation_id: Uuid,
+        turn_ordinal: i32,
+        target_ref_name: &str,
+        options: CaptureOptions,
+        breaker: &CheckpointCircuitBreaker,
+        now: Instant,
+    ) -> CaptureOutcome {
+        if let Some(remaining) = breaker.cooldown_remaining(worktree, now) {
+            return CaptureOutcome::Skipped(CaptureSkipReason::CircuitBreakerCooldown {
+                remaining_secs: remaining.as_secs().max(1),
+            });
         }
 
-        run_git(worktree, Some(idx), &["add", "-A", "--", "."], &[]).await?;
+        let started = Instant::now();
+        let fut = capture_inner(
+            worktree,
+            conversation_id,
+            turn_ordinal,
+            target_ref_name,
+            options,
+            breaker,
+            now,
+        );
 
-        let tree_out = run_git(worktree, Some(idx), &["write-tree"], &[]).await?;
+        let result = tokio::time::timeout(options.capture_budget, fut).await;
+        match result {
+            Err(_) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let (consecutive_timeouts, cooldown_activated) =
+                    breaker.record_timeout(worktree, now);
+                tracing::warn!(
+                    worktree = %worktree.display(),
+                    %conversation_id,
+                    turn_ordinal,
+                    elapsed_ms,
+                    consecutive_timeouts,
+                    cooldown_activated,
+                    "git checkpoint capture exceeded budget; quarantine dropped with zero orphan objects"
+                );
+                CaptureOutcome::Skipped(CaptureSkipReason::Timeout {
+                    elapsed_ms,
+                    consecutive_timeouts,
+                    cooldown_activated,
+                })
+            }
+            Ok(Ok(outcome)) => {
+                breaker.record_success(worktree, now);
+                if options.retention_cap > 0
+                    && should_check_retention_prune(worktree, conversation_id, options.retention_cap)
+                    && let Err(err) = self
+                        .prune(worktree, conversation_id, options.retention_cap)
+                        .await
+                {
+                    tracing::debug!(
+                        worktree = %worktree.display(),
+                        %conversation_id,
+                        %err,
+                        "best-effort checkpoint retention prune skipped"
+                    );
+                }
+                outcome
+            }
+            Ok(Err(CheckpointRefError::NotAGitRepository(_))) => {
+                CaptureOutcome::Skipped(CaptureSkipReason::NotAGitRepository)
+            }
+            Ok(Err(CheckpointRefError::CaptureTimedOut { elapsed_ms, .. })) => {
+                let (consecutive_timeouts, cooldown_activated) =
+                    breaker.record_timeout(worktree, now);
+                CaptureOutcome::Skipped(CaptureSkipReason::Timeout {
+                    elapsed_ms,
+                    consecutive_timeouts,
+                    cooldown_activated,
+                })
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    worktree = %worktree.display(),
+                    %conversation_id,
+                    turn_ordinal,
+                    %err,
+                    "git checkpoint capture skipped due to git error"
+                );
+                CaptureOutcome::Skipped(CaptureSkipReason::GitError(err.to_string()))
+            }
+        }
+    }
+
+    /// Points `target_ref_name` at an already-existing checkpoint `commit_oid` in <5ms
+    /// and returns its tree OID.
+    pub async fn alias_ref(
+        &self,
+        worktree: &Path,
+        target_ref_name: &str,
+        commit_oid: &str,
+    ) -> Result<String, CheckpointRefError> {
+        let _ = resolve_git_dirs(worktree, DEFAULT_CAPTURE_BUDGET).await?;
+        let verified = verify_commit_oid(worktree, commit_oid, DEFAULT_CAPTURE_BUDGET).await?;
+        let tree_oid = resolve_tree_oid(worktree, &verified, DEFAULT_CAPTURE_BUDGET).await?;
+        run_git(
+            worktree,
+            None,
+            &["update-ref", target_ref_name, &verified],
+            &[],
+            DEFAULT_CAPTURE_BUDGET,
+        )
+        .await?;
+        Ok(tree_oid)
+    }
+
+    /// Materializes a historical legacy inline snapshot (`base_head_commit` + file patch entries)
+    /// into a private Git checkpoint ref using quarantine staging, verifies every single entry
+    /// byte-for-byte against the resulting tree before publishing, and atomically publishes via
+    /// hardlinks. If verification fails, zero objects leak into `.git/objects/`.
+    pub async fn materialize_from_base_and_entries(
+        &self,
+        worktree: &Path,
+        base_head_commit: &str,
+        target_ref_name: &str,
+        commit_message: &str,
+        entries: &[LegacySnapshotPatchEntry],
+    ) -> Result<MaterializedCheckpointRef, CheckpointRefError> {
+        let dirs = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
+        let base_oid =
+            verify_commit_oid(worktree, base_head_commit, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
+
+        let quarantine = QuarantineDirGuard::new(&dirs.common_dir)?;
+        let idx = quarantine.index_path();
+        let q_obj = quarantine.objects_dir().to_string_lossy().into_owned();
+        let alt_obj = dirs.objects_dir.to_string_lossy().into_owned();
+        let q_env = [
+            ("GIT_OBJECT_DIRECTORY", q_obj.as_str()),
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_obj.as_str()),
+        ];
+
+        run_git(
+            worktree,
+            Some(idx),
+            &["read-tree", &base_oid],
+            &q_env,
+            CHECKPOINT_RESTORE_GIT_TIMEOUT,
+        )
+        .await?;
+
+        for entry in entries {
+            if let Some(ref old_path) = entry.old_path
+                && old_path != &entry.path
+            {
+                let _ = run_git(
+                    worktree,
+                    Some(idx),
+                    &["update-index", "--force-remove", "--", old_path.as_str()],
+                    &q_env,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await;
+            }
+            if entry.deleted {
+                let _ = run_git(
+                    worktree,
+                    Some(idx),
+                    &["update-index", "--force-remove", "--", entry.path.as_str()],
+                    &q_env,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await;
+            } else if let Some(ref bytes) = entry.content {
+                let blob_out = run_git_with_stdin(
+                    worktree,
+                    Some(idx),
+                    &["hash-object", "-w", "--stdin"],
+                    &q_env,
+                    bytes,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await?;
+                let blob_oid = String::from_utf8_lossy(&blob_out).trim().to_string();
+                let cacheinfo = format!("100644,{blob_oid},{}", entry.path);
+                run_git(
+                    worktree,
+                    Some(idx),
+                    &["update-index", "--add", "--cacheinfo", &cacheinfo],
+                    &q_env,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await?;
+            }
+        }
+
+        let tree_out = run_git(
+            worktree,
+            Some(idx),
+            &["write-tree"],
+            &q_env,
+            CHECKPOINT_RESTORE_GIT_TIMEOUT,
+        )
+        .await?;
         let tree_oid = String::from_utf8_lossy(&tree_out).trim().to_string();
 
-        let message = format!("dimo checkpoint {conversation_id} turn-{turn_ordinal}");
-        let mut commit_args = vec!["commit-tree", tree_oid.as_str()];
-        if let Some(ref head) = head_oid {
-            commit_args.push("-p");
-            commit_args.push(head.as_str());
+        // Byte-for-byte verification BEFORE publishing a single object into `.git/objects/`.
+        for entry in entries {
+            let spec = format!("{tree_oid}:{}", entry.path);
+            if entry.deleted {
+                if run_git(
+                    worktree,
+                    None,
+                    &["cat-file", "-e", &spec],
+                    &q_env,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await
+                .is_ok()
+                {
+                    return Err(CheckpointRefError::GitCommandFailed {
+                        args: format!("verify deleted {}", entry.path),
+                        stderr: "deleted file still present in synthesized checkpoint tree"
+                            .to_string(),
+                    });
+                }
+            } else if let Some(ref expected_bytes) = entry.content {
+                let actual_bytes = run_git(
+                    worktree,
+                    None,
+                    &["cat-file", "blob", &spec],
+                    &q_env,
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await?;
+                if actual_bytes != *expected_bytes {
+                    return Err(CheckpointRefError::GitCommandFailed {
+                        args: format!("verify blob {}", entry.path),
+                        stderr: "synthesized checkpoint blob bytes mismatch".to_string(),
+                    });
+                }
+            }
         }
-        commit_args.push("-m");
-        commit_args.push(message.as_str());
 
+        let commit_env = [
+            ("GIT_OBJECT_DIRECTORY", q_obj.as_str()),
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_obj.as_str()),
+            ("GIT_AUTHOR_NAME", "Dimo Checkpoint"),
+            ("GIT_AUTHOR_EMAIL", "checkpoint@dimo.local"),
+            ("GIT_COMMITTER_NAME", "Dimo Checkpoint"),
+            ("GIT_COMMITTER_EMAIL", "checkpoint@dimo.local"),
+        ];
         let commit_out = run_git(
             worktree,
             Some(idx),
-            &commit_args,
             &[
-                ("GIT_AUTHOR_NAME", "Dimo Checkpoint"),
-                ("GIT_AUTHOR_EMAIL", "checkpoint@dimo.local"),
-                ("GIT_COMMITTER_NAME", "Dimo Checkpoint"),
-                ("GIT_COMMITTER_EMAIL", "checkpoint@dimo.local"),
+                "commit-tree",
+                &tree_oid,
+                "-p",
+                &base_oid,
+                "-m",
+                commit_message,
             ],
+            &commit_env,
+            CHECKPOINT_RESTORE_GIT_TIMEOUT,
         )
         .await?;
         let commit_oid = String::from_utf8_lossy(&commit_out).trim().to_string();
 
-        let ref_name = Self::ref_name(conversation_id, turn_ordinal);
+        quarantine.publish_into(&dirs.objects_dir)?;
         run_git(
             worktree,
             None,
-            &["update-ref", ref_name.as_str(), commit_oid.as_str()],
+            &["update-ref", target_ref_name, &commit_oid],
             &[],
+            CHECKPOINT_RESTORE_GIT_TIMEOUT,
         )
         .await?;
 
-        Ok(CheckpointRefHandle {
-            conversation_id,
-            turn_ordinal,
-            ref_name,
+        Ok(MaterializedCheckpointRef {
+            ref_name: target_ref_name.to_string(),
             commit_oid,
-            head_commit_oid: head_oid,
+            tree_oid,
         })
     }
 
+    /// Verifies that an existing commit's tree matches all `entries` byte-for-byte.
+    pub async fn verify_commit_matches_entries(
+        &self,
+        worktree: &Path,
+        commit_oid: &str,
+        entries: &[LegacySnapshotPatchEntry],
+    ) -> Result<bool, CheckpointRefError> {
+        let _ = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
+        let tree_oid =
+            match resolve_tree_oid(worktree, commit_oid, CHECKPOINT_RESTORE_GIT_TIMEOUT).await {
+                Ok(oid) => oid,
+                Err(_) => return Ok(false),
+            };
+
+        for entry in entries {
+            let spec = format!("{tree_oid}:{}", entry.path);
+            if entry.deleted {
+                if run_git(
+                    worktree,
+                    None,
+                    &["cat-file", "-e", &spec],
+                    &[],
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await
+                .is_ok()
+                {
+                    return Ok(false);
+                }
+            } else if let Some(ref expected) = entry.content {
+                let Ok(actual) = run_git(
+                    worktree,
+                    None,
+                    &["cat-file", "blob", &spec],
+                    &[],
+                    CHECKPOINT_RESTORE_GIT_TIMEOUT,
+                )
+                .await
+                else {
+                    return Ok(false);
+                };
+                if actual != *expected {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Computes a non-mutating diff summary between the current working tree and `handle`.
+    /// Uses a quarantine object dir so diff computation leaves zero orphan objects in `.git/objects/`.
     pub async fn diff_summary(
         &self,
         worktree: &Path,
         handle: &CheckpointRefHandle,
     ) -> Result<GitDiffSummary, CheckpointRefError> {
-        let git_dir = resolve_git_dir(worktree).await?;
+        let dirs = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
         let target_commit = verify_checkpoint_commit(worktree, handle).await?;
-        compute_diff_against_tree(worktree, &git_dir, &target_commit).await
+        compute_diff_against_tree(worktree, &dirs, &target_commit).await
     }
 
     /// Restores `worktree` files (both tracked and checkpointed untracked) to the exact
-    /// tree recorded in `handle`, removing post-checkpoint non-ignored files while
-    /// preserving `.gitignore`d artifacts (`node_modules`, `target`), `.git/index`,
-    /// `HEAD`, and all other checkpoint refs.
+    /// tree recorded in `handle`, protected by [`RawWorkspaceBackup`].
+    ///
+    /// If any file removal or checkout fails mid-way (e.g., Windows file lock / permission
+    /// error), [`RawWorkspaceBackup`] atomically restores the pre-rollback files so the
+    /// workspace is never left half-reverted.
     pub async fn restore(
         &self,
         worktree: &Path,
         handle: &CheckpointRefHandle,
     ) -> Result<GitDiffSummary, CheckpointRefError> {
-        let git_dir = resolve_git_dir(worktree).await?;
+        self.restore_internal(worktree, handle, None).await
+    }
+
+    async fn restore_internal(
+        &self,
+        worktree: &Path,
+        handle: &CheckpointRefHandle,
+        fault_inject_after_removals: Option<std::io::ErrorKind>,
+    ) -> Result<GitDiffSummary, CheckpointRefError> {
+        let dirs = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
         let target_commit = verify_checkpoint_commit(worktree, handle).await?;
 
-        let mut summary = compute_diff_against_tree(worktree, &git_dir, &target_commit).await?;
+        let mut summary = compute_diff_against_tree(worktree, &dirs, &target_commit).await?;
 
         let target_paths = list_commit_paths(worktree, &target_commit).await?;
         let current_paths = list_worktree_non_ignored_paths(worktree).await?;
 
-        let mut removed_files = Vec::new();
-        for rel_path in current_paths {
-            if !target_paths.contains(&rel_path) {
-                let full_path = worktree.join(&rel_path);
+        let paths_to_remove: Vec<String> = current_paths
+            .iter()
+            .filter(|rel| !target_paths.contains(*rel))
+            .cloned()
+            .collect();
+
+        // Snapshot EVERY affected path byte-for-byte BEFORE mutating anything on disk.
+        let affected_paths = target_paths.iter().chain(paths_to_remove.iter());
+        let backup = RawWorkspaceBackup::capture(worktree, Some(&dirs.git_dir), affected_paths)?;
+
+        let apply_result: Result<Vec<String>, CheckpointRefError> = async {
+            let mut removed_files = Vec::new();
+            for rel_path in &paths_to_remove {
+                let full_path = worktree.join(rel_path);
                 if full_path.is_file() || full_path.is_symlink() {
                     std::fs::remove_file(&full_path)?;
                     prune_empty_parent_dirs(&full_path, worktree);
-                    removed_files.push(rel_path);
+                    removed_files.push(rel_path.clone());
                 }
             }
+            removed_files.sort();
+
+            if let Some(err_kind) = fault_inject_after_removals {
+                return Err(CheckpointRefError::Io(std::io::Error::new(
+                    err_kind,
+                    "simulated mid-rollback write failure",
+                )));
+            }
+
+            // Materialize every blob in `target_commit` into `worktree` via an isolated
+            // temporary index inside a quarantine dir so `.git/index` and `HEAD` stay untouched.
+            let quarantine = QuarantineDirGuard::new(&dirs.common_dir)?;
+            let idx = quarantine.index_path();
+            run_git(
+                worktree,
+                Some(idx),
+                &["read-tree", &target_commit],
+                &[],
+                CHECKPOINT_RESTORE_GIT_TIMEOUT,
+            )
+            .await?;
+            run_git(
+                worktree,
+                Some(idx),
+                &["checkout-index", "-a", "-f"],
+                &[],
+                CHECKPOINT_RESTORE_GIT_TIMEOUT,
+            )
+            .await?;
+
+            Ok(removed_files)
         }
-        removed_files.sort();
+        .await;
 
-        // Materialize every blob in `target_commit` into `worktree` via an isolated
-        // temporary index so `.git/index` and `HEAD` remain completely untouched.
-        let temp_index = TempIndexGuard::new(&git_dir);
-        let idx = temp_index.path();
-        run_git(worktree, Some(idx), &["read-tree", &target_commit], &[]).await?;
-        run_git(worktree, Some(idx), &["checkout-index", "-a", "-f"], &[]).await?;
-
-        let mut restored_files: Vec<String> = target_paths.into_iter().collect();
-        restored_files.sort();
-        summary.restored_files = restored_files;
-        summary.removed_files = removed_files;
-
-        Ok(summary)
+        match apply_result {
+            Ok(removed_files) => {
+                CheckpointCircuitBreaker::global().invalidate_workspace(worktree);
+                let mut restored_files: Vec<String> = target_paths.into_iter().collect();
+                restored_files.sort();
+                summary.restored_files = restored_files;
+                summary.removed_files = removed_files;
+                Ok(summary)
+            }
+            Err(cause) => {
+                let restore_errors = backup.restore_all(worktree);
+                tracing::warn!(
+                    worktree = %worktree.display(),
+                    %cause,
+                    restore_error_count = restore_errors.len(),
+                    "checkpoint restore failed mid-way; restored original files from RawWorkspaceBackup"
+                );
+                Err(CheckpointRefError::RollbackFailedRestored {
+                    cause: cause.to_string(),
+                    restore_errors,
+                })
+            }
+        }
     }
 
-    /// Convenience helper resolving `refs/dimo/checkpoints/{conversation_id}/{turn_ordinal}`
-    /// directly and restoring `worktree` to that checkpoint.
+    /// Convenience helper resolving `refs/dimo/checkpoints/...` (trying private `<session_hash>`
+    /// namespace first, then legacy `<conversation_id>` namespace) and restoring `worktree`.
     pub async fn restore_by_ordinal(
         &self,
         worktree: &Path,
         conversation_id: Uuid,
         turn_ordinal: i32,
     ) -> Result<GitDiffSummary, CheckpointRefError> {
-        let ref_name = Self::ref_name(conversation_id, turn_ordinal);
-        let commit_oid = resolve_ref_commit(worktree, &ref_name).await?;
-        let handle = CheckpointRefHandle {
-            conversation_id,
-            turn_ordinal,
-            ref_name,
-            commit_oid,
-            head_commit_oid: None,
-        };
-        self.restore(worktree, &handle).await
+        let candidates = [
+            Self::ref_name(conversation_id, turn_ordinal),
+            Self::turn_ordinal_ref_name(conversation_id, turn_ordinal),
+            Self::legacy_ref_name(conversation_id, turn_ordinal),
+        ];
+        for candidate in &candidates {
+            if let Ok(commit_oid) = resolve_ref_commit(worktree, candidate).await {
+                let handle = CheckpointRefHandle {
+                    conversation_id,
+                    turn_ordinal,
+                    ref_name: candidate.clone(),
+                    commit_oid,
+                    head_commit_oid: None,
+                };
+                return self.restore(worktree, &handle).await;
+            }
+        }
+        Err(CheckpointRefError::CheckpointNotFound(
+            Self::ref_name(conversation_id, turn_ordinal),
+        ))
     }
 
-    /// Lists all recorded checkpoint handles for `conversation_id`, ordered by `turn_ordinal` ascending.
+    /// Lists all recorded checkpoint handles for `conversation_id` across BOTH the new
+    /// private `<session_hash>` namespace and legacy `<conversation_id>` namespace,
+    /// ordered by `turn_ordinal` ascending.
     pub async fn list_checkpoints(
         &self,
         worktree: &Path,
         conversation_id: Uuid,
     ) -> Result<Vec<CheckpointRefHandle>, CheckpointRefError> {
-        let _ = resolve_git_dir(worktree).await?;
-        let prefix = format!("{CHECKPOINT_REF_PREFIX}/{conversation_id}/");
+        let _ = resolve_git_dirs(worktree, CHECKPOINT_RESTORE_GIT_TIMEOUT).await?;
+        let hash_prefix = format!("{CHECKPOINT_REF_PREFIX}/{}/", Self::session_hash(conversation_id));
+        let legacy_prefix = format!("{CHECKPOINT_REF_PREFIX}/{conversation_id}/");
         let out = run_git(
             worktree,
             None,
             &[
                 "for-each-ref",
-                "--format=%(refname)\t%(objectname)",
-                prefix.as_str(),
+                "--format=%(refname)\t%(objectname)\t%(subject)",
+                hash_prefix.as_str(),
+                legacy_prefix.as_str(),
             ],
             &[],
+            CHECKPOINT_RESTORE_GIT_TIMEOUT,
         )
         .await?;
 
         let mut handles = Vec::new();
         for line in String::from_utf8_lossy(&out).lines() {
-            let Some((ref_name, oid)) = line.trim().split_once('\t') else {
+            let mut parts = line.trim().splitn(3, '\t');
+            let Some(ref_name) = parts.next() else {
                 continue;
             };
-            let Some(ordinal_str) = ref_name.strip_prefix(&prefix) else {
+            let Some(oid) = parts.next() else {
                 continue;
             };
-            let Ok(turn_ordinal) = ordinal_str.parse::<i32>() else {
+            let subject = parts.next().unwrap_or("");
+            let tail = ref_name
+                .strip_prefix(&hash_prefix)
+                .or_else(|| ref_name.strip_prefix(&legacy_prefix));
+            let Some(tail) = tail else {
+                continue;
+            };
+            let Some(turn_ordinal) = parse_ordinal_from_ref_tail(tail, subject) else {
                 continue;
             };
             handles.push(CheckpointRefHandle {
@@ -271,12 +883,17 @@ impl CheckpointRef {
                 head_commit_oid: None,
             });
         }
-        handles.sort_by_key(|h| h.turn_ordinal);
+        handles.sort_by(|a, b| {
+            a.turn_ordinal
+                .cmp(&b.turn_ordinal)
+                .then_with(|| a.ref_name.cmp(&b.ref_name))
+        });
         Ok(handles)
     }
 
     /// Prunes older checkpoint refs for `conversation_id`, keeping the newest `keep_recent`
-    /// checkpoints by `turn_ordinal`. Returns the number of deleted refs.
+    /// checkpoints by `turn_ordinal` (across both new and legacy namespaces) via a SINGLE
+    /// atomic `git update-ref --stdin` invocation. Returns the number of deleted refs.
     pub async fn prune(
         &self,
         worktree: &Path,
@@ -284,23 +901,26 @@ impl CheckpointRef {
         keep_recent: usize,
     ) -> Result<usize, CheckpointRefError> {
         let mut handles = self.list_checkpoints(worktree, conversation_id).await?;
-        // Sort newest turn_ordinal first.
-        handles.sort_by(|a, b| b.turn_ordinal.cmp(&a.turn_ordinal));
+        handles.sort_by(|a, b| {
+            b.turn_ordinal
+                .cmp(&a.turn_ordinal)
+                .then_with(|| b.ref_name.cmp(&a.ref_name))
+        });
 
         if handles.len() <= keep_recent {
             return Ok(0);
         }
 
-        let mut deleted = 0usize;
-        for stale in handles.into_iter().skip(keep_recent) {
-            run_git(worktree, None, &["update-ref", "-d", &stale.ref_name], &[]).await?;
-            deleted += 1;
-        }
-        Ok(deleted)
+        let to_delete: Vec<String> = handles
+            .into_iter()
+            .skip(keep_recent)
+            .map(|h| h.ref_name)
+            .collect();
+        batch_delete_refs(worktree, &to_delete).await
     }
 
     /// Deletes all checkpoint refs for `conversation_id` at or above `min_ordinal`
-    /// when truncating or rewinding history.
+    /// in a single `git update-ref --stdin` batch.
     pub async fn delete_refs_from_ordinal(
         &self,
         worktree: &Path,
@@ -308,419 +928,164 @@ impl CheckpointRef {
         min_ordinal: i32,
     ) -> Result<usize, CheckpointRefError> {
         let handles = self.list_checkpoints(worktree, conversation_id).await?;
-        let mut deleted = 0usize;
-        for handle in handles {
-            if handle.turn_ordinal >= min_ordinal {
-                run_git(worktree, None, &["update-ref", "-d", &handle.ref_name], &[]).await?;
-                deleted += 1;
-            }
-        }
-        Ok(deleted)
+        let to_delete: Vec<String> = handles
+            .into_iter()
+            .filter(|h| h.turn_ordinal >= min_ordinal)
+            .map(|h| h.ref_name)
+            .collect();
+        batch_delete_refs(worktree, &to_delete).await
     }
 }
 
-async fn resolve_git_dir(worktree: &Path) -> Result<PathBuf, CheckpointRefError> {
-    if !worktree.is_dir() {
-        return Err(CheckpointRefError::NotAGitRepository(
-            worktree.to_path_buf(),
-        ));
-    }
-
-    let out = run_git(worktree, None, &["rev-parse", "--git-dir"], &[])
-        .await
-        .map_err(|_| CheckpointRefError::NotAGitRepository(worktree.to_path_buf()))?;
-    let raw = String::from_utf8_lossy(&out).trim().to_string();
-    if raw.is_empty() {
-        return Err(CheckpointRefError::NotAGitRepository(
-            worktree.to_path_buf(),
-        ));
-    }
-
-    let candidate = PathBuf::from(&raw);
-    let resolved = if candidate.is_absolute() {
-        candidate
-    } else {
-        worktree.join(candidate)
-    };
-    if !resolved.is_dir() {
-        return Err(CheckpointRefError::NotAGitRepository(
-            worktree.to_path_buf(),
-        ));
-    }
-    Ok(resolved)
-}
-
-async fn try_rev_parse_head(worktree: &Path) -> Option<String> {
-    let out = run_git(worktree, None, &["rev-parse", "--verify", "HEAD"], &[])
-        .await
-        .ok()?;
-    let oid = String::from_utf8_lossy(&out).trim().to_string();
-    (!oid.is_empty()).then_some(oid)
-}
-
-async fn resolve_ref_commit(worktree: &Path, ref_name: &str) -> Result<String, CheckpointRefError> {
-    let spec = format!("{ref_name}^{{commit}}");
-    let out = run_git(worktree, None, &["rev-parse", "--verify", &spec], &[])
-        .await
-        .map_err(|_| CheckpointRefError::CheckpointNotFound(ref_name.to_string()))?;
-    Ok(String::from_utf8_lossy(&out).trim().to_string())
-}
-
-async fn verify_checkpoint_commit(
+async fn capture_inner(
     worktree: &Path,
-    handle: &CheckpointRefHandle,
-) -> Result<String, CheckpointRefError> {
-    if let Ok(oid) = resolve_ref_commit(worktree, &handle.ref_name).await {
-        return Ok(oid);
-    }
-    if !handle.commit_oid.trim().is_empty() {
-        let spec = format!("{}^{{commit}}", handle.commit_oid.trim());
-        if let Ok(out) = run_git(worktree, None, &["rev-parse", "--verify", &spec], &[]).await {
-            return Ok(String::from_utf8_lossy(&out).trim().to_string());
-        }
-    }
-    Err(CheckpointRefError::CheckpointNotFound(
-        handle.ref_name.clone(),
-    ))
-}
+    conversation_id: Uuid,
+    turn_ordinal: i32,
+    target_ref_name: &str,
+    options: CaptureOptions,
+    breaker: &CheckpointCircuitBreaker,
+    now: Instant,
+) -> Result<CaptureOutcome, CheckpointRefError> {
+    let dirs = resolve_git_dirs(worktree, options.capture_budget).await?;
+    let head_oid = try_rev_parse_head_fast(worktree, &dirs, options.capture_budget).await;
 
-async fn compute_diff_against_tree(
-    worktree: &Path,
-    git_dir: &Path,
-    target_commit: &str,
-) -> Result<GitDiffSummary, CheckpointRefError> {
-    let temp_index = TempIndexGuard::new(git_dir);
-    let idx = temp_index.path();
-    if let Some(head) = try_rev_parse_head(worktree).await {
-        run_git(worktree, Some(idx), &["read-tree", &head], &[]).await?;
-    }
-    run_git(worktree, Some(idx), &["add", "-A", "--", "."], &[]).await?;
-    let current_tree_out = run_git(worktree, Some(idx), &["write-tree"], &[]).await?;
-    let current_tree = String::from_utf8_lossy(&current_tree_out)
-        .trim()
-        .to_string();
-
-    let diff_out = run_git(
+    let status_out = run_git(
         worktree,
         None,
-        &["diff-tree", "--numstat", "-r", &current_tree, target_commit],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         &[],
+        options.capture_budget,
     )
     .await?;
 
-    let mut files_changed = 0usize;
-    let mut insertions = 0usize;
-    let mut deletions = 0usize;
-    for line in String::from_utf8_lossy(&diff_out).lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() >= 3 {
-            files_changed += 1;
-            insertions += parts[0].parse::<usize>().unwrap_or(0);
-            deletions += parts[1].parse::<usize>().unwrap_or(0);
-        }
-    }
+    let excluded_paths = collect_excluded_paths(worktree, &status_out, options.max_file_bytes);
+    let fingerprint =
+        compute_workspace_fingerprint(worktree, head_oid.as_deref(), &status_out, &excluded_paths);
 
-    Ok(GitDiffSummary {
-        files_changed,
-        insertions,
-        deletions,
-        restored_files: Vec::new(),
-        removed_files: Vec::new(),
-    })
-}
-
-async fn list_commit_paths(
-    worktree: &Path,
-    commit_oid: &str,
-) -> Result<HashSet<String>, CheckpointRefError> {
-    let out = run_git(
-        worktree,
-        None,
-        &["ls-tree", "-r", "-z", "--name-only", commit_oid],
-        &[],
-    )
-    .await?;
-    Ok(parse_nul_delimited_paths(&out))
-}
-
-async fn list_worktree_non_ignored_paths(
-    worktree: &Path,
-) -> Result<HashSet<String>, CheckpointRefError> {
-    let tracked = run_git(worktree, None, &["ls-files", "-z"], &[]).await?;
-    let untracked = run_git(
-        worktree,
-        None,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-        &[],
-    )
-    .await?;
-
-    let mut combined = parse_nul_delimited_paths(&tracked);
-    combined.extend(parse_nul_delimited_paths(&untracked));
-    Ok(combined)
-}
-
-fn parse_nul_delimited_paths(raw: &[u8]) -> HashSet<String> {
-    raw.split(|b| *b == 0)
-        .filter(|slice| !slice.is_empty())
-        .map(|slice| String::from_utf8_lossy(slice).into_owned())
-        .collect()
-}
-
-fn prune_empty_parent_dirs(removed_file: &Path, stop_at: &Path) {
-    let mut current = removed_file.parent();
-    while let Some(dir) = current {
-        if dir == stop_at || !dir.starts_with(stop_at) {
-            break;
-        }
-        let is_empty = std::fs::read_dir(dir)
-            .ok()
-            .is_some_and(|mut entries| entries.next().is_none());
-        if !is_empty || std::fs::remove_dir(dir).is_err() {
-            break;
-        }
-        current = dir.parent();
-    }
-}
-
-async fn run_git(
-    worktree: &Path,
-    git_index_file: Option<&Path>,
-    args: &[&str],
-    extra_env: &[(&str, &str)],
-) -> Result<Vec<u8>, CheckpointRefError> {
-    let mut cmd = new_hidden_tokio_command(
-        "git",
-        ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"],
-    );
-    cmd.args(args);
-    cmd.current_dir(worktree);
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(index_path) = git_index_file {
-        cmd.env("GIT_INDEX_FILE", index_path);
-    }
-    for (key, value) in extra_env {
-        cmd.env(key, value);
-    }
-
-    let output = run_command_output_with_timeout(&mut cmd, CHECKPOINT_GIT_TIMEOUT).await?;
-    if !output.status.success() {
-        return Err(CheckpointRefError::GitCommandFailed {
-            args: args.join(" "),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    // Fast-path `copyRefIfUnchanged`: reuse previous commit in <5ms if workspace state is identical.
+    if let Some(cached) = breaker.lookup_unchanged(worktree, conversation_id, &fingerprint, now)
+        && verify_commit_oid(worktree, &cached.commit_oid, options.capture_budget)
+            .await
+            .is_ok()
+    {
+        run_git(
+            worktree,
+            None,
+            &["update-ref", target_ref_name, &cached.commit_oid],
+            &[],
+            options.capture_budget,
+        )
+        .await?;
+        return Ok(CaptureOutcome::Reused {
+            handle: CheckpointRefHandle {
+                conversation_id,
+                turn_ordinal,
+                ref_name: target_ref_name.to_string(),
+                commit_oid: cached.commit_oid,
+                head_commit_oid: head_oid,
+            },
+            tree_oid: cached.tree_oid,
         });
     }
-    Ok(output.stdout)
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    // Stage into quarantine object dir so any timeout/error/cancellation leaves ZERO orphan objects.
+    let quarantine = QuarantineDirGuard::new(&dirs.common_dir)?;
+    let idx = quarantine.index_path();
+    let q_obj = quarantine.objects_dir().to_string_lossy().into_owned();
+    let alt_obj = dirs.objects_dir.to_string_lossy().into_owned();
+    let q_env = [
+        ("GIT_OBJECT_DIRECTORY", q_obj.as_str()),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_obj.as_str()),
+    ];
 
-    async fn init_temp_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("create tempdir");
-        run_git(dir.path(), None, &["init"], &[])
-            .await
-            .expect("git init");
-        run_git(dir.path(), None, &["config", "user.name", "Test User"], &[])
-            .await
-            .expect("git config user.name");
+    if let Some(ref head) = head_oid {
         run_git(
-            dir.path(),
-            None,
-            &["config", "user.email", "test@example.com"],
-            &[],
+            worktree,
+            Some(idx),
+            &["read-tree", head],
+            &q_env,
+            options.capture_budget,
         )
-        .await
-        .expect("git config user.email");
-
-        std::fs::write(dir.path().join(".gitignore"), "ignored_cache/\n").expect("write gitignore");
-        std::fs::write(dir.path().join("tracked.txt"), "initial-v0\n").expect("write tracked.txt");
-        run_git(dir.path(), None, &["add", "."], &[])
-            .await
-            .expect("git add initial");
-        run_git(dir.path(), None, &["commit", "-m", "initial commit"], &[])
-            .await
-            .expect("git commit initial");
-        dir
+        .await?;
     }
 
-    #[tokio::test]
-    async fn five_uncommitted_turns_rewind_to_turn_2_without_losing_prior_turns_or_touching_index()
-    {
-        let repo = init_temp_repo().await;
-        let root = repo.path();
-        let checkpoints = CheckpointRef::new();
-        let conversation_id = Uuid::new_v4();
-
-        // Create an ignored build cache file to verify `.gitignore`d files survive rewind.
-        let ignored_dir = root.join("ignored_cache");
-        std::fs::create_dir_all(&ignored_dir).expect("create ignored_cache");
-        std::fs::write(ignored_dir.join("artifact.bin"), b"keep-me").expect("write ignored file");
-
-        let initial_head = try_rev_parse_head(root).await.expect("initial HEAD");
-        let git_index_path = root.join(".git").join("index");
-        let initial_index_bytes = std::fs::read(&git_index_path).expect("read initial .git/index");
-
-        let mut handles = Vec::new();
-
-        // Simulate 5 consecutive turns WITHOUT a single `git commit`.
-        // Before each turn N (1..=5) has settled its state, we mutate tracked + untracked
-        // files and capture checkpoint N.
-        for turn in 1..=5 {
-            std::fs::write(
-                root.join("tracked.txt"),
-                format!("tracked-at-turn-{turn}\n"),
-            )
-            .expect("update tracked.txt");
-            std::fs::write(
-                root.join(format!("untracked_turn_{turn}.txt")),
-                format!("untracked-payload-{turn}\n"),
-            )
-            .expect("write untracked file");
-
-            let handle = checkpoints
-                .capture(root, conversation_id, turn)
-                .await
-                .expect("capture checkpoint");
-            assert_eq!(handle.turn_ordinal, turn);
-            handles.push(handle);
-
-            // Verify `.git/index` and `HEAD` were NEVER mutated by `capture`!
-            assert_eq!(
-                try_rev_parse_head(root).await.as_deref(),
-                Some(initial_head.as_str())
-            );
-            assert_eq!(
-                std::fs::read(&git_index_path).expect("read .git/index"),
-                initial_index_bytes,
-                ".git/index must remain byte-for-byte untouched across captures"
-            );
-        }
-
-        // Rewind to turn 2!
-        let turn_2_handle = &handles[1];
-        let summary = checkpoints
-            .restore(root, turn_2_handle)
-            .await
-            .expect("restore turn 2");
-        assert!(summary.files_changed >= 4);
-
-        // Exact turn-2 tracked and untracked files must be intact (NOT wiped back to v0!).
-        assert_eq!(
-            std::fs::read_to_string(root.join("tracked.txt")).expect("read tracked.txt"),
-            "tracked-at-turn-2\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("untracked_turn_1.txt")).expect("read turn 1 file"),
-            "untracked-payload-1\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("untracked_turn_2.txt")).expect("read turn 2 file"),
-            "untracked-payload-2\n"
-        );
-
-        // Post-checkpoint untracked files from turns 3..=5 must be removed cleanly.
-        for later_turn in 3..=5 {
-            assert!(
-                !root
-                    .join(format!("untracked_turn_{later_turn}.txt"))
-                    .exists(),
-                "untracked_turn_{later_turn}.txt should be removed on rewind to turn 2"
-            );
-        }
-
-        // Ignored artifacts (`node_modules` / `target` / `ignored_cache`) must remain intact.
-        assert_eq!(
-            std::fs::read(ignored_dir.join("artifact.bin")).expect("ignored file intact"),
-            b"keep-me"
-        );
-
-        // `.git/index` and `HEAD` must STILL be untouched!
-        assert_eq!(
-            try_rev_parse_head(root).await.as_deref(),
-            Some(initial_head.as_str())
-        );
-        assert_eq!(
-            std::fs::read(&git_index_path).expect("read .git/index after restore"),
-            initial_index_bytes
-        );
-
-        // Checkpoint refs for turns 3..=5 must still exist and remain restorable!
-        let listed = checkpoints
-            .list_checkpoints(root, conversation_id)
-            .await
-            .expect("list checkpoints");
-        assert_eq!(listed.len(), 5);
-
-        checkpoints
-            .restore(root, &handles[4])
-            .await
-            .expect("restore forward to turn 5");
-        assert_eq!(
-            std::fs::read_to_string(root.join("tracked.txt")).expect("read tracked at turn 5"),
-            "tracked-at-turn-5\n"
-        );
-        assert!(root.join("untracked_turn_5.txt").is_file());
-
-        // Pruning with `keep_recent = 2` keeps turns 4 and 5 and deletes turns 1..=3.
-        let pruned = checkpoints
-            .prune(root, conversation_id, 2)
-            .await
-            .expect("prune checkpoints");
-        assert_eq!(pruned, 3);
-        let remaining = checkpoints
-            .list_checkpoints(root, conversation_id)
-            .await
-            .expect("list remaining");
-        let remaining_ordinals: Vec<i32> = remaining.iter().map(|h| h.turn_ordinal).collect();
-        assert_eq!(remaining_ordinals, vec![4, 5]);
+    let exclude_specs: Vec<String> = excluded_paths
+        .iter()
+        .map(|p| format!(":(literal,exclude){p}"))
+        .collect();
+    let mut add_args: Vec<&str> = Vec::with_capacity(4 + exclude_specs.len());
+    add_args.extend(["add", "-A", "--", "."]);
+    for spec in &exclude_specs {
+        add_args.push(spec.as_str());
     }
+    run_git(worktree, Some(idx), &add_args, &q_env, options.capture_budget).await?;
 
-    #[tokio::test]
-    async fn supports_linked_git_worktree_where_dot_git_is_a_file() {
-        let main_repo = init_temp_repo().await;
-        let linked_parent = tempfile::tempdir().expect("tempdir for linked worktree");
-        let linked_path = linked_parent.path().join("linked-wt");
+    let tree_out = run_git(
+        worktree,
+        Some(idx),
+        &["write-tree"],
+        &q_env,
+        options.capture_budget,
+    )
+    .await?;
+    let tree_oid = String::from_utf8_lossy(&tree_out).trim().to_string();
 
-        run_git(
-            main_repo.path(),
-            None,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "feature-wt",
-                &linked_path.to_string_lossy(),
-            ],
-            &[],
-        )
-        .await
-        .expect("git worktree add");
-
-        assert!(
-            linked_path.join(".git").is_file(),
-            "linked worktree .git must be a gitfile, not a directory"
-        );
-
-        let checkpoints = CheckpointRef::new();
-        let conv_id = Uuid::new_v4();
-        std::fs::write(linked_path.join("wt_note.txt"), "worktree turn 1\n")
-            .expect("write wt_note");
-        let h1 = checkpoints
-            .capture(&linked_path, conv_id, 1)
-            .await
-            .expect("capture in linked worktree");
-
-        std::fs::write(linked_path.join("wt_note.txt"), "worktree turn 2\n")
-            .expect("overwrite wt_note");
-        checkpoints
-            .restore(&linked_path, &h1)
-            .await
-            .expect("restore in linked worktree");
-        assert_eq!(
-            std::fs::read_to_string(linked_path.join("wt_note.txt")).expect("read wt_note"),
-            "worktree turn 1\n"
-        );
+    let message = format!("dimo checkpoint {conversation_id} turn-{turn_ordinal}");
+    let mut commit_args = vec!["commit-tree", tree_oid.as_str()];
+    if let Some(ref head) = head_oid {
+        commit_args.push("-p");
+        commit_args.push(head.as_str());
     }
+    commit_args.push("-m");
+    commit_args.push(message.as_str());
+
+    let commit_env = [
+        ("GIT_OBJECT_DIRECTORY", q_obj.as_str()),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_obj.as_str()),
+        ("GIT_AUTHOR_NAME", "Dimo Checkpoint"),
+        ("GIT_AUTHOR_EMAIL", "checkpoint@dimo.local"),
+        ("GIT_COMMITTER_NAME", "Dimo Checkpoint"),
+        ("GIT_COMMITTER_EMAIL", "checkpoint@dimo.local"),
+    ];
+    let commit_out = run_git(
+        worktree,
+        Some(idx),
+        &commit_args,
+        &commit_env,
+        options.capture_budget,
+    )
+    .await?;
+    let commit_oid = String::from_utf8_lossy(&commit_out).trim().to_string();
+
+    // Atomically hardlink-publish quarantine objects into `.git/objects/` BEFORE updating the ref.
+    quarantine.publish_into(&dirs.objects_dir)?;
+
+    run_git(
+        worktree,
+        None,
+        &["update-ref", target_ref_name, &commit_oid],
+        &[],
+        options.capture_budget,
+    )
+    .await?;
+
+    breaker.remember_checkpoint(
+        worktree,
+        conversation_id,
+        fingerprint,
+        commit_oid.clone(),
+        tree_oid.clone(),
+        now,
+    );
+
+    Ok(CaptureOutcome::Captured {
+        handle: CheckpointRefHandle {
+            conversation_id,
+            turn_ordinal,
+            ref_name: target_ref_name.to_string(),
+            commit_oid,
+            head_commit_oid: head_oid,
+        },
+        tree_oid,
+    })
 }

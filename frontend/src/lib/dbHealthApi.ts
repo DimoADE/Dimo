@@ -31,10 +31,52 @@ export interface EventFoldReport {
   foldOperations: number;
 }
 
+export interface CheckpointCompactionReport {
+  rowsScanned: number;
+  rowsCompacted: number;
+  bytesReclaimedEstimate: number;
+  duplicateEventsPruned: number;
+  diagnosticsTrimmed: number;
+  skippedReasons: Record<string, number>;
+}
+
+export interface DatabaseMaintenanceStats {
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  shmSizeBytes: number;
+  totalSizeBytes: number;
+  pageCount: number;
+  pageSize: number;
+  freelistCount: number;
+  freelistBytes: number;
+  autoVacuumMode: string;
+  availableDiskBytes: number | null;
+  requiredDiskBytes: number;
+  canCompact: boolean;
+  legacyInlineCheckpointRows: number;
+}
+
+export interface DatabaseCompactResult {
+  beforeDbSizeBytes: number;
+  beforeWalSizeBytes: number;
+  beforeShmSizeBytes: number;
+  beforeTotalSizeBytes: number;
+  afterDbSizeBytes: number;
+  afterWalSizeBytes: number;
+  afterShmSizeBytes: number;
+  afterTotalSizeBytes: number;
+  bytesReclaimed: number;
+  autoVacuumMode: string;
+  compaction: CheckpointCompactionReport;
+  durationMs: number;
+}
+
 export interface DbHealthApi {
   getHealthReport(): Promise<DbHealthReport>;
   optimizeDatabase(): Promise<DbOptimizeReport>;
   triggerEventFolding(): Promise<EventFoldReport>;
+  getMaintenanceStats?(): Promise<DatabaseMaintenanceStats>;
+  compactDatabase?(): Promise<DatabaseCompactResult>;
 }
 
 export function formatStorageBytes(bytes: number): string {
@@ -174,6 +216,140 @@ export function normalizeEventFoldReport(raw: unknown): EventFoldReport {
   };
 }
 
+export function normalizeDatabaseMaintenanceStats(
+  raw: unknown
+): DatabaseMaintenanceStats {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const dbSizeBytes = toSafeNumber(rec.dbSizeBytes ?? rec.db_size_bytes, 0);
+  const walSizeBytes = toSafeNumber(rec.walSizeBytes ?? rec.wal_size_bytes, 0);
+  const shmSizeBytes = toSafeNumber(rec.shmSizeBytes ?? rec.shm_size_bytes, 0);
+  const totalSizeBytes = toSafeNumber(
+    rec.totalSizeBytes ?? rec.total_size_bytes,
+    dbSizeBytes + walSizeBytes + shmSizeBytes
+  );
+  const rawAvail = rec.availableDiskBytes ?? rec.available_disk_bytes;
+  const availableDiskBytes =
+    rawAvail === null || rawAvail === undefined ? null : toSafeNumber(rawAvail);
+  const requiredDiskBytes = toSafeNumber(
+    rec.requiredDiskBytes ?? rec.required_disk_bytes,
+    dbSizeBytes * 2
+  );
+  const canCompact =
+    typeof rec.canCompact === 'boolean'
+      ? rec.canCompact
+      : typeof rec.can_compact === 'boolean'
+        ? rec.can_compact
+        : availableDiskBytes !== null && availableDiskBytes > requiredDiskBytes;
+
+  return {
+    dbSizeBytes,
+    walSizeBytes,
+    shmSizeBytes,
+    totalSizeBytes,
+    pageCount: toSafeNumber(rec.pageCount ?? rec.page_count, 0),
+    pageSize: toSafeNumber(rec.pageSize ?? rec.page_size, 4096),
+    freelistCount: toSafeNumber(rec.freelistCount ?? rec.freelist_count, 0),
+    freelistBytes: toSafeNumber(rec.freelistBytes ?? rec.freelist_bytes, 0),
+    autoVacuumMode: String(
+      rec.autoVacuumMode ?? rec.auto_vacuum_mode ?? 'NONE'
+    ),
+    availableDiskBytes,
+    requiredDiskBytes,
+    canCompact,
+    legacyInlineCheckpointRows: toSafeNumber(
+      rec.legacyInlineCheckpointRows ?? rec.legacy_inline_checkpoint_rows,
+      0
+    ),
+  };
+}
+
+export function normalizeDatabaseCompactResult(
+  raw: unknown
+): DatabaseCompactResult {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const rawComp = (rec.compaction ?? {}) as Record<string, unknown>;
+  const rawSkipped = (rawComp.skippedReasons ??
+    rawComp.skipped_reasons ??
+    {}) as Record<string, unknown>;
+  const skippedReasons: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawSkipped)) {
+    skippedReasons[k] = toSafeNumber(v, 0);
+  }
+  const beforeTotalSizeBytes = toSafeNumber(
+    rec.beforeTotalSizeBytes ?? rec.before_total_size_bytes,
+    0
+  );
+  const afterTotalSizeBytes = toSafeNumber(
+    rec.afterTotalSizeBytes ?? rec.after_total_size_bytes,
+    0
+  );
+  return {
+    beforeDbSizeBytes: toSafeNumber(
+      rec.beforeDbSizeBytes ?? rec.before_db_size_bytes,
+      0
+    ),
+    beforeWalSizeBytes: toSafeNumber(
+      rec.beforeWalSizeBytes ?? rec.before_wal_size_bytes,
+      0
+    ),
+    beforeShmSizeBytes: toSafeNumber(
+      rec.beforeShmSizeBytes ?? rec.before_shm_size_bytes,
+      0
+    ),
+    beforeTotalSizeBytes,
+    afterDbSizeBytes: toSafeNumber(
+      rec.afterDbSizeBytes ?? rec.after_db_size_bytes,
+      0
+    ),
+    afterWalSizeBytes: toSafeNumber(
+      rec.afterWalSizeBytes ?? rec.after_wal_size_bytes,
+      0
+    ),
+    afterShmSizeBytes: toSafeNumber(
+      rec.afterShmSizeBytes ?? rec.after_shm_size_bytes,
+      0
+    ),
+    afterTotalSizeBytes,
+    bytesReclaimed: toSafeNumber(
+      rec.bytesReclaimed ?? rec.bytes_reclaimed,
+      Math.max(0, beforeTotalSizeBytes - afterTotalSizeBytes)
+    ),
+    autoVacuumMode: String(
+      rec.autoVacuumMode ?? rec.auto_vacuum_mode ?? 'INCREMENTAL'
+    ),
+    compaction: {
+      rowsScanned: toSafeNumber(
+        rawComp.rowsScanned ?? rawComp.rows_scanned,
+        0
+      ),
+      rowsCompacted: toSafeNumber(
+        rawComp.rowsCompacted ?? rawComp.rows_compacted,
+        0
+      ),
+      bytesReclaimedEstimate: toSafeNumber(
+        rawComp.bytesReclaimedEstimate ?? rawComp.bytes_reclaimed_estimate,
+        0
+      ),
+      duplicateEventsPruned: toSafeNumber(
+        rawComp.duplicateEventsPruned ?? rawComp.duplicate_events_pruned,
+        0
+      ),
+      diagnosticsTrimmed: toSafeNumber(
+        rawComp.diagnosticsTrimmed ?? rawComp.diagnostics_trimmed,
+        0
+      ),
+      skippedReasons,
+    },
+    durationMs: toSafeNumber(rec.durationMs ?? rec.duration_ms, 0),
+  };
+}
+
 function isUnavailableDbHealthTransport(transport: BackendTransport): boolean {
   return (
     transport === configuredBackendTransport &&
@@ -221,6 +397,26 @@ export function createDbHealthApi(transport: BackendTransport): DbHealthApi {
     async triggerEventFolding(): Promise<EventFoldReport> {
       const raw = await call<unknown>('trigger_event_folding');
       return normalizeEventFoldReport(raw);
+    },
+
+    async getMaintenanceStats(): Promise<DatabaseMaintenanceStats> {
+      if (isUnavailableDbHealthTransport(transport)) {
+        return normalizeDatabaseMaintenanceStats({});
+      }
+      try {
+        const raw = await call<unknown>('database_maintenance_stats');
+        return normalizeDatabaseMaintenanceStats(raw);
+      } catch (error) {
+        if (isUnimplementedDbHealthError(error)) {
+          return normalizeDatabaseMaintenanceStats({});
+        }
+        throw error;
+      }
+    },
+
+    async compactDatabase(): Promise<DatabaseCompactResult> {
+      const raw = await call<unknown>('database_compact_now');
+      return normalizeDatabaseCompactResult(raw);
     },
   };
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  HardDrive,
   Layers,
   Loader2,
   RefreshCw,
@@ -12,6 +13,8 @@ import { Button } from '@/components/ui/button';
 import {
   dbHealthApi,
   formatStorageBytes,
+  type DatabaseCompactResult,
+  type DatabaseMaintenanceStats,
   type DbHealthApi,
   type DbHealthReport,
   type DbOptimizeReport,
@@ -37,28 +40,49 @@ export function DatabaseHealthSection({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [isFolding, setIsFolding] = useState(false);
+  const [isCompacting, setIsCompacting] = useState(false);
   const [optimizeResult, setOptimizeResult] = useState<DbOptimizeReport | null>(
     null
   );
   const [foldResult, setFoldResult] = useState<EventFoldReport | null>(null);
+  const [maintenanceStats, setMaintenanceStats] =
+    useState<DatabaseMaintenanceStats | null>(null);
+  const [compactResult, setCompactResult] =
+    useState<DatabaseCompactResult | null>(null);
+
+  const loadMaintenance = useCallback(async () => {
+    if (!api.getMaintenanceStats) return;
+    try {
+      const stats = await api.getMaintenanceStats();
+      setMaintenanceStats(stats);
+    } catch {
+      // Non-fatal: keep primary health metrics visible.
+    }
+  }, [api]);
 
   const loadHealth = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const next = await api.getHealthReport();
+      const [next] = await Promise.all([
+        api.getHealthReport(),
+        loadMaintenance(),
+      ]);
       setReport(next);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
     } finally {
       setIsLoading(false);
     }
-  }, [api]);
+  }, [api, loadMaintenance]);
 
   useEffect(() => {
-    if (initialReport) return;
+    if (initialReport) {
+      void loadMaintenance();
+      return;
+    }
     void loadHealth();
-  }, [initialReport, loadHealth]);
+  }, [initialReport, loadHealth, loadMaintenance]);
 
   const handleOptimize = async () => {
     setIsOptimizing(true);
@@ -66,7 +90,10 @@ export function DatabaseHealthSection({
     try {
       const result = await api.optimizeDatabase();
       setOptimizeResult(result);
-      const refreshed = await api.getHealthReport();
+      const [refreshed] = await Promise.all([
+        api.getHealthReport(),
+        loadMaintenance(),
+      ]);
       setReport(refreshed);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
@@ -81,12 +108,34 @@ export function DatabaseHealthSection({
     try {
       const result = await api.triggerEventFolding();
       setFoldResult(result);
-      const refreshed = await api.getHealthReport();
+      const [refreshed] = await Promise.all([
+        api.getHealthReport(),
+        loadMaintenance(),
+      ]);
       setReport(refreshed);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
     } finally {
       setIsFolding(false);
+    }
+  };
+
+  const handleCompactDatabase = async () => {
+    if (!api.compactDatabase) return;
+    setIsCompacting(true);
+    setLoadError(null);
+    try {
+      const result = await api.compactDatabase();
+      setCompactResult(result);
+      const [refreshed] = await Promise.all([
+        api.getHealthReport(),
+        loadMaintenance(),
+      ]);
+      setReport(refreshed);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsCompacting(false);
     }
   };
 
@@ -113,13 +162,14 @@ export function DatabaseHealthSection({
     report && report.fragmentationRatio > FRAGMENTATION_ADVISORY_THRESHOLD
   );
 
+  const anyBusy = isLoading || isOptimizing || isFolding || isCompacting;
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        disabled={isLoading || isOptimizing || isFolding}
+        disabled={anyBusy}
         onClick={() => void loadHealth()}
         data-testid="db-health-refresh-btn"
         className="h-7 gap-1 px-2 text-xs"
@@ -134,7 +184,7 @@ export function DatabaseHealthSection({
         type="button"
         variant="outline"
         size="sm"
-        disabled={isFolding || isOptimizing}
+        disabled={isFolding || isOptimizing || isCompacting}
         onClick={() => void handleFoldEvents()}
         data-testid="db-fold-events-btn"
         className="h-7 gap-1.5 px-2.5 text-xs"
@@ -154,7 +204,7 @@ export function DatabaseHealthSection({
       <Button
         type="button"
         size="sm"
-        disabled={isOptimizing || isFolding}
+        disabled={isOptimizing || isFolding || isCompacting}
         onClick={() => void handleOptimize()}
         data-testid="db-optimize-btn"
         className="h-7 gap-1.5 px-2.5 text-xs"
@@ -296,6 +346,115 @@ export function DatabaseHealthSection({
                 </div>
               </div>
             </div>
+
+            {compactResult ? (
+              <div
+                role="status"
+                data-testid="db-compact-result"
+                className="flex items-center gap-2 rounded-lg border border-[hsl(var(--success))]/35 bg-[hsl(var(--success))]/10 px-3 py-2 text-xs text-foreground tabular-nums"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[hsl(var(--success))]" />
+                <span>
+                  {t('settings:databaseHealth.compactResult', {
+                    before: formatStorageBytes(
+                      compactResult.beforeTotalSizeBytes
+                    ),
+                    after: formatStorageBytes(
+                      compactResult.afterTotalSizeBytes
+                    ),
+                    reclaimed: formatStorageBytes(compactResult.bytesReclaimed),
+                    mode: compactResult.autoVacuumMode,
+                  })}
+                </span>
+              </div>
+            ) : null}
+
+            {api.compactDatabase ? (
+              <div
+                data-testid="db-compaction-card"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background/70 px-3 py-2.5"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>{t('settings:databaseHealth.compactionTitle')}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+                    <span data-testid="db-compact-size-summary">
+                      {formatStorageBytes(
+                        maintenanceStats?.totalSizeBytes ??
+                          report.totalDbSizeBytes
+                      )}
+                    </span>
+                    {maintenanceStats ? (
+                      <>
+                        <span data-testid="db-auto-vacuum-mode">
+                          {t('settings:databaseHealth.autoVacuumMode')}:{' '}
+                          {maintenanceStats.autoVacuumMode}
+                        </span>
+                        {maintenanceStats.availableDiskBytes !== null ? (
+                          <span data-testid="db-free-disk-stat">
+                            {t('settings:databaseHealth.freeDiskSpace')}:{' '}
+                            {formatStorageBytes(
+                              maintenanceStats.availableDiskBytes
+                            )}
+                          </span>
+                        ) : null}
+                        {maintenanceStats.legacyInlineCheckpointRows > 0 ? (
+                          <span data-testid="db-legacy-checkpoints-stat">
+                            {t('settings:databaseHealth.legacyCheckpoints')}:{' '}
+                            {maintenanceStats.legacyInlineCheckpointRows.toLocaleString()}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                  {maintenanceStats &&
+                  !maintenanceStats.canCompact &&
+                  maintenanceStats.availableDiskBytes !== null ? (
+                    <div
+                      data-testid="db-compact-low-disk-warning"
+                      className="text-[11px] text-warning tabular-nums"
+                    >
+                      {t('settings:databaseHealth.insufficientDiskSpace', {
+                        required: formatStorageBytes(
+                          maintenanceStats.requiredDiskBytes
+                        ),
+                        available: formatStorageBytes(
+                          maintenanceStats.availableDiskBytes
+                        ),
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    isCompacting ||
+                    isOptimizing ||
+                    isFolding ||
+                    (maintenanceStats !== null && !maintenanceStats.canCompact)
+                  }
+                  onClick={() => void handleCompactDatabase()}
+                  data-testid="db-compact-now-btn"
+                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                >
+                  {isCompacting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <HardDrive className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isCompacting
+                      ? t('settings:databaseHealth.compacting')
+                      : t('settings:databaseHealth.compactButton')}
+                  </span>
+                </Button>
+              </div>
+            ) : null}
 
             {sortedTables.length > 0 ? (
               <div className="space-y-2 rounded-lg border border-border bg-background/60 p-3">

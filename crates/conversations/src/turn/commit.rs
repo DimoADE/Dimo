@@ -619,6 +619,48 @@ async fn collect_checkpoint_file_changes<D: Deployment + ?Sized>(
             checkpoint_before_diffs(checkpoint.before_snapshot_json.as_deref(), &repo_id)
         {
             checkpoint_turn_file_changes(&before_diffs, &diffs)
+        } else if let Some(cp_oid) = resolve_checkpoint_repo_commit_oid(
+            &repo_path,
+            checkpoint.before_snapshot_json.as_deref(),
+            &repo_id,
+            checkpoint_repo.commit_oid.as_deref(),
+            checkpoint_repo.git_ref_name.as_deref(),
+        ) {
+            let cp_commit = Commit::new(cp_oid);
+            match deployment.container().git().get_tracked_diffs(
+                DiffTarget::Worktree {
+                    worktree_path: &repo_path,
+                    base_commit: &cp_commit,
+                },
+                None,
+            ) {
+                Ok(ref_diffs) => {
+                    let mut mapped: Vec<ConversationFileChange> = ref_diffs
+                        .into_iter()
+                        .filter_map(|diff| {
+                            let mut change = diff_to_conversation_file_change(diff)?;
+                            if change.old_path.as_deref() == Some(change.path.as_str()) {
+                                change.old_path = None;
+                            }
+                            Some(change)
+                        })
+                        .collect();
+                    mapped.sort_by(|a, b| a.path.cmp(&b.path));
+                    mapped
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        repo_id = %repo.id,
+                        path = %repo_path.display(),
+                        %error,
+                        "failed to diff against git checkpoint ref; falling back to head diff"
+                    );
+                    diffs
+                        .into_iter()
+                        .filter_map(diff_to_conversation_file_change)
+                        .collect()
+                }
+            }
         } else {
             let before_files =
                 checkpoint_before_files(checkpoint.before_snapshot_json.as_deref(), &repo_id);
@@ -883,40 +925,84 @@ pub(super) async fn record_conversation_checkpoint(
         .ensure_container_exists(&workspace)
         .await?;
     workspace.container_ref = Some(container_ref.clone());
-    let before_snapshot_json = serde_json::json!({
-        "ordinal": ordinal,
-        "repos": checkpoints
+    let checkpoint_ref = agents::checkpoint_ref::CheckpointRef::new();
+    let turn_ref_name =
+        agents::checkpoint_ref::CheckpointRef::turn_ref_name(conversation_id, turn_id);
+    let mut repo_entries = Vec::with_capacity(checkpoints.len());
+    for checkpoint in &checkpoints {
+        let repo_path = members
             .iter()
-            .map(|checkpoint| {
-                let files = members
-                    .iter()
-                    .find(|member| member.repo.id == checkpoint.repo_id)
-                    .and_then(|member| {
-                        let repo_path = workspace
-                            .repo_path_for_workspace_repo(member)
-                            .unwrap_or_else(|| PathBuf::from(&container_ref));
-                        let oid = git2::Oid::from_str(&checkpoint.before_head_commit).ok()?;
-                        let base_commit = Commit::new(oid);
-                        deployment
-                            .container()
-                            .git()
-                            .get_tracked_diffs(
-                                DiffTarget::Worktree {
-                                    worktree_path: &repo_path,
-                                    base_commit: &base_commit,
-                                },
-                                None,
-                            )
-                            .ok()
-                    })
-                    .unwrap_or_default();
-                serde_json::json!({
-                    "repoId": checkpoint.repo_id,
-                    "beforeHeadCommit": checkpoint.before_head_commit,
-                    "files": files,
-                })
-            })
-            .collect::<Vec<_>>(),
+            .find(|member| member.repo.id == checkpoint.repo_id)
+            .and_then(|member| workspace.repo_path_for_workspace_repo(member))
+            .unwrap_or_else(|| PathBuf::from(&container_ref));
+
+        let (git_ref, commit_oid, tree_oid, capture_status) = if let Some(existing_oid) =
+            checkpoint
+                .commit_oid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            match checkpoint_ref
+                .alias_ref(&repo_path, &turn_ref_name, existing_oid)
+                .await
+            {
+                Ok(tree_oid) => (
+                    Some(turn_ref_name.clone()),
+                    Some(existing_oid.to_string()),
+                    Some(tree_oid),
+                    "captured",
+                ),
+                Err(_) => (
+                    checkpoint.git_ref_name.clone(),
+                    Some(existing_oid.to_string()),
+                    None,
+                    "captured",
+                ),
+            }
+        } else {
+            let outcome = checkpoint_ref
+                .capture_turn_outcome(&repo_path, conversation_id, ordinal as i32, turn_id)
+                .await;
+            let status = outcome.status_label();
+            let tree_oid = outcome.tree_oid().map(str::to_string);
+            match outcome.handle() {
+                Some(handle) => (
+                    Some(handle.ref_name.clone()),
+                    Some(handle.commit_oid.clone()),
+                    tree_oid,
+                    status,
+                ),
+                None => (None, None, None, status),
+            }
+        };
+
+        let mut entry = serde_json::json!({
+            "repoId": checkpoint.repo_id,
+            "beforeHeadCommit": checkpoint.before_head_commit,
+            "captureStatus": capture_status,
+        });
+        if let Some(obj) = entry.as_object_mut() {
+            if let Some(git_ref) = git_ref {
+                obj.insert("gitRef".to_string(), serde_json::Value::String(git_ref));
+            }
+            if let Some(commit_oid) = commit_oid {
+                obj.insert(
+                    "commitOid".to_string(),
+                    serde_json::Value::String(commit_oid),
+                );
+            }
+            if let Some(tree_oid) = tree_oid {
+                obj.insert("treeOid".to_string(), serde_json::Value::String(tree_oid));
+            }
+        }
+        repo_entries.push(entry);
+    }
+
+    let before_snapshot_json = serde_json::json!({
+        "version": 3,
+        "ordinal": ordinal,
+        "repos": repo_entries,
     })
     .to_string();
     sqlx::query(
@@ -972,7 +1058,58 @@ pub(super) fn checkpoint_before_diffs(
         .as_array()?
         .iter()
         .find(|repo| repo["repoId"].as_str() == Some(repo_id))?;
-    serde_json::from_value(repo["files"].clone()).ok()
+    let files = repo.get("files")?;
+    if !files.is_array() {
+        return None;
+    }
+    serde_json::from_value(files.clone()).ok()
+}
+
+/// Resolves the Git checkpoint commit OID for v3 compact ref snapshots (falling back
+/// to `session_checkpoints.commit_oid` / `git_ref_name` when present).
+pub(crate) fn resolve_checkpoint_repo_commit_oid(
+    repo_path: &std::path::Path,
+    before_snapshot_json: Option<&str>,
+    repo_id: &str,
+    session_commit_oid: Option<&str>,
+    session_git_ref: Option<&str>,
+) -> Option<git2::Oid> {
+    let parsed_repo = before_snapshot_json
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|snapshot| {
+            snapshot["repos"]
+                .as_array()?
+                .iter()
+                .find(|repo| repo["repoId"].as_str() == Some(repo_id))
+                .cloned()
+        });
+
+    let repo_git_ref = parsed_repo
+        .as_ref()
+        .and_then(|r| r.get("gitRef").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| session_git_ref.filter(|s| !s.trim().is_empty()));
+
+    let repo_commit_oid = parsed_repo
+        .as_ref()
+        .and_then(|r| r.get("commitOid").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| session_commit_oid.filter(|s| !s.trim().is_empty()));
+
+    let git_repo = git2::Repository::open(repo_path).ok()?;
+    if let Some(ref_name) = repo_git_ref
+        && let Ok(reference) = git_repo.find_reference(ref_name)
+        && let Ok(commit) = reference.peel_to_commit()
+    {
+        return Some(commit.id());
+    }
+    if let Some(oid_str) = repo_commit_oid
+        && let Ok(oid) = git2::Oid::from_str(oid_str.trim())
+        && git_repo.find_commit(oid).is_ok()
+    {
+        return Some(oid);
+    }
+    None
 }
 
 pub(super) fn checkpoint_turn_file_changes(

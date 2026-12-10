@@ -4138,6 +4138,14 @@
     "optimizeResult": "WAL checkpoint complete — reclaimed {{reclaimed}} ({{before}} → {{after}})",
     "foldButton": "Fold Settled Events",
     "folding": "Folding…",
-    "foldResult": "Folded {{operations}} streams across {{conversations}} conversations ({{before}} → {{after}} events, reclaimed {{reclaimed}})"
+    "foldResult": "Folded {{operations}} streams across {{conversations}} conversations ({{before}} → {{after}} events, reclaimed {{reclaimed}})",
+    "compactionTitle": "Database Storage & Compaction",
+    "compactButton": "Compact Database",
+    "compacting": "Compacting…",
+    "autoVacuumMode": "Auto-vacuum",
+    "freeDiskSpace": "Free disk",
+    "legacyCheckpoints": "Legacy snapshots",
+    "insufficientDiskSpace": "Needs > {{required}} free ({{available}} available)",
+    "compactResult": "Compacted {{before}} → {{after}} (reclaimed {{reclaimed}}, auto-vacuum: {{mode}})"
   }
 }
