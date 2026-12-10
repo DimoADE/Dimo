@@ -237,7 +237,7 @@ export function matchReloadShortcut(
   return null;
 }
 
-const HIDDEN_SETTINGS_IDLE_DESTROY_MS = 15 * 60_000;
+export const HIDDEN_SETTINGS_IDLE_DESTROY_MS = 15_000;
 const RESIZE_NOTIFY_COALESCE_MS = 32;
 
 export class WindowManager {
@@ -252,9 +252,6 @@ export class WindowManager {
     BrowserWindow,
     () => void
   >();
-  private readonly prewarmingWindows = new WeakSet<BrowserWindow>();
-  private readonly prewarmedReadyWindows = new WeakSet<BrowserWindow>();
-  private readonly pendingSettingsRoutes = new WeakMap<BrowserWindow, string>();
   private readonly options: WindowManagerOptions;
   private readonly platform: NodeJS.Platform;
   private appWindowCounter = 1;
@@ -353,10 +350,6 @@ export class WindowManager {
     if (win.isDestroyed()) {
       return;
     }
-    if (this.prewarmingWindows.has(win)) {
-      this.prewarmedReadyWindows.add(win);
-      return;
-    }
     this.cancelPendingFullscreenHide(win);
     if (win.isMinimized()) {
       win.restore();
@@ -368,7 +361,7 @@ export class WindowManager {
   }
 
   focusWindow(win: BrowserWindow): void {
-    if (win.isDestroyed() || this.prewarmingWindows.has(win)) {
+    if (win.isDestroyed()) {
       return;
     }
     this.promoteWindowOnWindows(win, () => {
@@ -710,39 +703,6 @@ export class WindowManager {
     this.closeWindowsByLabels(labels);
   }
 
-  prewarmSettingsWindow(): BrowserWindow | undefined {
-    if (this.quitting || this.options.smokeMode || !this.getMainWindow()) {
-      return undefined;
-    }
-    const existing = this.getWindow("settings");
-    if (existing) {
-      return existing;
-    }
-
-    const win = this.createWindowInternal("settings", {
-      title: "Settings",
-      width: 1100,
-      height: 800,
-      minWidth: 800,
-      minHeight: 600,
-      routePath: "/settings",
-      hideOnClose: "always",
-    });
-    this.prewarmingWindows.add(win);
-    win.webContents.once("did-finish-load", () => {
-      if (win.isDestroyed()) {
-        return;
-      }
-      const pendingRoute = this.pendingSettingsRoutes.get(win);
-      if (pendingRoute) {
-        this.pendingSettingsRoutes.delete(win);
-        this.navigateSettingsWindow(win, pendingRoute);
-      }
-    });
-    this.scheduleHiddenIdleDestroy("settings", win);
-    return win;
-  }
-
   openSettingsWindow(
     callerLabel: string,
     options: OpenSettingsWindowOptions = {},
@@ -765,23 +725,9 @@ export class WindowManager {
 
     const existing = this.getWindow(label);
     if (existing) {
-      const wasPrewarming = this.prewarmingWindows.delete(existing);
-      const isPrewarmedReady = this.prewarmedReadyWindows.has(existing);
       this.cancelPendingFullscreenHide(existing);
       this.clearHiddenIdleTimer(label);
       existing.setTitle(title);
-
-      if (wasPrewarming && !isPrewarmedReady) {
-        if (routePath !== "/settings") {
-          this.pendingSettingsRoutes.set(existing, routePath);
-          this.navigateSettingsWindow(existing, routePath);
-        }
-        this.scheduleRevealFallback(existing);
-        return existing;
-      }
-
-      this.prewarmedReadyWindows.delete(existing);
-      this.pendingSettingsRoutes.delete(existing);
       this.navigateSettingsWindow(existing, routePath);
       this.bringWindowToFront(existing);
       return existing;

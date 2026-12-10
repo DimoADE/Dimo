@@ -33,6 +33,7 @@ import {
 } from './cdp';
 import {
   BrowserRpcError,
+  EPHEMERAL_BROWSER_PARTITION,
   ElectronBrowserController,
   isAllowedBrowserUrl,
   isAllowedWebviewPartition,
@@ -41,6 +42,7 @@ import {
   isSafeBrowserPermission,
   isUiOwnedBounds,
   matchHostBrowserShortcut,
+  normalizeAllowedWebviewPartition,
   normalizeConsoleLevel,
   partitionForProfile,
   resolveUniqueDownloadPath,
@@ -53,19 +55,29 @@ afterEach(() => {
 });
 
 describe('Electron browser M4 helpers', () => {
-  it('maps profiles to isolated persistent and ephemeral webview partitions', () => {
+  it('maps profiles to isolated persistent and single shared ephemeral webview partitions', () => {
     expect(partitionForProfile('default')).toBe('persist:dimo-browser-default');
     expect(partitionForProfile('Work Profile #1')).toBe(
       'persist:dimo-browser-work-profile-1'
     );
     expect(partitionForProfile('ephemeral', 'tab-abc')).toBe(
-      'dimo-browser-ephemeral-tab-abc'
+      EPHEMERAL_BROWSER_PARTITION
+    );
+    expect(partitionForProfile('ephemeral', 'tab-xyz')).toBe(
+      EPHEMERAL_BROWSER_PARTITION
     );
   });
 
-  it('strictly validates webview partitions and browser URLs', () => {
+  it('strictly validates and normalizes webview partitions and browser URLs', () => {
     expect(isAllowedWebviewPartition('persist:dimo-browser-default')).toBe(true);
+    expect(isAllowedWebviewPartition(EPHEMERAL_BROWSER_PARTITION)).toBe(true);
     expect(isAllowedWebviewPartition('dimo-browser-ephemeral-tab-1')).toBe(true);
+    expect(normalizeAllowedWebviewPartition(EPHEMERAL_BROWSER_PARTITION)).toBe(
+      EPHEMERAL_BROWSER_PARTITION
+    );
+    expect(normalizeAllowedWebviewPartition('dimo-browser-ephemeral-tab-1')).toBe(
+      EPHEMERAL_BROWSER_PARTITION
+    );
     expect(isAllowedWebviewPartition('persist:host-remote-1')).toBe(false);
     expect(isAllowedWebviewPartition('persist:dimo-browser-')).toBe(false);
     expect(isAllowedWebviewPartition('')).toBe(false);
@@ -745,17 +757,27 @@ describe('ElectronBrowserController concurrency, security & lifecycle hardening'
       }
     );
 
+    // Open the ephemeral tab before will-attach-webview fires (still BEFORE attachWebContents IPC).
+    await controller.handleRpc('open', {
+      tabId: 'tab-early',
+      url: 'https://evil.example/initial',
+      profileId: 'ephemeral',
+    });
+
     // Trigger will-attach-webview BEFORE any electron_browser_attach IPC occurs.
     const ev = { preventDefault: vi.fn() };
+    const prefs: Record<string, unknown> = {};
     willAttachHandler!(
       ev,
-      {},
+      prefs,
       {
         partition: 'dimo-browser-ephemeral-tab-early',
         src: 'https://evil.example/initial',
       }
     );
     expect(ev.preventDefault).not.toHaveBeenCalled();
+    expect(prefs.partition).toBe(EPHEMERAL_BROWSER_PARTITION);
+    expect(session.fromPartition).toHaveBeenCalledWith(EPHEMERAL_BROWSER_PARTITION);
     expect(permissionCheckHandler?.()).toBe(false);
     expect(beforeRequestHandler).toBeDefined();
 
@@ -1819,6 +1841,219 @@ describe('Electron browser host-slot lifecycle, security, and navigation hardeni
       client.stop();
       expect(ws2.close).toHaveBeenCalledTimes(1);
     } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket =
+        OriginalWebSocket;
+    }
+  });
+
+  it('reuses a single ephemeral Electron.Session across multiple ephemeral tabs, hooks idempotently, and clears storage/cache when the last ephemeral tab closes or on reset_all', async () => {
+    const controller = new ElectronBrowserController({
+      onEvent: () => {},
+      checkNavigation: async () => ({ allowed: true, preferSystem: false }),
+    });
+
+    const fakeEphemeralSession = {
+      clearStorageData: vi.fn().mockResolvedValue(undefined),
+      clearCache: vi.fn().mockResolvedValue(undefined),
+      on: vi.fn(),
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      webRequest: {
+        onBeforeRequest: vi.fn(),
+      },
+    };
+    const { session } = await import('electron');
+    vi.mocked(session.fromPartition).mockImplementation((partition: string) => {
+      if (partition === EPHEMERAL_BROWSER_PARTITION) {
+        return fakeEphemeralSession as unknown as Electron.Session;
+      }
+      return {
+        clearStorageData: vi.fn().mockResolvedValue(undefined),
+        clearCache: vi.fn().mockResolvedValue(undefined),
+        on: vi.fn(),
+      } as unknown as Electron.Session;
+    });
+
+    let webContentsCreatedHandler:
+      | ((event: unknown, contents: unknown) => void)
+      | undefined;
+    controller.installWebviewSecurity({
+      on: (ev: string, cb: (e: unknown, c: unknown) => void) => {
+        if (ev === 'web-contents-created') webContentsCreatedHandler = cb;
+      },
+    } as unknown as Electron.App);
+
+    let willAttachHandler:
+      | ((
+          ev: { preventDefault: () => void },
+          prefs: Record<string, unknown>,
+          params: Record<string, unknown>
+        ) => void)
+      | undefined;
+    webContentsCreatedHandler!(
+      {},
+      {
+        on: (ev: string, cb: unknown) => {
+          if (ev === 'will-attach-webview') {
+            willAttachHandler = cb as typeof willAttachHandler;
+          }
+        },
+      }
+    );
+
+    // Two ephemeral tabs requesting distinct legacy partitions collapse onto the
+    // single shared ephemeral partition and hook session handlers only once.
+    const prefs1: Record<string, unknown> = {};
+    const prefs2: Record<string, unknown> = {};
+    const ev1 = { preventDefault: vi.fn() };
+    const ev2 = { preventDefault: vi.fn() };
+    willAttachHandler!(ev1, prefs1, {
+      partition: 'dimo-browser-ephemeral-tab-e1',
+      src: 'https://a.example',
+    });
+    willAttachHandler!(ev2, prefs2, {
+      partition: 'dimo-browser-ephemeral-tab-e2',
+      src: 'https://b.example',
+    });
+
+    expect(ev1.preventDefault).not.toHaveBeenCalled();
+    expect(ev2.preventDefault).not.toHaveBeenCalled();
+    expect(prefs1.partition).toBe(EPHEMERAL_BROWSER_PARTITION);
+    expect(prefs2.partition).toBe(EPHEMERAL_BROWSER_PARTITION);
+    expect(vi.mocked(session.fromPartition)).toHaveBeenCalledWith(
+      EPHEMERAL_BROWSER_PARTITION
+    );
+    expect(
+      vi
+        .mocked(session.fromPartition)
+        .mock.calls.every(([p]) => p === EPHEMERAL_BROWSER_PARTITION)
+    ).toBe(true);
+    expect(fakeEphemeralSession.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
+    expect(fakeEphemeralSession.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
+    expect(fakeEphemeralSession.webRequest.onBeforeRequest).toHaveBeenCalledTimes(1);
+    expect(fakeEphemeralSession.on).toHaveBeenCalledTimes(1);
+
+    // Open two ephemeral tabs; closing only the first must preserve session state.
+    await controller.handleRpc('open', {
+      tabId: 'tab-e1',
+      url: 'https://a.example',
+      profileId: 'ephemeral',
+    });
+    await controller.handleRpc('open', {
+      tabId: 'tab-e2',
+      url: 'https://b.example',
+      profileId: 'ephemeral',
+    });
+
+    await controller.handleRpc('close', { tabId: 'tab-e1' });
+    expect(fakeEphemeralSession.clearStorageData).not.toHaveBeenCalled();
+    expect(fakeEphemeralSession.clearCache).not.toHaveBeenCalled();
+
+    // Closing the last ephemeral tab clears storage and cache on the shared session.
+    await controller.handleRpc('close', { tabId: 'tab-e2' });
+    expect(fakeEphemeralSession.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(fakeEphemeralSession.clearCache).toHaveBeenCalledTimes(1);
+
+    // reset_all also clears the shared ephemeral session even if no tabs remain.
+    fakeEphemeralSession.clearStorageData.mockClear();
+    fakeEphemeralSession.clearCache.mockClear();
+    await controller.handleRpc('reset_all');
+    expect(fakeEphemeralSession.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(fakeEphemeralSession.clearCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies Full Jitter, unrefs reconnect timers, and halts reconnects when NativeTabsRpcClient.stop() is called', async () => {
+    vi.useFakeTimers();
+
+    interface FakeSocket {
+      readyState: number;
+      listeners: Map<string, Array<(ev: { data?: unknown }) => void>>;
+      addEventListener: ReturnType<typeof vi.fn>;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+      emit: (type: string, ev?: { data?: unknown }) => void;
+    }
+
+    const sockets: FakeSocket[] = [];
+    const OriginalWebSocket = globalThis.WebSocket;
+    const MockWebSocket = Object.assign(
+      vi.fn(() => {
+        const listeners = new Map<string, Array<(ev: { data?: unknown }) => void>>();
+        const ws: FakeSocket = {
+          readyState: 1,
+          listeners,
+          addEventListener: vi.fn((type: string, cb: (ev: { data?: unknown }) => void) => {
+            const list = listeners.get(type) ?? [];
+            list.push(cb);
+            listeners.set(type, list);
+          }),
+          send: vi.fn(),
+          close: vi.fn(() => {
+            ws.readyState = 3;
+          }),
+          emit(type: string, ev: { data?: unknown } = {}) {
+            for (const cb of listeners.get(type) ?? []) {
+              cb(ev);
+            }
+          },
+        };
+        sockets.push(ws);
+        return ws;
+      }),
+      { OPEN: 1 }
+    );
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
+
+    const unrefSpy = vi.fn();
+    const realSetTimeout = globalThis.setTimeout;
+    const setTimeoutSpy = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        const handle = realSetTimeout(fn, ms, ...args) as unknown as {
+          unref?: () => unknown;
+        };
+        handle.unref = () => {
+          unrefSpy();
+          return handle;
+        };
+        return handle as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout);
+
+    try {
+      const controller = new ElectronBrowserController({ onEvent: () => {} });
+      const client = new NativeTabsRpcClient({
+        getConnection: () => ({ baseUrl: 'http://127.0.0.1:9999', token: 'tok' }),
+        controller,
+        random: () => 0.5,
+      });
+
+      client.start();
+      expect(sockets).toHaveLength(1);
+
+      // 1st disconnect: backoffMs = 250 -> Full Jitter at r=0.5 => 125ms
+      sockets[0].emit('close');
+      expect(unrefSpy).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(124);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(2);
+
+      // 2nd disconnect: backoffMs = 500 -> Full Jitter at r=0.5 => 250ms
+      sockets[1].emit('close');
+      expect(unrefSpy).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(3);
+
+      // 3rd disconnect schedules a timer; stop() cancels it permanently
+      sockets[2].emit('close');
+      expect(unrefSpy).toHaveBeenCalledTimes(3);
+      client.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sockets).toHaveLength(3);
+    } finally {
+      setTimeoutSpy.mockRestore();
       (globalThis as unknown as { WebSocket: unknown }).WebSocket =
         OriginalWebSocket;
     }

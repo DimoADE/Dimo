@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  SHUTDOWN_GRACE_MS,
   SidecarManager,
   generateDesktopToken,
   isInsideMacosAppBundle,
@@ -170,66 +171,74 @@ describe('SidecarManager stdout draining & crash supervision', () => {
   });
 
   it('continuously drains child stdout after ready handshake and passes DIMO_CLAUDE_DRIVER_SCRIPT', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-drain-'));
-    tempDirs.push(dir);
-    const driverPath = path.join(dir, 'scripts', 'claude-native-driver.mjs');
-    fs.mkdirSync(path.dirname(driverPath), { recursive: true });
-    fs.writeFileSync(driverPath, '// mock\n', 'utf8');
-    const doneMarker = path.join(dir, 'drained.json');
-    const fakeBin = path.join(dir, 'fake-server');
-    fs.writeFileSync(fakeBin, '', 'utf8');
+    const prevDriverEnv = process.env.DIMO_CLAUDE_DRIVER_SCRIPT;
+    delete process.env.DIMO_CLAUDE_DRIVER_SCRIPT;
+    try {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dimo-drain-'));
+      tempDirs.push(dir);
+      const driverPath = path.join(dir, 'scripts', 'claude-native-driver.mjs');
+      fs.mkdirSync(path.dirname(driverPath), { recursive: true });
+      fs.writeFileSync(driverPath, '// mock\n', 'utf8');
+      const doneMarker = path.join(dir, 'drained.json');
+      const fakeBin = path.join(dir, 'fake-server');
+      fs.writeFileSync(fakeBin, '', 'utf8');
 
-    const childScript = `
-      const fs = require('node:fs');
-      process.stdout.write(JSON.stringify({
-        type: 'dimo-server-ready',
-        listen_addr: '127.0.0.1:41235',
-        port: 41235,
-        pid: process.pid,
-        protocol_version: '1.0',
-      }) + '\\n');
-      setTimeout(() => {
-        const chunk = 'x'.repeat(1024) + '\\n';
-        let remaining = 128;
-        function writeMore() {
-          while (remaining > 0) {
-            remaining -= 1;
-            if (!process.stdout.write(chunk)) {
-              process.stdout.once('drain', writeMore);
-              return;
+      const childScript = `
+        const fs = require('node:fs');
+        process.stdout.write(JSON.stringify({
+          type: 'dimo-server-ready',
+          listen_addr: '127.0.0.1:41235',
+          port: 41235,
+          pid: process.pid,
+          protocol_version: '1.0',
+        }) + '\\n');
+        setTimeout(() => {
+          const chunk = 'x'.repeat(1024) + '\\n';
+          let remaining = 128;
+          function writeMore() {
+            while (remaining > 0) {
+              remaining -= 1;
+              if (!process.stdout.write(chunk)) {
+                process.stdout.once('drain', writeMore);
+                return;
+              }
             }
+            fs.writeFileSync(${JSON.stringify(doneMarker)}, JSON.stringify({
+              driver: process.env.DIMO_CLAUDE_DRIVER_SCRIPT || null,
+            }));
           }
-          fs.writeFileSync(${JSON.stringify(doneMarker)}, JSON.stringify({
-            driver: process.env.DIMO_CLAUDE_DRIVER_SCRIPT || null,
-          }));
-        }
-        writeMore();
-      }, 20);
-      setInterval(() => {}, 1000);
-    `;
+          writeMore();
+        }, 20);
+        setInterval(() => {}, 1000);
+      `;
 
-    const manager = new SidecarManager();
-    managers.push(manager);
+      const manager = new SidecarManager();
+      managers.push(manager);
 
-    await manager.start({
-      binaryPath: fakeBin,
-      resourcesDir: dir,
-      appVersion: '0.5.2-test',
-      logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
-      spawnProcess: ((_cmd: string, _args: readonly string[], opts: Record<string, unknown>) =>
-        spawn(process.execPath, ['-e', childScript], opts)) as unknown as typeof spawn,
-    });
+      await manager.start({
+        binaryPath: fakeBin,
+        resourcesDir: dir,
+        appVersion: '0.5.2-test',
+        logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+        spawnProcess: ((_cmd: string, _args: readonly string[], opts: Record<string, unknown>) =>
+          spawn(process.execPath, ['-e', childScript], opts)) as unknown as typeof spawn,
+      });
 
-    // Wait up to 3s for 128 KiB stdout burst to finish without pipe deadlock.
-    const deadline = Date.now() + 3_000;
-    while (!fs.existsSync(doneMarker) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
+      // Wait up to 3s for 128 KiB stdout burst to finish without pipe deadlock.
+      const deadline = Date.now() + 3_000;
+      while (!fs.existsSync(doneMarker) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(fs.existsSync(doneMarker)).toBe(true);
+      const written = JSON.parse(fs.readFileSync(doneMarker, 'utf8')) as {
+        driver: string | null;
+      };
+      expect(written.driver).toBe(driverPath);
+    } finally {
+      if (prevDriverEnv !== undefined) {
+        process.env.DIMO_CLAUDE_DRIVER_SCRIPT = prevDriverEnv;
+      }
     }
-    expect(fs.existsSync(doneMarker)).toBe(true);
-    const written = JSON.parse(fs.readFileSync(doneMarker, 'utf8')) as {
-      driver: string | null;
-    };
-    expect(written.driver).toBe(driverPath);
   });
 
   it('invalidates dead connection on unexpected exit and performs bounded auto-restart with backoff', async () => {
@@ -1078,5 +1087,52 @@ describe('SidecarManager restart tracking & shutdown race guards (E3/E4)', () =>
     expect(winPreHandshakeChild.kill).toHaveBeenCalled();
     expect(elapsedMs).toBeLessThan(1_000);
     await expect(startPromise).rejects.toThrow();
+  });
+
+  it('uses an 8s shutdown grace window and catches exit emitted in the microtask gap between ready resolution and startup commit', async () => {
+    expect(SHUTDOWN_GRACE_MS).toBe(8_000);
+
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      pid: 62001,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      stdout,
+      stderr,
+      stdin,
+      kill: vi.fn(() => true),
+    });
+
+    const onUnexpectedExit = vi.fn();
+    const manager = new SidecarManager();
+    const startPromise = manager.start({
+      binaryPath: process.execPath,
+      appVersion: '0.5.4',
+      readyTimeoutMs: 5_000,
+      logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      onUnexpectedExit,
+      spawnProcess: (() => child) as unknown as typeof spawn,
+    });
+
+    // Write the ready line and synchronously emit 'exit' before the await
+    // microtask after spawnAndAwaitReady resolves.
+    stdout.write(
+      `${JSON.stringify({
+        type: 'dimo-server-ready',
+        listen_addr: '127.0.0.1:44111',
+        port: 44111,
+        pid: 62001,
+        protocol_version: '1.0',
+      })}\n`
+    );
+    child.exitCode = 1;
+    child.emit('exit', 1, null);
+
+    await expect(startPromise).rejects.toThrow(/exited immediately after ready/i);
+    expect(onUnexpectedExit).not.toHaveBeenCalled();
+    expect(manager.getConnectionOrNull()).toBeNull();
   });
 });

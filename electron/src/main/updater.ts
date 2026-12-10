@@ -136,6 +136,11 @@ export interface DesktopUpdaterManagerOptions {
   env?: NodeJS.ProcessEnv;
   resourcesPath?: string;
   /**
+   * Called if `install()` or `relaunch()` fails during or after teardown so
+   * the caller can reset update-install state and persist a crash report.
+   */
+  onInstallError?: (error: unknown, phase: 'install' | 'relaunch') => void;
+  /**
    * When true (production IPC mode), `install()` and `relaunch()` defer
    * `beforeQuitForUpdate()` + `quitAndInstall()` via `setImmediate` so the
    * IPC response reaches the renderer before its window is destroyed.
@@ -538,6 +543,27 @@ export class DesktopUpdaterManager {
     }
   }
 
+  private handlePostTeardownError(
+    error: unknown,
+    phase: 'install' | 'relaunch',
+    teardownStarted: boolean
+  ): void {
+    this.installStarted = false;
+    this.logger.error(`[electron:updater] ${phase} failed:`, error);
+    try {
+      this.options.onInstallError?.(error, phase);
+    } catch {
+      // Never block deterministic process exit if crash reporting throws.
+    }
+    if (teardownStarted) {
+      // Windows and sidecar have already been torn down by
+      // `beforeQuitForUpdate()`; exit deterministically so `isQuitting` /
+      // `installingUpdate` cannot strand Electron as a headless zombie.
+      const doExit = this.options.exitApp ?? ((code = 0) => app.exit(code));
+      doExit(1);
+    }
+  }
+
   async install(token: string): Promise<void> {
     const session = this.pending.get(token);
     if (!session) {
@@ -555,26 +581,25 @@ export class DesktopUpdaterManager {
     const updater = this.getUpdater();
 
     const runInstall = async () => {
+      let teardownStarted = false;
       try {
+        teardownStarted = true;
         await this.options.beforeQuitForUpdate();
         this.logger.info(
           `[electron:updater] installing version ${session.version} via quitAndInstall`
         );
         updater.quitAndInstall(false, true);
       } catch (error) {
-        this.installStarted = false;
-        throw error;
+        this.handlePostTeardownError(error, 'install', teardownStarted);
+        if (!this.options.deferInstall) {
+          throw error;
+        }
       }
     };
 
     if (this.options.deferInstall) {
       setImmediate(() => {
-        void runInstall().catch((error: unknown) => {
-          this.logger.error(
-            '[electron:updater] deferred quitAndInstall failed:',
-            error
-          );
-        });
+        void runInstall();
       });
       return;
     }
@@ -617,26 +642,25 @@ export class DesktopUpdaterManager {
     this.installStarted = true;
 
     const runRelaunch = async () => {
+      let teardownStarted = false;
       try {
+        teardownStarted = true;
         await this.options.beforeQuitForUpdate();
         const doRelaunch = this.options.relaunchApp ?? (() => app.relaunch());
         const doExit = this.options.exitApp ?? ((code = 0) => app.exit(code));
         doRelaunch();
         doExit(0);
       } catch (error) {
-        this.installStarted = false;
-        throw error;
+        this.handlePostTeardownError(error, 'relaunch', teardownStarted);
+        if (!this.options.deferInstall) {
+          throw error;
+        }
       }
     };
 
     if (this.options.deferInstall) {
       setImmediate(() => {
-        void runRelaunch().catch((error: unknown) => {
-          this.logger.error(
-            '[electron:updater] deferred relaunch failed:',
-            error
-          );
-        });
+        void runRelaunch();
       });
       return;
     }
