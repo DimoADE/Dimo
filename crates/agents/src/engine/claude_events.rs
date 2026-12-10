@@ -318,7 +318,11 @@ pub(super) fn normalize_sidecar_event(
                 cache_write_tokens: raw.get("cacheCreationInputTokens").and_then(Value::as_u64),
                 cost_usd: raw.get("totalCostUsd").and_then(Value::as_f64),
                 context_used: raw.get("contextUsed").and_then(Value::as_u64),
-                context_window: raw.get("contextWindow").and_then(Value::as_u64),
+                context_window: raw
+                    .get("contextWindow")
+                    .or_else(|| raw.get("contextWindowMax"))
+                    .or_else(|| raw.get("context_window"))
+                    .and_then(Value::as_u64),
                 context_estimated: raw
                     .get("contextEstimated")
                     .or_else(|| raw.get("context_estimated"))

@@ -14,6 +14,7 @@ pub(super) struct SpawnedPluginProcess {
     plugin_id: String,
     pid: Option<u32>,
     child: tokio::process::Child,
+    process_job: Option<utils::process::ProcessTreeJob>,
 }
 
 impl HostCapabilityBroker {
@@ -106,11 +107,11 @@ impl HostCapabilityBroker {
                         }
                     }
                 }
-                let mut child = cmd
-                    .spawn()
+                let (mut child, process_job) = utils::process::spawn_tokio_in_managed_job(&mut cmd)
                     .map_err(|error| broker_error("exec_spawn_failed", error))?;
-                let (status, stdout_bytes, stderr_bytes) = run_child_with_pipes(
+                let (status, stdout_bytes, stderr_bytes) = run_child_with_pipes_and_job(
                     &mut child,
+                    Some(process_job),
                     stdin_bytes,
                     Duration::from_millis(timeout_ms),
                     32 * 1024 * 1024,
@@ -196,9 +197,9 @@ impl HostCapabilityBroker {
                             "Plugin reached maximum concurrent spawned processes limit",
                         ));
                     }
-                    let child = cmd
-                        .spawn()
-                        .map_err(|error| broker_error("exec_spawn_failed", error))?;
+                    let (child, process_job) =
+                        utils::process::spawn_tokio_in_managed_job(&mut cmd)
+                            .map_err(|error| broker_error("exec_spawn_failed", error))?;
                     let pid = child.id();
                     processes.insert(
                         process_id.clone(),
@@ -206,6 +207,7 @@ impl HostCapabilityBroker {
                             plugin_id: plugin_id.to_owned(),
                             pid,
                             child,
+                            process_job: Some(process_job),
                         },
                     );
                     pid
@@ -308,8 +310,11 @@ fn reap_exited_spawned_processes(processes: &mut HashMap<String, SpawnedPluginPr
 }
 
 async fn kill_spawned_plugin_process(proc: &mut SpawnedPluginProcess) {
+    let job = proc.process_job.take();
     if let Some(pid) = proc.pid.or_else(|| proc.child.id()) {
-        kill_process_tree_before_reap(pid, None).await;
+        kill_process_tree_before_reap(pid, job).await;
+    } else if let Some(job) = job {
+        let _ = job.terminate();
     }
     let _ = proc.child.kill().await;
     let _ = proc.child.wait().await;
@@ -326,6 +331,7 @@ pub(super) enum PipeExecError {
 /// Concurrently streams `stdin_bytes` to the child, drains bounded `stdout` and `stderr`,
 /// and awaits child exit inside `run_timeout` so large bidirectional payloads never
 /// deadlock OS pipe buffers (4 KiB on Windows, 64 KiB on POSIX).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn run_child_with_pipes(
     child: &mut tokio::process::Child,
     stdin_bytes: Option<Vec<u8>>,
@@ -333,9 +339,28 @@ pub(super) async fn run_child_with_pipes(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), PipeExecError> {
-    // Capture PID and process-tree job handle before `child.wait()` can clear `child.id()`.
+    let process_job = child.id().map(utils::process::ProcessTreeJob::create_and_assign);
+    run_child_with_pipes_and_job(
+        child,
+        process_job,
+        stdin_bytes,
+        run_timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+    )
+    .await
+}
+
+async fn run_child_with_pipes_and_job(
+    child: &mut tokio::process::Child,
+    process_job: Option<utils::process::ProcessTreeJob>,
+    stdin_bytes: Option<Vec<u8>>,
+    run_timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), PipeExecError> {
+    // Capture PID before `child.wait()` can clear `child.id()`.
     let child_pid = child.id();
-    let process_job = child_pid.map(utils::process::ProcessTreeJob::create_and_assign);
     let child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take();
     let child_stderr = child.stderr.take();
@@ -407,20 +432,20 @@ async fn kill_process_tree_before_reap(
 ) {
     #[cfg(windows)]
     {
-        let mut cmd = tokio::process::Command::new("taskkill");
-        utils::process::configure_tokio_command_no_window(&mut cmd);
-        cmd.args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Ok(mut taskkill) = cmd.spawn() {
-            let _ = timeout(Duration::from_secs(2), taskkill.wait()).await;
-        } else {
-            crate::worker_host::kill_os_process_tree(pid);
-        }
-        if let Some(job) = process_job {
-            let _ = job.terminate();
+        let job_terminated = process_job.is_some_and(|job| job.terminate());
+        if !job_terminated {
+            let mut cmd = tokio::process::Command::new("taskkill");
+            utils::process::configure_tokio_command_no_window(&mut cmd);
+            cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(mut taskkill) = cmd.spawn() {
+                let _ = timeout(Duration::from_secs(2), taskkill.wait()).await;
+            } else {
+                crate::worker_host::kill_os_process_tree(pid);
+            }
         }
     }
     #[cfg(unix)]

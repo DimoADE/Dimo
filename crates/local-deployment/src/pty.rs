@@ -768,4 +768,62 @@ mod tests {
             "unexpected fallback shell {name}"
         );
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn closing_pty_session_reaps_shell_and_grandchild_via_breakaway_free_job() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pty-grandchild.pid");
+        let ps_cmd = format!(
+            "$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id -NoNewline; Start-Sleep -Seconds 60",
+            pid_file.display()
+        );
+
+        let service = PtyService::new();
+        let (session_id, _rx) = service
+            .create_session(
+                dir.path().to_path_buf(),
+                80,
+                24,
+                Some("powershell.exe".to_string()),
+                None,
+                Some(ps_cmd),
+            )
+            .await
+            .expect("create PTY session");
+
+        let mut grandchild_pid: Option<u32> = None;
+        for _ in 0..160 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+            {
+                grandchild_pid = Some(pid);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let grandchild_pid = grandchild_pid.expect("PTY shell should spawn grandchild and record PID");
+        assert!(
+            utils::process::is_pid_alive(grandchild_pid),
+            "grandchild spawned in PTY should be alive before close_session"
+        );
+
+        service
+            .close_session(session_id)
+            .await
+            .expect("close PTY session");
+
+        for _ in 0..80 {
+            if !utils::process::is_pid_alive(grandchild_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !utils::process::is_pid_alive(grandchild_pid),
+            "closing PTY session must atomically terminate grandchild via breakaway-free ProcessTreeJob"
+        );
+    }
 }

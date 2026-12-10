@@ -767,30 +767,33 @@ impl WorkerHost {
                     return Ok(false);
                 }
                 let lock_id = host.lock_id();
-                let mut guard = host.inner.lock().await;
-                let Some(process) = guard.as_mut() else {
-                    return Ok(false);
+                let mux = {
+                    let mut guard = host.inner.lock().await;
+                    let Some(process) = guard.as_mut() else {
+                        return Ok(false);
+                    };
+                    let slot_key = (
+                        self.activation.plugin_id.clone(),
+                        self.activation.generation,
+                    );
+                    if let Some(spec) = process.slot_specs.get_mut(&slot_key) {
+                        spec.initial_config = config.clone();
+                    }
+                    if !process.mounted_slots.contains(&slot_key) {
+                        return Ok(false);
+                    }
+                    Arc::clone(&process.mux)
                 };
-                let slot_key = (
-                    self.activation.plugin_id.clone(),
-                    self.activation.generation,
-                );
-                if let Some(spec) = process.slot_specs.get_mut(&slot_key) {
-                    spec.initial_config = config.clone();
-                }
-                if !process.mounted_slots.contains(&slot_key) {
-                    return Ok(false);
-                }
-                let _ = exchange_muxed(
-                    process,
-                    &self.broker,
-                    self.frame_codec,
-                    "config.volatile-update",
-                    json!({ "config": config }),
-                    Duration::from_secs(5),
-                    lock_id,
-                )
-                .await?;
+                let _ = mux
+                    .exchange(
+                        &self.broker,
+                        self.frame_codec,
+                        "config.volatile-update",
+                        json!({ "config": config }),
+                        Duration::from_secs(5),
+                        lock_id,
+                    )
+                    .await?;
                 Ok(true)
             }
         }
@@ -891,42 +894,48 @@ impl WorkerHost {
                     ));
                 }
                 let lock_id = host.lock_id();
-                let mut guard = host.inner.lock().await;
-                if let Some(reason) = terminal_error.lock().await.as_ref() {
-                    return Err(WorkerHostError::new("worker_terminal", reason));
-                }
-                if terminal.load(Ordering::Acquire) {
-                    return Err(WorkerHostError::new(
-                        "worker_terminal",
-                        "Worker is already terminated",
-                    ));
-                }
-                let Some(process) = guard.as_mut() else {
-                    let msg = "Shared Node worker process is not running";
-                    *terminal_error.lock().await = Some(msg.to_owned());
-                    terminal.store(true, Ordering::Release);
-                    return Err(WorkerHostError::new("worker_terminal", msg));
-                };
                 let slot_key = (
                     self.activation.plugin_id.clone(),
                     self.activation.generation,
                 );
-                if !process.mounted_slots.contains(&slot_key) {
-                    let msg = "Shared Node worker slot is no longer mounted";
-                    *terminal_error.lock().await = Some(msg.to_owned());
-                    terminal.store(true, Ordering::Release);
-                    return Err(WorkerHostError::new("worker_terminal", msg));
-                }
-                let result = exchange_muxed(
-                    process,
-                    &self.broker,
-                    self.frame_codec,
-                    "invoke",
-                    json!({ "handler": handler, "input": input }),
-                    request_timeout,
-                    lock_id,
-                )
-                .await;
+                // Snapshot the multiplexed transport under a microsecond lock and
+                // release `host.inner` BEFORE awaiting the RPC so a slow/hung plugin
+                // call never blocks sibling plugins in the shared Node process.
+                let mux = {
+                    let guard = host.inner.lock().await;
+                    if let Some(reason) = terminal_error.lock().await.as_ref() {
+                        return Err(WorkerHostError::new("worker_terminal", reason));
+                    }
+                    if terminal.load(Ordering::Acquire) {
+                        return Err(WorkerHostError::new(
+                            "worker_terminal",
+                            "Worker is already terminated",
+                        ));
+                    }
+                    let Some(process) = guard.as_ref() else {
+                        let msg = "Shared Node worker process is not running";
+                        *terminal_error.lock().await = Some(msg.to_owned());
+                        terminal.store(true, Ordering::Release);
+                        return Err(WorkerHostError::new("worker_terminal", msg));
+                    };
+                    if !process.mounted_slots.contains(&slot_key) {
+                        let msg = "Shared Node worker slot is no longer mounted";
+                        *terminal_error.lock().await = Some(msg.to_owned());
+                        terminal.store(true, Ordering::Release);
+                        return Err(WorkerHostError::new("worker_terminal", msg));
+                    }
+                    Arc::clone(&process.mux)
+                };
+                let result = mux
+                    .exchange(
+                        &self.broker,
+                        self.frame_codec,
+                        "invoke",
+                        json!({ "handler": handler, "input": input }),
+                        request_timeout,
+                        lock_id,
+                    )
+                    .await;
                 if let Err(error) = &result
                     && is_fatal_exchange_error(error)
                 {
@@ -935,45 +944,52 @@ impl WorkerHost {
                     let reason = error.to_string();
                     *terminal_error.lock().await = Some(reason);
                     terminal.store(true, Ordering::Release);
-                    process.mounted_slots.remove(&slot_key);
-                    process.brokers.remove(&slot_key);
-                    let _ = process.slot_specs.remove(&slot_key);
 
-                    // If this slot timed out asynchronously without killing the shared
-                    // Node event loop, unmounting the offending slot succeeds and all
-                    // sibling plugins keep running in the same OS process untouched.
-                    let event_loop_alive = error.code() == "worker_timeout"
-                        && matches!(process.child.try_wait(), Ok(None))
-                        && unmount_slot_muxed_checked(
-                            process,
-                            &self.activation.plugin_id,
-                            self.activation.generation,
-                            Duration::from_millis(800),
-                        )
-                        .await
-                        .is_ok();
+                    let mut guard = host.inner.lock().await;
+                    if let Some(process) = guard.as_mut()
+                        && Arc::ptr_eq(&process.mux, &mux)
+                    {
+                        process.mounted_slots.remove(&slot_key);
+                        process.brokers.remove(&slot_key);
+                        let _ = process.slot_specs.remove(&slot_key);
 
-                    if process.mounted_slots.is_empty() {
-                        let _ = process.child.kill().await;
-                        let _ = process.child.wait().await;
-                        *guard = None;
-                    } else if !event_loop_alive {
-                        let node_exec = process.node_executable.clone();
-                        let survivors: Vec<MountedSlotSpec> =
-                            process.slot_specs.values().cloned().collect();
-                        let _ = process.child.kill().await;
-                        let _ = process.child.wait().await;
-                        *guard = None;
-                        if let Ok(mut fresh) = spawn_fresh_shared_node_process(&node_exec) {
-                            for survivor in survivors {
-                                let _ = remount_survivor_slot(&mut fresh, survivor, lock_id).await;
-                            }
-                            if !fresh.mounted_slots.is_empty() {
-                                *guard = Some(fresh);
+                        // If this slot timed out asynchronously without killing the shared
+                        // Node event loop, unmounting the offending slot succeeds and all
+                        // sibling plugins keep running in the same OS process untouched.
+                        let event_loop_alive = error.code() == "worker_timeout"
+                            && matches!(process.child.try_wait(), Ok(None))
+                            && unmount_slot_muxed_checked(
+                                process,
+                                &self.activation.plugin_id,
+                                self.activation.generation,
+                                Duration::from_millis(800),
+                            )
+                            .await
+                            .is_ok();
+
+                        if process.mounted_slots.is_empty() {
+                            let _ = process.child.kill().await;
+                            let _ = process.child.wait().await;
+                            *guard = None;
+                        } else if !event_loop_alive {
+                            let node_exec = process.node_executable.clone();
+                            let survivors: Vec<MountedSlotSpec> =
+                                process.slot_specs.values().cloned().collect();
+                            let _ = process.child.kill().await;
+                            let _ = process.child.wait().await;
+                            *guard = None;
+                            if let Ok(mut fresh) = spawn_fresh_shared_node_process(&node_exec) {
+                                for survivor in survivors {
+                                    let _ =
+                                        remount_survivor_slot(&mut fresh, survivor, lock_id).await;
+                                }
+                                if !fresh.mounted_slots.is_empty() {
+                                    *guard = Some(fresh);
+                                }
                             }
                         }
+                        host.sync_status(&mut guard);
                     }
-                    host.sync_status(&mut guard);
                 }
                 result
             }

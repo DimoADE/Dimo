@@ -6,6 +6,7 @@ pub mod assets;
 pub mod browser;
 pub mod diff;
 pub mod host_bin;
+pub mod jsonrpc_stdio;
 pub mod log_msg;
 pub mod mirror;
 pub mod msg_store;

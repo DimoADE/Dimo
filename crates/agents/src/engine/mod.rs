@@ -7,6 +7,7 @@
 pub mod baseline;
 pub mod claude;
 pub mod claude_events;
+pub mod claude_pool;
 pub mod codex;
 pub mod codex_protocol;
 pub mod codex_sandbox;
@@ -30,6 +31,10 @@ use async_trait::async_trait;
 pub use baseline::{build_native_controls_snapshot, bundled_controls_snapshot};
 use chrono::{DateTime, Utc};
 pub use claude::{ClaudeNativeDriver, ClaudeSidecarClient};
+pub use claude_pool::{
+    CLAUDE_POOL_DEFAULT_IDLE_TTL, CLAUDE_POOL_DEFAULT_MAX_IDLE, ClaudePoolKey, ClaudeSidecarPool,
+    invalidate_claude_sidecar_pool,
+};
 pub use codex::{
     CodexAppServer, CodexAutoCompactionThreadState, CodexNativeDriver, CodexServerCacheKey,
     CodexTurnRecord,
@@ -54,28 +59,33 @@ pub use stream_router::{
     format_bounded_diagnostic, prepare_instance_isolation_env,
     prepare_instance_isolation_env_for_keys, truncate_utf8_bytes,
 };
-use tokio::{
-    io::{AsyncWrite, AsyncWriteExt},
-    sync::Mutex as AsyncMutex,
-};
 use uuid::Uuid;
 
 use crate::conversation::ContentBlock;
 pub use crate::end_turn_usage::{ModelConsistencyMismatch, check_launch_vs_served_model};
 
-/// Serializes `message` as a single newline-delimited JSON-RPC 2.0 frame and
-/// writes it to `writer`, flushing afterwards. Shared by both the Claude
-/// sidecar client and the Codex app-server client.
-pub(crate) async fn write_jsonrpc_frame(
-    writer: &AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>,
-    message: &serde_json::Value,
-) -> Result<(), EngineError> {
-    let mut encoded = serde_json::to_vec(message)?;
-    encoded.push(b'\n');
-    let mut guard = writer.lock().await;
-    guard.write_all(&encoded).await?;
-    guard.flush().await?;
-    Ok(())
+/// Converts a [`workspace_utils::jsonrpc_stdio::JsonRpcStdioError`] into an
+/// [`EngineError`] enriched with bounded stderr diagnostics since `stderr_mark`.
+pub(crate) fn map_jsonrpc_stdio_error(
+    err: workspace_utils::jsonrpc_stdio::JsonRpcStdioError,
+    stderr_tail: &crate::stderr_tail::StderrTail,
+    stderr_mark: u64,
+) -> EngineError {
+    use workspace_utils::jsonrpc_stdio::JsonRpcStdioError;
+    match err {
+        JsonRpcStdioError::Timeout { method, timeout_ms } => {
+            EngineError::Timeout { method, timeout_ms }
+        }
+        JsonRpcStdioError::Rpc { code, message, .. } => EngineError::Rpc {
+            code,
+            message: format_bounded_diagnostic(&message, Some(stderr_tail), Some(stderr_mark)),
+        },
+        other => EngineError::Transport(format_bounded_diagnostic(
+            &other.to_string(),
+            Some(stderr_tail),
+            Some(stderr_mark),
+        )),
+    }
 }
 
 /// Stream of normalized events emitted during a native engine turn or session.

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -19,21 +19,29 @@ use async_trait::async_trait;
 use command_group::AsyncGroupChild;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
-    sync::{Mutex as AsyncMutex, broadcast, oneshot},
+    io::{AsyncRead, AsyncWrite},
+    sync::{Mutex as AsyncMutex, broadcast, mpsc},
     time::timeout,
 };
 use uuid::Uuid;
-use workspace_utils::process::{
-    ProcessTreeJob, group_spawn_no_window_with_job, new_hidden_tokio_command,
+use workspace_utils::{
+    jsonrpc_stdio::{
+        JsonRpcIncoming, JsonRpcStdioConfig, JsonRpcStdioError, JsonRpcStdioTransport,
+    },
+    process::{ProcessTreeJob, group_spawn_no_window_with_job, new_hidden_tokio_command},
 };
 
-use super::claude_events::{
-    apply_claude_env_to_models, classify_claude_tool_call, claude_accepts_model_id,
-    claude_capabilities, claude_normalize_mode, default_claude_permission_options,
-    encode_claude_question_answers, normalize_sidecar_event, parse_sidecar_models,
-    prepare_claude_launch_env, resolve_claude_auth, resolve_claude_default_mode,
-    resolve_claude_default_model, serialize_sidecar_blocks, str_opt, str_or,
+use super::{
+    claude_events::{
+        apply_claude_env_to_models, classify_claude_tool_call, claude_accepts_model_id,
+        claude_capabilities, claude_normalize_mode, default_claude_permission_options,
+        encode_claude_question_answers, normalize_sidecar_event, parse_sidecar_models,
+        prepare_claude_launch_env, resolve_claude_auth, resolve_claude_default_mode,
+        resolve_claude_default_model, serialize_sidecar_blocks, str_opt, str_or,
+    },
+    claude_pool::{
+        CLAUDE_POOL_DEFAULT_IDLE_TTL, ClaudePoolKey, ClaudeSidecarPool, global_claude_sidecar_pool,
+    },
 };
 pub use super::claude_events::{
     default_claude_models, resolve_claude_driver_script, resolve_node_executable,
@@ -46,17 +54,14 @@ use crate::{
         EngineStartSpec, EngineSteerReceipt, EngineSteerRequest, EngineToolClassification,
         NativeEngineDriver, NativeEngineKind, PromptMode, TurnEventRouter, TurnRouteFilter,
         descriptor::normalize_agent_token, format_bounded_diagnostic,
-        is_placeholder_engine_session_id, prepare_instance_isolation_env_for_keys,
-        stream_router::spawn_stderr_tail_reader,
+        is_placeholder_engine_session_id, map_jsonrpc_stdio_error,
+        prepare_instance_isolation_env_for_keys, stream_router::spawn_stderr_tail_reader,
     },
     stderr_tail::StderrTail,
 };
 
 const CLAUDE_SIDECAR_RPC_TIMEOUT_MS: u64 = 30_000;
 const EVENT_CHANNEL_CAPACITY: usize = 512;
-
-type PendingRpcEntry = (oneshot::Sender<Result<Value, EngineError>>, u64);
-type PendingRpcMap = HashMap<u64, PendingRpcEntry>;
 
 fn claude_provider_models_cache() -> &'static RwLock<HashMap<String, Vec<EngineModelInfo>>> {
     static CACHE: OnceLock<RwLock<HashMap<String, Vec<EngineModelInfo>>>> = OnceLock::new();
@@ -128,12 +133,10 @@ struct PendingSidecarServerRequest {
 
 /// Live JSON-RPC 2.0 connection to a `claude-native-driver.mjs` Node sidecar process.
 pub struct ClaudeSidecarClient {
-    writer: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>>,
-    child: AsyncMutex<Option<AsyncGroupChild>>,
-    process_job: Mutex<Option<ProcessTreeJob>>,
+    transport: Arc<JsonRpcStdioTransport>,
+    child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
+    process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     stderr_tail: Arc<StderrTail>,
-    next_request_id: AtomicU64,
-    pending: Arc<Mutex<PendingRpcMap>>,
     server_requests: Arc<Mutex<HashMap<String, PendingSidecarServerRequest>>>,
     turn_router: TurnEventRouter,
     event_tx: broadcast::Sender<EngineEvent>,
@@ -143,12 +146,14 @@ pub struct ClaudeSidecarClient {
     provider_cache_key: Option<String>,
     official_session: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    poisoned: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ClaudeSidecarClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaudeSidecarClient")
             .field("alive", &self.is_alive())
+            .field("poisoned", &self.is_poisoned())
             .field(
                 "official_session",
                 &self.official_session.load(Ordering::Relaxed),
@@ -160,6 +165,7 @@ impl std::fmt::Debug for ClaudeSidecarClient {
 impl Drop for ClaudeSidecarClient {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        self.transport.close("Claude native sidecar dropped");
         if let Ok(mut guard) = self.process_job.lock()
             && let Some(job) = guard.take()
         {
@@ -305,9 +311,13 @@ impl ClaudeSidecarClient {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        let writer_arc: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>> =
-            Arc::new(AsyncMutex::new(Box::new(writer)));
-        let pending: Arc<Mutex<PendingRpcMap>> = Arc::new(Mutex::new(HashMap::new()));
+        let (transport, incoming_rx) = JsonRpcStdioTransport::spawn(
+            reader,
+            writer,
+            JsonRpcStdioConfig::default().with_label("Claude native sidecar"),
+        );
+        let child = Arc::new(AsyncMutex::new(child));
+        let process_job = Arc::new(Mutex::new(process_job));
         let server_requests = Arc::new(Mutex::new(HashMap::new()));
         let turn_router = TurnEventRouter::new();
         let latest_rate_limits = Arc::new(RwLock::new(None));
@@ -315,14 +325,13 @@ impl ClaudeSidecarClient {
         let discovered_models = Arc::new(RwLock::new(Vec::new()));
         let official_flag = Arc::new(AtomicBool::new(official_session));
         let alive = Arc::new(AtomicBool::new(true));
+        let poisoned = Arc::new(AtomicBool::new(false));
 
         let client = Arc::new(Self {
-            writer: Arc::clone(&writer_arc),
-            child: AsyncMutex::new(child),
-            process_job: Mutex::new(process_job),
+            transport: Arc::clone(&transport),
+            child: Arc::clone(&child),
+            process_job: Arc::clone(&process_job),
             stderr_tail: Arc::clone(&stderr_tail),
-            next_request_id: AtomicU64::new(1),
-            pending: Arc::clone(&pending),
             server_requests: Arc::clone(&server_requests),
             turn_router: turn_router.clone(),
             event_tx: event_tx.clone(),
@@ -332,12 +341,14 @@ impl ClaudeSidecarClient {
             provider_cache_key: provider_cache_key.clone(),
             official_session: Arc::clone(&official_flag),
             alive: Arc::clone(&alive),
+            poisoned: Arc::clone(&poisoned),
         });
 
-        tokio::spawn(run_sidecar_reader_loop(
-            reader,
-            writer_arc,
-            pending,
+        tokio::spawn(run_sidecar_incoming_loop(
+            incoming_rx,
+            transport,
+            child,
+            process_job,
             server_requests,
             turn_router,
             event_tx,
@@ -348,6 +359,7 @@ impl ClaudeSidecarClient {
             provider_cache_key,
             official_flag,
             alive,
+            poisoned,
         ));
         client
     }
@@ -424,7 +436,42 @@ impl ClaudeSidecarClient {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
+        self.alive.load(Ordering::Acquire) && self.transport.is_alive()
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Acquire)
+    }
+
+    pub fn mark_poisoned(&self) {
+        self.poisoned.store(true, Ordering::Release);
+    }
+
+    /// Returns `true` only when this sidecar is alive, unpoisoned, and has zero
+    /// pending in-flight RPCs or unresolved server requests so it can safely be
+    /// parked in the warm [`ClaudeSidecarPool`].
+    pub fn is_reusable_for_pool(&self) -> bool {
+        if !self.is_alive() || self.is_poisoned() || self.transport.inflight_count() > 0 {
+            return false;
+        }
+        self.server_requests
+            .lock()
+            .map(|map| map.is_empty())
+            .unwrap_or(false)
+    }
+
+    async fn kill_process_immediately(&self, reason: &str) {
+        self.alive.store(false, Ordering::Release);
+        self.transport.close(reason);
+        if let Ok(mut guard) = self.process_job.lock()
+            && let Some(job) = guard.take()
+        {
+            let _ = job.terminate();
+        }
+        let mut child_guard = self.child.lock().await;
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.kill().await;
+        }
     }
 
     pub fn is_official_session(&self) -> bool {
@@ -494,6 +541,20 @@ impl ClaudeSidecarClient {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, EngineError> {
+        self.request_with_timeout(
+            method,
+            params,
+            Duration::from_millis(CLAUDE_SIDECAR_RPC_TIMEOUT_MS),
+        )
+        .await
+    }
+
+    pub(crate) async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        request_timeout: Duration,
+    ) -> Result<Value, EngineError> {
         let mark = self.stderr_tail.mark();
         if !self.is_alive() {
             return Err(EngineError::Transport(format_bounded_diagnostic(
@@ -503,35 +564,16 @@ impl ClaudeSidecarClient {
             )));
         }
 
-        let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut map) = self.pending.lock() {
-            map.insert(id, (tx, mark));
-        }
-
-        let payload = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if let Err(err) = super::write_jsonrpc_frame(&self.writer, &payload).await {
-            if let Ok(mut map) = self.pending.lock() {
-                map.remove(&id);
-            }
-            return Err(err);
-        }
-
-        match timeout(Duration::from_millis(CLAUDE_SIDECAR_RPC_TIMEOUT_MS), rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(EngineError::Transport(format_bounded_diagnostic(
-                &format!("Claude sidecar closed while awaiting `{method}`"),
-                Some(&self.stderr_tail),
-                Some(mark),
-            ))),
-            Err(_) => {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
+        match self.transport.request(method, params, request_timeout).await {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                // Any transport, timeout, or oversized-line protocol error poisons
+                // and immediately terminates the sidecar so it can never be reused.
+                if !matches!(err, JsonRpcStdioError::Rpc { .. }) {
+                    self.mark_poisoned();
+                    self.kill_process_immediately(&err.to_string()).await;
                 }
-                Err(EngineError::Timeout {
-                    method: method.to_string(),
-                    timeout_ms: CLAUDE_SIDECAR_RPC_TIMEOUT_MS,
-                })
+                Err(map_jsonrpc_stdio_error(err, &self.stderr_tail, mark))
             }
         }
     }
@@ -547,6 +589,7 @@ impl ClaudeSidecarClient {
             .and_then(|mut map| map.remove(&decision.permission_id));
 
         if let Some(pending) = server_req {
+            let mark = self.stderr_tail.mark();
             let behavior = if decision.approved && !decision.interrupt {
                 "allow"
             } else {
@@ -564,7 +607,19 @@ impl ClaudeSidecarClient {
                     "interrupt": decision.interrupt,
                 }
             });
-            super::write_jsonrpc_frame(&self.writer, &response).await?;
+            if let Err(err) = self
+                .transport
+                .send_raw(
+                    &response,
+                    "permission/respond",
+                    Duration::from_millis(CLAUDE_SIDECAR_RPC_TIMEOUT_MS),
+                )
+                .await
+            {
+                self.mark_poisoned();
+                self.kill_process_immediately(&err.to_string()).await;
+                return Err(map_jsonrpc_stdio_error(err, &self.stderr_tail, mark));
+            }
             let resolved = EngineEvent::PermissionResolved {
                 permission_id: decision.permission_id.clone(),
                 prompt_id: pending.prompt_id,
@@ -601,6 +656,7 @@ impl ClaudeSidecarClient {
             .ok()
             .and_then(|mut map| map.remove(request_id));
         if let Some(pending) = server_req {
+            let mark = self.stderr_tail.mark();
             let result = if cancelled {
                 json!({
                     "behavior": "deny",
@@ -619,7 +675,19 @@ impl ClaudeSidecarClient {
                 "id": pending.raw_rpc_id,
                 "result": result,
             });
-            super::write_jsonrpc_frame(&self.writer, &reply).await?;
+            if let Err(err) = self
+                .transport
+                .send_raw(
+                    &reply,
+                    "question/respond",
+                    Duration::from_millis(CLAUDE_SIDECAR_RPC_TIMEOUT_MS),
+                )
+                .await
+            {
+                self.mark_poisoned();
+                self.kill_process_immediately(&err.to_string()).await;
+                return Err(map_jsonrpc_stdio_error(err, &self.stderr_tail, mark));
+            }
             return Ok(());
         }
 
@@ -634,27 +702,25 @@ impl ClaudeSidecarClient {
 
     pub async fn shutdown(&self) -> Result<(), EngineError> {
         if self.is_alive() {
-            let _ = timeout(Duration::from_secs(3), self.request("shutdown", json!({}))).await;
+            let _ = timeout(
+                Duration::from_secs(3),
+                self.transport
+                    .request("shutdown", json!({}), Duration::from_secs(3)),
+            )
+            .await;
         }
-        self.alive.store(false, Ordering::Release);
-        if let Ok(mut guard) = self.process_job.lock()
-            && let Some(job) = guard.take()
-        {
-            let _ = job.terminate();
-        }
-        let mut child_guard = self.child.lock().await;
-        if let Some(mut child) = child_guard.take() {
-            let _ = child.kill().await;
-        }
+        self.kill_process_immediately("Claude native sidecar shut down")
+            .await;
         Ok(())
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_sidecar_reader_loop<R>(
-    reader: R,
-    writer: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>>,
-    pending: Arc<Mutex<PendingRpcMap>>,
+async fn run_sidecar_incoming_loop(
+    mut incoming_rx: mpsc::Receiver<JsonRpcIncoming>,
+    transport: Arc<JsonRpcStdioTransport>,
+    child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
+    process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     server_requests: Arc<Mutex<HashMap<String, PendingSidecarServerRequest>>>,
     turn_router: TurnEventRouter,
     event_tx: broadcast::Sender<EngineEvent>,
@@ -665,184 +731,164 @@ async fn run_sidecar_reader_loop<R>(
     provider_cache_key: Option<String>,
     official_session: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
-) where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
-        let raw_id = msg.get("id").filter(|v| !v.is_null()).cloned();
-        let method = msg.get("method").and_then(Value::as_str);
-
-        if let Some(ref id_val) = raw_id
-            && method.is_none()
-        {
-            let numeric_id = id_val
-                .as_u64()
-                .or_else(|| id_val.as_str().and_then(|s| s.parse::<u64>().ok()));
-            if let Some(id) = numeric_id
-                && let Some((tx, mark)) = pending.lock().ok().and_then(|mut map| map.remove(&id))
-            {
-                if let Some(err_val) = msg.get("error").filter(|v| !v.is_null()) {
-                    let code = err_val
-                        .get("code")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(-32000);
-                    let raw_msg = err_val
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .or_else(|| err_val.as_str())
-                        .unwrap_or("Claude native sidecar error");
-                    let message =
-                        format_bounded_diagnostic(raw_msg, Some(&stderr_tail), Some(mark));
-                    let _ = tx.send(Err(EngineError::Rpc { code, message }));
-                } else {
-                    let _ = tx.send(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
-                }
-            }
-            continue;
-        }
-
-        if let (Some(id_val), Some(method_name)) = (raw_id, method) {
-            let params = msg.get("params").unwrap_or(&Value::Null);
-            if matches!(method_name, "permission/request" | "canUseTool") {
-                let prompt_id = str_opt(params, "promptId");
-                let session_id = str_opt(params, "sessionId");
-                let tool_name = str_or(params, "toolName", "unknown");
-                let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
-                let event = if tool_name == "AskUserQuestion" {
-                    let request_id = str_opt(params, "requestId")
-                        .or_else(|| str_opt(params, "permissionId"))
-                        .unwrap_or_else(|| match &id_val {
-                            Value::Number(n) => format!("claude-question-{n}"),
-                            Value::String(s) => s.clone(),
-                            other => format!("claude-question-{other}"),
-                        });
-                    if let Ok(mut map) = server_requests.lock() {
-                        map.insert(
-                            request_id.clone(),
-                            PendingSidecarServerRequest {
-                                raw_rpc_id: id_val,
-                                prompt_id: prompt_id.clone(),
-                                session_id: session_id.clone(),
-                                input: input.clone(),
-                            },
-                        );
-                    }
-                    EngineEvent::QuestionRequested {
-                        request_id,
-                        prompt_id,
-                        session_id,
-                        tool_call_id: str_opt(params, "toolCallId")
-                            .or_else(|| str_opt(params, "toolUseID")),
-                        questions: input.get("questions").cloned().unwrap_or_else(|| json!([])),
-                    }
-                } else {
-                    let permission_id =
-                        str_opt(params, "permissionId").unwrap_or_else(|| match &id_val {
-                            Value::Number(n) => format!("claude-perm-{n}"),
-                            Value::String(s) => s.clone(),
-                            other => format!("claude-perm-{other}"),
-                        });
-                    if let Ok(mut map) = server_requests.lock() {
-                        map.insert(
-                            permission_id.clone(),
-                            PendingSidecarServerRequest {
-                                raw_rpc_id: id_val,
-                                prompt_id: prompt_id.clone(),
-                                session_id: session_id.clone(),
-                                input: input.clone(),
-                            },
-                        );
-                    }
-                    EngineEvent::PermissionRequested {
-                        permission_id,
-                        prompt_id,
-                        session_id,
-                        tool_name,
-                        input,
-                        decision_reason: str_opt(params, "decisionReason"),
-                        blocked_path: str_opt(params, "blockedPath")
-                            .or_else(|| str_opt(params, "blocked_path")),
-                        options: default_claude_permission_options(),
-                    }
-                };
-                turn_router.publish(&event);
-                let _ = event_tx.send(event);
-            } else {
-                let unsupported = json!({
-                    "jsonrpc": "2.0",
-                    "id": id_val,
-                    "error": {
-                        "code": -32601,
-                        "message": format!("Unsupported server request method `{method_name}`"),
-                    }
-                });
-                let _ = super::write_jsonrpc_frame(&writer, &unsupported).await;
-            }
-            continue;
-        }
-
-        if method == Some("models/updated")
-            && let Some(params) = msg.get("params")
-        {
-            let parsed = parse_sidecar_models(params.get("models"));
-            if !parsed.is_empty() {
-                if let Some(ref cache_key) = provider_cache_key {
-                    store_cached_claude_provider_models(cache_key, &parsed);
-                }
-                if let Ok(mut guard) = discovered_models.write() {
-                    *guard = parsed;
-                }
-            }
-            continue;
-        }
-
-        if method == Some("engine/event")
-            && let Some(params) = msg.get("params")
-            && let Some(normalized) = normalize_sidecar_event(
+    poisoned: Arc<AtomicBool>,
+) {
+    let mut close_reason = "Claude native sidecar exited unexpectedly".to_string();
+    while let Some(frame) = incoming_rx.recv().await {
+        match frame {
+            JsonRpcIncoming::ServerRequest {
+                id: id_val,
+                method: method_name,
                 params,
-                &latest_rate_limits,
-                &latest_cache_status,
-                official_session.load(Ordering::Acquire),
-            )
-        {
-            turn_router.publish(&normalized);
-            let _ = event_tx.send(normalized);
+                ..
+            } => {
+                if matches!(method_name.as_str(), "permission/request" | "canUseTool") {
+                    let prompt_id = str_opt(&params, "promptId");
+                    let session_id = str_opt(&params, "sessionId");
+                    let tool_name = str_or(&params, "toolName", "unknown");
+                    let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
+                    let event = if tool_name == "AskUserQuestion" {
+                        let request_id = str_opt(&params, "requestId")
+                            .or_else(|| str_opt(&params, "permissionId"))
+                            .unwrap_or_else(|| match &id_val {
+                                Value::Number(n) => format!("claude-question-{n}"),
+                                Value::String(s) => s.clone(),
+                                other => format!("claude-question-{other}"),
+                            });
+                        if let Ok(mut map) = server_requests.lock() {
+                            map.insert(
+                                request_id.clone(),
+                                PendingSidecarServerRequest {
+                                    raw_rpc_id: id_val,
+                                    prompt_id: prompt_id.clone(),
+                                    session_id: session_id.clone(),
+                                    input: input.clone(),
+                                },
+                            );
+                        }
+                        EngineEvent::QuestionRequested {
+                            request_id,
+                            prompt_id,
+                            session_id,
+                            tool_call_id: str_opt(&params, "toolCallId")
+                                .or_else(|| str_opt(&params, "toolUseID")),
+                            questions: input
+                                .get("questions")
+                                .cloned()
+                                .unwrap_or_else(|| json!([])),
+                        }
+                    } else {
+                        let permission_id =
+                            str_opt(&params, "permissionId").unwrap_or_else(|| match &id_val {
+                                Value::Number(n) => format!("claude-perm-{n}"),
+                                Value::String(s) => s.clone(),
+                                other => format!("claude-perm-{other}"),
+                            });
+                        if let Ok(mut map) = server_requests.lock() {
+                            map.insert(
+                                permission_id.clone(),
+                                PendingSidecarServerRequest {
+                                    raw_rpc_id: id_val,
+                                    prompt_id: prompt_id.clone(),
+                                    session_id: session_id.clone(),
+                                    input: input.clone(),
+                                },
+                            );
+                        }
+                        EngineEvent::PermissionRequested {
+                            permission_id,
+                            prompt_id,
+                            session_id,
+                            tool_name,
+                            input,
+                            decision_reason: str_opt(&params, "decisionReason"),
+                            blocked_path: str_opt(&params, "blockedPath")
+                                .or_else(|| str_opt(&params, "blocked_path")),
+                            options: default_claude_permission_options(),
+                        }
+                    };
+                    turn_router.publish(&event);
+                    let _ = event_tx.send(event);
+                } else {
+                    let unsupported = json!({
+                        "jsonrpc": "2.0",
+                        "id": id_val,
+                        "error": {
+                            "code": -32601,
+                            "message": format!("Unsupported server request method `{method_name}`"),
+                        }
+                    });
+                    if transport.try_send_raw(&unsupported).is_err() {
+                        poisoned.store(true, Ordering::Release);
+                        transport.close("Claude native sidecar stdin writer queue saturated");
+                        break;
+                    }
+                }
+            }
+            JsonRpcIncoming::Notification { method, params, .. } => {
+                if method == "models/updated" {
+                    let parsed = parse_sidecar_models(params.get("models"));
+                    if !parsed.is_empty() {
+                        if let Some(ref cache_key) = provider_cache_key {
+                            store_cached_claude_provider_models(cache_key, &parsed);
+                        }
+                        if let Ok(mut guard) = discovered_models.write() {
+                            *guard = parsed;
+                        }
+                    }
+                } else if method == "engine/event"
+                    && let Some(normalized) = normalize_sidecar_event(
+                        &params,
+                        &latest_rate_limits,
+                        &latest_cache_status,
+                        official_session.load(Ordering::Acquire),
+                    )
+                {
+                    turn_router.publish(&normalized);
+                    let _ = event_tx.send(normalized);
+                }
+            }
+            JsonRpcIncoming::OversizedLine { limit_bytes } => {
+                poisoned.store(true, Ordering::Release);
+                close_reason = format!(
+                    "Claude native sidecar emitted stdout line exceeding {limit_bytes} bytes"
+                );
+            }
+            JsonRpcIncoming::Closed { reason } => {
+                close_reason = reason;
+                break;
+            }
+            JsonRpcIncoming::Unmatched(_) | JsonRpcIncoming::NonJsonLine(_) => {}
         }
     }
 
     alive.store(false, Ordering::Release);
-    if let Ok(mut map) = pending.lock() {
-        for (_, (tx, mark)) in map.drain() {
-            let _ = tx.send(Err(EngineError::Transport(format_bounded_diagnostic(
-                "Claude native sidecar exited unexpectedly",
-                Some(&stderr_tail),
-                Some(mark),
-            ))));
-        }
+    transport.close(&close_reason);
+    if let Ok(mut guard) = process_job.lock()
+        && let Some(job) = guard.take()
+    {
+        let _ = job.terminate();
+    }
+    if let Some(mut c) = child.lock().await.take() {
+        let _ = c.kill().await;
     }
     if let Ok(mut map) = server_requests.lock() {
         map.clear();
     }
-    turn_router.fail_active_turns("Claude native sidecar exited unexpectedly", &stderr_tail);
+    turn_router.fail_active_turns(&close_reason, &stderr_tail);
 }
 
 struct ClaudeHandleEntry {
     spec: EngineStartSpec,
+    spawn_pool_key: ClaudePoolKey,
     sidecar: Arc<ClaudeSidecarClient>,
 }
 
-/// `NativeEngineDriver` backed by `scripts/claude-native-driver.mjs`.
+/// `NativeEngineDriver` backed by `scripts/claude-native-driver.mjs` with a
+/// strictly isolated warm subprocess pool.
 pub struct ClaudeNativeDriver {
     handles: RwLock<HashMap<Uuid, Arc<ClaudeHandleEntry>>>,
+    pool: Arc<ClaudeSidecarPool>,
 }
 
 impl Default for ClaudeNativeDriver {
@@ -853,9 +899,18 @@ impl Default for ClaudeNativeDriver {
 
 impl ClaudeNativeDriver {
     pub fn new() -> Self {
+        Self::with_pool(Arc::clone(global_claude_sidecar_pool()))
+    }
+
+    pub fn with_pool(pool: Arc<ClaudeSidecarPool>) -> Self {
         Self {
             handles: RwLock::new(HashMap::new()),
+            pool,
         }
+    }
+
+    pub fn pool(&self) -> &Arc<ClaudeSidecarPool> {
+        &self.pool
     }
 
     pub async fn connect_duplex<R, W>(
@@ -881,7 +936,11 @@ impl ClaudeNativeDriver {
             initial_official,
         );
         sidecar.initialize(&spec).await?;
-        let driver = Self::new();
+        // In-memory duplex mocks use a zero-capacity pool so shutdown never leaks mocks into global state.
+        let driver = Self::with_pool(Arc::new(ClaudeSidecarPool::new(
+            0,
+            CLAUDE_POOL_DEFAULT_IDLE_TTL,
+        )));
         let handle = driver.bind_existing_sidecar(spec, sidecar, None);
         Ok((driver, handle))
     }
@@ -895,6 +954,7 @@ impl ClaudeNativeDriver {
         let connection_id = Uuid::new_v4();
         let official = sidecar.is_official_session();
         let clean_initial = initial_session_id.filter(|s| !is_placeholder_engine_session_id(s));
+        let spawn_pool_key = ClaudePoolKey::from_spec(&spec);
         let handle = EngineHandle::new(
             connection_id,
             NativeEngineKind::ClaudeNative,
@@ -903,7 +963,11 @@ impl ClaudeNativeDriver {
             official,
             clean_initial,
         );
-        let entry = Arc::new(ClaudeHandleEntry { spec, sidecar });
+        let entry = Arc::new(ClaudeHandleEntry {
+            spec,
+            spawn_pool_key,
+            sidecar,
+        });
         if let Ok(mut map) = self.handles.write() {
             map.insert(connection_id, entry);
         }
@@ -925,11 +989,13 @@ impl ClaudeNativeDriver {
         {
             let mut updated_spec = entry.spec.clone();
             updated_spec.additional_directories = normalized;
+            let spawn_pool_key = entry.spawn_pool_key.clone();
             let sidecar = Arc::clone(&entry.sidecar);
             map.insert(
                 handle.connection_id,
                 Arc::new(ClaudeHandleEntry {
                     spec: updated_spec,
+                    spawn_pool_key,
                     sidecar,
                 }),
             );
@@ -951,9 +1017,14 @@ impl ClaudeNativeDriver {
             return Ok(Arc::clone(&entry.sidecar));
         }
 
-        let respawned = ClaudeSidecarClient::spawn(&entry.spec).await?;
+        let pool_key = ClaudePoolKey::from_spec(&entry.spec);
+        let respawned = match self.pool.acquire(&pool_key).await {
+            Some(pooled) => pooled,
+            None => ClaudeSidecarClient::spawn(&entry.spec).await?,
+        };
         let replaced = Arc::new(ClaudeHandleEntry {
             spec: entry.spec.clone(),
+            spawn_pool_key: pool_key,
             sidecar: Arc::clone(&respawned),
         });
         if let Ok(mut map) = self.handles.write() {
@@ -1071,7 +1142,11 @@ impl NativeEngineDriver for ClaudeNativeDriver {
     }
 
     async fn start(&self, spec: EngineStartSpec) -> Result<EngineHandle, EngineError> {
-        let sidecar = ClaudeSidecarClient::spawn(&spec).await?;
+        let pool_key = ClaudePoolKey::from_spec(&spec);
+        let sidecar = match self.pool.acquire(&pool_key).await {
+            Some(pooled) => pooled,
+            None => ClaudeSidecarClient::spawn(&spec).await?,
+        };
         Ok(self.bind_existing_sidecar(spec, sidecar, None))
     }
 
@@ -1273,7 +1348,7 @@ impl NativeEngineDriver for ClaudeNativeDriver {
     }
 
     async fn invalidate_caches(&self) -> usize {
-        invalidate_claude_provider_model_cache()
+        invalidate_claude_provider_model_cache() + self.pool.invalidate_and_shutdown_all().await
     }
 
     async fn list_models(
@@ -1324,7 +1399,12 @@ impl NativeEngineDriver for ClaudeNativeDriver {
             .ok()
             .and_then(|mut map| map.remove(&handle.connection_id));
         if let Some(entry) = removed {
-            entry.sidecar.shutdown().await?;
+            let current_key = ClaudePoolKey::from_spec(&entry.spec);
+            if current_key == entry.spawn_pool_key && entry.sidecar.is_reusable_for_pool() {
+                self.pool.release(current_key, Arc::clone(&entry.sidecar)).await;
+            } else {
+                entry.sidecar.shutdown().await?;
+            }
         }
         Ok(())
     }
