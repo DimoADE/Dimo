@@ -1106,8 +1106,12 @@ impl CapabilityBroker for ControlPlaneReentrantBroker {
             "invoke_command" => {
                 let target_plugin = input["targetPluginId"].as_str().unwrap_or(plugin_id);
                 let target_handler = input["handler"].as_str().unwrap();
+                let target_input = input
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "op": "read_updates" }));
                 self.control
-                    .invoke_plugin_command(target_plugin, target_handler, json!({}))
+                    .invoke_plugin_command(target_plugin, target_handler, target_input)
                     .await
             }
             "quarantine" => {

@@ -758,13 +758,23 @@ async fn dispatch_host_call_async(
     let Some(id) = message.get("id").and_then(Value::as_str) else {
         return;
     };
-    let Some(capability) = message
-        .pointer("/params/capability")
-        .and_then(Value::as_str)
-    else {
-        return;
-    };
-    let Some(operation) = message.pointer("/params/operation").and_then(Value::as_str) else {
+    let (Some(capability), Some(operation)) = (
+        message.pointer("/params/capability").and_then(Value::as_str),
+        message.pointer("/params/operation").and_then(Value::as_str),
+    ) else {
+        let error_resp = json!({
+            "id": id,
+            "ok": false,
+            "error": {
+                "code": "invalid_host_call",
+                "message": "host.call requires string params.capability and params.operation",
+            }
+        });
+        let _ = timeout(
+            host_call_timeout,
+            mux.write_message_muxed(&broker.plugin_id, broker.generation, &error_resp, codec),
+        )
+        .await;
         return;
     };
     let input = message
