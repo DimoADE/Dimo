@@ -14,6 +14,7 @@ import { Layers, Minus, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { NativeSurfaceOcclusionHold } from '@/contexts/WorkspaceOverlayContext';
 import { cn } from '@/lib/utils';
+import { usesSolidHostChrome } from '@/utils/platform';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
 import {
   clearBrowserElementDrag,
@@ -739,6 +740,7 @@ export function BrowserElementRackOverlay({
     : null;
   const isInteracting = isMovingRack || isResizingRack || Boolean(draggingChip);
   const positionClass = isInline ? 'absolute z-30' : 'fixed z-[1200]';
+  const solidHostChrome = usesSolidHostChrome();
 
   const rackElement = collapsed ? (
     <div
@@ -773,7 +775,10 @@ export function BrowserElementRackOverlay({
           }
         }}
         className={cn(
-          'relative flex h-full w-full items-center justify-center rounded-full border border-border/50 bg-[hsl(var(--popover)/0.84)] shadow-[var(--shadow-floating-bar)] ring-1 ring-inset ring-foreground/[0.05] backdrop-blur-2xl backdrop-saturate-150 transition-[box-shadow,border-color,transform] duration-150',
+          'relative flex h-full w-full items-center justify-center rounded-full border border-border/50 shadow-[var(--shadow-floating-bar)] ring-1 ring-inset ring-foreground/[0.05] transition-[box-shadow,border-color,transform] duration-150',
+          solidHostChrome
+            ? 'bg-[var(--surface-popover)]'
+            : 'bg-[hsl(var(--popover)/0.84)] backdrop-blur-2xl backdrop-saturate-150',
           isMovingRack
             ? 'scale-[1.04] cursor-grabbing border-[hsl(var(--live-read)/0.55)] shadow-[var(--shadow-popover)]'
             : 'cursor-grab hover:border-[hsl(var(--live-read)/0.5)] hover:shadow-[var(--shadow-popover)]'
@@ -807,7 +812,10 @@ export function BrowserElementRackOverlay({
           : { opacity: 0, pointerEvents: 'none' as const }),
       }}
       className={cn(
-        'nodrag nopan nowheel flex select-none flex-col overflow-hidden rounded-xl border border-border/50 bg-[hsl(var(--popover)/0.78)] shadow-[var(--shadow-floating-bar)] ring-1 ring-inset ring-foreground/[0.04] backdrop-blur-2xl backdrop-saturate-150 transition-[box-shadow,border-color] duration-150',
+        'nodrag nopan nowheel flex select-none flex-col overflow-hidden rounded-xl border border-border/50 shadow-[var(--shadow-floating-bar)] ring-1 ring-inset ring-foreground/[0.04] transition-[box-shadow,border-color] duration-150',
+        solidHostChrome
+          ? 'bg-[var(--surface-popover)]'
+          : 'bg-[hsl(var(--popover)/0.78)] backdrop-blur-2xl backdrop-saturate-150',
         positionClass,
         isMovingRack || isResizingRack
           ? 'border-[hsl(var(--live-read)/0.5)] shadow-[var(--shadow-popover)]'
@@ -964,7 +972,12 @@ export function BrowserElementRackOverlay({
           left: `${draggingChip.x}px`,
           top: `${draggingChip.y}px`,
         }}
-        className="pointer-events-none fixed z-[9999] inline-flex h-8 -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg border border-[hsl(var(--live-read)/0.5)] bg-[hsl(var(--popover)/0.9)] pl-2.5 pr-2.5 font-mono text-[11.5px] font-medium text-foreground shadow-[var(--shadow-popover)] backdrop-blur-xl backdrop-saturate-150"
+        className={cn(
+          'pointer-events-none fixed z-[9999] inline-flex h-8 -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg border border-[hsl(var(--live-read)/0.5)] pl-2.5 pr-2.5 font-mono text-[11.5px] font-medium text-foreground shadow-[var(--shadow-popover)]',
+          solidHostChrome
+            ? 'bg-[var(--surface-popover)]'
+            : 'bg-[hsl(var(--popover)/0.9)] backdrop-blur-xl backdrop-saturate-150'
+        )}
       >
         <span
           aria-hidden="true"

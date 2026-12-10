@@ -84,6 +84,25 @@ initColorThemes();
 initResolvedTheme();
 initAccentColor();
 warmDefaultSettingsSurface();
+
+const UNHANDLED_REJECTION_GUARD = '__DIMO_UNHANDLED_REJECTION_REGISTERED__';
+if (
+  typeof window !== 'undefined' &&
+  !(globalThis as Record<string, unknown>)[UNHANDLED_REJECTION_GUARD]
+) {
+  (globalThis as Record<string, unknown>)[UNHANDLED_REJECTION_GUARD] = true;
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    if (isCanceledError(reason)) {
+      return;
+    }
+    console.error('[UnhandledRejection]', {
+      reason,
+      message: reason instanceof Error ? reason.message : String(reason),
+      stack: reason instanceof Error ? reason.stack : undefined,
+    });
+  });
+}
 if (getAppRouteMode(window.location.pathname) === 'desktop-toast') {
   document.documentElement.classList.add('desktop-toast-shell');
 } else if (

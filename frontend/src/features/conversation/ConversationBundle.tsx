@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { conversationApi } from './conversationApi';
+import { usesSolidHostChrome } from '@/utils/platform';
 import type { ConversationBundlePayload } from 'shared/types';
 
 export interface ConversationBundlePanelProps {
@@ -247,11 +248,15 @@ export function ConversationBundlePanel({
             <div
               data-testid="conversation-bundle-modal-overlay"
               className="collaboration-thread-overlay collaboration-settings-modal-overlay fixed inset-y-0 right-0 z-[9999] flex items-center justify-center p-6"
-              style={{
-                left: dialogLeft,
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
+              style={
+                usesSolidHostChrome()
+                  ? { left: dialogLeft }
+                  : {
+                      left: dialogLeft,
+                      backdropFilter: 'blur(16px)',
+                      WebkitBackdropFilter: 'blur(16px)',
+                    }
+              }
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   setDialogOpen(false);

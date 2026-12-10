@@ -7,6 +7,7 @@ import { Toaster } from '@/components/ui/toast';
 import { DesktopWindowControls } from '@/components/settings/DesktopWindowControls';
 import { ThemeMode } from 'shared/types';
 import { AppErrorBoundary } from '@/components/AppErrorBoundary';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { getAppRouteMode } from '@/appRouteMode';
 import { useLegacyDesignBodyClass } from '@/useLegacyDesignBodyClass';
 import { useOptionMenuViewportFit } from '@/components/ui/option-menu-position';
@@ -76,9 +77,14 @@ function SettingsSurfaceContent() {
       />
       <AppContextMenuHost>
         <ThemedToaster />
-        <Suspense fallback={null}>
-          <SettingsAppRoutes />
-        </Suspense>
+        <ConversationErrorBoundary
+          resetKey={location.pathname}
+          label="Settings failed to render"
+        >
+          <Suspense fallback={null}>
+            <SettingsAppRoutes />
+          </Suspense>
+        </ConversationErrorBoundary>
         {isTauri ? <DesktopWindowControls /> : null}
       </AppContextMenuHost>
     </ThemeProvider>

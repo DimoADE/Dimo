@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
 import { Palette, Shapes, Star } from 'lucide-react';
 import { Label } from '@/components/ui/label';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { cn } from '@/lib/utils';
+import { useWindowFocused } from '@/stores/windowFocusStore';
 import i18n from '@/i18n';
 
 export type BotAvatarShape =
@@ -886,7 +888,7 @@ export function MemberBotAvatar({
   config,
   className,
   reactionKey,
-  animated = true,
+  animated = false,
   sessionActive = false,
   selectedOutline = false,
   silhouetteOutline,
@@ -912,6 +914,9 @@ export function MemberBotAvatar({
   const isLight = isLightHexColor(normalizedColor);
   const eyeColor = isLight ? '#111827' : '#ffffff';
   const strokeColor = isLight ? 'rgba(15, 23, 42, 0.14)' : undefined;
+  const surfaceVisible = useSurfaceVisible();
+  const windowFocused = useWindowFocused();
+  const isLiveAnimated = animated && surfaceVisible && windowFocused;
 
   const [sessionEmote, setSessionEmote] = useState<BotSessionEmote>('idle');
   const [completedReactionKey, setCompletedReactionKey] = useState(0);
@@ -933,14 +938,13 @@ export function MemberBotAvatar({
   }, [reactionKey]);
 
   useEffect(() => {
-    if (!animated || !sessionActive) {
+    if (!isLiveAnimated || !sessionActive) {
       setSessionEmote('idle');
       return;
     }
     const seed = hashSeed(`${config.color}:${config.shape}`);
     const nonce = Number(animationNonce) || 0;
     let step = (seed + nonce) % SESSION_EMOTE_SEQUENCE.length;
-    let timer: number | null = null;
     let clearTimer: number | null = null;
     const intervalMs = 2600 + ((seed + nonce * 97) % 900);
 
@@ -955,49 +959,22 @@ export function MemberBotAvatar({
       }, 1250);
     };
 
-    const stopTimers = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-      if (clearTimer !== null) {
-        window.clearTimeout(clearTimer);
-        clearTimer = null;
-      }
-    };
-
-    const startTimers = () => {
-      if (timer !== null) return;
-      triggerNextEmote();
-      timer = window.setInterval(triggerNextEmote, intervalMs);
-    };
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        stopTimers();
-        setSessionEmote('idle');
-      } else {
-        startTimers();
-      }
-    };
-
-    if (typeof document === 'undefined' || !document.hidden) {
-      startTimers();
-    } else {
-      setSessionEmote('idle');
-    }
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
+    triggerNextEmote();
+    const timer = window.setInterval(triggerNextEmote, intervalMs);
 
     return () => {
-      stopTimers();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(timer);
+      if (clearTimer !== null) {
+        window.clearTimeout(clearTimer);
       }
     };
-  }, [animated, sessionActive, animationNonce, config.color, config.shape]);
+  }, [
+    isLiveAnimated,
+    sessionActive,
+    animationNonce,
+    config.color,
+    config.shape,
+  ]);
 
   const isReactingNow = Boolean(
     reactionKey && reactionKey > 0 && completedReactionKey < reactionKey
@@ -1015,10 +992,6 @@ export function MemberBotAvatar({
       ? EMOTE_TO_EXPRESSION[activeReactionEmote]
       : config.expression || 'neutral';
 
-  const seed = hashSeed(`${config.color}:${config.shape}`);
-  const blinkDurationSec = (4.6 + (seed % 24) * 0.1).toFixed(2);
-  const blinkDelaySec = ((seed % 35) * 0.1).toFixed(2);
-
   const svg = (
     <svg
       viewBox="0 0 64 64"
@@ -1026,21 +999,10 @@ export function MemberBotAvatar({
       xmlns="http://www.w3.org/2000/svg"
       className={cn(
         'collaboration-bot-avatar inline-block shrink-0 select-none overflow-visible',
-        animated && 'collaboration-bot-avatar--animated',
-        animated &&
-          activeReactionEmote === 'idle' &&
-          'collaboration-bot-avatar--idle-blink',
+        isLiveAnimated && 'collaboration-bot-avatar--animated',
         sessionActive && 'collaboration-bot-avatar--session-active',
         lead ? 'h-full w-full' : className
       )}
-      style={
-        animated
-          ? ({
-              '--bot-blink-duration': `${blinkDurationSec}s`,
-              '--bot-blink-delay': `${blinkDelaySec}s`,
-            } as CSSProperties)
-          : undefined
-      }
       data-testid={dataTestId}
       data-bot-color={normalizedColor}
       data-bot-shape={config.shape}

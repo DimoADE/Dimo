@@ -867,6 +867,19 @@ function compileMarkdownBlockElement(
   });
 }
 
+function areDisambiguationMapsEqual(
+  a: ReadonlyMap<string, string> | undefined,
+  b: ReadonlyMap<string, string> | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
 function AstryxMarkdownContent({
   value,
   className,
@@ -902,10 +915,21 @@ function AstryxMarkdownContent({
     return extractYamlFrontmatter(value).body;
   }, [stripFrontmatter, value]);
 
-  const fileDisambiguationMap = useMemo(
-    () => buildMessageFileDisambiguationMap(effectiveValue, workspacePath),
-    [effectiveValue, workspacePath]
-  );
+  const prevDisambiguationMapRef = useRef<
+    ReadonlyMap<string, string> | undefined
+  >(undefined);
+
+  const fileDisambiguationMap = useMemo(() => {
+    const next = buildMessageFileDisambiguationMap(
+      effectiveValue,
+      workspacePath
+    );
+    if (areDisambiguationMapsEqual(prevDisambiguationMapRef.current, next)) {
+      return prevDisambiguationMapRef.current;
+    }
+    prevDisambiguationMapRef.current = next;
+    return next;
+  }, [effectiveValue, workspacePath]);
 
   const settledComponents = useMemo(
     () =>

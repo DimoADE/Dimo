@@ -33,20 +33,6 @@ export function useUiPreferencesScratch(enabled = true) {
   // Track whether we're currently applying server data to prevent save loops
   const isApplyingServerDataRef = useRef(false);
 
-  // Get current store state
-  const storeState = useUiPreferencesStore((state) => ({
-    repoActions: state.repoActions,
-    expanded: state.expanded,
-    contextBarPosition: state.contextBarPosition,
-    paneSizes: state.paneSizes,
-    collapsedPaths: state.collapsedPaths,
-    fileSearchRepoId: state.fileSearchRepoId,
-    isLeftSidebarVisible: state.isLeftSidebarVisible,
-    isRightSidebarVisible: state.isRightSidebarVisible,
-    isTerminalVisible: state.isTerminalVisible,
-    workspacePanelStates: state.workspacePanelStates,
-  }));
-
   // Extract scratch data
   const payload = scratch?.payload as ScratchPayload | undefined;
   const scratchData: UiPreferencesData | undefined =
@@ -151,6 +137,5 @@ export function useUiPreferencesScratch(enabled = true) {
     isConnected,
     // Expose for debugging
     scratchData,
-    storeState,
   };
 }

@@ -1234,13 +1234,18 @@ export function IDELayout({
                   }
                 />
               ) : null}
-              <Suspense fallback={null}>
-                <LazyWorkspaceCanvasStage
-                  presentation="canvas"
-                  workspaceStage
-                  zoneOrder={['list', 'monitor', 'session']}
-                />
-              </Suspense>
+              <ConversationErrorBoundary
+                resetKey={projectKey}
+                label="Workspace canvas failed to render"
+              >
+                <Suspense fallback={null}>
+                  <LazyWorkspaceCanvasStage
+                    presentation="canvas"
+                    workspaceStage
+                    zoneOrder={['list', 'monitor', 'session']}
+                  />
+                </Suspense>
+              </ConversationErrorBoundary>
             </div>
           ) : null}
 

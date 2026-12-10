@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { panelComponents } from '@/components/layout/panels/PanelRegistry';
+import { ConversationErrorBoundary } from '@/components/NormalizedConversation/ConversationErrorBoundary';
 import { useSessionCanvasView } from './CanvasViewContext';
 
 export interface CanvasPanelNodeBodyProps {
@@ -219,7 +220,12 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
       className="h-full w-full overflow-hidden"
       data-testid={`canvas-panel-body-${panelComponent}`}
     >
-      <PanelComponent {...mockDockviewProps} />
+      <ConversationErrorBoundary
+        resetKey={`${instanceId}:${panelComponent}`}
+        label={panelTitle || panelComponent}
+      >
+        <PanelComponent {...mockDockviewProps} />
+      </ConversationErrorBoundary>
     </div>
   );
 });

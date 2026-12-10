@@ -213,5 +213,51 @@ describe('NativeTitleTooltipHost', () => {
       relatedTarget: null,
     });
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('title', '开发者工具');
+    expect(trigger).not.toHaveAttribute('data-app-title');
+  });
+
+  it('restores native title on window blur and does not strongly retain unmounted elements', () => {
+    const { unmount } = render(
+      <div>
+        <NativeTitleTooltipHost />
+        <button type="button" title="保存">
+          保存
+        </button>
+      </div>
+    );
+
+    const saveBtn = screen.getByRole('button', { name: '保存' });
+    fireEvent.pointerOver(saveBtn, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(NATIVE_TITLE_SHOW_DELAY_MS);
+    });
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    expect(saveBtn).not.toHaveAttribute('title');
+
+    fireEvent.blur(window);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(saveBtn).toHaveAttribute('title', '保存');
+    expect(saveBtn).not.toHaveAttribute('data-app-title');
+
+    // Create an ephemeral element, hover it so its title is suppressed, then
+    // detach it without pointerout. Unmounting the host must not touch the
+    // detached element (proving no strong Set<Element> retains it).
+    const ephemeral = document.createElement('button');
+    ephemeral.type = 'button';
+    ephemeral.setAttribute('title', '临时按钮');
+    document.body.appendChild(ephemeral);
+
+    fireEvent.pointerOver(ephemeral, { pointerType: 'mouse' });
+    expect(ephemeral).not.toHaveAttribute('title');
+    expect(ephemeral).toHaveAttribute('data-app-title', '临时按钮');
+
+    ephemeral.remove();
+    const setAttributeSpy = vi.spyOn(ephemeral, 'setAttribute');
+    const removeAttributeSpy = vi.spyOn(ephemeral, 'removeAttribute');
+
+    unmount();
+    expect(setAttributeSpy).not.toHaveBeenCalled();
+    expect(removeAttributeSpy).not.toHaveBeenCalled();
   });
 });

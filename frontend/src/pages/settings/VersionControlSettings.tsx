@@ -37,6 +37,7 @@ import {
 import { AgentIcon, getAgentName } from '@/components/agents/AgentIcon';
 import { resolveEffectiveSessionConfig } from '@/components/settings/AgentSessionConfigPicker';
 import { useUserSystem } from '@/components/ConfigProvider';
+import { usesSolidHostChrome } from '@/utils/platform';
 import { AstryxSelect } from '@/components/ui/astryx-select';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Button } from '@/components/ui/button';
@@ -970,11 +971,15 @@ export function VersionControlSettings() {
             <div
               data-testid="pr-description-modal-overlay"
               className="collaboration-thread-overlay collaboration-settings-modal-overlay fixed inset-y-0 right-0 z-[9999] flex items-center justify-center p-6"
-              style={{
-                left: prDialogLeft,
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
+              style={
+                usesSolidHostChrome()
+                  ? { left: prDialogLeft }
+                  : {
+                      left: prDialogLeft,
+                      backdropFilter: 'blur(16px)',
+                      WebkitBackdropFilter: 'blur(16px)',
+                    }
+              }
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   handleCancelPrDescriptionDialog();

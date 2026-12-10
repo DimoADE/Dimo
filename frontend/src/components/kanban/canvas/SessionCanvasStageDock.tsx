@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Layers, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { usesSolidHostChrome } from '@/utils/platform';
 import { worldRect } from './canvasGrouping';
 import type { SessionCanvasNode } from './canvasModel';
 import type {
@@ -367,6 +368,7 @@ export function SessionCanvasStageDock({
   };
 
   const canDelete = canvases.length > 1;
+  const solidHostChrome = usesSolidHostChrome();
   const stageManagerFoldTransform =
     align === 'left'
       ? 'perspective(480px) rotateY(16deg) rotateX(3deg) scale(0.965)'
@@ -421,7 +423,8 @@ export function SessionCanvasStageDock({
                 }}
                 className={cn(
                   'group/stage pointer-events-auto relative w-[184px] shrink-0 rounded-xl border border-border/85 p-1.5',
-                  'bg-[var(--surface-card-strong)] shadow-[var(--shadow-popover)] backdrop-blur-md',
+                  'bg-[var(--surface-card-strong)] shadow-[var(--shadow-popover)]',
+                  !solidHostChrome && 'backdrop-blur-md',
                   'transition-all duration-200 ease-out will-change-transform hover:border-primary/50 motion-reduce:!transform-none'
                 )}
               >

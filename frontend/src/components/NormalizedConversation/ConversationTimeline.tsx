@@ -1519,7 +1519,7 @@ const AgentTimelineConversation = forwardRef<
                                   dataIndex={virtualRow.index}
                                   measureElement={rowVirtualizer.measureElement}
                                   fallbackText={
-                                    row ? turnCopyText(row.turn) : undefined
+                                    row ? () => turnCopyText(row.turn) : undefined
                                   }
                                 >
                                   <TimelineVirtualRowItem
