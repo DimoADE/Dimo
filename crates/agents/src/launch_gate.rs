@@ -3,6 +3,8 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use sha2::{Digest, Sha256};
@@ -80,15 +82,67 @@ pub fn probe_output_indicates_broken_executable(stdout: &str, stderr: &str) -> b
     BROKEN_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
+const MAX_VERSION_PROBE_CACHE_ENTRIES: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VersionProbeCacheKey {
+    executable: PathBuf,
+    version_args: Vec<String>,
+    modified: Option<SystemTime>,
+    file_size: u64,
+}
+
+fn version_probe_cache() -> &'static Mutex<HashMap<VersionProbeCacheKey, Result<(), String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<VersionProbeCacheKey, Result<(), String>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_get_version_probe(key: &VersionProbeCacheKey) -> Option<Result<(), String>> {
+    version_probe_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .cloned()
+}
+
+fn cache_put_version_probe(key: VersionProbeCacheKey, result: Result<(), String>) {
+    let mut cache = version_probe_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_VERSION_PROBE_CACHE_ENTRIES && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, result);
+}
+
 /// Runs a quick version probe against `executable` and returns `Err(detail)`
 /// when the binary fails to spawn or exits with output showing a broken
 /// platform binary / missing module / `ENOENT`.
+///
+/// Results are cached in a bounded in-memory map keyed by
+/// `(executable_path, version_args, mtime, file_size)` so warm session binds
+/// avoid spawning serial `--version` subprocesses on the hot turn path.
 pub async fn probe_launch_candidate_executable(
     executable: &Path,
     version_args: &[&str],
 ) -> Result<(), String> {
     if version_args.is_empty() {
         return Ok(());
+    }
+    let cache_key = tokio::fs::metadata(executable)
+        .await
+        .ok()
+        .map(|meta| VersionProbeCacheKey {
+            executable: executable.to_path_buf(),
+            version_args: version_args.iter().map(|arg| (*arg).to_string()).collect(),
+            modified: meta.modified().ok(),
+            file_size: meta.len(),
+        });
+    if let Some(ref key) = cache_key
+        && let Some(cached) = cache_get_version_probe(key)
+    {
+        return cached;
     }
     let mut command = workspace_utils::process::new_hidden_tokio_command(
         executable,
@@ -107,17 +161,23 @@ pub async fn probe_launch_candidate_executable(
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
-    if output.status.success() {
-        return Ok(());
+    let result = if output.status.success() {
+        Ok(())
+    } else {
+        let stdout = workspace_utils::process::decode_process_output(&output.stdout);
+        let stderr = workspace_utils::process::decode_process_output(&output.stderr);
+        if probe_output_indicates_broken_executable(&stdout, &stderr) {
+            let detail = workspace_utils::process::command_output_detail(&output)
+                .unwrap_or_else(|| format!("exit status {}", output.status));
+            Err(detail)
+        } else {
+            Ok(())
+        }
+    };
+    if let Some(key) = cache_key {
+        cache_put_version_probe(key, result.clone());
     }
-    let stdout = workspace_utils::process::decode_process_output(&output.stdout);
-    let stderr = workspace_utils::process::decode_process_output(&output.stderr);
-    if probe_output_indicates_broken_executable(&stdout, &stderr) {
-        let detail = workspace_utils::process::command_output_detail(&output)
-            .unwrap_or_else(|| format!("exit status {}", output.status));
-        return Err(detail);
-    }
-    Ok(())
+    result
 }
 
 /// Resolve the Built-in Profile launch command from PATH (plus user npm prefix,
@@ -747,6 +807,96 @@ mod tests {
         assert!(
             err.contains("darwin-arm64") || err.contains("ENOENT"),
             "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_launch_candidate_caches_by_path_mtime_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter_file = dir.path().join("invocations.log");
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("agent-probe-cache.cmd");
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\necho hit>>\"{}\"\r\necho 1.0.0\r\nexit /b 0\r\n",
+                    counter_file.display()
+                ),
+            )
+            .unwrap();
+            script
+        };
+        #[cfg(not(windows))]
+        let script = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("agent-probe-cache");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho hit >> \"{}\"\necho 1.0.0\nexit 0\n",
+                    counter_file.display()
+                ),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+            script
+        };
+
+        super::probe_launch_candidate_executable(&script, &["--version"])
+            .await
+            .expect("first probe succeeds");
+        super::probe_launch_candidate_executable(&script, &["--version"])
+            .await
+            .expect("second probe hits cache");
+
+        let lines = std::fs::read_to_string(&counter_file)
+            .expect("counter log created by first probe")
+            .lines()
+            .count();
+        assert_eq!(
+            lines, 1,
+            "warm second probe with unchanged (path, mtime, size) must hit cache without spawning"
+        );
+
+        // Changing file content (and size) invalidates the cache and triggers a fresh probe.
+        #[cfg(windows)]
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\necho hit>>\"{}\"\r\necho 2.0.0-updated\r\nexit /b 0\r\n",
+                counter_file.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho hit >> \"{}\"\necho 2.0.0-updated\nexit 0\n",
+                    counter_file.display()
+                ),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+        }
+
+        super::probe_launch_candidate_executable(&script, &["--version"])
+            .await
+            .expect("post-update probe succeeds");
+        let lines_after = std::fs::read_to_string(&counter_file)
+            .expect("counter log")
+            .lines()
+            .count();
+        assert_eq!(
+            lines_after, 2,
+            "modified executable size/mtime must invalidate version probe cache"
         );
     }
 }

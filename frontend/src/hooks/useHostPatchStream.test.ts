@@ -2,6 +2,10 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BackendTransport, RemoteEvent } from '@/lib/transport';
+import {
+  STREAM_RECONNECT_EVENT_KIND,
+  StreamOverflowError,
+} from '@/lib/transport/webTransport';
 import { mountBackendTransport } from '@/lib/transport/transportRegistry';
 import { usePatchStream } from './useHostPatchStream';
 
@@ -390,6 +394,290 @@ describe('usePatchStream', () => {
 
       unmount();
     } finally {
+      unmountTransport();
+    }
+  });
+
+  it('performs a double-buffered reset on reconnect signal, dropping ghost rows without flashing empty', async () => {
+    const waiters: Array<(value: IteratorResult<RemoteEvent>) => void> = [];
+    const buffered: RemoteEvent[] = [];
+    const emit = (event: RemoteEvent) => {
+      const waiter = waiters.shift();
+      if (waiter) {
+        waiter({ done: false, value: event });
+        return;
+      }
+      buffered.push(event);
+    };
+
+    const transport: BackendTransport = {
+      environment: 'web',
+      call: vi.fn(),
+      subscribe: vi.fn(() => {
+        const iterator: AsyncIterator<RemoteEvent> = {
+          next: () => {
+            const queued = buffered.shift();
+            if (queued) {
+              return Promise.resolve({ done: false, value: queued });
+            }
+            return new Promise<IteratorResult<RemoteEvent>>((resolve) => {
+              waiters.push(resolve);
+            });
+          },
+          return: async () => ({ done: true, value: undefined }),
+        };
+        return { [Symbol.asyncIterator]: () => iterator };
+      }),
+    };
+
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const observedDataSnapshots: Array<
+        { projects: Record<string, { name: string }> } | undefined
+      > = [];
+      const { result, unmount } = renderHook(() => {
+        const stream = usePatchStream({
+          subscribeCommand: 'subscribe_projects_stream',
+          eventChannel: 'projects-stream',
+          initialData: () => ({
+            projects: {} as Record<string, { name: string }>,
+          }),
+          enabled: true,
+        });
+        observedDataSnapshots.push(stream.data);
+        return stream;
+      });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Initial snapshot has p1 and p2 (which will be deleted during disconnect).
+      await act(async () => {
+        emit({
+          sequence: 1n,
+          kind: 'patch',
+          payload: {
+            JsonPatch: [
+              { op: 'add', path: '/projects/p1', value: { name: 'Keep' } },
+              {
+                op: 'add',
+                path: '/projects/p2',
+                value: { name: 'GhostToDelete' },
+              },
+            ],
+          },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        emit({ sequence: 2n, kind: 'patch', payload: 'Ready' });
+        await Promise.resolve();
+      });
+
+      expect(result.current.data).toEqual({
+        projects: {
+          p1: { name: 'Keep' },
+          p2: { name: 'GhostToDelete' },
+        },
+      });
+      expect(result.current.isInitialized).toBe(true);
+
+      // Reconnect signal arrives: UI MUST keep rendering previous data (no white flash!).
+      await act(async () => {
+        emit({
+          sequence: 0n,
+          kind: STREAM_RECONNECT_EVENT_KIND,
+          payload: null,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(result.current.isInitialized).toBe(true);
+      expect(result.current.data).toEqual({
+        projects: {
+          p1: { name: 'Keep' },
+          p2: { name: 'GhostToDelete' },
+        },
+      });
+
+      // Fresh post-reconnect snapshot contains ONLY p1 (updated) — p2 ghost MUST disappear atomically.
+      await act(async () => {
+        emit({
+          sequence: 1n,
+          kind: 'patch',
+          payload: {
+            JsonPatch: [
+              {
+                op: 'add',
+                path: '/projects/p1',
+                value: { name: 'KeepUpdated' },
+              },
+            ],
+          },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        emit({ sequence: 2n, kind: 'patch', payload: 'Ready' });
+        await Promise.resolve();
+      });
+
+      expect(result.current.data).toEqual({
+        projects: {
+          p1: { name: 'KeepUpdated' },
+        },
+      });
+      // Confirm no intermediate empty `{ projects: {} }` flash occurred after initialization.
+      const initializedSnapshots = observedDataSnapshots.filter(
+        (snap) => snap !== undefined
+      );
+      expect(
+        initializedSnapshots.every(
+          (snap) => Object.keys(snap!.projects).length > 0
+        )
+      ).toBe(true);
+
+      unmount();
+    } finally {
+      unmountTransport();
+    }
+  });
+
+  it('recovers from StreamOverflowError using double-buffered reset without ghost items or flash', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let attempt = 0;
+    let rejectFirstNext: ((err: unknown) => void) | undefined;
+    let resolveSecondTail:
+      | ((value: IteratorResult<RemoteEvent>) => void)
+      | undefined;
+
+    const transport: BackendTransport = {
+      environment: 'web',
+      call: vi.fn(),
+      subscribe: vi.fn(() => {
+        attempt += 1;
+        const currentAttempt = attempt;
+        let step = 0;
+        const iterator: AsyncIterator<RemoteEvent> = {
+          next: async (): Promise<IteratorResult<RemoteEvent>> => {
+            step += 1;
+            if (currentAttempt === 1) {
+              if (step === 1) {
+                return {
+                  done: false,
+                  value: {
+                    sequence: 1n,
+                    kind: 'patch',
+                    payload: {
+                      JsonPatch: [
+                        {
+                          op: 'add',
+                          path: '/projects/old-ghost',
+                          value: { name: 'Stale' },
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (step === 2) {
+                return {
+                  done: false,
+                  value: { sequence: 2n, kind: 'patch', payload: 'Ready' },
+                };
+              }
+              return new Promise<IteratorResult<RemoteEvent>>(
+                (_resolve, reject) => {
+                  rejectFirstNext = reject;
+                }
+              );
+            }
+            if (step === 1) {
+              return {
+                done: false,
+                value: {
+                  sequence: 1n,
+                  kind: 'patch',
+                  payload: {
+                    JsonPatch: [
+                      {
+                        op: 'add',
+                        path: '/projects/fresh',
+                        value: { name: 'Fresh' },
+                      },
+                    ],
+                  },
+                },
+              };
+            }
+            if (step === 2) {
+              return {
+                done: false,
+                value: { sequence: 2n, kind: 'patch', payload: 'Ready' },
+              };
+            }
+            return new Promise<IteratorResult<RemoteEvent>>((resolve) => {
+              resolveSecondTail = resolve;
+            });
+          },
+          return: async () => ({ done: true, value: undefined }),
+        };
+        return { [Symbol.asyncIterator]: () => iterator };
+      }),
+    };
+
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const { result, unmount } = renderHook(() =>
+        usePatchStream({
+          subscribeCommand: 'subscribe_projects_stream',
+          eventChannel: 'projects-stream',
+          initialData: () => ({
+            projects: {} as Record<string, { name: string }>,
+          }),
+          enabled: true,
+        })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(result.current.data).toEqual({
+        projects: { 'old-ghost': { name: 'Stale' } },
+      });
+
+      // Trigger overflow on first subscription.
+      await act(async () => {
+        rejectFirstNext?.(new StreamOverflowError());
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Previous data stays visible while retrying — no white flash.
+      expect(result.current.data).toEqual({
+        projects: { 'old-ghost': { name: 'Stale' } },
+      });
+      expect(result.current.isRetrying).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(attempt).toBe(2);
+      expect(result.current.data).toEqual({
+        projects: { fresh: { name: 'Fresh' } },
+      });
+
+      resolveSecondTail?.({ done: true, value: undefined });
+      unmount();
+    } finally {
+      errorSpy.mockRestore();
       unmountTransport();
     }
   });

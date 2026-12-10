@@ -1,4 +1,9 @@
 import { getInvokeErrorMessage, isCanceledError } from '@/lib/errors';
+import { getBackendTransport } from '@/lib/transport/transportRegistry';
+import {
+  onWebTransportReconnected,
+  WebTransport,
+} from '@/lib/transport/webTransport';
 import type {
   AgentElicitationResponse,
   AgentPermissionResponse,
@@ -91,6 +96,7 @@ type Controller = {
   unlistenEvents?: () => void;
   unlistenAgent?: () => void;
   unlistenOptimistic?: () => void;
+  unlistenReconnect?: () => void;
   unsubscribeStore?: () => void;
 };
 
@@ -1005,6 +1011,49 @@ function startController(conversationId: string, slot: Slot): void {
   controller.unsubscribeStore = subscribeConversationTimeline(() => {
     watchGap(conversationId, controller);
   }, conversationId);
+  const handleTransportReconnect = () => {
+    reconcileConversationAfterReconnect(conversationId, controller);
+  };
+  const unsubGlobalReconnect = onWebTransportReconnected(
+    handleTransportReconnect
+  );
+  let unsubTransportReconnect: (() => void) | undefined;
+  const currentTransport = getBackendTransport() as {
+    onReconnected?: (listener: () => void) => () => void;
+  };
+  if (
+    !(currentTransport instanceof WebTransport) &&
+    typeof currentTransport.onReconnected === 'function'
+  ) {
+    unsubTransportReconnect = currentTransport.onReconnected(
+      handleTransportReconnect
+    );
+  }
+  controller.unlistenReconnect = () => {
+    unsubGlobalReconnect();
+    unsubTransportReconnect?.();
+  };
+  void loadDetail(conversationId, controller);
+}
+
+function reconcileConversationAfterReconnect(
+  conversationId: string,
+  controller: Controller
+): void {
+  if (controller.stopped) return;
+  const slot = slots.get(conversationId);
+  if (!slot || slot.refs <= 0) return;
+  if (controller.pendingBatches.length > 0) {
+    flushPendingBatches(conversationId, controller);
+  }
+  const entry = state.byConversationId[conversationId];
+  if (entry?.gap?.kind === 'gap') {
+    watchGap(conversationId, controller);
+    return;
+  }
+  // Always refresh authoritative detail on WebSocket reconnect so turns that
+  // settled, failed, or requested permission during the disconnect immediately
+  // reconcile instead of remaining stuck in `streaming` / `optimistic`.
   void loadDetail(conversationId, controller);
 }
 
@@ -1038,6 +1087,7 @@ function stopController(slot: Slot): void {
   controller.unlistenEvents?.();
   controller.unlistenAgent?.();
   controller.unlistenOptimistic?.();
+  controller.unlistenReconnect?.();
   controller.unsubscribeStore?.();
   slot.controller = null;
 }

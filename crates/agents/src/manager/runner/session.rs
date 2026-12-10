@@ -83,9 +83,7 @@ impl AgentConnectionRunner {
             .resolve_session_working_dir(working_dir, &external_session_id)
             .await;
         let mut resume_auth_error: Option<acp::Error> = None;
-        {
-            // Always attempt resume for a known sid, even when the agent did
-            // not advertise it. Mid-conversation session/new is forbidden.
+        if support.resume {
             *self.pending_session_id.lock().await = Some(session_id);
             self.emit_connection_status(AgentConnectionStatus::Recovering, None, Some(session_id));
             let resume_result = self
@@ -383,39 +381,44 @@ impl AgentConnectionRunner {
         let session_working_dir = self
             .resolve_session_working_dir(working_dir, acp_session_id)
             .await;
+        let supports_resume = self.capabilities.read().await.resume_session;
         *self.pending_session_id.lock().await = Some(session_id);
-        let resume_err = match self
-            .send_resume_session_rpc(
-                conn,
-                &session_working_dir,
-                session_id,
-                acp_session_id,
-                companion_capabilities,
-            )
-            .await
-        {
-            Ok((response, raw_models, applied_dirs)) => {
-                self.record_bound_additional_directories(session_id, applied_dirs)
-                    .await;
-                self.reconcile_rebound_session_controls(
+        let resume_err = if supports_resume {
+            match self
+                .send_resume_session_rpc(
                     conn,
-                    acp_session_id,
+                    &session_working_dir,
                     session_id,
-                    response.modes,
-                    response.config_options,
-                    response.meta.as_ref(),
-                    raw_models.as_ref(),
-                )
-                .await;
-                *self.pending_session_id.lock().await = None;
-                tracing::info!(
-                    session_id = %session_id.0,
                     acp_session_id,
-                    "rebound ACP session via session/resume after additional_directories update"
-                );
-                return;
+                    companion_capabilities,
+                )
+                .await
+            {
+                Ok((response, raw_models, applied_dirs)) => {
+                    self.record_bound_additional_directories(session_id, applied_dirs)
+                        .await;
+                    self.reconcile_rebound_session_controls(
+                        conn,
+                        acp_session_id,
+                        session_id,
+                        response.modes,
+                        response.config_options,
+                        response.meta.as_ref(),
+                        raw_models.as_ref(),
+                    )
+                    .await;
+                    *self.pending_session_id.lock().await = None;
+                    tracing::info!(
+                        session_id = %session_id.0,
+                        acp_session_id,
+                        "rebound ACP session via session/resume after additional_directories update"
+                    );
+                    return;
+                }
+                Err(err) => Some(err),
             }
-            Err(err) => err,
+        } else {
+            None
         };
 
         self.begin_load_replay(session_id, acp_session_id).await;
@@ -461,7 +464,7 @@ impl AgentConnectionRunner {
                 tracing::warn!(
                     session_id = %session_id.0,
                     acp_session_id,
-                    %resume_err,
+                    resume_err = ?resume_err,
                     %load_err,
                     "failed to rebind ACP session after additional_directories update; continuing with existing bound session"
                 );
@@ -1069,6 +1072,7 @@ mod tests {
                 event_tx,
             );
             runner.capabilities.write().await.additional_directories = true;
+            runner.capabilities.write().await.resume_session = !use_load_fallback;
             let session_id = AgentSessionId::new();
             runner
                 .session_map
@@ -1331,5 +1335,93 @@ mod tests {
             assert!(saw_modes, "expected SessionModes event with current=plan");
             assert!(saw_config, "expected SessionConfigOptions event");
         }
+    }
+
+    #[tokio::test]
+    async fn load_or_new_skips_session_resume_when_capability_not_advertised() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (event_tx, _event_rx) = manager_event_channel();
+        let runner = test_acp_runner(tmp.path().to_path_buf(), Vec::new(), event_tx);
+        let session_id = AgentSessionId::new();
+
+        let (client_to_agent, agent_from_client) = tokio::io::duplex(64 * 1024);
+        let (mut agent_to_client, client_from_agent) = tokio::io::duplex(64 * 1024);
+        let recorded_methods = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded_for_agent = Arc::clone(&recorded_methods);
+
+        let agent_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(agent_from_client).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let id = req.get("id").cloned();
+                let method = req
+                    .get("method")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                recorded_for_agent
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(method.clone());
+                let resp = match method.as_str() {
+                    "session/load" => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {}
+                    }),
+                    _ => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "Method not found" }
+                    }),
+                };
+                let _ = agent_to_client
+                    .write_all(format!("{resp}\n").as_bytes())
+                    .await;
+                let _ = agent_to_client.flush().await;
+            }
+        });
+
+        let transport =
+            acp::ByteStreams::new(client_to_agent.compat_write(), client_from_agent.compat());
+        let runner_for_conn = runner.clone();
+        let working_dir = tmp.path().to_path_buf();
+        let result = acp::Client
+            .builder()
+            .name("test-skip-resume")
+            .connect_with(transport, |conn: ConnectionTo<Agent>| async move {
+                let outcome = runner_for_conn
+                    .load_or_new_acp_session(
+                        &conn,
+                        &working_dir,
+                        session_id,
+                        "ext-session-123".to_string(),
+                        SessionRestoreSupport {
+                            load: true,
+                            resume: false,
+                        },
+                        CompanionCapabilities::default(),
+                    )
+                    .await;
+                Ok::<_, acp::Error>(outcome)
+            })
+            .await
+            .expect("connect_with")
+            .expect("load_or_new_acp_session succeeds via session/load");
+        agent_task.abort();
+
+        assert_eq!(result.0, "ext-session-123");
+        assert_eq!(
+            result.1,
+            Some(crate::conversation::SessionRecoveryStrategy::Loaded)
+        );
+        let methods = recorded_methods.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !methods.iter().any(|m| m == "session/resume"),
+            "session/resume must be skipped when unadvertised; saw {methods:?}"
+        );
+        assert_eq!(methods.as_slice(), &["session/load".to_string()]);
     }
 }

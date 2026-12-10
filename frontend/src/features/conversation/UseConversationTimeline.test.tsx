@@ -12,6 +12,8 @@ import {
 import { TIMELINE_OLDER_PAGE_SIZE } from './timelinePaging';
 import { resetConversationKeepaliveForTests } from './conversationKeepalive';
 import { publishOptimisticConversationTurn } from './optimisticTurnEvents';
+import { mountBackendTransport } from '@/lib/transport/transportRegistry';
+import type { BackendTransport } from '@/lib/transport/backendTransport';
 import type {
   ConversationRowOp,
   ConversationRowOpBatch,
@@ -2528,5 +2530,88 @@ describe('useConversationTimeline', () => {
       'turn-5:user',
     ]);
     expect(result.current.hasEarlier).toBe(true);
+  });
+
+  it('reconciles an active streaming conversation immediately after WebTransport reconnect so turns finished during disconnect do not spin forever', async () => {
+    const reconnectCallbacks = new Set<() => void>();
+    const transport: BackendTransport & {
+      onReconnected: (listener: () => void) => () => void;
+    } = {
+      environment: 'web',
+      call: vi.fn(),
+      onReconnected: (listener) => {
+        reconnectCallbacks.add(listener);
+        return () => reconnectCallbacks.delete(listener);
+      },
+    };
+    const unmountTransport = mountBackendTransport(transport);
+    try {
+      const streamingDetail: DbConversationDetail = {
+        ...detail(),
+        in_flight_user_turn_id: 'turn-1:user',
+        timeline: {
+          ...detail().timeline,
+          last_sequence: 2n,
+          rows: [
+            userRow('turn-1', 'hello', 1n),
+            {
+              row_id: 'turn-1:assistant',
+              revision: 2n,
+              row: {
+                kind: 'message_turn',
+                phase: 'streaming',
+                turn: messageTurn('turn-1:assistant', 'assistant', [
+                  { type: 'text', text: 'partial...' },
+                ]),
+              },
+            },
+          ],
+        },
+      };
+      const settledDetail: DbConversationDetail = {
+        ...detail(),
+        in_flight_user_turn_id: null,
+        timeline: {
+          ...detail().timeline,
+          last_sequence: 3n,
+          rows: [
+            userRow('turn-1', 'hello', 1n),
+            assistantRow('turn-1', 'finished while disconnected', 3n),
+          ],
+        },
+      };
+
+      detailMock
+        .mockResolvedValueOnce(streamingDetail)
+        .mockResolvedValueOnce(settledDetail);
+
+      const { result, unmount } = renderHook(() =>
+        useConversationTimeline(CONVERSATION_ID)
+      );
+
+      await waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(result.current.timeline[1]?.phase).toBe('streaming')
+      );
+
+      // Simulate WebSocket reconnect after the turn finished during disconnect.
+      act(() => {
+        for (const cb of reconnectCallbacks) cb();
+      });
+
+      await waitFor(() => expect(detailMock).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(result.current.timeline[1]?.phase).toBe('settled')
+      );
+      expect(result.current.timeline[1]?.turn.blocks).toEqual([
+        { type: 'text', text: 'finished while disconnected' },
+      ]);
+      expect(result.current.lastSequence).toBe(3n);
+
+      unmount();
+      expect(reconnectCallbacks.size).toBe(0);
+    } finally {
+      unmountTransport();
+    }
   });
 });

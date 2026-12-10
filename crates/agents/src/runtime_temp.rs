@@ -19,10 +19,11 @@
 //! pending launch younger than two minutes, is left in place.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    sync::{Mutex, OnceLock, mpsc},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::AgentId;
@@ -34,11 +35,114 @@ const PREPARE_ATTEMPTS: u32 = 5;
 const PREPARE_RETRY_SLEEP: Duration = Duration::from_millis(30);
 const CLEANUP_ATTEMPTS: u32 = 10;
 const CLEANUP_RETRY_SLEEP: Duration = Duration::from_millis(60);
-#[cfg(not(test))]
 const DEFERRED_CLEANUP_DELAY: Duration = Duration::from_secs(2);
+const CLEANUP_QUEUE_CAPACITY: usize = 256;
+const MAX_DEFERRED_CLEANUP_RETRIES: usize = 64;
 const SESSION_DIR_PREFIX: &str = "run-";
 const SESSION_OWNER_FILE: &str = ".dimo-runtime-owner";
 const SESSION_PENDING_GRACE: Duration = Duration::from_secs(120);
+
+fn active_runtime_temp_dirs() -> &'static Mutex<HashSet<PathBuf>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+enum CleanupJob {
+    Remove(PathBuf),
+    #[cfg(test)]
+    Barrier(mpsc::SyncSender<()>),
+}
+
+fn cleanup_worker_sender() -> &'static mpsc::SyncSender<CleanupJob> {
+    static WORKER_TX: OnceLock<mpsc::SyncSender<CleanupJob>> = OnceLock::new();
+    WORKER_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<CleanupJob>(CLEANUP_QUEUE_CAPACITY);
+        let spawn_result = std::thread::Builder::new()
+            .name("dimo-acp-tmp-cleanup".to_string())
+            .spawn(move || run_cleanup_worker(rx));
+        if let Err(error) = spawn_result {
+            tracing::warn!(
+                %error,
+                "failed to spawn background ACP temp cleanup worker; periodic sweeps will reclaim directories"
+            );
+        }
+        tx
+    })
+}
+
+fn run_cleanup_worker(rx: mpsc::Receiver<CleanupJob>) {
+    let mut deferred: VecDeque<(Instant, PathBuf)> = VecDeque::new();
+    loop {
+        let now = Instant::now();
+        while let Some((due, _)) = deferred.front() {
+            if *due > now {
+                break;
+            }
+            if let Some((_, dir)) = deferred.pop_front()
+                && let Err(final_error) = remove_tree_retrying(&dir)
+            {
+                tracing::warn!(
+                    path = %dir.display(),
+                    error = %final_error,
+                    "ACP temporary directory remained after deferred cleanup"
+                );
+            }
+        }
+
+        let job = if let Some((next_due, _)) = deferred.front() {
+            let wait = next_due.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(job) => job,
+                Err(mpsc::RecvError) => break,
+            }
+        };
+
+        match job {
+            CleanupJob::Remove(dir) => {
+                let _ = fs::write(dir.join(SESSION_OWNER_FILE), b"dead");
+                if let Err(error) = remove_tree_retrying(&dir) {
+                    // `remove_dir_all` may delete `.dimo-runtime-owner` before
+                    // failing on a locked sibling file (e.g. a Windows DLL).
+                    // Re-stamp `dead` so the next sweep reclaims the directory
+                    // immediately instead of treating a missing marker as `pending`.
+                    if dir.is_dir() {
+                        let _ = fs::write(dir.join(SESSION_OWNER_FILE), b"dead");
+                    }
+                    if deferred.len() < MAX_DEFERRED_CLEANUP_RETRIES && !cfg!(test) {
+                        deferred.push_back((Instant::now() + DEFERRED_CLEANUP_DELAY, dir));
+                    } else {
+                        tracing::warn!(
+                            path = %dir.display(),
+                            %error,
+                            "ACP temporary directory remained after the launch ended"
+                        );
+                    }
+                }
+            }
+            #[cfg(test)]
+            CleanupJob::Barrier(ack) => {
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn flush_cleanup_worker_for_tests() {
+    let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+    if cleanup_worker_sender()
+        .send(CleanupJob::Barrier(ack_tx))
+        .is_ok()
+    {
+        let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+    }
+}
 
 pub fn agent_runtime_temp_dir_in(base: &Path, agent_id: &AgentId) -> PathBuf {
     base.join(ACP_TMP_ROOT)
@@ -164,12 +268,23 @@ impl AgentRuntimeTempSession {
     }
 
     pub fn record_owner_pid(&self, pid: u32) {
+        // Never pin `.dimo-runtime-owner` to the host (`dimo-server`) PID itself:
+        // live in-process sessions are already tracked in `active_runtime_temp_dirs()`,
+        // and writing `dimo-server`'s PID prevents stale directory reclamation until
+        // the server restarts.
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
         let _ = fs::write(self.dir.join(SESSION_OWNER_FILE), pid.to_string());
     }
 }
 
 impl Drop for AgentRuntimeTempSession {
     fn drop(&mut self) {
+        active_runtime_temp_dirs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.dir);
         release_runtime_temp_session(&self.dir);
     }
 }
@@ -244,6 +359,10 @@ fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSess
                     let _ = fs::remove_dir_all(&dir);
                     return Err(error);
                 }
+                active_runtime_temp_dirs()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(dir.clone());
                 #[cfg(not(test))]
                 if let Some(sweep_guard) = try_begin_background_temp_sweep() {
                     let sweep_parent = parent.to_path_buf();
@@ -271,32 +390,15 @@ fn create_runtime_temp_session(parent: &Path) -> io::Result<AgentRuntimeTempSess
 }
 
 fn release_runtime_temp_session(dir: &Path) {
+    // Mark dead immediately so concurrent sweeps can reclaim this directory even
+    // if the bounded background cleanup queue is saturated, then offload all
+    // retrying directory deletion off `Drop` (and off Tokio worker threads).
     let _ = fs::write(dir.join(SESSION_OWNER_FILE), b"dead");
-    if let Err(error) = remove_tree_retrying(dir) {
-        #[cfg(not(test))]
-        {
-            let deferred = dir.to_path_buf();
-            if std::thread::Builder::new()
-                .name("acp-temp-release".into())
-                .spawn(move || {
-                    std::thread::sleep(DEFERRED_CLEANUP_DELAY);
-                    if let Err(final_error) = remove_tree_retrying(&deferred) {
-                        tracing::warn!(
-                            path = %deferred.display(),
-                            error = %final_error,
-                            "ACP temporary directory remained after the launch ended"
-                        );
-                    }
-                })
-                .is_ok()
-            {
-                return;
-            }
-        }
-        tracing::warn!(
+    if let Err(error) = cleanup_worker_sender().try_send(CleanupJob::Remove(dir.to_path_buf())) {
+        tracing::debug!(
             path = %dir.display(),
             %error,
-            "ACP temporary directory remained after the launch ended"
+            "ACP temp cleanup queue full; periodic sweep will reclaim directory"
         );
     }
 }
@@ -416,6 +518,13 @@ enum OwnerState {
 }
 
 fn owner_state(dir: &Path) -> OwnerState {
+    if active_runtime_temp_dirs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(dir)
+    {
+        return OwnerState::Alive;
+    }
     let text = fs::read_to_string(dir.join(SESSION_OWNER_FILE)).unwrap_or_default();
     let text = text.trim();
     if text.is_empty() || text == "pending" {
@@ -787,6 +896,7 @@ mod tests {
         assert_eq!(env.get("TMPDIR").map(String::as_str), Some(bound.as_ref()));
         fs::create_dir(path.join("_MEI77")).unwrap();
         drop(session);
+        flush_cleanup_worker_for_tests();
         assert!(!path.exists());
         assert!(parent.is_dir());
         assert!(unrelated.is_dir());
@@ -933,5 +1043,71 @@ mod tests {
         drop(first);
         let second = try_begin_background_temp_sweep().expect("guard releases on drop");
         drop(second);
+    }
+
+    #[test]
+    fn record_owner_pid_refuses_host_self_pid_and_active_session_protects_dir_until_drop() {
+        let tmp = Scratch::new();
+        let parent = prepare_agent_runtime_temp_in(&tmp.0, &agent("codex")).unwrap();
+        let session = create_runtime_temp_session(&parent).unwrap();
+        let path = session.path().to_path_buf();
+
+        // Attempting to record dimo-server's own PID must NOT pin `.dimo-runtime-owner`
+        // to the host PID.
+        session.record_owner_pid(std::process::id());
+        let owner_text = fs::read_to_string(path.join(SESSION_OWNER_FILE)).unwrap();
+        assert_ne!(
+            owner_text.trim(),
+            std::process::id().to_string(),
+            "host PID must never be written to .dimo-runtime-owner"
+        );
+
+        // Even well past pending grace, a live in-process session is protected.
+        let later = SystemTime::now() + Duration::from_secs(600);
+        assert_eq!(
+            sweep_agent_runtime_temp_at(&parent, later, SESSION_PENDING_GRACE),
+            0
+        );
+        assert!(path.is_dir());
+
+        // Dropping marks it dead and background worker reclaims it cleanly.
+        drop(session);
+        flush_cleanup_worker_for_tests();
+        assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drop_is_non_blocking_even_when_file_is_exclusively_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = Scratch::new();
+        let parent = prepare_agent_runtime_temp_in(&tmp.0, &agent("antigravity")).unwrap();
+        let session = create_runtime_temp_session(&parent).unwrap();
+        let path = session.path().to_path_buf();
+        let locked_file = path.join("locked.dll");
+        fs::write(&locked_file, b"held").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked_file)
+            .expect("exclusive lock");
+
+        // Drop must return immediately without running the 600ms retry sleep loop inline.
+        let started = Instant::now();
+        drop(session);
+        let drop_elapsed = started.elapsed();
+        assert!(
+            drop_elapsed < Duration::from_millis(200),
+            "Drop blocked for {drop_elapsed:?}; cleanup must run off Drop on background worker"
+        );
+
+        // Wait for the background worker's attempt while locked, then release lock and verify
+        // a sweep reclaims it immediately (because `.dimo-runtime-owner` is marked dead).
+        flush_cleanup_worker_for_tests();
+        assert!(path.is_dir());
+        drop(lock);
+        assert_eq!(sweep_agent_runtime_temp(&parent), 1);
+        assert!(!path.exists());
     }
 }

@@ -1,4 +1,100 @@
+use std::hash::{Hash, Hasher};
+
 use super::*;
+
+const ACP_BIND_AUTH_STATUS_TIMEOUT: Duration = Duration::from_millis(1_500);
+const AUTH_STATUS_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_AUTH_STATUS_CACHE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AuthStatusCacheKey {
+    agent_id: String,
+    program: PathBuf,
+    env_fingerprint: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAuthObservation {
+    observed_at: Instant,
+    observation: crate::AuthenticationObservation,
+}
+
+fn auth_status_cache()
+-> &'static std::sync::Mutex<HashMap<AuthStatusCacheKey, CachedAuthObservation>> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<AuthStatusCacheKey, CachedAuthObservation>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn auth_status_cache_key(snapshot: &ManagedAgentConnectionSnapshot) -> AuthStatusCacheKey {
+    let mut pairs: Vec<(&str, &str)> = snapshot
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .chain(
+            snapshot
+                .launch_lock
+                .env
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .collect();
+    pairs.sort_unstable();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    pairs.hash(&mut hasher);
+    AuthStatusCacheKey {
+        agent_id: snapshot.agent_id.as_str().to_string(),
+        program: snapshot.launch_lock.absolute_acp_program.clone(),
+        env_fingerprint: hasher.finish(),
+    }
+}
+
+fn lookup_cached_auth_status(
+    key: &AuthStatusCacheKey,
+    now: Instant,
+) -> Option<crate::AuthenticationObservation> {
+    let mut cache = auth_status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match cache.get(key) {
+        Some(entry) if now.saturating_duration_since(entry.observed_at) < AUTH_STATUS_CACHE_TTL => {
+            Some(entry.observation.clone())
+        }
+        Some(_) => {
+            cache.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn store_cached_auth_status(
+    key: AuthStatusCacheKey,
+    observation: &crate::AuthenticationObservation,
+    now: Instant,
+) {
+    if observation.state != crate::AuthenticationObservationState::Authenticated {
+        return;
+    }
+    let mut cache = auth_status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_AUTH_STATUS_CACHE_ENTRIES && !cache.contains_key(&key) {
+        cache.retain(|_, entry| {
+            now.saturating_duration_since(entry.observed_at) < AUTH_STATUS_CACHE_TTL
+        });
+        if cache.len() >= MAX_AUTH_STATUS_CACHE_ENTRIES {
+            cache.clear();
+        }
+    }
+    cache.insert(
+        key,
+        CachedAuthObservation {
+            observed_at: now,
+            observation: observation.clone(),
+        },
+    );
+}
 
 impl AgentConnectionRunner {
     pub(in crate::manager) async fn run_acp_session(
@@ -51,14 +147,29 @@ impl AgentConnectionRunner {
         if capability_snapshot.steering {
             capability_snapshot.delivery_channel = crate::conversation::DeliveryChannel::Native;
         }
-        capability_snapshot.authentication = AcpAuthStatusAdapter::observe_if_advertised(
-            &conn,
-            &raw_capabilities,
-            1,
-            Duration::from_secs(AUTH_STATUS_TIMEOUT_SECS),
-        )
-        .await
-        .map(Into::into);
+        capability_snapshot.authentication = if AcpAuthStatusAdapter::is_advertised(&raw_capabilities) {
+            let cache_key = auth_status_cache_key(&self.snapshot);
+            let now = Instant::now();
+            if let Some(cached) = lookup_cached_auth_status(&cache_key, now) {
+                Some(cached.into())
+            } else {
+                let auth_timeout = ACP_BIND_AUTH_STATUS_TIMEOUT
+                    .min(Duration::from_secs(AUTH_STATUS_TIMEOUT_SECS));
+                let observed = AcpAuthStatusAdapter::observe_if_advertised(
+                    &conn,
+                    &raw_capabilities,
+                    1,
+                    auth_timeout,
+                )
+                .await;
+                if let Some(ref obs) = observed {
+                    store_cached_auth_status(cache_key, obs, Instant::now());
+                }
+                observed.map(Into::into)
+            }
+        } else {
+            None
+        };
         *self.capabilities.write().await = capability_snapshot.clone();
         let supports_load_session = initialize_response.agent_capabilities.load_session;
         let supports_resume_session = initialize_response
@@ -495,5 +606,66 @@ impl AgentConnectionRunner {
         }
 
         Ok::<(), acp::Error>(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_snapshot(agent: &str, env_val: &str) -> ManagedAgentConnectionSnapshot {
+        let agent_id = AgentId::parse(agent).expect("agent id");
+        ManagedAgentConnectionSnapshot {
+            connection_id: AgentConnectionId::new(),
+            agent_id: agent_id.clone(),
+            launch_lock: SessionLaunchLock {
+                agent_id,
+                absolute_acp_program: PathBuf::from(format!("/managed/{agent}")),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                runtime_version: String::new(),
+                acp_version: String::new(),
+            },
+            workspace_id: uuid::Uuid::new_v4(),
+            working_dir: std::env::temp_dir(),
+            additional_directories: Vec::new(),
+            auto_approve_mode: AgentAutoApproveMode::default(),
+            env: HashMap::from([("DIMO_TEST_AUTH_SCOPE".to_string(), env_val.to_string())]),
+        }
+    }
+
+    #[test]
+    fn auth_status_cache_hits_for_authenticated_within_ttl_and_skips_unauthenticated() {
+        let now = Instant::now();
+        let snap_a = test_snapshot("grok", "scope-a");
+        let snap_b = test_snapshot("grok", "scope-b");
+        let key_a = auth_status_cache_key(&snap_a);
+        let key_b = auth_status_cache_key(&snap_b);
+        assert_ne!(key_a, key_b);
+
+        let authed = crate::AuthenticationObservation {
+            state: crate::AuthenticationObservationState::Authenticated,
+            method: crate::AuthenticationMethod::Account,
+            source: crate::AuthenticationSource::AcpAuthStatus,
+            observed_at: Utc::now(),
+            capability_generation: 1,
+            draft_revision: crate::AUTH_STATUS_DRAFT_REVISION,
+            diagnostic_code: None,
+        };
+        store_cached_auth_status(key_a.clone(), &authed, now);
+
+        assert_eq!(
+            lookup_cached_auth_status(&key_a, now + Duration::from_secs(10))
+                .map(|obs| obs.state),
+            Some(crate::AuthenticationObservationState::Authenticated)
+        );
+        assert!(lookup_cached_auth_status(&key_b, now).is_none());
+        // Expires cleanly after TTL.
+        assert!(lookup_cached_auth_status(&key_a, now + AUTH_STATUS_CACHE_TTL).is_none());
+
+        // Unauthenticated / degraded observations must never be cached.
+        let degraded = AcpAuthStatusAdapter::degraded(1, "auth_status_timeout");
+        store_cached_auth_status(key_b.clone(), &degraded, now);
+        assert!(lookup_cached_auth_status(&key_b, now).is_none());
     }
 }

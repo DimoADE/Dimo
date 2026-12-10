@@ -66,6 +66,11 @@ struct Args {
     exposure_mode: ExposureMode,
 }
 
+struct LaunchConfig {
+    args: Args,
+    parent_pid: Option<u32>,
+}
+
 /// Which tool groups this companion exposes (from `--features`).
 struct CompanionFeatures {
     delegation: bool,
@@ -303,7 +308,11 @@ fn ensure_operation_id(arguments: &mut Value, meta: Option<&Value>, request_id: 
     }
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args() -> Result<LaunchConfig, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(mut argv: impl Iterator<Item = String>) -> Result<LaunchConfig, String> {
     let mut parent_connection_id = None;
     let mut socket_path = None;
     let mut token = None;
@@ -314,8 +323,8 @@ fn parse_args() -> Result<Args, String> {
     let mut workspace_root = None;
     let mut product = None;
     let mut exposure_mode = None;
+    let mut parent_pid = None;
 
-    let mut argv = std::env::args().skip(1);
     while let Some(flag) = argv.next() {
         let mut take = || {
             argv.next()
@@ -337,9 +346,15 @@ fn parse_args() -> Result<Args, String> {
             }
             "--product" => product = Some(take()?),
             "--exposure-mode" => exposure_mode = Some(take()?),
-            // Accepted for forward-compat; parent death is detected via stdin EOF.
             "--parent-pid" => {
-                let _ = take()?;
+                let raw = take()?;
+                let parsed = raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --parent-pid value: {raw}"))?;
+                if parsed > 0 {
+                    parent_pid = Some(parsed);
+                }
             }
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -349,19 +364,22 @@ fn parse_args() -> Result<Args, String> {
     let mut parsed_features = CompanionFeatures::parse(features.as_deref());
     apply_product_feature_defaults(&resolved_product, &mut parsed_features);
 
-    Ok(Args {
-        parent_connection_id: parent_connection_id.unwrap_or_default(),
-        socket_path: socket_path.unwrap_or_default(),
-        token: token
-            .or_else(|| server_token.clone())
-            .ok_or("missing --token or --server-token")?,
-        features: parsed_features,
-        server_url,
-        server_token,
-        conversation_id: resolve_conversation_id(conversation_id),
-        workspace_root,
-        product: resolved_product,
-        exposure_mode: ExposureMode::resolve(exposure_mode.as_deref())?,
+    Ok(LaunchConfig {
+        args: Args {
+            parent_connection_id: parent_connection_id.unwrap_or_default(),
+            socket_path: socket_path.unwrap_or_default(),
+            token: token
+                .or_else(|| server_token.clone())
+                .ok_or("missing --token or --server-token")?,
+            features: parsed_features,
+            server_url,
+            server_token,
+            conversation_id: resolve_conversation_id(conversation_id),
+            workspace_root,
+            product: resolved_product,
+            exposure_mode: ExposureMode::resolve(exposure_mode.as_deref())?,
+        },
+        parent_pid,
     })
 }
 
@@ -2124,22 +2142,133 @@ async fn write_opt<W: AsyncWrite + Unpin>(
         && out.flush().await.is_ok()
 }
 
+/// Blocks on a background OS thread until `parent_pid` terminates.
+/// Returns `true` when the parent process has exited, or `false` if monitoring
+/// could not be established (e.g. `ERROR_ACCESS_DENIED`), in which case stdin
+/// EOF remains the shutdown trigger.
+fn wait_for_parent_exit(parent_pid: u32) -> bool {
+    if parent_pid == 0 || parent_pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        wait_for_parent_exit_windows(parent_pid)
+    }
+    #[cfg(unix)]
+    {
+        wait_for_parent_exit_unix(parent_pid)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = parent_pid;
+        false
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_parent_exit_windows(parent_pid: u32) -> bool {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    // SAFETY: Standard Win32 synchronization APIs on a PID owned by the host.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, parent_pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_ACCESS_DENIED);
+        }
+        let _ = WaitForSingleObject(handle, INFINITE);
+        let _ = CloseHandle(handle);
+        true
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_parent_exit_unix(parent_pid: u32) -> bool {
+    const EPERM: i32 = 1;
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn getppid() -> i32;
+    }
+    let Ok(target_pid) = i32::try_from(parent_pid) else {
+        return false;
+    };
+    if target_pid <= 0 {
+        return false;
+    }
+    // SAFETY: `getppid()` and `kill(pid, 0)` are POSIX liveness checks for positive pids.
+    let tracking_direct_parent = unsafe { getppid() } == target_pid;
+    loop {
+        if tracking_direct_parent && unsafe { getppid() } != target_pid {
+            return true;
+        }
+        let rc = unsafe { kill(target_pid, 0) };
+        if rc != 0 && std::io::Error::last_os_error().raw_os_error() != Some(EPERM) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn spawn_parent_watch(parent_pid: u32) -> Option<oneshot::Receiver<()>> {
+    let (tx, rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("dimo-mcp-parent-watch".to_string())
+        .spawn(move || {
+            if wait_for_parent_exit(parent_pid) {
+                let _ = tx.send(());
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     client::install_rustls_crypto_provider();
-    let args = match parse_args() {
-        Ok(args) => args,
+    let launch = match parse_args() {
+        Ok(launch) => launch,
         Err(err) => {
             eprintln!("dimo-mcp: {err}");
             std::process::exit(2);
         }
     };
-    let companion = Arc::new(Companion::new(args));
+    let mut parent_exit_rx = launch.parent_pid.and_then(spawn_parent_watch);
+    let companion = Arc::new(Companion::new(launch.args));
     let inflight: Arc<Inflight> = Arc::new(Inflight::default());
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut exited_from_parent_watch = false;
+    loop {
+        let next_line = tokio::select! {
+            biased;
+            _ = async {
+                if let Some(rx) = parent_exit_rx.as_mut() {
+                    let _ = rx.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                exited_from_parent_watch = true;
+                break;
+            }
+            line = lines.next_line() => line,
+        };
+        let Ok(Some(line)) = next_line else {
+            break;
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -2182,12 +2311,78 @@ async fn main() {
         }
     }
 
-    // Parent gone (stdin EOF): drain in-flight calls so no delegation is orphaned.
+    // Parent gone (stdin EOF or parent PID exited): drain in-flight calls so no delegation is orphaned.
     for entry in inflight.drain().await {
         let _ = entry.cancel.send(());
         if let Some(handle) = entry.external_handle {
             companion.send_broker_cancel(handle).await;
         }
+    }
+    if exited_from_parent_watch {
+        // Exit explicitly so a blocked `tokio::io::stdin()` reader thread on
+        // Windows cannot hold the process alive after the parent has died.
+        std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod parent_watch_tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_records_parent_pid_and_rejects_invalid_values() {
+        let args = parse_args_from(
+            [
+                "--token",
+                "tok-1",
+                "--parent-pid",
+                "4242",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .expect("valid args");
+        assert_eq!(args.parent_pid, Some(4242));
+
+        let zero = parse_args_from(
+            ["--token", "tok-1", "--parent-pid", "0"]
+                .into_iter()
+                .map(String::from),
+        )
+        .expect("zero parent-pid treated as disabled");
+        assert_eq!(zero.parent_pid, None);
+
+        let err = parse_args_from(
+            ["--token", "tok-1", "--parent-pid", "not-a-pid"]
+                .into_iter()
+                .map(String::from),
+        )
+        .err()
+        .expect("non-numeric parent-pid must fail");
+        assert!(err.contains("--parent-pid"), "{err}");
+    }
+
+    #[test]
+    fn wait_for_parent_exit_detects_terminated_child_process_and_missing_pid() {
+        assert!(!wait_for_parent_exit(0));
+        assert!(!wait_for_parent_exit(std::process::id()));
+        assert!(wait_for_parent_exit(u32::MAX));
+
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("spawn short-lived windows child");
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn short-lived unix child");
+
+        let child_pid = child.id();
+        let rx = spawn_parent_watch(child_pid).expect("spawn parent watch");
+        let _ = child.wait();
+        rx.blocking_recv()
+            .expect("parent watch must signal once watched process exits");
     }
 }
 
