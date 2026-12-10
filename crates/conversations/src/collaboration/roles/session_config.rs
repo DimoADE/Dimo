@@ -732,11 +732,7 @@ pub(crate) async fn insert_member_with(
     let member_id = Uuid::new_v4().to_string();
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let ins_outcome = async {
             sqlx::query(
                 r#"INSERT INTO collaboration_space_members
@@ -749,11 +745,11 @@ pub(crate) async fn insert_member_with(
             .bind(&nickname)
             .bind(kind)
             .bind(if visible { 1 } else { 0 })
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
             if kind == "agent" {
                 append_space_event_tx(
-                    &mut conn,
+                    &mut tx,
                     space_id,
                     "roster",
                     None,
@@ -770,7 +766,7 @@ pub(crate) async fn insert_member_with(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, ins_outcome).await?;
+        finish_tx(tx, ins_outcome).await?;
     }
     let conversation_id = match (kind, conversation_id) {
         ("agent", Some(conversation_id)) => {

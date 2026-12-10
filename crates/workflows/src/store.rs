@@ -520,7 +520,7 @@ pub(crate) struct PersistDerivedWorkflowRun<'a> {
 }
 
 pub(crate) struct ImmediateTx {
-    pub(crate) conn: sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    pub(crate) tx: sqlx::Transaction<'static, sqlx::Sqlite>,
     pub(crate) changes_at_start: i64,
 }
 
@@ -528,13 +528,13 @@ impl std::ops::Deref for ImmediateTx {
     type Target = SqliteConnection;
 
     fn deref(&self) -> &Self::Target {
-        &self.conn
+        &self.tx
     }
 }
 
 impl std::ops::DerefMut for ImmediateTx {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.conn
+        &mut self.tx
     }
 }
 
@@ -1061,13 +1061,12 @@ impl WorkflowStore {
     }
 
     pub(crate) async fn begin_immediate(&self) -> Result<ImmediateTx, WorkflowError> {
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let changes_at_start: i64 = sqlx::query_scalar("SELECT total_changes()")
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
         Ok(ImmediateTx {
-            conn,
+            tx,
             changes_at_start,
         })
     }
@@ -1080,21 +1079,18 @@ impl WorkflowStore {
         match result {
             Ok(value) => {
                 let wrote = sqlx::query_scalar::<_, i64>("SELECT total_changes()")
-                    .fetch_one(&mut *tx.conn)
+                    .fetch_one(&mut *tx.tx)
                     .await
                     .map(|changes_now| changes_now != tx.changes_at_start)
                     .unwrap_or(true);
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *tx.conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *tx.conn).await;
-                    return Err(error.into());
-                }
+                tx.tx.commit().await?;
                 if wrote {
                     crate::wake::notify_workflow_work();
                 }
                 Ok(value)
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *tx.conn).await;
+                let _ = tx.tx.rollback().await;
                 Err(error)
             }
         }

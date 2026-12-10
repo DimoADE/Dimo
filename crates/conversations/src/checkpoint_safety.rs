@@ -266,73 +266,60 @@ impl CheckpointRollbackSafety {
         let now_ts = Utc::now().timestamp();
         let expires_at = now_ts.saturating_add(ttl_secs.max(1));
 
-        let mut conn = pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(pool).await?;
 
-        let outcome: Result<(), RollbackSafetyError> = async {
-            // Reclaim any expired lease first.
-            sqlx::query("DELETE FROM workspace_leases WHERE workspace_id = ? AND expires_at <= ?")
-                .bind(&ws_key)
-                .bind(now_ts)
-                .execute(&mut *conn)
-                .await?;
+        // Reclaim any expired lease first.
+        sqlx::query("DELETE FROM workspace_leases WHERE workspace_id = ? AND expires_at <= ?")
+            .bind(&ws_key)
+            .bind(now_ts)
+            .execute(&mut *tx)
+            .await?;
 
-            if let Some(row) = sqlx::query(
-                "SELECT lease_holder, expires_at FROM workspace_leases WHERE workspace_id = ?",
+        if let Some(row) = sqlx::query(
+            "SELECT lease_holder, expires_at FROM workspace_leases WHERE workspace_id = ?",
+        )
+        .bind(&ws_key)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            let existing_holder: String = row.try_get("lease_holder")?;
+            let existing_expires: i64 = row.try_get("expires_at")?;
+            if existing_holder != holder {
+                return Err(RollbackSafetyError::WorkspaceLocked {
+                    workspace_id,
+                    holder: existing_holder,
+                    expires_at: existing_expires,
+                });
+            }
+            sqlx::query(
+                "UPDATE workspace_leases SET acquired_at = ?, expires_at = ? WHERE workspace_id = ?",
+            )
+            .bind(now_ts)
+            .bind(expires_at)
+            .bind(&ws_key)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO workspace_leases (workspace_id, lease_holder, acquired_at, expires_at) \
+                 VALUES (?, ?, ?, ?)",
             )
             .bind(&ws_key)
-            .fetch_optional(&mut *conn)
-            .await?
-            {
-                let existing_holder: String = row.try_get("lease_holder")?;
-                let existing_expires: i64 = row.try_get("expires_at")?;
-                if existing_holder != holder {
-                    return Err(RollbackSafetyError::WorkspaceLocked {
-                        workspace_id,
-                        holder: existing_holder,
-                        expires_at: existing_expires,
-                    });
-                }
-                sqlx::query(
-                    "UPDATE workspace_leases SET acquired_at = ?, expires_at = ? WHERE workspace_id = ?",
-                )
-                .bind(now_ts)
-                .bind(expires_at)
-                .bind(&ws_key)
-                .execute(&mut *conn)
-                .await?;
-            } else {
-                sqlx::query(
-                    "INSERT INTO workspace_leases (workspace_id, lease_holder, acquired_at, expires_at) \
-                     VALUES (?, ?, ?, ?)",
-                )
-                .bind(&ws_key)
-                .bind(holder)
-                .bind(now_ts)
-                .bind(expires_at)
-                .execute(&mut *conn)
-                .await?;
-            }
-            Ok(())
+            .bind(holder)
+            .bind(now_ts)
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await?;
         }
-        .await;
 
-        match outcome {
-            Ok(()) => {
-                sqlx::query("COMMIT").execute(&mut *conn).await?;
-                Ok(WorkspaceRollbackLeaseGuard {
-                    pool: pool.clone(),
-                    workspace_id,
-                    lease_holder: holder.to_string(),
-                    expires_at,
-                    released: false,
-                })
-            }
-            Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                Err(err)
-            }
-        }
+        tx.commit().await?;
+        Ok(WorkspaceRollbackLeaseGuard {
+            pool: pool.clone(),
+            workspace_id,
+            lease_holder: holder.to_string(),
+            expires_at,
+            released: false,
+        })
     }
 
     /// Release a workspace rollback lease held by `lease_holder`.

@@ -117,6 +117,7 @@ impl ServerBootstrapConfig {
 }
 
 pub struct HeadlessServer {
+    db: db::DBService,
     pool: SqlitePool,
     data_dir: PathBuf,
     runtime: ServerRuntime<SqliteConversationRepository>,
@@ -141,6 +142,7 @@ pub struct HeadlessServer {
     startup_recovery_task: Option<JoinHandle<()>>,
     plugin_startup_task: Option<JoinHandle<()>>,
     backfill_task: Option<JoinHandle<()>>,
+    wal_checkpoint_task: Option<JoinHandle<()>>,
     developer_link_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
     web_service_autostart_task: Option<JoinHandle<()>>,
     settings_watcher: Option<crate::desktop::settings_watcher::SettingsWatcherHandle>,
@@ -889,7 +891,52 @@ impl HeadlessServer {
             runtime = runtime.with_desktop(desktop);
         }
 
+        let wal_checkpoint_task = {
+            let pool = pool.clone();
+            let shutdown = Arc::clone(&shutdown_notify);
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(60));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Skip the immediate first tick so startup does not contend on WritePool.
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = interval.tick() => {
+                            match sqlx::query_as::<_, (i64, i64, i64)>(
+                                "PRAGMA wal_checkpoint(PASSIVE)",
+                            )
+                            .fetch_one(&pool)
+                            .await
+                            {
+                                Ok((busy, log, checkpointed)) => {
+                                    if busy != 0 && log > 0 {
+                                        tracing::debug!(
+                                            busy,
+                                            log_frames = log,
+                                            checkpointed_frames = checkpointed,
+                                            "periodic passive WAL checkpoint left frames uncheckpointed"
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    if pool.is_closed() {
+                                        break;
+                                    }
+                                    tracing::warn!(
+                                        %error,
+                                        "periodic passive WAL checkpoint failed"
+                                    );
+                                }
+                            }
+                        }
+                        _ = shutdown.notified() => break,
+                    }
+                }
+            })
+        };
+        let db = deployment.db().clone();
         Ok(Self {
+            db,
             pool,
             data_dir: config.data_dir,
             runtime,
@@ -914,6 +961,7 @@ impl HeadlessServer {
             startup_recovery_task,
             plugin_startup_task,
             backfill_task,
+            wal_checkpoint_task: Some(wal_checkpoint_task),
             developer_link_slot,
             web_service_autostart_task,
             settings_watcher,
@@ -1036,6 +1084,8 @@ impl HeadlessServer {
             .with_graceful_shutdown(combined_shutdown)
             .await;
 
+        self.shutdown_notify.notify_waiters();
+
         // 1. Stop file watchers before tearing down background tasks & SQLite.
         self.bots.stop_all_watchers();
         if let Some(mut watcher) = self.settings_watcher.take() {
@@ -1064,6 +1114,7 @@ impl HeadlessServer {
             self.idle_recycle_task.take(),
             self.local_discovery_task.take(),
             self.backfill_task.take(),
+            self.wal_checkpoint_task.take(),
             developer_link_task,
             self.web_service_autostart_task.take(),
         ]
@@ -1114,12 +1165,44 @@ impl HeadlessServer {
             crate::desktop::kill_companion_processes_on_exit();
         }
 
-        // 6. Now that all background writers & plugin workers have stopped, checkpoint WAL cleanly.
-        let _ = tokio::time::timeout(
+        // 6. Close ReadPool BEFORE WAL truncation so idle read connections do not
+        //    block `PRAGMA wal_checkpoint(TRUNCATE)`.
+        if tokio::time::timeout(Duration::from_secs(1), self.db.close_reader())
+            .await
+            .is_err()
+        {
+            tracing::warn!("timed out closing SQLite ReadPool before shutdown WAL checkpoint");
+        }
+        match tokio::time::timeout(
             Duration::from_secs(2),
-            sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&self.pool),
+            sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(&self.pool),
         )
-        .await;
+        .await
+        {
+            Ok(Ok((busy, log, checkpointed))) => {
+                if busy != 0 {
+                    tracing::warn!(
+                        busy,
+                        log_frames = log,
+                        checkpointed_frames = checkpointed,
+                        "shutdown WAL checkpoint(TRUNCATE) was blocked by active reader(s)"
+                    );
+                } else {
+                    tracing::debug!(
+                        log_frames = log,
+                        checkpointed_frames = checkpointed,
+                        "shutdown WAL checkpoint(TRUNCATE) completed"
+                    );
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "shutdown WAL checkpoint(TRUNCATE) failed");
+            }
+            Err(_) => {
+                tracing::warn!("shutdown WAL checkpoint(TRUNCATE) timed out");
+            }
+        }
 
         // 7. Close SQLite pool and apply any pending staged backup restore cleanly.
         let has_pending_restore = self
@@ -1390,6 +1473,7 @@ impl Drop for HeadlessServer {
             self.idle_recycle_task.take(),
             self.local_discovery_task.take(),
             self.backfill_task.take(),
+            self.wal_checkpoint_task.take(),
             self.agent_event_task.take(),
             self.catalog_event_task.take(),
             self.bot_event_bridge_task.take(),

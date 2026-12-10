@@ -59,11 +59,7 @@ pub async fn create_collaboration_space(
         .is_some();
     let space_id = operation_id.to_string();
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let create_outcome = async {
         sqlx::query(
             r#"INSERT INTO collaboration_spaces
@@ -75,10 +71,10 @@ pub async fn create_collaboration_space(
         .bind(&name)
         .bind(caller_id.to_string())
         .bind(&stamp)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             &space_id,
             "space",
             None,
@@ -89,8 +85,7 @@ pub async fn create_collaboration_space(
         Ok::<(), CollaborationError>(())
     }
     .await;
-    finish_tx(&mut conn, create_outcome).await?;
-    drop(conn);
+    finish_tx(tx, create_outcome).await?;
     let mut lead_member_id = None;
     let creator_display_name: Option<String>;
     if is_collab_bot {
@@ -187,11 +182,7 @@ pub async fn create_workspace_space(
     }
     let space_id = operation_id.to_string();
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let create_outcome = async {
         sqlx::query(
             r#"INSERT INTO collaboration_spaces
@@ -202,10 +193,10 @@ pub async fn create_workspace_space(
         .bind(workspace_id.to_string())
         .bind(&name)
         .bind(&stamp)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             &space_id,
             "space",
             None,
@@ -216,8 +207,7 @@ pub async fn create_workspace_space(
         Ok::<(), CollaborationError>(())
     }
     .await;
-    finish_tx(&mut conn, create_outcome).await?;
-    drop(conn);
+    finish_tx(tx, create_outcome).await?;
     let _ = insert_group_created_event(pool, &space_id, None, true, &name).await;
     let record = SpaceRecord {
         space_id,
@@ -245,11 +235,7 @@ pub async fn rename_workspace_space(
 ) -> Result<SpaceRecord, CollaborationError> {
     let name = require_name(name)?;
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
         let updated = sqlx::query(
             r#"UPDATE collaboration_spaces
@@ -258,13 +244,13 @@ pub async fn rename_workspace_space(
         )
         .bind(&name)
         .bind(space_id)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {
             return Err(CollaborationError::new("not_found", "space was not found"));
         }
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             "space",
             None,
@@ -275,8 +261,7 @@ pub async fn rename_workspace_space(
         Ok(())
     }
     .await;
-    finish_tx(&mut conn, outcome).await?;
-    drop(conn);
+    finish_tx(tx, outcome).await?;
     load_space_record(pool, space_id).await
 }
 
@@ -309,11 +294,7 @@ pub async fn set_space_lead(
         }
     }
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
         sqlx::query(
             r#"UPDATE collaboration_spaces
@@ -322,10 +303,10 @@ pub async fn set_space_lead(
         )
         .bind(lead.as_deref())
         .bind(space_id)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
         append_space_event_tx(
-            &mut conn,
+            &mut tx,
             space_id,
             "roster",
             None,
@@ -336,8 +317,7 @@ pub async fn set_space_lead(
         Ok(())
     }
     .await;
-    finish_tx(&mut conn, outcome).await?;
-    drop(conn);
+    finish_tx(tx, outcome).await?;
     load_space_record(pool, space_id).await
 }
 

@@ -752,141 +752,122 @@ impl ServerAuth for SqliteServerAuth {
             &request.pairing_token,
         ));
         let now = self.now();
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
-            .await?;
-        let result = async {
-            let Some(row) = sqlx::query(
-                "SELECT id, scopes_json, expires_at_unix, redeemed_at_unix
-                 FROM server_pairing_challenges
-                 WHERE token_hash = ?
-                 LIMIT 1",
-            )
-            .bind(digest.as_bytes().as_slice())
-            .fetch_optional(&mut *connection)
-            .await?
-            else {
-                return Err(AuthStoreError::InvalidPairing);
-            };
-            if row.try_get::<Option<i64>, _>("redeemed_at_unix")?.is_some() {
-                return Err(AuthStoreError::PairingRedeemed);
-            }
-            if row.try_get::<i64, _>("expires_at_unix")? <= now {
-                return Err(AuthStoreError::PairingExpired);
-            }
-            let pairing_id: String = row.try_get("id")?;
-            let scopes: Vec<String> =
-                serde_json::from_str(row.try_get("scopes_json")?).map_err(|error| {
-                    sqlx::Error::Protocol(format!("invalid pairing scopes: {error}"))
-                })?;
-            let preset = infer_preset(&scopes);
-            let client_kind = request
-                .client_kind
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| infer_client_kind(device_name, preset, None, false));
-            let canonical_pubkey = match request.public_key_ed25519.as_deref() {
-                Some(raw) => Some(parse_ed25519_public_key(raw)?.1),
-                None => None,
-            };
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
+        let Some(row) = sqlx::query(
+            "SELECT id, scopes_json, expires_at_unix, redeemed_at_unix
+             FROM server_pairing_challenges
+             WHERE token_hash = ?
+             LIMIT 1",
+        )
+        .bind(digest.as_bytes().as_slice())
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(AuthStoreError::InvalidPairing);
+        };
+        if row.try_get::<Option<i64>, _>("redeemed_at_unix")?.is_some() {
+            return Err(AuthStoreError::PairingRedeemed);
+        }
+        if row.try_get::<i64, _>("expires_at_unix")? <= now {
+            return Err(AuthStoreError::PairingExpired);
+        }
+        let pairing_id: String = row.try_get("id")?;
+        let scopes: Vec<String> =
+            serde_json::from_str(row.try_get("scopes_json")?).map_err(|error| {
+                sqlx::Error::Protocol(format!("invalid pairing scopes: {error}"))
+            })?;
+        let preset = infer_preset(&scopes);
+        let client_kind = request
+            .client_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| infer_client_kind(device_name, preset, None, false));
+        let canonical_pubkey = match request.public_key_ed25519.as_deref() {
+            Some(raw) => Some(parse_ed25519_public_key(raw)?.1),
+            None => None,
+        };
 
-            if client_kind == "mobile"
-                && !request.replace_existing_mobile
-                && let Some((existing_device_id, existing_device_name)) =
-                    find_conflicting_mobile_device(
-                        &mut connection,
-                        device_name,
-                        canonical_pubkey.as_deref(),
-                    )
+        if client_kind == "mobile"
+            && !request.replace_existing_mobile
+            && let Some((existing_device_id, existing_device_name)) =
+                find_conflicting_mobile_device(&mut tx, device_name, canonical_pubkey.as_deref())
                     .await?
-            {
-                return Err(AuthStoreError::MobileDeviceConflict {
-                    existing_device_id,
-                    existing_device_name,
-                });
-            }
-
-            let claimed = sqlx::query(
-                "UPDATE server_pairing_challenges
-                 SET redeemed_at_unix = ?
-                 WHERE id = ? AND redeemed_at_unix IS NULL AND expires_at_unix > ?",
-            )
-            .bind(now)
-            .bind(&pairing_id)
-            .bind(now)
-            .execute(&mut *connection)
-            .await?;
-            if claimed.rows_affected() != 1 {
-                return Err(AuthStoreError::PairingRedeemed);
-            }
-
-            let device_id = DeviceId::new();
-            let access_token = format!(
-                "vbx_device_{}{}",
-                Uuid::new_v4().simple(),
-                Uuid::new_v4().simple()
-            );
-            let device_digest = TokenDigest::from_secret(&access_token);
-            if client_kind == "mobile" {
-                revoke_all_active_mobile_devices(&mut connection, now).await?;
-            } else if let Some(ref pubkey) = canonical_pubkey {
-                sqlx::query(
-                    "UPDATE server_device_credentials
-                     SET revoked_at_unix = ?
-                     WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
-                )
-                .bind(now)
-                .bind(pubkey)
-                .execute(&mut *connection)
-                .await?;
-            }
-            sqlx::query(
-                "INSERT INTO server_device_credentials
-                 (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
-                  last_connected_at_unix, public_key_ed25519)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(device_id.to_string())
-            .bind(device_digest.as_bytes().as_slice())
-            .bind(device_name)
-            .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
-            .bind(now)
-            .bind(&client_kind)
-            .bind(now)
-            .bind(canonical_pubkey)
-            .execute(&mut *connection)
-            .await?;
-            sqlx::query(
-                "INSERT INTO server_auth_audit_events
-                 (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
-                  occurred_at_unix)
-                 VALUES (?, 'pairing_redeemed', NULL, NULL, ?, 'succeeded', ?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(device_id.to_string())
-            .bind(now)
-            .execute(&mut *connection)
-            .await?;
-            Ok(DeviceCredential {
-                device_id,
-                access_token,
-                scopes,
-            })
+        {
+            return Err(AuthStoreError::MobileDeviceConflict {
+                existing_device_id,
+                existing_device_name,
+            });
         }
-        .await;
-        match result {
-            Ok(credential) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(credential)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
+
+        let claimed = sqlx::query(
+            "UPDATE server_pairing_challenges
+             SET redeemed_at_unix = ?
+             WHERE id = ? AND redeemed_at_unix IS NULL AND expires_at_unix > ?",
+        )
+        .bind(now)
+        .bind(&pairing_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() != 1 {
+            return Err(AuthStoreError::PairingRedeemed);
         }
+
+        let device_id = DeviceId::new();
+        let access_token = format!(
+            "vbx_device_{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let device_digest = TokenDigest::from_secret(&access_token);
+        if client_kind == "mobile" {
+            revoke_all_active_mobile_devices(&mut tx, now).await?;
+        } else if let Some(ref pubkey) = canonical_pubkey {
+            sqlx::query(
+                "UPDATE server_device_credentials
+                 SET revoked_at_unix = ?
+                 WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
+            )
+            .bind(now)
+            .bind(pubkey)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO server_device_credentials
+             (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
+              last_connected_at_unix, public_key_ed25519)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(device_id.to_string())
+        .bind(device_digest.as_bytes().as_slice())
+        .bind(device_name)
+        .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
+        .bind(now)
+        .bind(&client_kind)
+        .bind(now)
+        .bind(canonical_pubkey)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO server_auth_audit_events
+             (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
+              occurred_at_unix)
+             VALUES (?, 'pairing_redeemed', NULL, NULL, ?, 'succeeded', ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(device_id.to_string())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(DeviceCredential {
+            device_id,
+            access_token,
+            scopes,
+        })
     }
 
     async fn revoke_device(
@@ -1096,90 +1077,74 @@ impl ServerAuth for SqliteServerAuth {
             );
             let device_digest = TokenDigest::from_secret(&access_token);
 
-            let mut connection = self.pool.acquire().await?;
-            sqlx::query("BEGIN IMMEDIATE")
-                .execute(&mut *connection)
-                .await?;
-            let tx_result: Result<(), AuthStoreError> = async {
-                if client_kind == "mobile" {
-                    revoke_all_active_mobile_devices(&mut connection, now).await?;
-                } else if let Some(ref pubkey) = canonical_pubkey {
-                    sqlx::query(
-                        "UPDATE server_device_credentials
-                         SET revoked_at_unix = ?
-                         WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
-                    )
-                    .bind(now)
-                    .bind(pubkey)
-                    .execute(&mut *connection)
-                    .await?;
-                }
-
+            let mut tx = db::begin_immediate_tx(&self.pool).await?;
+            if client_kind == "mobile" {
+                revoke_all_active_mobile_devices(&mut tx, now).await?;
+            } else if let Some(ref pubkey) = canonical_pubkey {
                 sqlx::query(
-                    "INSERT INTO server_device_credentials
-                     (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
-                      last_ip, last_connected_at_unix, public_key_ed25519)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "UPDATE server_device_credentials
+                     SET revoked_at_unix = ?
+                     WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
                 )
-                .bind(device_id.to_string())
-                .bind(device_digest.as_bytes().as_slice())
-                .bind(device_name)
-                .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
                 .bind(now)
-                .bind(&client_kind)
-                .bind(ip_address)
-                .bind(now)
-                .bind(&canonical_pubkey)
-                .execute(&mut *connection)
+                .bind(pubkey)
+                .execute(&mut *tx)
                 .await?;
-
-                sqlx::query(
-                    "INSERT INTO server_device_connect_requests
-                     (id, device_name, client_kind, ip_address, public_key_ed25519, sas_code,
-                      status, created_at_unix, expires_at_unix, responded_at_unix,
-                      account_display_name, issued_device_id)
-                     VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)",
-                )
-                .bind(&request_id_str)
-                .bind(device_name)
-                .bind(&client_kind)
-                .bind(ip_address)
-                .bind(&canonical_pubkey)
-                .bind(&sas_code)
-                .bind(now)
-                .bind(expires_at)
-                .bind(now)
-                .bind(account_display_name)
-                .bind(device_id.to_string())
-                .execute(&mut *connection)
-                .await?;
-
-                sqlx::query(
-                    "INSERT INTO server_auth_audit_events
-                     (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
-                      occurred_at_unix)
-                     VALUES (?, 'pairing_redeemed', ?, NULL, ?, 'succeeded', ?)",
-                )
-                .bind(Uuid::new_v4().to_string())
-                .bind(&owner.credential_id)
-                .bind(device_id.to_string())
-                .bind(now)
-                .execute(&mut *connection)
-                .await?;
-
-                Ok(())
             }
-            .await;
 
-            match tx_result {
-                Ok(()) => {
-                    sqlx::query("COMMIT").execute(&mut *connection).await?;
-                }
-                Err(error) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                    return Err(error);
-                }
-            }
+            sqlx::query(
+                "INSERT INTO server_device_credentials
+                 (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
+                  last_ip, last_connected_at_unix, public_key_ed25519)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(device_id.to_string())
+            .bind(device_digest.as_bytes().as_slice())
+            .bind(device_name)
+            .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
+            .bind(now)
+            .bind(&client_kind)
+            .bind(ip_address)
+            .bind(now)
+            .bind(&canonical_pubkey)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO server_device_connect_requests
+                 (id, device_name, client_kind, ip_address, public_key_ed25519, sas_code,
+                  status, created_at_unix, expires_at_unix, responded_at_unix,
+                  account_display_name, issued_device_id)
+                 VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)",
+            )
+            .bind(&request_id_str)
+            .bind(device_name)
+            .bind(&client_kind)
+            .bind(ip_address)
+            .bind(&canonical_pubkey)
+            .bind(&sas_code)
+            .bind(now)
+            .bind(expires_at)
+            .bind(now)
+            .bind(account_display_name)
+            .bind(device_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO server_auth_audit_events
+                 (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
+                  occurred_at_unix)
+                 VALUES (?, 'pairing_redeemed', ?, NULL, ?, 'succeeded', ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&owner.credential_id)
+            .bind(device_id.to_string())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
 
             return Ok(PollDeviceConnectResponse {
                 request_id,
@@ -1249,76 +1214,56 @@ impl ServerAuth for SqliteServerAuth {
         let now = self.now();
         let id_str = request_id.to_string();
 
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
-            .await?;
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
 
-        let tx_result: Result<
-            (String, DeviceConnectRequestStatus, i64, Option<DeviceCredential>),
-            AuthStoreError,
-        > = async {
-            let Some(row) = sqlx::query(
-                "SELECT sas_code, status, issued_credential_json, expires_at_unix
-                 FROM server_device_connect_requests
-                 WHERE id = ?
-                 LIMIT 1",
-            )
-            .bind(&id_str)
-            .fetch_optional(&mut *connection)
-            .await?
-            else {
-                return Err(AuthStoreError::InvalidPairing);
-            };
+        let Some(row) = sqlx::query(
+            "SELECT sas_code, status, issued_credential_json, expires_at_unix
+             FROM server_device_connect_requests
+             WHERE id = ?
+             LIMIT 1",
+        )
+        .bind(&id_str)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(AuthStoreError::InvalidPairing);
+        };
 
-            let sas_code: String = row.try_get("sas_code")?;
-            let raw_status: String = row.try_get("status")?;
-            let expires_at_unix: i64 = row.try_get("expires_at_unix")?;
-            let issued_json: Option<String> = row.try_get("issued_credential_json")?;
+        let sas_code: String = row.try_get("sas_code")?;
+        let raw_status: String = row.try_get("status")?;
+        let expires_at_unix: i64 = row.try_get("expires_at_unix")?;
+        let issued_json: Option<String> = row.try_get("issued_credential_json")?;
 
-            let status = match raw_status.as_str() {
-                "approved" => DeviceConnectRequestStatus::Approved,
-                "rejected" => DeviceConnectRequestStatus::Rejected,
-                _ if expires_at_unix <= now => DeviceConnectRequestStatus::Expired,
-                _ => DeviceConnectRequestStatus::Pending,
-            };
+        let status = match raw_status.as_str() {
+            "approved" => DeviceConnectRequestStatus::Approved,
+            "rejected" => DeviceConnectRequestStatus::Rejected,
+            _ if expires_at_unix <= now => DeviceConnectRequestStatus::Expired,
+            _ => DeviceConnectRequestStatus::Pending,
+        };
 
-            let credential = if status == DeviceConnectRequestStatus::Approved {
-                if let Some(json_str) = issued_json {
-                    let updated = sqlx::query(
-                        "UPDATE server_device_connect_requests
-                         SET issued_credential_json = NULL
-                         WHERE id = ? AND status = 'approved' AND issued_credential_json IS NOT NULL",
-                    )
-                    .bind(&id_str)
-                    .execute(&mut *connection)
-                    .await?;
-                    if updated.rows_affected() == 1 {
-                        serde_json::from_str::<DeviceCredential>(&json_str).ok()
-                    } else {
-                        None
-                    }
+        let credential = if status == DeviceConnectRequestStatus::Approved {
+            if let Some(json_str) = issued_json {
+                let updated = sqlx::query(
+                    "UPDATE server_device_connect_requests
+                     SET issued_credential_json = NULL
+                     WHERE id = ? AND status = 'approved' AND issued_credential_json IS NOT NULL",
+                )
+                .bind(&id_str)
+                .execute(&mut *tx)
+                .await?;
+                if updated.rows_affected() == 1 {
+                    serde_json::from_str::<DeviceCredential>(&json_str).ok()
                 } else {
                     None
                 }
             } else {
                 None
-            };
-
-            Ok((sas_code, status, expires_at_unix, credential))
-        }
-        .await;
-
-        let (sas_code, status, expires_at_unix, credential) = match tx_result {
-            Ok(values) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                values
             }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                return Err(error);
-            }
+        } else {
+            None
         };
+
+        tx.commit().await?;
 
         Ok(PollDeviceConnectResponse {
             request_id,
@@ -1434,143 +1379,127 @@ impl ServerAuth for SqliteServerAuth {
             return Ok(());
         }
 
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
-            .await?;
-        let result: Result<(), AuthStoreError> = async {
-            let Some(row) = sqlx::query(
-                "SELECT device_name, client_kind, ip_address, public_key_ed25519, status, expires_at_unix
-                 FROM server_device_connect_requests
-                 WHERE id = ?
-                 LIMIT 1",
-            )
-            .bind(&id_str)
-            .fetch_optional(&mut *connection)
-            .await?
-            else {
-                return Err(AuthStoreError::InvalidPairing);
-            };
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
+        let Some(row) = sqlx::query(
+            "SELECT device_name, client_kind, ip_address, public_key_ed25519, status, expires_at_unix
+             FROM server_device_connect_requests
+             WHERE id = ?
+             LIMIT 1",
+        )
+        .bind(&id_str)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(AuthStoreError::InvalidPairing);
+        };
 
-            let status: String = row.try_get("status")?;
-            let expires_at_unix: i64 = row.try_get("expires_at_unix")?;
-            if status != "pending" {
-                return Err(AuthStoreError::PairingRedeemed);
-            }
-            if expires_at_unix <= now {
-                return Err(AuthStoreError::PairingExpired);
-            }
-
-            let device_name: String = row.try_get("device_name")?;
-            let client_kind: String = row.try_get("client_kind")?;
-            let ip_address: Option<String> = row.try_get("ip_address")?;
-            let public_key_ed25519: Option<String> = row.try_get("public_key_ed25519")?;
-
-            let preset = if client_kind == "mobile" {
-                DevicePermissionPreset::Companion
-            } else {
-                DevicePermissionPreset::Workstation
-            };
-            let scopes = resolve_pairing_scopes(
-                &actor.scopes,
-                CreatePairingRequest {
-                    preset: Some(preset),
-                    requested_scopes: Vec::new(),
-                    ttl_seconds: None,
-                },
-            )?;
-            let device_id = DeviceId::new();
-            let access_token = format!(
-                "vbx_device_{}{}",
-                Uuid::new_v4().simple(),
-                Uuid::new_v4().simple()
-            );
-            let device_digest = TokenDigest::from_secret(&access_token);
-
-            if client_kind == "mobile" {
-                revoke_all_active_mobile_devices(&mut connection, now).await?;
-            } else if let Some(ref pubkey) = public_key_ed25519 {
-                sqlx::query(
-                    "UPDATE server_device_credentials
-                     SET revoked_at_unix = ?
-                     WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
-                )
-                .bind(now)
-                .bind(pubkey)
-                .execute(&mut *connection)
-                .await?;
-            }
-
-            sqlx::query(
-                "INSERT INTO server_device_credentials
-                 (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
-                  last_ip, last_connected_at_unix, public_key_ed25519)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(device_id.to_string())
-            .bind(device_digest.as_bytes().as_slice())
-            .bind(&device_name)
-            .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
-            .bind(now)
-            .bind(&client_kind)
-            .bind(ip_address)
-            .bind(now)
-            .bind(&public_key_ed25519)
-            .execute(&mut *connection)
-            .await?;
-
-            let credential = DeviceCredential {
-                device_id,
-                access_token,
-                scopes,
-            };
-            let credential_json =
-                serde_json::to_string(&credential).expect("credential serializes");
-
-            let claimed = sqlx::query(
-                "UPDATE server_device_connect_requests
-                 SET status = 'approved', issued_credential_json = ?, responded_at_unix = ?,
-                     issued_device_id = ?
-                 WHERE id = ? AND status = 'pending'",
-            )
-            .bind(credential_json)
-            .bind(now)
-            .bind(device_id.to_string())
-            .bind(&id_str)
-            .execute(&mut *connection)
-            .await?;
-            if claimed.rows_affected() != 1 {
-                return Err(AuthStoreError::PairingRedeemed);
-            }
-
-            sqlx::query(
-                "INSERT INTO server_auth_audit_events
-                 (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
-                  occurred_at_unix)
-                 VALUES (?, 'pairing_redeemed', ?, ?, ?, 'succeeded', ?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(&actor.credential_id)
-            .bind(actor.device_id.map(|id| id.to_string()))
-            .bind(device_id.to_string())
-            .bind(now)
-            .execute(&mut *connection)
-            .await?;
-
-            Ok(())
+        let status: String = row.try_get("status")?;
+        let expires_at_unix: i64 = row.try_get("expires_at_unix")?;
+        if status != "pending" {
+            return Err(AuthStoreError::PairingRedeemed);
         }
-        .await;
-
-        match result {
-            Ok(()) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
+        if expires_at_unix <= now {
+            return Err(AuthStoreError::PairingExpired);
         }
+
+        let device_name: String = row.try_get("device_name")?;
+        let client_kind: String = row.try_get("client_kind")?;
+        let ip_address: Option<String> = row.try_get("ip_address")?;
+        let public_key_ed25519: Option<String> = row.try_get("public_key_ed25519")?;
+
+        let preset = if client_kind == "mobile" {
+            DevicePermissionPreset::Companion
+        } else {
+            DevicePermissionPreset::Workstation
+        };
+        let scopes = resolve_pairing_scopes(
+            &actor.scopes,
+            CreatePairingRequest {
+                preset: Some(preset),
+                requested_scopes: Vec::new(),
+                ttl_seconds: None,
+            },
+        )?;
+        let device_id = DeviceId::new();
+        let access_token = format!(
+            "vbx_device_{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let device_digest = TokenDigest::from_secret(&access_token);
+
+        if client_kind == "mobile" {
+            revoke_all_active_mobile_devices(&mut tx, now).await?;
+        } else if let Some(ref pubkey) = public_key_ed25519 {
+            sqlx::query(
+                "UPDATE server_device_credentials
+                 SET revoked_at_unix = ?
+                 WHERE public_key_ed25519 = ? AND revoked_at_unix IS NULL",
+            )
+            .bind(now)
+            .bind(pubkey)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO server_device_credentials
+             (id, token_hash, device_name, scopes_json, created_at_unix, client_kind,
+              last_ip, last_connected_at_unix, public_key_ed25519)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(device_id.to_string())
+        .bind(device_digest.as_bytes().as_slice())
+        .bind(&device_name)
+        .bind(serde_json::to_string(&scopes).expect("scopes serialize"))
+        .bind(now)
+        .bind(&client_kind)
+        .bind(ip_address)
+        .bind(now)
+        .bind(&public_key_ed25519)
+        .execute(&mut *tx)
+        .await?;
+
+        let credential = DeviceCredential {
+            device_id,
+            access_token,
+            scopes,
+        };
+        let credential_json =
+            serde_json::to_string(&credential).expect("credential serializes");
+
+        let claimed = sqlx::query(
+            "UPDATE server_device_connect_requests
+             SET status = 'approved', issued_credential_json = ?, responded_at_unix = ?,
+                 issued_device_id = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(credential_json)
+        .bind(now)
+        .bind(device_id.to_string())
+        .bind(&id_str)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() != 1 {
+            return Err(AuthStoreError::PairingRedeemed);
+        }
+
+        sqlx::query(
+            "INSERT INTO server_auth_audit_events
+             (id, event_kind, actor_credential_id, actor_device_id, target_id, outcome,
+              occurred_at_unix)
+             VALUES (?, 'pairing_redeemed', ?, ?, ?, 'succeeded', ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&actor.credential_id)
+        .bind(actor.device_id.map(|id| id.to_string()))
+        .bind(device_id.to_string())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
     }
 }
 

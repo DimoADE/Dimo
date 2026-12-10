@@ -91,20 +91,16 @@ impl CompanionSessionPort for CompanionSessionAdapter {
         let normalized_json = serde_json::to_string(&event)
             .map_err(|error| ApplicationError::internal(error.to_string()))?;
         let idempotency_key = format!("user-feedback:{note_id}");
-        let mut conn = self
+        let mut tx = self
             .context
             .deployment
             .db()
-            .pool
-            .acquire()
+            .writer()
+            .begin_immediate()
             .await
             .map_err(|error| ApplicationError::internal(error.to_string()))?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(|error| ApplicationError::internal(error.to_string()))?;
-        let record = match ConversationFeedbackNoteRecord::create_pending(
-            &mut conn,
+        let record = ConversationFeedbackNoteRecord::create_pending(
+            &mut tx,
             CreateConversationFeedbackNote {
                 id: note_id,
                 conversation_id,
@@ -114,15 +110,9 @@ impl CompanionSessionPort for CompanionSessionAdapter {
             },
         )
         .await
-        {
-            Ok(record) => record,
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(ApplicationError::internal(error.to_string()));
-            }
-        };
-        let event_record = match ConversationEventAppender::append_on_connection(
-            &mut conn,
+        .map_err(|error| ApplicationError::internal(error.to_string()))?;
+        let event_record = ConversationEventAppender::append_on_connection(
+            &mut tx,
             AppendConversationEvent {
                 id: Uuid::new_v4(),
                 conversation_id,
@@ -138,17 +128,10 @@ impl CompanionSessionPort for CompanionSessionAdapter {
             },
         )
         .await
-        {
-            Ok(record) => record,
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(ApplicationError::internal(error.to_string()));
-            }
-        };
-        if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(ApplicationError::internal(error.to_string()));
-        }
+        .map_err(|error| ApplicationError::internal(error.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|error| ApplicationError::internal(error.to_string()))?;
         self.context.event_publisher.publish(&event_record).await;
         Ok(note_record_view(record))
     }

@@ -148,20 +148,16 @@ pub async fn create_team(
     let name = require_name(&input.name)?;
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let stamp = now_stamp();
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
-        let count = TeamRow::count_tx(&mut conn).await?;
+        let count = TeamRow::count_tx(&mut tx).await?;
         if count >= TEAM_CAP {
             return Err(CollaborationError::new(
                 "limit_exceeded",
                 "team limit is 30",
             ));
         }
-        TeamRow::insert_tx(&mut conn, &id, &name, input.summary.as_deref(), &stamp).await?;
+        TeamRow::insert_tx(&mut tx, &id, &name, input.summary.as_deref(), &stamp).await?;
         Ok(TeamRecord {
             id,
             name,
@@ -169,7 +165,7 @@ pub async fn create_team(
         })
     }
     .await;
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub async fn update_team(
@@ -249,24 +245,20 @@ pub async fn create_role(
         mode_id: input.mode_id.clone(),
         config_values_json: config.to_string(),
     };
-    let mut conn = pool.acquire().await.map_err(db)?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *conn)
-        .await
-        .map_err(db)?;
+    let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
     let outcome = async {
-        let count = RoleRow::count_tx(&mut conn).await?;
+        let count = RoleRow::count_tx(&mut tx).await?;
         if count >= ROLE_CAP {
             return Err(CollaborationError::new(
                 "limit_exceeded",
                 "role limit is 100",
             ));
         }
-        RoleRow::insert_tx(&mut conn, &row, &stamp).await?;
+        RoleRow::insert_tx(&mut tx, &row, &stamp).await?;
         Ok(row.into_record())
     }
     .await;
-    finish_tx(&mut conn, outcome).await
+    finish_tx(tx, outcome).await
 }
 
 pub async fn update_role(

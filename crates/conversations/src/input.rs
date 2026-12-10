@@ -194,16 +194,15 @@ impl ConversationInputControl {
         let input_id = Uuid::new_v4();
         let event_id = Uuid::new_v4();
         let idempotency_key = format!("conversation-input-operation:{}", input.operation_id);
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
         let append = async {
             // Check at acceptance, never when an already accepted queue item dispatches.
             // Retries are resolved first, even if the binding has since advanced.
             let duplicate: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversation_inputs WHERE conversation_id = ? AND operation_id = ?)")
-                .bind(input.conversation_id).bind(input.operation_id).fetch_one(&mut *conn).await?;
+                .bind(input.conversation_id).bind(input.operation_id).fetch_one(&mut *tx).await?;
             if !duplicate {
                 let (revision, current_agent): (i64, Option<String>) = sqlx::query_as("SELECT binding_revision, agent_id FROM sessions WHERE id = ?")
-                    .bind(input.conversation_id).fetch_one(&mut *conn).await?;
+                    .bind(input.conversation_id).fetch_one(&mut *tx).await?;
                 if input.payload.expected_binding_revision.is_some_and(|expected| expected != revision as u64) {
                     return Err(ConversationInputControlError::BindingRevisionConflict);
                 }
@@ -224,14 +223,14 @@ impl ConversationInputControl {
                     .bind(input.conversation_id)
                     .bind(input.conversation_id.to_string())
                     .bind(input.payload.agent_id.as_str())
-                    .fetch_one(&mut *conn)
+                    .fetch_one(&mut *tx)
                     .await?;
                     if owned { return Err(ConversationInputControlError::ContinuationNotAllowed); }
                 }
             }
             let sort_key = if at_front {
                 ConversationInputRecord::min_queued_sort_key_on_connection(
-                    &mut conn,
+                    &mut tx,
                     input.conversation_id,
                 )
                 .await?
@@ -239,7 +238,7 @@ impl ConversationInputControl {
                 .unwrap_or(0)
             } else {
                 ConversationInputRecord::next_sort_key_on_connection(
-                    &mut conn,
+                    &mut tx,
                     input.conversation_id,
                 )
                 .await?
@@ -257,7 +256,7 @@ impl ConversationInputControl {
             };
             let normalized_json = serde_json::to_string(&event)?;
             ConversationEventAppender::append_and_apply(
-                &mut conn,
+                &mut tx,
                 AppendConversationEvent {
                     id: event_id,
                     conversation_id: input.conversation_id,
@@ -278,18 +277,14 @@ impl ConversationInputControl {
         .await;
         let record = match append {
             Ok(record) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                    return Err(error.into());
-                }
+                tx.commit().await?;
                 record
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                let _ = tx.rollback().await;
                 return Err(error);
             }
         };
-        drop(conn);
         if record.id == event_id {
             self.publish(&record).await;
         }
@@ -341,22 +336,21 @@ impl ConversationInputControl {
 
         let idempotency_key = format!("conversation-input-operation:{operation_id}");
         let event_id = Uuid::new_v4();
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
         let tx_result = async {
             let already_applied: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation_id = ? AND idempotency_key = ?)",
             )
             .bind(conversation_id)
             .bind(&idempotency_key)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
             if already_applied {
                 return Ok::<_, ConversationInputControlError>(None);
             }
 
             let existing = ConversationInputRecord::find_by_id_for_conversation_on_connection(
-                &mut conn,
+                &mut tx,
                 conversation_id,
                 input_id,
             )
@@ -380,7 +374,7 @@ impl ConversationInputControl {
                 .checked_add(1)
                 .ok_or(ConversationInputControlError::RevisionOverflow)?;
             let sort_key = ConversationInputRecord::min_queued_sort_key_on_connection(
-                &mut conn,
+                &mut tx,
                 conversation_id,
             )
             .await?
@@ -395,7 +389,7 @@ impl ConversationInputControl {
             };
             let normalized_json = serde_json::to_string(&event)?;
             let record = ConversationEventAppender::append_and_apply(
-                &mut conn,
+                &mut tx,
                 AppendConversationEvent {
                     id: event_id,
                     conversation_id,
@@ -423,18 +417,14 @@ impl ConversationInputControl {
 
         let maybe_record = match tx_result {
             Ok(record) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                    return Err(error.into());
-                }
+                tx.commit().await?;
                 record
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                let _ = tx.rollback().await;
                 return Err(error);
             }
         };
-        drop(conn);
         if let Some(record) = maybe_record
             && record.id == event_id
         {
@@ -825,11 +815,10 @@ impl ConversationInputControl {
                 input_id: Uuid::nil(),
             });
         }
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(&self.pool).await?;
         let result = async {
             let Some(input_id) =
-                ConversationInputRecord::first_queued_id_on_connection(&mut conn, conversation_id)
+                ConversationInputRecord::first_queued_id_on_connection(&mut tx, conversation_id)
                     .await?
             else {
                 return Ok::<_, ConversationInputControlError>(None);
@@ -846,7 +835,7 @@ impl ConversationInputControl {
             let normalized_json = serde_json::to_string(&event)?;
             let idempotency_key = format!("conversation-input-claim:{claim_token}");
             let record = ConversationEventAppender::append_and_apply(
-                &mut conn,
+                &mut tx,
                 AppendConversationEvent {
                     id: Uuid::new_v4(),
                     conversation_id,
@@ -868,18 +857,14 @@ impl ConversationInputControl {
 
         let claimed = match result {
             Ok(claimed) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                    return Err(error.into());
-                }
+                tx.commit().await?;
                 claimed
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                let _ = tx.rollback().await;
                 return Err(error);
             }
         };
-        drop(conn);
 
         let Some((input_id, claim_token, claim_deadline, record)) = claimed else {
             return Ok(None);

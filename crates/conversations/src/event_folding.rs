@@ -256,12 +256,25 @@ async fn fold_all_settled_on_pools(
 
 const COMPACTION_BATCH: i64 = 25;
 const COMPACTION_BATCHES_PER_WAKE: u32 = 40;
-const COMPACTION_START_DELAY: Duration = Duration::from_secs(15);
 const COMPACTION_PAUSE: Duration = Duration::from_millis(200);
 const COMPACTION_CONTINUE_DELAY: Duration = Duration::from_secs(30);
 
-/// Spawn the low-priority worker that first caps oversized event payloads,
-/// then folds settled history (`interval = 6h`).
+fn oversized_payload_compaction_enabled() -> bool {
+    std::env::var("DIMO_COMPACT_OVERSIZED_EVENTS")
+        .ok()
+        .is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+/// Spawn the low-priority worker that periodically folds settled history (`interval = 6h`)
+/// after [`DEFAULT_FOLD_INITIAL_DELAY`] (5 minutes).
+///
+/// Newly inserted events are already capped at write time, so the legacy full-table
+/// `compact_oversized_payloads` scan is gated behind `DIMO_COMPACT_OVERSIZED_EVENTS=1`
+/// and skipped permanently once a scan returns `0` rows (preventing 40× full-table
+/// startup scans over `conversation_events`).
 ///
 /// Read scans execute on `read_pool` so clean databases never contend on the
 /// single `WritePool(1)` connection; `write_pool` is only acquired when rows
@@ -275,47 +288,54 @@ pub fn spawn_periodic_event_folding_worker(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::select! {
-            _ = tokio::time::sleep(COMPACTION_START_DELAY) => {}
+            _ = tokio::time::sleep(DEFAULT_FOLD_INITIAL_DELAY) => {}
             _ = shutdown.notified() => return,
         }
 
+        let run_legacy_compaction = oversized_payload_compaction_enabled();
+        let mut compaction_completed = !run_legacy_compaction;
+
         loop {
-            let mut pending = false;
-            for _ in 0..COMPACTION_BATCHES_PER_WAKE {
-                match ConversationEventRecord::compact_oversized_payloads_with_reader(
-                    read_pool.as_pool(),
-                    write_pool.as_pool(),
-                    COMPACTION_BATCH,
-                )
-                .await
-                {
-                    Ok(0) => {
-                        pending = false;
-                        break;
-                    }
-                    Ok(_) => {
-                        pending = true;
-                        tokio::select! {
-                            _ = tokio::time::sleep(COMPACTION_PAUSE) => {}
-                            _ = shutdown.notified() => return,
+            if !compaction_completed {
+                let mut pending = false;
+                for _ in 0..COMPACTION_BATCHES_PER_WAKE {
+                    match ConversationEventRecord::compact_oversized_payloads_with_reader(
+                        read_pool.as_pool(),
+                        write_pool.as_pool(),
+                        COMPACTION_BATCH,
+                    )
+                    .await
+                    {
+                        Ok(0) => {
+                            compaction_completed = true;
+                            pending = false;
+                            break;
+                        }
+                        Ok(_) => {
+                            pending = true;
+                            tokio::select! {
+                                _ = tokio::time::sleep(COMPACTION_PAUSE) => {}
+                                _ = shutdown.notified() => return,
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "conversation event payload compaction failed"
+                            );
+                            // Back off to the full fold interval instead of hammering SQLite.
+                            pending = false;
+                            break;
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "conversation event payload compaction failed"
-                        );
-                        pending = true;
-                        break;
+                }
+                if pending {
+                    tokio::select! {
+                        _ = tokio::time::sleep(COMPACTION_CONTINUE_DELAY) => {}
+                        _ = shutdown.notified() => break,
                     }
+                    continue;
                 }
-            }
-            if pending {
-                tokio::select! {
-                    _ = tokio::time::sleep(COMPACTION_CONTINUE_DELAY) => {}
-                    _ = shutdown.notified() => break,
-                }
-                continue;
             }
 
             if let Err(err) =
@@ -421,11 +441,9 @@ async fn fold_conversation_on_pools(
     }
     drop(records);
 
-    let mut conn = write_pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-
-    let result = apply_planned_folds_in_tx(
-        &mut conn,
+    let mut tx = db::begin_immediate_tx(write_pool).await?;
+    let report = apply_planned_folds_in_tx(
+        &mut tx,
         conversation_id,
         recent_turn_buffer,
         events_before,
@@ -433,17 +451,9 @@ async fn fold_conversation_on_pools(
         &in_flight_turns,
         &mutations,
     )
-    .await;
-    match result {
-        Ok(report) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
-            Ok(report)
-        }
-        Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(err)
-        }
-    }
+    .await?;
+    tx.commit().await?;
+    Ok(report)
 }
 
 async fn apply_planned_folds_in_tx(

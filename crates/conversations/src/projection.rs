@@ -460,20 +460,17 @@ impl ConversationProjector {
         pool: &SqlitePool,
         conversation_id: Uuid,
     ) -> Result<(), sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let mut tx = db::begin_immediate_tx(pool).await?;
 
-        match Self::rebuild_on_connection(&mut conn, conversation_id).await {
+        match Self::rebuild_on_connection(&mut tx, conversation_id).await {
             Ok(()) => {
-                if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                if let Err(error) = tx.commit().await {
                     cache::evict_write_projector(conversation_id);
                     return Err(error);
                 }
                 Ok(())
             }
             Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
                 cache::evict_write_projector(conversation_id);
                 Err(error)
             }
@@ -556,7 +553,6 @@ impl ConversationProjector {
                 break;
             }
             cursor = last;
-            tokio::task::yield_now().await;
         }
         if !fold.turns.is_empty() {
             let prompt = sqlx::query_scalar::<_, Option<String>>(

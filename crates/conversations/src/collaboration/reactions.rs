@@ -80,11 +80,7 @@ pub async fn toggle_space_reaction(
     .map_err(db)?;
     {
         let stamp = now_stamp();
-        let mut conn = pool.acquire().await.map_err(db)?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
-            .await
-            .map_err(db)?;
+        let mut tx = ::db::begin_immediate_tx(pool).await.map_err(db)?;
         let rx_outcome = async {
             if existing.as_deref() == Some(emoji.as_str()) {
                 sqlx::query(
@@ -94,7 +90,7 @@ pub async fn toggle_space_reaction(
                 .bind(space_id)
                 .bind(&message_id)
                 .bind(&actor)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             } else {
                 sqlx::query(
@@ -109,7 +105,7 @@ pub async fn toggle_space_reaction(
                 .bind(&actor)
                 .bind(&emoji)
                 .bind(&stamp)
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             }
             let message_seq: Option<i64> = sqlx::query_scalar(
@@ -117,10 +113,10 @@ pub async fn toggle_space_reaction(
             )
             .bind(space_id)
             .bind(&message_id)
-            .fetch_optional(&mut *conn)
+            .fetch_optional(&mut *tx)
             .await?;
             append_space_event_tx(
-                &mut conn,
+                &mut tx,
                 space_id,
                 "message",
                 Some(&message_id),
@@ -136,7 +132,7 @@ pub async fn toggle_space_reaction(
             Ok::<(), CollaborationError>(())
         }
         .await;
-        finish_tx(&mut conn, rx_outcome).await?;
+        finish_tx(tx, rx_outcome).await?;
     }
     list_space_reactions(pool, space_id, &message_id).await
 }

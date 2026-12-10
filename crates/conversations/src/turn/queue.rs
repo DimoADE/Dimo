@@ -586,21 +586,20 @@ pub async fn create_fork_conversation(
         status: Some(SessionStatus::InProgress),
     };
     let _ = crate::ensure_legacy_jsonl_migrated_on_pool(pool, input.parent_conversation_id).await?;
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(pool).await?;
     let transaction = async {
-        Session::create_on_connection(&mut conn, &session, input.id, parent.workspace_id)
+        Session::create_on_connection(&mut tx, &session, input.id, parent.workspace_id)
             .await
             .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
         copy_sqlite_conversation_snapshot_on_connection(
-            &mut conn,
+            &mut tx,
             input.parent_conversation_id,
             input.id,
             None,
         )
         .await?;
         ConversationEventAppender::append_and_apply(
-            &mut conn,
+            &mut tx,
             AppendConversationEvent {
                 id: Uuid::new_v4(),
                 conversation_id: input.parent_conversation_id,
@@ -620,13 +619,12 @@ pub async fn create_fork_conversation(
     }
     .await;
     match transaction {
-        Ok(()) => sqlx::query("COMMIT").execute(&mut *conn).await?,
+        Ok(()) => tx.commit().await?,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(error);
         }
     };
-    drop(conn);
     Ok(input.id)
 }
 
@@ -715,14 +713,13 @@ pub async fn fork_visible_conversation(
         initial_prompt: None,
         status: Some(SessionStatus::InProgress),
     };
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(pool).await?;
     let created = async {
-        Session::create_on_connection(&mut conn, &session, child_id, parent.workspace_id)
+        Session::create_on_connection(&mut tx, &session, child_id, parent.workspace_id)
             .await
             .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
         copy_sqlite_conversation_snapshot_on_connection(
-            &mut conn,
+            &mut tx,
             input.source_id,
             child_id,
             input.until_turn_id,
@@ -732,13 +729,12 @@ pub async fn fork_visible_conversation(
     }
     .await;
     match created {
-        Ok(()) => sqlx::query("COMMIT").execute(&mut *conn).await?,
+        Ok(()) => tx.commit().await?,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(error);
         }
     };
-    drop(conn);
 
     let copied = crate::ConversationProjector::count_visible_turns(pool, child_id).await?;
     Ok((child_id, copied))
@@ -1077,14 +1073,13 @@ pub async fn create_workflow_conversation(
         initial_prompt: Some(input.prompt),
         status: Some(SessionStatus::InProgress),
     };
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(pool).await?;
     let transaction = async {
-        Session::create_on_connection(&mut conn, &session, input.id, input.workspace_id)
+        Session::create_on_connection(&mut tx, &session, input.id, input.workspace_id)
             .await
             .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
         ConversationEventAppender::append_and_apply(
-            &mut conn,
+            &mut tx,
             AppendConversationEvent {
                 id: Uuid::new_v4(),
                 conversation_id: input.parent_conversation_id,
@@ -1104,9 +1099,9 @@ pub async fn create_workflow_conversation(
     }
     .await;
     match transaction {
-        Ok(()) => sqlx::query("COMMIT").execute(&mut *conn).await?,
+        Ok(()) => tx.commit().await?,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(error);
         }
     };
@@ -1145,13 +1140,12 @@ pub async fn create_orchestrated_conversation(
         initial_prompt: input.initial_prompt,
         status: Some(SessionStatus::InProgress),
     };
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(pool).await?;
     let transaction = async {
         if let Some(delegation_id) = input.delegation_id.as_deref() {
             let parent_tool_call_id = input.parent_tool_call_id.as_deref().unwrap_or("");
             Session::create_with_optional_delegation_on_connection(
-                &mut conn,
+                &mut tx,
                 &session,
                 input.id,
                 input.workspace_id,
@@ -1178,7 +1172,7 @@ pub async fn create_orchestrated_conversation(
                 let normalized_json = serde_json::to_string(&relation)?;
                 let relation_key = format!("conversation-relation-delegation:{}", input.id);
                 ConversationEventAppender::append_and_apply(
-                    &mut conn,
+                    &mut tx,
                     AppendConversationEvent {
                         id: Uuid::new_v4(),
                         conversation_id: parent_id,
@@ -1196,7 +1190,7 @@ pub async fn create_orchestrated_conversation(
                 .await?;
             }
         } else {
-            Session::create_on_connection(&mut conn, &session, input.id, input.workspace_id)
+            Session::create_on_connection(&mut tx, &session, input.id, input.workspace_id)
                 .await
                 .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
         }
@@ -1204,14 +1198,9 @@ pub async fn create_orchestrated_conversation(
     }
     .await;
     match transaction {
-        Ok(()) => {
-            if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(error.into());
-            }
-        }
+        Ok(()) => tx.commit().await?,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(error);
         }
     }
@@ -1260,11 +1249,10 @@ pub async fn create_delegated_conversation(
         initial_prompt: Some(input.prompt.clone()),
         status: Some(SessionStatus::InProgress),
     };
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = db::begin_immediate_tx(pool).await?;
     let transaction = async {
         Session::create_with_delegation_on_connection(
-            &mut conn,
+            &mut tx,
             &session,
             input.id,
             parent.workspace_id,
@@ -1275,7 +1263,7 @@ pub async fn create_delegated_conversation(
         .await
         .map_err(|error| ConversationServiceError::Internal(error.to_string()))?;
         ConversationEventAppender::append_and_apply(
-            &mut conn,
+            &mut tx,
             AppendConversationEvent {
                 id: Uuid::new_v4(),
                 conversation_id: input.parent_conversation_id,
@@ -1295,14 +1283,9 @@ pub async fn create_delegated_conversation(
     }
     .await;
     match transaction {
-        Ok(()) => {
-            if let Err(error) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(error.into());
-            }
-        }
+        Ok(()) => tx.commit().await?,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            let _ = tx.rollback().await;
             return Err(error);
         }
     }

@@ -45,9 +45,10 @@ mod workspace_switch;
 
 pub use binding::remember_creation_session_controls;
 pub use commit::{
-    PreparedCheckpointFileChanges, commit_checkpoint_metadata_on_connection,
-    finalize_checkpoint_file_changes, prepare_checkpoint_file_changes,
-    preview_checkpoint_file_changes,
+    CheckpointDiffSummary, PreparedCheckpointFileChanges, build_checkpoint_diff_summary_json,
+    commit_checkpoint_metadata_on_connection, finalize_checkpoint_file_changes,
+    prepare_checkpoint_file_changes, preview_checkpoint_file_changes,
+    read_checkpoint_diff_summary,
 };
 pub use continuation::continuation_key_instance_id;
 pub use queue::{

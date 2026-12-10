@@ -961,6 +961,137 @@ mod tests {
         db.reader().as_pool().close().await;
         db.writer().as_pool().close().await;
     }
+
+    #[tokio::test]
+    async fn dropped_begin_immediate_tx_rolls_back_and_keeps_write_pool_reusable() {
+        let db = super::DBService::new_in_memory_for_tests()
+            .await
+            .expect("in-memory dual-pool db");
+
+        // Cancel a Future mid-transaction after inserting a row inside `WritePool(1)`.
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let started_clone = std::sync::Arc::clone(&started);
+        let writer = db.writer().clone();
+        let handle = tokio::spawn(async move {
+            let mut tx = writer
+                .begin_immediate()
+                .await
+                .expect("start first immediate tx");
+            sqlx::query(
+                "INSERT INTO conversation_fts (conversation_id, row_id, role, text)
+                 VALUES ('conv-cancelled', 'row-cancelled', 'user', 'must roll back')",
+            )
+            .execute(&mut *tx)
+            .await
+            .expect("insert inside tx before cancel");
+            started_clone.notify_one();
+            // Park forever while holding the uncommitted RAII transaction.
+            std::future::pending::<()>().await;
+            let _ = tx.commit().await;
+        });
+
+        started.notified().await;
+        handle.abort();
+        let _ = handle.await;
+
+        // Next `begin_immediate_tx` on the single-connection `WritePool(1)` MUST succeed
+        // without `cannot start a transaction within a transaction`, and the cancelled
+        // insert must have been rolled back.
+        let mut next_tx = super::begin_immediate_tx(db.writer().as_pool())
+            .await
+            .expect("subsequent begin_immediate_tx must not see a poisoned connection");
+        let cancelled_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversation_fts WHERE conversation_id = 'conv-cancelled'",
+        )
+        .fetch_one(&mut *next_tx)
+        .await
+        .expect("count cancelled rows");
+        assert_eq!(cancelled_count, 0, "dropped tx must roll back");
+
+        sqlx::query(
+            "INSERT INTO conversation_fts (conversation_id, row_id, role, text)
+             VALUES ('conv-committed', 'row-committed', 'assistant', 'committed after cancel')",
+        )
+        .execute(&mut *next_tx)
+        .await
+        .expect("insert inside second tx");
+        next_tx.commit().await.expect("commit second tx");
+
+        let committed_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversation_fts WHERE conversation_id = 'conv-committed'",
+        )
+        .fetch_one(db.reader().as_pool())
+        .await
+        .expect("count committed rows");
+        assert_eq!(committed_count, 1);
+
+        db.close_reader().await;
+        db.writer().as_pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_connect_options_set_journal_size_limit_and_mmap_size() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let db_path = temp.path().join("pragma_check.sqlite");
+
+        let write_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(super::sqlite_write_connect_options(&db_path))
+            .await
+            .expect("open write pool");
+
+        let journal_size_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+            .fetch_one(&write_pool)
+            .await
+            .expect("query journal_size_limit");
+        assert_eq!(
+            journal_size_limit,
+            16 * 1024 * 1024,
+            "journal_size_limit must be 16 MiB"
+        );
+
+        let read_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(super::sqlite_read_connect_options(&db_path))
+            .await
+            .expect("open read pool");
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let write_mmap: i64 = sqlx::query_scalar("PRAGMA mmap_size")
+                .fetch_one(&write_pool)
+                .await
+                .expect("query write mmap_size");
+            let read_mmap: i64 = sqlx::query_scalar("PRAGMA mmap_size")
+                .fetch_one(&read_pool)
+                .await
+                .expect("query read mmap_size");
+            assert_eq!(
+                write_mmap,
+                256 * 1024 * 1024,
+                "write pool mmap_size must be 256 MiB on 64-bit targets"
+            );
+            assert_eq!(
+                read_mmap,
+                256 * 1024 * 1024,
+                "read pool mmap_size must be 256 MiB on 64-bit targets"
+            );
+        }
+
+        read_pool.close().await;
+        write_pool.close().await;
+    }
+}
+
+/// Start a cancel-safe `BEGIN IMMEDIATE` transaction on `pool`.
+///
+/// Uses SQLx's [`Pool::begin_with`] so SQLx tracks `transaction_depth` internally
+/// and automatically emits `ROLLBACK` on drop (including async Future cancellation),
+/// preventing poisoned connections on `WritePool(1)`.
+pub async fn begin_immediate_tx(
+    pool: &Pool<Sqlite>,
+) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
 }
 
 /// Process-wide single-connection write pool (`max_connections(1)`).
@@ -981,6 +1112,11 @@ impl WritePool {
 
     pub async fn acquire(&self) -> Result<sqlx::pool::PoolConnection<Sqlite>, Error> {
         self.0.acquire().await
+    }
+
+    /// Start a cancel-safe RAII `BEGIN IMMEDIATE` transaction on this write pool.
+    pub async fn begin_immediate(&self) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
+        begin_immediate_tx(&self.0).await
     }
 
     pub fn from_pool_for_tests(pool: Pool<Sqlite>) -> Self {
@@ -1006,6 +1142,10 @@ impl ReadPool {
 
     pub async fn acquire(&self) -> Result<sqlx::pool::PoolConnection<Sqlite>, Error> {
         self.0.acquire().await
+    }
+
+    pub async fn close(&self) {
+        self.0.close().await;
     }
 
     pub fn from_pool_for_tests(pool: Pool<Sqlite>) -> Self {
@@ -1039,12 +1179,16 @@ impl CommitVisibilityFence {
     }
 }
 
+const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: &str = "16777216"; // 16 MiB
+#[cfg(target_pointer_width = "64")]
+const SQLITE_MMAP_SIZE_BYTES: &str = "268435456"; // 256 MiB
+
 fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
     // WAL lets readers (git-status polls, conversation detail) run concurrently
     // with the single writer connection (`WritePool(1)`).
     // Use a filesystem path rather than interpolating `sqlite://{native path}`:
     // Windows paths contain `:` and `\`, which URL parsers treat as a host.
-    SqliteConnectOptions::new()
+    let options = SqliteConnectOptions::new()
         .filename(database_path)
         .create_if_missing(true)
         .foreign_keys(true)
@@ -1053,19 +1197,25 @@ fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .busy_timeout(Duration::from_secs(10))
         .pragma("cache_size", "-16000")
         .pragma("temp_store", "MEMORY")
-        .pragma("journal_size_limit", "134217728")
-        .pragma("wal_autocheckpoint", "1000")
+        .pragma("journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)
+        .pragma("wal_autocheckpoint", "1000");
+    #[cfg(target_pointer_width = "64")]
+    let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
+    options
 }
 
 fn sqlite_read_connect_options(database_path: &Path) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
+    let options = SqliteConnectOptions::new()
         .filename(database_path)
         .read_only(true)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(10))
         .pragma("cache_size", "-16000")
         .pragma("temp_store", "MEMORY")
-        .pragma("query_only", "ON")
+        .pragma("query_only", "ON");
+    #[cfg(target_pointer_width = "64")]
+    let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
+    options
 }
 
 type AfterConnectHook = Arc<
@@ -1095,6 +1245,12 @@ impl DBService {
 
     pub fn pool(&self) -> &Pool<Sqlite> {
         &self.pool
+    }
+
+    /// Close the read-only pool so idle reader connections no longer block
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown.
+    pub async fn close_reader(&self) {
+        self.reader.close().await;
     }
 
     /// Wrap an existing test pool into a `DBService` handle when a unit test constructs
