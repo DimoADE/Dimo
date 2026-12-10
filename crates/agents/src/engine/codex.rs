@@ -16,8 +16,8 @@ use command_group::AsyncGroupChild;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
-    sync::{Mutex as AsyncMutex, broadcast, oneshot},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{Mutex as AsyncMutex, Notify, broadcast, mpsc, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
@@ -56,6 +56,8 @@ use crate::{
 
 const CODEX_RPC_TIMEOUT_MS: u64 = 30_000;
 const EVENT_CHANNEL_CAPACITY: usize = 512;
+const STDIN_WRITER_QUEUE_CAPACITY: usize = 256;
+const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Multi-instance cache key isolating `CodexAppServer` instances across workspace,
 /// `ProviderInstanceConfig`, credential/base_url fingerprint, and native `CODEX_HOME`
@@ -147,13 +149,19 @@ impl LoadedThreadCache {
     }
 }
 
+struct OutboundFrame {
+    bytes: Vec<u8>,
+    ack: Option<oneshot::Sender<Result<(), std::io::Error>>>,
+}
+
 /// Long-lived per-`(workspace_id, provider_instance_id, auth_fingerprint)` JSON-RPC 2.0
 /// client connected to `codex app-server`.
 pub struct CodexAppServer {
     workspace_id: Uuid,
-    writer: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>>,
-    child: AsyncMutex<Option<AsyncGroupChild>>,
-    process_job: Mutex<Option<ProcessTreeJob>>,
+    writer_tx: mpsc::Sender<OutboundFrame>,
+    writer_shutdown: Arc<Notify>,
+    child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
+    process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     stderr_tail: Arc<StderrTail>,
     next_request_id: AtomicU64,
     pending: Arc<Mutex<PendingRpcMap>>,
@@ -180,6 +188,7 @@ impl std::fmt::Debug for CodexAppServer {
 impl Drop for CodexAppServer {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        self.writer_shutdown.notify_one();
         if let Ok(mut guard) = self.process_job.lock()
             && let Some(job) = guard.take()
         {
@@ -342,14 +351,15 @@ impl CodexAppServer {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        let writer_arc: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>> =
-            Arc::new(AsyncMutex::new(Box::new(writer)));
+        let (writer_tx, writer_rx) = mpsc::channel(STDIN_WRITER_QUEUE_CAPACITY);
+        let writer_shutdown = Arc::new(Notify::new());
         let turn_router = TurnEventRouter::new();
         let server = Arc::new(Self {
             workspace_id,
-            writer: Arc::clone(&writer_arc),
-            child: AsyncMutex::new(child),
-            process_job: Mutex::new(process_job),
+            writer_tx: writer_tx.clone(),
+            writer_shutdown: Arc::clone(&writer_shutdown),
+            child: Arc::new(AsyncMutex::new(child)),
+            process_job: Arc::new(Mutex::new(process_job)),
             stderr_tail: Arc::clone(&stderr_tail),
             next_request_id: AtomicU64::new(1),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -364,9 +374,24 @@ impl CodexAppServer {
             active_handles: AtomicUsize::new(0),
         });
 
+        tokio::spawn(run_writer_loop(
+            writer,
+            writer_rx,
+            Arc::clone(&writer_shutdown),
+            Arc::clone(&server.alive),
+            Arc::clone(&server.child),
+            Arc::clone(&server.process_job),
+            Arc::clone(&server.pending),
+            Arc::clone(&stderr_tail),
+            turn_router.clone(),
+        ));
+
         tokio::spawn(run_reader_loop(
             reader,
-            writer_arc,
+            writer_tx,
+            writer_shutdown,
+            Arc::clone(&server.child),
+            Arc::clone(&server.process_job),
             Arc::clone(&server.pending),
             Arc::clone(&server.server_requests),
             turn_router,
@@ -529,7 +554,25 @@ impl CodexAppServer {
     }
 
     async fn write_line(&self, message: &Value) -> Result<(), EngineError> {
-        super::write_jsonrpc_frame(&self.writer, message).await
+        let mut bytes = serde_json::to_vec(message)?;
+        bytes.push(b'\n');
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.writer_tx
+            .send(OutboundFrame {
+                bytes,
+                ack: Some(ack_tx),
+            })
+            .await
+            .map_err(|_| {
+                EngineError::Transport("codex app-server stdin writer closed".to_string())
+            })?;
+        match ack_rx.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(EngineError::Io(err)),
+            Err(_) => Err(EngineError::Transport(
+                "codex app-server stdin writer closed".to_string(),
+            )),
+        }
     }
 
     fn finish_thread_init(
@@ -895,23 +938,178 @@ impl CodexAppServer {
     }
 
     pub async fn shutdown(&self) -> Result<(), EngineError> {
-        self.alive.store(false, Ordering::Release);
-        if let Ok(mut guard) = self.process_job.lock()
-            && let Some(job) = guard.take()
-        {
-            let _ = job.terminate();
-        }
-        if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
-        }
+        teardown_codex_process(
+            &self.alive,
+            &self.writer_shutdown,
+            &self.process_job,
+            &self.child,
+        )
+        .await;
         Ok(())
+    }
+}
+
+async fn teardown_codex_process(
+    alive: &AtomicBool,
+    writer_shutdown: &Notify,
+    process_job: &Mutex<Option<ProcessTreeJob>>,
+    child: &AsyncMutex<Option<AsyncGroupChild>>,
+) {
+    alive.store(false, Ordering::Release);
+    writer_shutdown.notify_one();
+    if let Ok(mut guard) = process_job.lock()
+        && let Some(job) = guard.take()
+    {
+        let _ = job.terminate();
+    }
+    if let Some(mut c) = child.lock().await.take() {
+        let _ = c.kill().await;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum BoundedLineRead {
+    Eof,
+    Line(String),
+    Oversized,
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineRead> {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let (consume, saw_newline, eof) = {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                (0, false, true)
+            } else if let Some(newline_at) = available.iter().position(|&b| b == b'\n') {
+                if !oversized {
+                    if buf.len().saturating_add(newline_at) > max_bytes {
+                        buf.clear();
+                        oversized = true;
+                    } else {
+                        buf.extend_from_slice(&available[..newline_at]);
+                    }
+                }
+                (newline_at + 1, true, false)
+            } else {
+                let n = available.len();
+                if !oversized {
+                    if buf.len().saturating_add(n) > max_bytes {
+                        buf.clear();
+                        oversized = true;
+                    } else {
+                        buf.extend_from_slice(available);
+                    }
+                }
+                (n, false, false)
+            }
+        };
+        if eof {
+            break;
+        }
+        reader.consume(consume);
+        if saw_newline {
+            if oversized {
+                return Ok(BoundedLineRead::Oversized);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(BoundedLineRead::Line(
+                String::from_utf8_lossy(&buf).into_owned(),
+            ));
+        }
+    }
+    if oversized {
+        Ok(BoundedLineRead::Oversized)
+    } else if buf.is_empty() {
+        Ok(BoundedLineRead::Eof)
+    } else {
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+        Ok(BoundedLineRead::Line(
+            String::from_utf8_lossy(&buf).into_owned(),
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_writer_loop<W>(
+    mut writer: W,
+    mut rx: mpsc::Receiver<OutboundFrame>,
+    writer_shutdown: Arc<Notify>,
+    alive: Arc<AtomicBool>,
+    child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
+    process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
+    pending: Arc<Mutex<PendingRpcMap>>,
+    stderr_tail: Arc<StderrTail>,
+    turn_router: TurnEventRouter,
+) where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = writer_shutdown.notified() => None,
+            item = rx.recv() => item,
+        };
+        let Some(frame) = next else {
+            break;
+        };
+        let write_res = async {
+            writer.write_all(&frame.bytes).await?;
+            writer.flush().await
+        }
+        .await;
+        match write_res {
+            Ok(()) => {
+                if let Some(ack) = frame.ack {
+                    let _ = ack.send(Ok(()));
+                }
+            }
+            Err(err) => {
+                if let Some(ack) = frame.ack {
+                    let _ = ack.send(Err(err));
+                }
+                teardown_codex_process(&alive, &writer_shutdown, &process_job, &child).await;
+                if let Ok(mut map) = pending.lock() {
+                    for (_, (tx, mark)) in map.drain() {
+                        let _ = tx.send(Err(EngineError::Transport(format_bounded_diagnostic(
+                            "codex app-server stdin write failed",
+                            Some(&stderr_tail),
+                            Some(mark),
+                        ))));
+                    }
+                }
+                turn_router.fail_active_turns("codex app-server stdin write failed", &stderr_tail);
+                break;
+            }
+        }
+    }
+    drop(writer);
+    rx.close();
+    while let Some(frame) = rx.recv().await {
+        if let Some(ack) = frame.ack {
+            let _ = ack.send(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "codex app-server stdin writer closed",
+            )));
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_reader_loop<R>(
     reader: R,
-    writer: Arc<AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>>,
+    writer_tx: mpsc::Sender<OutboundFrame>,
+    writer_shutdown: Arc<Notify>,
+    child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
+    process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     pending: Arc<Mutex<PendingRpcMap>>,
     server_requests: Arc<Mutex<PendingServerRequestMap>>,
     turn_router: TurnEventRouter,
@@ -923,8 +1121,19 @@ async fn run_reader_loop<R>(
 ) where
     R: AsyncRead + Unpin + Send + 'static,
 {
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut reader = BufReader::new(reader);
+    loop {
+        let line = match read_bounded_line(&mut reader, MAX_STDOUT_LINE_BYTES).await {
+            Ok(BoundedLineRead::Line(line)) => line,
+            Ok(BoundedLineRead::Oversized) => {
+                tracing::warn!(
+                    limit_bytes = MAX_STDOUT_LINE_BYTES,
+                    "codex app-server emitted stdout line exceeding limit; discarding frame"
+                );
+                continue;
+            }
+            Ok(BoundedLineRead::Eof) | Err(_) => break,
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -988,7 +1197,34 @@ async fn run_reader_loop<R>(
                         "message": format!("Unsupported server request method `{method_name}`"),
                     }
                 });
-                let _ = super::write_jsonrpc_frame(&writer, &unsupported).await;
+                if let Ok(mut bytes) = serde_json::to_vec(&unsupported) {
+                    bytes.push(b'\n');
+                    let frame = OutboundFrame { bytes, ack: None };
+                    match writer_tx.try_send(frame) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(frame)) => {
+                            tokio::task::yield_now().await;
+                            match writer_tx.try_send(frame) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    tracing::warn!(
+                                        "codex app-server stdin writer queue saturated; tearing down stalled process"
+                                    );
+                                    teardown_codex_process(
+                                        &alive,
+                                        &writer_shutdown,
+                                        &process_job,
+                                        &child,
+                                    )
+                                    .await;
+                                    break;
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => break,
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
+                }
             }
             continue;
         }
@@ -1008,6 +1244,7 @@ async fn run_reader_loop<R>(
     }
 
     alive.store(false, Ordering::Release);
+    writer_shutdown.notify_one();
     if let Ok(mut map) = pending.lock() {
         for (_, (tx, mark)) in map.drain() {
             let _ = tx.send(Err(EngineError::Transport(format_bounded_diagnostic(
@@ -1402,7 +1639,8 @@ impl NativeEngineDriver for CodexNativeDriver {
         let effective_mcp = request.mcp_servers.as_ref().or(Some(&ctx.spec.mcp_servers));
         let effective_dirs = &request.additional_directories;
         if !effective_dirs.is_empty() {
-            ctx.had_additional_directories.store(true, Ordering::Relaxed);
+            ctx.had_additional_directories
+                .store(true, Ordering::Relaxed);
         }
         let force_workspace_policy =
             effective_dirs.is_empty() && ctx.had_additional_directories.load(Ordering::Relaxed);
@@ -1735,6 +1973,111 @@ pub(crate) fn serialize_codex_session_mcp(mcp_servers: &Value) -> Option<Value> 
     }
 
     (!mapped.is_empty()).then_some(Value::Object(mapped))
+}
+
+#[cfg(test)]
+mod stdio_pipe_tests {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn read_bounded_line_discards_oversized_frame_and_continues() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"{\"ok\":1}\n");
+        payload.extend(std::iter::repeat_n(b'x', 128));
+        payload.push(b'\n');
+        payload.extend_from_slice(b"{\"ok\":2}\n");
+
+        let mut reader = BufReader::new(std::io::Cursor::new(payload));
+        assert_eq!(
+            read_bounded_line(&mut reader, 32).await.unwrap(),
+            BoundedLineRead::Line("{\"ok\":1}".to_string())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 32).await.unwrap(),
+            BoundedLineRead::Oversized
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 32).await.unwrap(),
+            BoundedLineRead::Line("{\"ok\":2}".to_string())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 32).await.unwrap(),
+            BoundedLineRead::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn reader_loop_does_not_deadlock_when_stdin_pipe_is_full() {
+        // Tiny duplex buffers force backpressure immediately when stdin isn't drained yet.
+        let (server_stdout_tx, client_stdout_rx) = tokio::io::duplex(64);
+        let (client_stdin_tx, server_stdin_rx) = tokio::io::duplex(64);
+        let server = CodexAppServer::connect_over_io(
+            Uuid::new_v4(),
+            client_stdout_rx,
+            client_stdin_tx,
+            None,
+        );
+
+        let peer = tokio::spawn(async move {
+            let mut tx = server_stdout_tx;
+            let mut rx = BufReader::new(server_stdin_rx);
+
+            // First, read the outgoing RPC request from the client.
+            let mut req_line = String::new();
+            rx.read_line(&mut req_line).await.unwrap();
+            let req: Value = serde_json::from_str(req_line.trim()).unwrap();
+            let rpc_id = req["id"].clone();
+
+            // Now flood unsupported server-initiated requests WITHOUT reading stdin.
+            // Previously, inline stdin writes in run_reader_loop deadlocked once the 64-byte pipe filled.
+            for idx in 1..=24 {
+                let frame = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("srv-{idx}"),
+                    "method": "unknown/method",
+                    "params": {}
+                });
+                let line = format!("{}\n", serde_json::to_string(&frame).unwrap());
+                tx.write_all(line.as_bytes()).await.unwrap();
+            }
+
+            // Deliver the RPC response before draining the error replies from stdin.
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": { "ok": true }
+            });
+            let resp_line = format!("{}\n", serde_json::to_string(&resp).unwrap());
+            tx.write_all(resp_line.as_bytes()).await.unwrap();
+            tx.flush().await.unwrap();
+
+            // Drain all 24 queued error replies written by the dedicated writer task.
+            for _ in 0..24 {
+                let mut reply = String::new();
+                let n = rx.read_line(&mut reply).await.unwrap();
+                assert!(n > 0, "expected error reply from writer task");
+                let parsed: Value = serde_json::from_str(reply.trim()).unwrap();
+                assert!(parsed.get("error").is_some());
+            }
+        });
+
+        let result = timeout(
+            Duration::from_secs(5),
+            server.request("test/ping", json!({})),
+        )
+        .await
+        .expect("RPC must not deadlock when stdin pipe fills")
+        .expect("RPC result");
+        assert_eq!(result["ok"], json!(true));
+
+        timeout(Duration::from_secs(5), peer)
+            .await
+            .expect("peer task should complete")
+            .unwrap();
+        let _ = server.shutdown().await;
+    }
 }
 
 #[cfg(test)]

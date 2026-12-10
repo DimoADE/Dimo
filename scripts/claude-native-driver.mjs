@@ -1444,6 +1444,7 @@ export function startClaudeNativeDriverStdioServer({
   sdkLoader = resolveClaudeAgentSdk,
   now = Date.now,
   fetchImpl = globalThis.fetch,
+  onExit = stdin === process.stdin ? (code) => process.exit(code) : null,
 } = {}) {
   const server = new ClaudeNativeSidecarServer({
     env,
@@ -1470,8 +1471,29 @@ export function startClaudeNativeDriverStdioServer({
     rpcQueue = rpcQueue.then(() => server.handleRpcMessage(line)).catch(() => undefined);
   });
 
+  let closing = false;
   rl.on('close', () => {
-    rpcQueue = rpcQueue.then(() => server.handleShutdown()).catch(() => undefined);
+    if (closing) return;
+    closing = true;
+    const failsafe =
+      typeof onExit === 'function' ? setTimeout(() => onExit(0), 1500) : null;
+    if (failsafe && typeof failsafe.unref === 'function') {
+      failsafe.unref();
+    }
+    const immediateAbort = server.activeTurn
+      ? Promise.resolve()
+          .then(() => server.handleShutdown())
+          .catch(() => undefined)
+      : Promise.resolve();
+    rpcQueue = rpcQueue
+      .catch(() => undefined)
+      .then(() => immediateAbort)
+      .then(() => server.handleShutdown())
+      .catch(() => undefined)
+      .finally(() => {
+        if (failsafe) clearTimeout(failsafe);
+        if (typeof onExit === 'function') onExit(0);
+      });
   });
 
   return { server, readline: rl };

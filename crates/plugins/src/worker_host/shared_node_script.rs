@@ -993,4 +993,27 @@ for await (const rawLine of hostInput) {
     }
   }
 }
+
+const exitFailsafe = setTimeout(() => process.exit(0), 1500);
+if (typeof exitFailsafe.unref === "function") {
+  exitFailsafe.unref();
+}
+try {
+  for (const [key, slot] of [...slots.entries()]) {
+    slots.delete(key);
+    slot.disposed = true;
+    try {
+      await slot.disposeWorker?.();
+    } catch {}
+    try {
+      sharedServiceContainer.disposeByPlugin(slot.pluginId, slot.generation);
+    } catch {}
+    try {
+      slot.stdin.end();
+    } catch {}
+  }
+} finally {
+  clearTimeout(exitFailsafe);
+  process.exit(0);
+}
 "#;

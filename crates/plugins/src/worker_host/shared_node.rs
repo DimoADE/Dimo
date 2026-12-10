@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, atomic::Ordering},
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, Notify},
     time::timeout,
 };
 
@@ -28,6 +28,55 @@ use super::{
     },
     shared_node_script::SHARED_NODE_RUNNER_SCRIPT,
 };
+
+const SHARED_NODE_STDOUT_QUEUE_CAP: usize = 1024;
+
+pub(super) enum SharedNodeStdoutEvent {
+    Envelope(Value),
+    Error(WorkerHostError),
+}
+
+pub(super) struct SharedNodeStdoutQueue {
+    items: std::sync::Mutex<VecDeque<SharedNodeStdoutEvent>>,
+    notify: Notify,
+}
+
+impl SharedNodeStdoutQueue {
+    fn new() -> Self {
+        Self {
+            items: std::sync::Mutex::new(VecDeque::new()),
+            notify: Notify::new(),
+        }
+    }
+
+    fn push(&self, event: SharedNodeStdoutEvent) {
+        if let Ok(mut items) = self.items.lock() {
+            if items.len() >= SHARED_NODE_STDOUT_QUEUE_CAP {
+                items.pop_front();
+                tracing::warn!(
+                    cap = SHARED_NODE_STDOUT_QUEUE_CAP,
+                    "shared node stdout queue reached capacity; dropping oldest unread frame"
+                );
+            }
+            items.push_back(event);
+        }
+        self.notify.notify_one();
+    }
+
+    async fn recv(&self) -> SharedNodeStdoutEvent {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Ok(mut items) = self.items.lock()
+                && let Some(event) = items.pop_front()
+            {
+                return event;
+            }
+            notified.await;
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct MountedSlotSpec {
@@ -50,11 +99,32 @@ pub(super) struct SharedNodeProcess {
     pub(super) child: HostedChild,
     pub(super) pid: Option<u32>,
     pub(super) stdin: Box<dyn AsyncWrite + Unpin + Send>,
-    pub(super) stdout: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
+    pub(super) stdout_queue: Arc<SharedNodeStdoutQueue>,
+    pub(super) stdout_reader_task: tokio::task::JoinHandle<()>,
     pub(super) sequence: u64,
     pub(super) mounted_slots: BTreeSet<(String, u64)>,
     pub(super) brokers: BTreeMap<(String, u64), Arc<ScopedCapabilityBroker>>,
     pub(super) slot_specs: BTreeMap<(String, u64), MountedSlotSpec>,
+}
+
+impl Drop for SharedNodeProcess {
+    fn drop(&mut self) {
+        self.stdout_reader_task.abort();
+    }
+}
+
+impl SharedNodeProcess {
+    fn next_stdout_envelope(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<Value, WorkerHostError>> + Send + 'static {
+        let queue = Arc::clone(&self.stdout_queue);
+        async move {
+            match queue.recv().await {
+                SharedNodeStdoutEvent::Envelope(envelope) => Ok(envelope),
+                SharedNodeStdoutEvent::Error(error) => Err(error),
+            }
+        }
+    }
 }
 
 /// Multiplexes multiple Tier-2 Node plugin workers inside a single on-demand
@@ -168,6 +238,85 @@ impl SharedNodeWorkerHost {
     }
 }
 
+fn spawn_shared_node_stdout_reader(
+    stdout: Box<dyn AsyncRead + Unpin + Send>,
+    queue: Arc<SharedNodeStdoutQueue>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout);
+        let max_bytes = stdout_line_max_bytes(MAX_FRAME_BYTES);
+        loop {
+            match read_worker_stdout_line(&mut reader, max_bytes).await {
+                Ok(raw_line) => {
+                    let Ok(envelope) = serde_json::from_str::<Value>(&raw_line) else {
+                        record_plugin_log("shared-node-runner", "stdout", &raw_line);
+                        tracing::debug!(line = %raw_line, "shared node runner non-JSON stdout");
+                        continue;
+                    };
+                    if let Some(stderr_line) = envelope.get("stderr").and_then(Value::as_str) {
+                        let target_plugin = envelope
+                            .get("pluginId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("shared-node-runner");
+                        record_plugin_log(target_plugin, "stderr", stderr_line);
+                        tracing::debug!(
+                            plugin_id = %target_plugin,
+                            "shared node worker stderr: {stderr_line}"
+                        );
+                        continue;
+                    }
+                    if let Some(inner_line) = envelope.get("line").and_then(Value::as_str) {
+                        let target_plugin = envelope
+                            .get("pluginId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("shared-node-runner");
+                        match serde_json::from_str::<Value>(inner_line) {
+                            Ok(msg) => {
+                                let method = msg.get("method").and_then(Value::as_str);
+                                if method == Some("worker.log") {
+                                    if let Some(text) =
+                                        msg.pointer("/params/message").and_then(Value::as_str)
+                                    {
+                                        record_plugin_log(target_plugin, "stdout", text);
+                                        tracing::debug!(
+                                            plugin_id = %target_plugin,
+                                            "shared node worker log: {text}"
+                                        );
+                                    }
+                                    continue;
+                                }
+                                if method.is_some()
+                                    && method != Some("host.call")
+                                    && method != Some("frame.chunk")
+                                    && msg.get("id").is_none()
+                                {
+                                    continue;
+                                }
+                            }
+                            Err(_) => {
+                                record_plugin_log(target_plugin, "stdout", inner_line);
+                                tracing::debug!(
+                                    plugin_id = %target_plugin,
+                                    "shared node worker stdout: {inner_line}"
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    queue.push(SharedNodeStdoutEvent::Envelope(envelope));
+                }
+                Err(error) => {
+                    let fatal = error.code() != "worker_frame_too_large";
+                    queue.push(SharedNodeStdoutEvent::Error(error));
+                    if fatal {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
 pub(super) fn spawn_fresh_shared_node_process(
     node_executable: &Path,
 ) -> Result<SharedNodeProcess, WorkerHostError> {
@@ -175,12 +324,15 @@ pub(super) fn spawn_fresh_shared_node_process(
     if let Some(stderr) = stderr {
         spawn_stderr_log_reader("shared-node-runner", stderr);
     }
+    let stdout_queue = Arc::new(SharedNodeStdoutQueue::new());
+    let stdout_reader_task = spawn_shared_node_stdout_reader(stdout, Arc::clone(&stdout_queue));
     Ok(SharedNodeProcess {
         node_executable: node_executable.to_path_buf(),
         child,
         pid,
         stdin,
-        stdout: BufReader::new(stdout),
+        stdout_queue,
+        stdout_reader_task,
         sequence: 0,
         mounted_slots: BTreeSet::new(),
         brokers: BTreeMap::new(),
@@ -378,22 +530,7 @@ async fn mount_slot_muxed(
 
     timeout(deadline, async {
         loop {
-            let line = read_worker_stdout_line(
-                &mut process.stdout,
-                stdout_line_max_bytes(MAX_FRAME_BYTES),
-            )
-            .await?;
-            let Ok(envelope) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some(stderr_line) = envelope.get("stderr").and_then(Value::as_str) {
-                let target_plugin = envelope
-                    .get("pluginId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(plugin_id);
-                record_plugin_log(target_plugin, "stderr", stderr_line);
-                continue;
-            }
+            let envelope = process.next_stdout_envelope().await?;
             if envelope.get("control").and_then(Value::as_str) == Some("mounted")
                 && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
                 && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
@@ -432,22 +569,7 @@ pub(super) async fn unmount_slot_muxed_checked(
 
     timeout(deadline, async {
         loop {
-            let line = read_worker_stdout_line(
-                &mut process.stdout,
-                stdout_line_max_bytes(MAX_FRAME_BYTES),
-            )
-            .await?;
-            let Ok(envelope) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some(stderr_line) = envelope.get("stderr").and_then(Value::as_str) {
-                let target_plugin = envelope
-                    .get("pluginId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(plugin_id);
-                record_plugin_log(target_plugin, "stderr", stderr_line);
-                continue;
-            }
+            let envelope = process.next_stdout_envelope().await?;
             if envelope.get("control").and_then(Value::as_str) == Some("unmounted")
                 && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
                 && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
@@ -524,27 +646,11 @@ pub(super) async fn exchange_muxed(
     let host_call_timeout = HOST_CALL_MAX_TIMEOUT.max(deadline);
     loop {
         let read_started = Instant::now();
-        let raw_line = timeout(
-            remaining_worker_budget,
-            read_worker_stdout_line(
-                &mut process.stdout,
-                stdout_line_max_bytes(codec.max_frame_bytes()),
-            ),
-        )
-        .await
-        .map_err(|_| WorkerHostError::new("worker_timeout", "Worker request timed out"))??;
+        let envelope = timeout(remaining_worker_budget, process.next_stdout_envelope())
+            .await
+            .map_err(|_| WorkerHostError::new("worker_timeout", "Worker request timed out"))??;
         remaining_worker_budget = remaining_worker_budget.saturating_sub(read_started.elapsed());
 
-        let envelope: Value = serde_json::from_str(&raw_line)
-            .map_err(|error| WorkerHostError::new("worker_protocol_invalid", error.to_string()))?;
-        if let Some(stderr_line) = envelope.get("stderr").and_then(Value::as_str) {
-            let target_plugin = envelope
-                .get("pluginId")
-                .and_then(Value::as_str)
-                .unwrap_or(plugin_id);
-            record_plugin_log(target_plugin, "stderr", stderr_line);
-            continue;
-        }
         if envelope.get("control").is_some() {
             continue;
         }
@@ -553,6 +659,12 @@ pub(super) async fn exchange_muxed(
         let Some(inner_line) = envelope.get("line").and_then(Value::as_str) else {
             continue;
         };
+        if inner_line.len() > stdout_line_max_bytes(codec.max_frame_bytes()) {
+            return Err(WorkerHostError::new(
+                "worker_frame_too_large",
+                "Worker stdout line exceeded the bounded read limit",
+            ));
+        }
         if env_plugin_id != Some(plugin_id) || env_generation != Some(generation) {
             if let (Some(other_id), Some(other_gen)) = (env_plugin_id, env_generation)
                 && let Ok(other_msg) = serde_json::from_str::<Value>(inner_line)
@@ -696,4 +808,223 @@ async fn dispatch_host_call_muxed(
         codec,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker_host::{CapabilityBroker, recent_plugin_logs};
+
+    struct NoopBroker;
+
+    #[async_trait::async_trait]
+    impl CapabilityBroker for NoopBroker {
+        async fn call(
+            &self,
+            _plugin_id: &str,
+            _generation: u64,
+            _capability: &str,
+            _operation: &str,
+            _input: Value,
+        ) -> Result<Value, WorkerHostError> {
+            Ok(Value::Null)
+        }
+    }
+
+    fn node_executable() -> PathBuf {
+        if let Ok(path) = std::env::var("DIMO_TEST_NODE")
+            && !path.trim().is_empty()
+        {
+            return PathBuf::from(path);
+        }
+        PathBuf::from("node")
+    }
+
+    #[tokio::test]
+    async fn shared_node_drains_large_unsolicited_idle_logs_without_blocking_rpcs() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dimo-shared-node-idle-logs-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp plugin dir");
+        let entry = temp_dir.join("worker.mjs");
+        std::fs::write(
+            &entry,
+            r#"
+let emitted = 0;
+export default {
+  setup(registrar, env) {
+    registrar.handle("schedule_logs", async () => {
+      setTimeout(() => {
+        const chunk = "L".repeat(512);
+        for (let i = 0; i < 64; i += 1) {
+          env.log.info(`idle-log-${i}-${chunk}`);
+          console.log(`idle-stdout-${i}-${chunk}`);
+          emitted += 1;
+        }
+      }, 20);
+      return { scheduled: true };
+    });
+    registrar.handle("status", async () => ({ emitted }));
+  }
+};
+"#,
+        )
+        .expect("write worker script");
+
+        let host = SharedNodeWorkerHost::new();
+        let plugin_id = "test.idle-logs";
+        let generation = 1u64;
+        let package = crate::PluginPackage::for_test(
+            plugin_id,
+            "Idle Logs Test",
+            "1.0.0",
+            crate::PluginSourceKind::Snapshot,
+            &temp_dir,
+        );
+        let broker = Arc::new(
+            ScopedCapabilityBroker::new(&package, generation, &[], Arc::new(NoopBroker))
+                .expect("create scoped broker"),
+        );
+        let spec = MountedSlotSpec {
+            plugin_id: plugin_id.to_string(),
+            generation,
+            publisher: "test".to_string(),
+            plugin_version: "1.0.0".to_string(),
+            package_digest: "sha256:test".to_string(),
+            package_class: "full-trust".to_string(),
+            worker_runtime: "node".to_string(),
+            entrypoint: entry.clone(),
+            package_root: temp_dir.clone(),
+            frame_codec: FrameCodec::protocol(),
+            broker: Arc::clone(&broker),
+            initial_config: json!({}),
+        };
+
+        let lock_id = host.lock_id();
+        let mut process =
+            spawn_fresh_shared_node_process(&node_executable()).expect("spawn shared node");
+        let slot_key = (plugin_id.to_string(), generation);
+        process.brokers.insert(slot_key.clone(), broker);
+        let handlers = mount_and_activate_slot_muxed(&mut process, &spec, lock_id)
+            .await
+            .expect("mount and activate slot");
+        assert!(handlers.iter().any(|h| h == "schedule_logs"));
+        assert!(handlers.iter().any(|h| h == "status"));
+        process.mounted_slots.insert(slot_key.clone());
+        process.slot_specs.insert(slot_key, spec);
+        *host.inner.lock().await = Some(process);
+
+        // Schedule >64 KiB of unsolicited stderr + stdout logs to fire while idle.
+        let scheduled = host
+            .invoke_slot(
+                plugin_id,
+                generation,
+                "schedule_logs",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("schedule_logs RPC");
+        assert_eq!(scheduled["scheduled"], json!(true));
+
+        // Remain completely idle (no in-flight RPC) while Node emits >64 KiB of logs.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Subsequent RPC must complete cleanly without deadlock, proving all idle logs drained.
+        let status = host
+            .invoke_slot(
+                plugin_id,
+                generation,
+                "status",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("status RPC after idle log burst must not block or time out");
+        assert_eq!(status["emitted"], json!(64));
+
+        let logs = recent_plugin_logs(plugin_id, 0);
+        assert!(
+            logs.iter().any(|entry| entry.text.contains("idle-log-63")),
+            "expected drained idle logs in diagnostics buffer"
+        );
+
+        // Clean up process and temp dir.
+        if let Some(mut proc) = host.inner.lock().await.take() {
+            let _ = proc.child.kill().await;
+            let _ = proc.child.wait().await;
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn shared_node_runner_exits_promptly_on_stdin_eof_even_with_active_timer() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dimo-shared-node-eof-exit-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp plugin dir");
+        let entry = temp_dir.join("timer-worker.mjs");
+        std::fs::write(
+            &entry,
+            r#"
+export default {
+  setup(registrar) {
+    // Deliberately keep a ref'd timer open without disposing it to verify EOF process.exit(0).
+    setInterval(() => {}, 60_000);
+    registrar.handle("ping", async () => ({ pong: true }));
+  }
+};
+"#,
+        )
+        .expect("write timer worker script");
+
+        let plugin_id = "test.eof-exit";
+        let generation = 1u64;
+        let package = crate::PluginPackage::for_test(
+            plugin_id,
+            "EOF Exit Test",
+            "1.0.0",
+            crate::PluginSourceKind::Snapshot,
+            &temp_dir,
+        );
+        let broker = Arc::new(
+            ScopedCapabilityBroker::new(&package, generation, &[], Arc::new(NoopBroker))
+                .expect("create scoped broker"),
+        );
+        let spec = MountedSlotSpec {
+            plugin_id: plugin_id.to_string(),
+            generation,
+            publisher: "test".to_string(),
+            plugin_version: "1.0.0".to_string(),
+            package_digest: "sha256:test".to_string(),
+            package_class: "full-trust".to_string(),
+            worker_runtime: "node".to_string(),
+            entrypoint: entry.clone(),
+            package_root: temp_dir.clone(),
+            frame_codec: FrameCodec::protocol(),
+            broker,
+            initial_config: json!({}),
+        };
+
+        let mut process =
+            spawn_fresh_shared_node_process(&node_executable()).expect("spawn shared node");
+        mount_and_activate_slot_muxed(&mut process, &spec, 0)
+            .await
+            .expect("mount timer worker");
+
+        // Replace stdin with a closed sink by dropping the real stdin pipe.
+        let (sink_read, _sink_write) = tokio::io::duplex(16);
+        drop(sink_read);
+        let old_stdin = std::mem::replace(&mut process.stdin, Box::new(tokio::io::sink()));
+        drop(old_stdin);
+
+        timeout(Duration::from_secs(5), process.child.wait())
+            .await
+            .expect("shared node runner must exit promptly on stdin EOF")
+            .expect("wait on shared node child");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }
