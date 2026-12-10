@@ -9,7 +9,11 @@ pub mod item;
 pub mod memory_tidy;
 pub mod worker_run;
 
-use std::sync::LazyLock;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{LazyLock, Mutex as StdMutex},
+};
 
 use chrono::Utc;
 use sqlx::SqlitePool;
@@ -30,9 +34,26 @@ pub use worker_run::{BotWorkerRunDb, NewBotWorkerRunRow, UpdateBotWorkerRunRow};
 
 const BOT_V2_MIGRATION_SQL: &str =
     include_str!("../../../migrations/20261201000000_bot_v2_core.sql");
+const BOT_V2_PHASE3_MIGRATION_SQL: &str =
+    include_str!("../../../migrations/20261202000000_bot_v2_phase3_parity.sql");
+const BOT_V2_GROUP_SESSIONS_MIGRATION_SQL: &str =
+    include_str!("../../../migrations/20261202010000_group_chat_sessions_v2.sql");
 
 static BOT_V2_SCHEMA_DDL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+static VERIFIED_BOT_V2_DB_PATHS: LazyLock<StdMutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| StdMutex::new(HashSet::new()));
+
+fn persistent_bot_v2_db_path(pool: &SqlitePool) -> Option<PathBuf> {
+    let filename = pool.connect_options().get_filename().to_path_buf();
+    let lossy = filename.to_string_lossy();
+    if filename.as_os_str().is_empty() || lossy == ":memory:" || lossy.starts_with("file::memory:")
+    {
+        None
+    } else {
+        Some(filename)
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BotV2DbError {
@@ -66,97 +87,179 @@ async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool
     Ok(found.is_some())
 }
 
+async fn bot_v2_schema_is_ready(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let table_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'table'
+           AND name IN ('bot_worker_runs', 'group_chat_messages_v2', 'group_chat_sessions_v2')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if table_count < 3 {
+        return Ok(false);
+    }
+    Ok(has_column(pool, "bots", "avatar_json").await?
+        && has_column(pool, "bots", "is_supervisor").await?
+        && has_column(pool, "group_spaces_v2", "tag_hue").await?
+        && has_column(pool, "group_chat_messages_v2", "session_id").await?)
+}
+
 /// Ensures the Bot v2 core tables, Phase 3 parity schema, and Group chat sessions schema
-/// exist on `pool` (useful for isolated tests or lazy bootstraps).
+/// exist on `pool`.
+///
+/// Production databases already receive these tables and columns from SQLite migrations
+/// (`20261201000000_bot_v2_core.sql`, `20261202000000_bot_v2_phase3_parity.sql`, and
+/// `20261202010000_group_chat_sessions_v2.sql`). Once verified once per persistent DB file
+/// path in this process, subsequent calls return immediately without issuing SQL queries or DDL.
+/// Isolated `sqlite::memory:` test pools bypass the path cache so each in-memory DB can still
+/// bootstrap cleanly.
 pub async fn ensure_bot_v2_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let cache_key = persistent_bot_v2_db_path(pool);
+    if let Some(ref path) = cache_key {
+        let guard = VERIFIED_BOT_V2_DB_PATHS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.contains(path) {
+            return Ok(());
+        }
+    }
+
+    if bot_v2_schema_is_ready(pool).await? {
+        if let Some(path) = cache_key {
+            let mut guard = VERIFIED_BOT_V2_DB_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 128 {
+                guard.clear();
+            }
+            guard.insert(path);
+        }
+        return Ok(());
+    }
+
+    let _guard = BOT_V2_SCHEMA_DDL_LOCK.lock().await;
+    if bot_v2_schema_is_ready(pool).await? {
+        if let Some(path) = cache_key {
+            let mut guard = VERIFIED_BOT_V2_DB_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 128 {
+                guard.clear();
+            }
+            guard.insert(path);
+        }
+        return Ok(());
+    }
+
     let has_core: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    let has_phase3: Option<i64> = sqlx::query_scalar(
+    if has_core.is_none() {
+        sqlx::raw_sql(BOT_V2_MIGRATION_SQL).execute(pool).await?;
+    }
+
+    let has_phase3_table: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'group_chat_messages_v2' LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
+    if has_phase3_table.is_none()
+        && !has_column(pool, "bots", "avatar_json").await?
+        && !has_column(pool, "bots", "is_supervisor").await?
+        && !has_column(pool, "group_spaces_v2", "tag_hue").await?
+    {
+        sqlx::raw_sql(BOT_V2_PHASE3_MIGRATION_SQL)
+            .execute(pool)
+            .await?;
+    } else {
+        if !has_column(pool, "bots", "avatar_json").await? {
+            sqlx::query("ALTER TABLE bots ADD COLUMN avatar_json TEXT")
+                .execute(pool)
+                .await?;
+        }
+        if !has_column(pool, "bots", "is_supervisor").await? {
+            sqlx::query(
+                "ALTER TABLE bots ADD COLUMN is_supervisor INTEGER NOT NULL DEFAULT 0 CHECK (is_supervisor IN (0, 1))",
+            )
+            .execute(pool)
+            .await?;
+        }
+        if !has_column(pool, "group_spaces_v2", "tag_hue").await? {
+            sqlx::query("ALTER TABLE group_spaces_v2 ADD COLUMN tag_hue TEXT")
+                .execute(pool)
+                .await?;
+        }
+        if has_phase3_table.is_none() {
+            sqlx::raw_sql(
+                "CREATE TABLE IF NOT EXISTS group_chat_messages_v2 (
+                     id                    TEXT PRIMARY KEY NOT NULL,
+                     group_id              TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
+                     session_id            TEXT,
+                     sender_name           TEXT,
+                     content               TEXT NOT NULL,
+                     routed_bot_ids_json   TEXT NOT NULL DEFAULT '[]',
+                     dispatched_turns_json TEXT NOT NULL DEFAULT '[]',
+                     created_at            TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_created
+                     ON group_chat_messages_v2 (group_id, created_at ASC, id ASC);",
+            )
+            .execute(pool)
+            .await?;
+        }
+    }
+
     let has_group_sessions: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'group_chat_sessions_v2' LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    if has_core.is_some()
-        && has_phase3.is_some()
-        && has_group_sessions.is_some()
-        && has_column(pool, "bots", "avatar_json").await?
-        && has_column(pool, "bots", "is_supervisor").await?
-        && has_column(pool, "group_spaces_v2", "tag_hue").await?
-        && has_column(pool, "group_chat_messages_v2", "session_id").await?
-    {
-        return Ok(());
-    }
-    let _guard = BOT_V2_SCHEMA_DDL_LOCK.lock().await;
-    let recheck_core: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs' LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await?;
-    if recheck_core.is_none() {
-        sqlx::raw_sql(BOT_V2_MIGRATION_SQL).execute(pool).await?;
-    }
-    if !has_column(pool, "bots", "avatar_json").await? {
-        sqlx::query("ALTER TABLE bots ADD COLUMN avatar_json TEXT")
+    let has_msg_session_col = has_column(pool, "group_chat_messages_v2", "session_id").await?;
+    if has_group_sessions.is_none() && !has_msg_session_col {
+        sqlx::raw_sql(BOT_V2_GROUP_SESSIONS_MIGRATION_SQL)
             .execute(pool)
             .await?;
-    }
-    if !has_column(pool, "bots", "is_supervisor").await? {
-        sqlx::query(
-            "ALTER TABLE bots ADD COLUMN is_supervisor INTEGER NOT NULL DEFAULT 0 CHECK (is_supervisor IN (0, 1))",
-        )
-        .execute(pool)
-        .await?;
-    }
-    if !has_column(pool, "group_spaces_v2", "tag_hue").await? {
-        sqlx::query("ALTER TABLE group_spaces_v2 ADD COLUMN tag_hue TEXT")
+    } else {
+        if has_group_sessions.is_none() {
+            sqlx::raw_sql(
+                "CREATE TABLE IF NOT EXISTS group_chat_sessions_v2 (
+                     id         TEXT PRIMARY KEY NOT NULL,
+                     group_id   TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
+                     name       TEXT,
+                     is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                     created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
+                     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_group_chat_sessions_v2_group_updated
+                     ON group_chat_sessions_v2 (group_id, updated_at DESC, id ASC);",
+            )
             .execute(pool)
             .await?;
-    }
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS group_chat_messages_v2 (
-             id                    TEXT PRIMARY KEY NOT NULL,
-             group_id              TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
-             session_id            TEXT,
-             sender_name           TEXT,
-             content               TEXT NOT NULL,
-             routed_bot_ids_json   TEXT NOT NULL DEFAULT '[]',
-             dispatched_turns_json TEXT NOT NULL DEFAULT '[]',
-             created_at            TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
-         );
-         CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_created
-             ON group_chat_messages_v2 (group_id, created_at ASC, id ASC);
-         CREATE TABLE IF NOT EXISTS group_chat_sessions_v2 (
-             id         TEXT PRIMARY KEY NOT NULL,
-             group_id   TEXT NOT NULL REFERENCES group_spaces_v2(id) ON DELETE CASCADE,
-             name       TEXT,
-             is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
-             created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
-             updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
-         );
-         CREATE INDEX IF NOT EXISTS idx_group_chat_sessions_v2_group_updated
-             ON group_chat_sessions_v2 (group_id, updated_at DESC, id ASC);",
-    )
-    .execute(pool)
-    .await?;
-    if !has_column(pool, "group_chat_messages_v2", "session_id").await? {
-        sqlx::query("ALTER TABLE group_chat_messages_v2 ADD COLUMN session_id TEXT")
+        }
+        if !has_msg_session_col {
+            sqlx::query("ALTER TABLE group_chat_messages_v2 ADD COLUMN session_id TEXT")
+                .execute(pool)
+                .await?;
+            sqlx::query(
+                "CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_session_created
+                 ON group_chat_messages_v2 (group_id, session_id, created_at ASC, id ASC)",
+            )
             .execute(pool)
             .await?;
+        }
     }
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_group_chat_messages_v2_group_session_created
-         ON group_chat_messages_v2 (group_id, session_id, created_at ASC, id ASC)",
-    )
-    .execute(pool)
-    .await?;
+
+    if let Some(path) = cache_key {
+        let mut guard = VERIFIED_BOT_V2_DB_PATHS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(path);
+    }
     Ok(())
 }
 
@@ -581,5 +684,40 @@ mod tests {
             invalid_worker.is_err(),
             "CHECK constraint on bot_worker_runs.worktree_strategy must reject invalid values"
         );
+    }
+
+    #[tokio::test]
+    async fn ensure_bot_v2_schema_caches_verified_persistent_db_path() {
+        let db_path = std::env::temp_dir().join(format!(
+            "dimo-bot-v2-schema-cache-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("file sqlite pool");
+
+        ensure_bot_v2_schema(&pool)
+            .await
+            .expect("first ensure_bot_v2_schema");
+        assert!(
+            VERIFIED_BOT_V2_DB_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&db_path),
+            "persistent DB path must be cached after first verification"
+        );
+        // Second call hits the fast in-memory cache with zero SQL queries or DDL.
+        ensure_bot_v2_schema(&pool)
+            .await
+            .expect("cached ensure_bot_v2_schema");
+
+        pool.close().await;
+        let _ = std::fs::remove_file(&db_path);
     }
 }

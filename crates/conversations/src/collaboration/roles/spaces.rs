@@ -19,7 +19,8 @@ pub struct SpaceRecord {
 
 impl SpaceRecord {
     fn with_collection_dir(mut self) -> Self {
-        if let Ok(dir) = ensure_space_collection_dir(&self.space_id) {
+        if !is_synthetic_unassigned_space_id(&self.space_id) {
+            let dir = space_collection_dir(&self.space_id);
             self.collection_dir = Some(collection_dir_display(&dir));
         }
         self

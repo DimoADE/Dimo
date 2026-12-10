@@ -31,19 +31,39 @@ pub struct SpaceReviewState {
     pub conversations: HashMap<String, ConversationReviewCursor>,
 }
 
-pub(super) static SPACE_REVIEW_LOCKS: OnceLock<
-    std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-> = OnceLock::new();
+pub(super) const MAX_SPACE_REVIEW_LOCKS: usize = 1024;
+
+type SpaceReviewLockMap = HashMap<String, (Arc<tokio::sync::Mutex<()>>, std::time::Instant)>;
+
+pub(super) static SPACE_REVIEW_LOCKS: OnceLock<std::sync::Mutex<SpaceReviewLockMap>> =
+    OnceLock::new();
 
 /// Per-space serialization lock (DS-Bot `reviewChain` per space key) ensuring concurrent
 /// reviews on the same Space never read stale cursors or overwrite `MEMORY.md` / `reviewed.json`.
 pub fn space_review_lock(space_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let map = SPACE_REVIEW_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("space review locks mutex poisoned");
-    guard
-        .entry(space_id.to_string())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if let Some((lock, last_used)) = guard.get_mut(space_id) {
+        *last_used = now;
+        return Arc::clone(lock);
+    }
+    if guard.len() >= MAX_SPACE_REVIEW_LOCKS {
+        while guard.len() >= MAX_SPACE_REVIEW_LOCKS {
+            let Some(oldest_idle) = guard
+                .iter()
+                .filter(|(_, (lock, _))| Arc::strong_count(lock) == 1)
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_idle);
+        }
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(space_id.to_string(), (Arc::clone(&lock), now));
+    lock
 }
 
 pub fn space_reviewed_path(space_id: &str) -> std::path::PathBuf {

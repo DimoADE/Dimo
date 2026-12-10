@@ -281,9 +281,13 @@ impl HostCollaborationHost {
         )
         .await
         .map_err(host_error)?;
-        let collection_dir = collaboration::ensure_space_collection_dir(&space_id)
-            .ok()
-            .map(|dir| collaboration::collection_dir_display(&dir));
+        let collection_dir = if collaboration::is_synthetic_unassigned_space_id(&space_id) {
+            None
+        } else {
+            Some(collaboration::collection_dir_display(
+                &collaboration::space_collection_dir(&space_id),
+            ))
+        };
         Ok(json!({
             "items": items,
             "collectionDir": collection_dir,

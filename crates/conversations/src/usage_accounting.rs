@@ -40,14 +40,40 @@ static VENDOR_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LAST_VENDOR_SYNC_MS: AtomicI64 = AtomicI64::new(0);
 static VENDOR_SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_PROVIDER_STATUS: OnceLock<StdMutex<Vec<ProjectUsageProviderStatus>>> = OnceLock::new();
-static CHECKED_MISSING_MODEL_SESSIONS: OnceLock<StdMutex<HashMap<Uuid, i64>>> = OnceLock::new();
+const MAX_CHECKED_MISSING_MODEL_SESSIONS: usize = 1024;
+
+static CHECKED_MISSING_MODEL_SESSIONS: OnceLock<StdMutex<HashMap<Uuid, (i64, u64)>>> =
+    OnceLock::new();
+static CHECKED_MISSING_MODEL_TICK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
 
 fn last_provider_status_cache() -> &'static StdMutex<Vec<ProjectUsageProviderStatus>> {
     LAST_PROVIDER_STATUS.get_or_init(|| StdMutex::new(Vec::new()))
 }
 
-fn checked_missing_model_sessions() -> &'static StdMutex<HashMap<Uuid, i64>> {
+fn checked_missing_model_sessions() -> &'static StdMutex<HashMap<Uuid, (i64, u64)>> {
     CHECKED_MISSING_MODEL_SESSIONS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn insert_checked_missing_model_session(
+    checked: &mut HashMap<Uuid, (i64, u64)>,
+    id: Uuid,
+    max_seq: i64,
+) {
+    if !checked.contains_key(&id) && checked.len() >= MAX_CHECKED_MISSING_MODEL_SESSIONS {
+        while checked.len() >= MAX_CHECKED_MISSING_MODEL_SESSIONS {
+            let Some(oldest_id) = checked
+                .iter()
+                .min_by_key(|(_, (_, tick))| *tick)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            checked.remove(&oldest_id);
+        }
+    }
+    let tick = CHECKED_MISSING_MODEL_TICK.fetch_add(1, Ordering::Relaxed);
+    checked.insert(id, (max_seq, tick));
 }
 
 struct VendorSyncInFlightGuard;
@@ -198,7 +224,7 @@ async fn list_unchecked_missing_model_sessions(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(missing
         .into_iter()
-        .filter(|(id, max_seq)| checked.get(id).copied() != Some(*max_seq))
+        .filter(|(id, max_seq)| checked.get(id).map(|(seq, _)| *seq) != Some(*max_seq))
         .collect())
 }
 
@@ -251,7 +277,7 @@ async fn backfill_missing_session_models(
         if filled.contains(&id) {
             checked.remove(&id);
         } else {
-            checked.insert(id, max_seq);
+            insert_checked_missing_model_session(&mut checked, id, max_seq);
         }
     }
     Ok(())
@@ -1486,5 +1512,20 @@ mod vendor_sync_tests {
             .expect("session")
             .expect("exists");
         assert_eq!(session.model.as_deref(), Some("claude-sonnet-4-6"));
+    }
+
+    #[test]
+    fn checked_missing_model_sessions_evicts_oldest_when_exceeding_cap() {
+        let mut map = HashMap::new();
+        let first = Uuid::new_v4();
+        insert_checked_missing_model_session(&mut map, first, 1);
+        for i in 0..(MAX_CHECKED_MISSING_MODEL_SESSIONS + 32) {
+            insert_checked_missing_model_session(&mut map, Uuid::new_v4(), i as i64);
+        }
+        assert_eq!(map.len(), MAX_CHECKED_MISSING_MODEL_SESSIONS);
+        assert!(
+            !map.contains_key(&first),
+            "oldest entry must be evicted once cap is exceeded"
+        );
     }
 }

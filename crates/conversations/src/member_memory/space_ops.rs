@@ -605,10 +605,9 @@ pub(super) async fn resolve_fact_owner_input(
             return Ok(entry.fact.member_id);
         }
     }
-    if let Some(map) = MEMBER_KNOWN_SPACES.get()
-        && let Ok(guard) = map.lock()
-    {
-        for (member_id, spaces) in guard.iter() {
+    if let Some(map) = MEMBER_KNOWN_SPACES.get() {
+        let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        for (member_id, (spaces, _)) in guard.iter() {
             for space_id in spaces {
                 let parsed = read_space_memory_parsed(space_id, Some(member_id));
                 if let Some(entry) = parsed.entries.into_iter().find(|e| e.fact.id == fact_id) {

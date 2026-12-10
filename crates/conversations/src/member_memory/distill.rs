@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_SPACE_REVIEW_QUEUES: usize = 1024;
+
 #[derive(Default)]
 pub(super) struct SpaceReviewChainState {
     running: bool,
@@ -13,6 +15,13 @@ pub(super) static SPACE_REVIEW_QUEUES: OnceLock<
 pub(super) fn space_review_queues()
 -> &'static std::sync::Mutex<HashMap<String, SpaceReviewChainState>> {
     SPACE_REVIEW_QUEUES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn evict_idle_space_review_queues(map: &mut HashMap<String, SpaceReviewChainState>) {
+    if map.len() < MAX_SPACE_REVIEW_QUEUES {
+        return;
+    }
+    map.retain(|_, state| state.running || state.rerun_conversation_id.is_some());
 }
 
 /// Enqueue a DS-Bot style `reviewChain` pass for the Space owning `conversation_id`.
@@ -36,7 +45,12 @@ pub async fn enqueue_space_memory_review(
     };
 
     {
-        let mut map = space_review_queues().lock().unwrap();
+        let mut map = space_review_queues()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(&target_space) {
+            evict_idle_space_review_queues(&mut map);
+        }
         let state = map.entry(target_space.clone()).or_default();
         state.rerun_conversation_id = Some(conversation_id);
         if state.running {
@@ -50,12 +64,15 @@ pub async fn enqueue_space_memory_review(
             tokio::time::sleep(debounce).await;
         }
         let next_conv = {
-            let mut map = space_review_queues().lock().unwrap();
-            let state = map.entry(target_space.clone()).or_default();
-            if let Some(conv_id) = state.rerun_conversation_id.take() {
+            let mut map = space_review_queues()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = map.get_mut(&target_space)
+                && let Some(conv_id) = state.rerun_conversation_id.take()
+            {
                 conv_id
             } else {
-                state.running = false;
+                map.remove(&target_space);
                 break;
             }
         };

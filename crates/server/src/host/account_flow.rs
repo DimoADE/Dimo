@@ -2,10 +2,14 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use agents::profiles::ProfileManagementActionKind;
 use api_types::{AgentAccountFlowStatus, AgentAccountFlowView, AgentId};
+
+const MAX_PENDING_ACCOUNT_FLOWS: usize = 1024;
+const PENDING_ACCOUNT_FLOW_TTL: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub struct PendingAccountFlow {
@@ -14,9 +18,27 @@ pub struct PendingAccountFlow {
     pub result_path: PathBuf,
 }
 
-fn pending_flows() -> &'static Mutex<HashMap<String, PendingAccountFlow>> {
-    static FLOWS: OnceLock<Mutex<HashMap<String, PendingAccountFlow>>> = OnceLock::new();
+type PendingFlowMap = HashMap<String, (PendingAccountFlow, Instant)>;
+
+fn pending_flows() -> &'static Mutex<PendingFlowMap> {
+    static FLOWS: OnceLock<Mutex<PendingFlowMap>> = OnceLock::new();
     FLOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_pending_flows(flows: &mut PendingFlowMap, now: Instant) {
+    flows.retain(|_, (_, inserted_at)| {
+        now.saturating_duration_since(*inserted_at) < PENDING_ACCOUNT_FLOW_TTL
+    });
+    while flows.len() >= MAX_PENDING_ACCOUNT_FLOWS {
+        let Some(oldest_key) = flows
+            .iter()
+            .min_by_key(|(_, (_, inserted_at))| *inserted_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        flows.remove(&oldest_key);
+    }
 }
 
 fn account_flow_key(agent_id: &AgentId, instance_id: Option<&str>) -> String {
@@ -176,16 +198,23 @@ pub fn register_account_flow_for_instance(
     kind: ProfileManagementActionKind,
     result_path: PathBuf,
 ) {
-    if let Ok(mut flows) = pending_flows().lock() {
-        flows.insert(
-            account_flow_key(agent_id, instance_id),
+    let key = account_flow_key(agent_id, instance_id);
+    let now = Instant::now();
+    let mut flows = pending_flows().lock().unwrap_or_else(|e| e.into_inner());
+    if !flows.contains_key(&key) {
+        evict_pending_flows(&mut flows, now);
+    }
+    flows.insert(
+        key,
+        (
             PendingAccountFlow {
                 action_id: action_id.into(),
                 kind,
                 result_path,
             },
-        );
-    }
+            now,
+        ),
+    );
 }
 
 pub fn take_account_flow(agent_id: &AgentId) -> Option<PendingAccountFlow> {
@@ -196,19 +225,18 @@ pub fn take_account_flow_for_instance(
     agent_id: &AgentId,
     instance_id: Option<&str>,
 ) -> Option<PendingAccountFlow> {
-    pending_flows()
-        .lock()
-        .ok()
-        .and_then(|mut flows| flows.remove(&account_flow_key(agent_id, instance_id)))
+    let mut flows = pending_flows().lock().unwrap_or_else(|e| e.into_inner());
+    let (flow, inserted_at) = flows.remove(&account_flow_key(agent_id, instance_id))?;
+    (Instant::now().saturating_duration_since(inserted_at) < PENDING_ACCOUNT_FLOW_TTL)
+        .then_some(flow)
 }
 
 /// Forget a registration whose action never launched. Without this the pending
 /// view outlives the failed launch and authentication management polls an exit
 /// code that will never be written.
 pub fn cancel_account_flow_for_instance(agent_id: &AgentId, instance_id: Option<&str>) {
-    if let Ok(mut flows) = pending_flows().lock() {
-        flows.remove(&account_flow_key(agent_id, instance_id));
-    }
+    let mut flows = pending_flows().lock().unwrap_or_else(|e| e.into_inner());
+    flows.remove(&account_flow_key(agent_id, instance_id));
 }
 
 pub fn peek_account_flow(agent_id: &AgentId) -> Option<PendingAccountFlow> {
@@ -219,10 +247,10 @@ pub fn peek_account_flow_for_instance(
     agent_id: &AgentId,
     instance_id: Option<&str>,
 ) -> Option<PendingAccountFlow> {
-    pending_flows()
-        .lock()
-        .ok()
-        .and_then(|flows| flows.get(&account_flow_key(agent_id, instance_id)).cloned())
+    let flows = pending_flows().lock().unwrap_or_else(|e| e.into_inner());
+    let (flow, inserted_at) = flows.get(&account_flow_key(agent_id, instance_id))?;
+    (Instant::now().saturating_duration_since(*inserted_at) < PENDING_ACCOUNT_FLOW_TTL)
+        .then(|| flow.clone())
 }
 
 pub fn idle_account_flow(agent_id: AgentId) -> AgentAccountFlowView {
@@ -367,5 +395,28 @@ mod tests {
         assert_eq!(parse_account_flow_exit("0\n"), Some(0));
         assert_eq!(parse_account_flow_exit("1\r\n"), Some(1));
         assert_eq!(parse_account_flow_exit("  "), None);
+    }
+
+    #[test]
+    fn pending_account_flows_evicts_beyond_cap() {
+        let agent = agent();
+        let prefix = format!("cap-{}", uuid::Uuid::new_v4().simple());
+        for i in 0..(MAX_PENDING_ACCOUNT_FLOWS + 32) {
+            register_account_flow_for_instance(
+                &agent,
+                Some(&format!("{prefix}-{i}")),
+                format!("action-{i}"),
+                ProfileManagementActionKind::Login,
+                PathBuf::from(format!("/tmp/flow-{i}.exit")),
+            );
+        }
+        let len = pending_flows()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            len <= MAX_PENDING_ACCOUNT_FLOWS,
+            "pending flows len {len} exceeded cap {MAX_PENDING_ACCOUNT_FLOWS}"
+        );
     }
 }

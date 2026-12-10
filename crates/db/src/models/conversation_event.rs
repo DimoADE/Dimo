@@ -509,16 +509,26 @@ fn bulky_event_kind(kind: &str) -> bool {
     )
 }
 
-/// Cap bulky tool, terminal, and diagnostic documents before they are stored.
+/// Cap bulky tool, terminal, diagnostic, and available-commands documents before they are stored.
 ///
 /// Other kinds, including user turns that carry images, are left intact. A
-/// small document is returned borrowed. When a bulky document is capped, the
-/// duplicate `raw_json` copy is dropped.
+/// small document is returned borrowed. Duplicate `raw_json` copies identical to
+/// `normalized_json` are always dropped, and `available_commands_updated` never
+/// stores `raw_json`.
 pub fn cap_stored_event_payloads<'a>(
     event_kind: &str,
     normalized_json: &'a str,
     raw_json: Option<&'a str>,
 ) -> (Cow<'a, str>, Option<Cow<'a, str>>) {
+    let raw_json = raw_json.filter(|raw| *raw != normalized_json);
+    if event_kind == "available_commands_updated" {
+        if normalized_json.len() <= MAX_STORED_EVENT_JSON_BYTES {
+            return (Cow::Borrowed(normalized_json), None);
+        }
+        let capped = cap_available_commands_json(normalized_json);
+        return (Cow::Owned(capped), None);
+    }
+
     let raw_over_cap = raw_json.is_some_and(|raw| raw.len() > MAX_STORED_EVENT_JSON_BYTES);
     if !bulky_event_kind(event_kind) {
         let raw = if raw_over_cap {
@@ -544,6 +554,52 @@ pub fn cap_stored_event_payloads<'a>(
         raw_json.map(Cow::Borrowed)
     };
     (normalized, raw)
+}
+
+fn cap_available_commands_json(normalized_json: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(normalized_json) else {
+        return serde_json::json!({
+            "kind": "available_commands_updated",
+            "commands": []
+        })
+        .to_string();
+    };
+
+    // First trim verbose command descriptions / hints while keeping every command entry.
+    for max_string in [1024usize, 256, 64] {
+        cap_strings(&mut value, max_string);
+        let serialized = serde_json::to_string(&value).unwrap_or_default();
+        if !serialized.is_empty() && serialized.len() <= MAX_STORED_EVENT_JSON_BYTES {
+            return serialized;
+        }
+    }
+
+    // If still over budget (hundreds of commands), trim the tail of the `commands` array
+    // while preserving a valid `AvailableCommandsUpdated` document.
+    loop {
+        let Some(commands_len) = value
+            .get("commands")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .filter(|len| *len > 0)
+        else {
+            break;
+        };
+        let next_len = (commands_len * 3) / 4;
+        if let Some(commands) = value.get_mut("commands").and_then(Value::as_array_mut) {
+            commands.truncate(next_len);
+        }
+        let serialized = serde_json::to_string(&value).unwrap_or_default();
+        if !serialized.is_empty() && serialized.len() <= MAX_STORED_EVENT_JSON_BYTES {
+            return serialized;
+        }
+    }
+
+    serde_json::json!({
+        "kind": "available_commands_updated",
+        "commands": []
+    })
+    .to_string()
 }
 
 fn cap_json_document(kind: &str, normalized_json: &str) -> (String, bool) {
@@ -1713,5 +1769,55 @@ mod tests {
         .expect("read other conversation row");
         assert_eq!(untouched.normalized_json.len(), oversized.len());
         assert_eq!(untouched.raw_json.as_deref(), Some(oversized.as_str()));
+    }
+
+    #[test]
+    fn available_commands_updated_omits_raw_json_and_caps_oversized_payload_as_valid_json() {
+        let small = serde_json::json!({
+            "kind": "available_commands_updated",
+            "commands": [{ "name": "help", "description": "Show help" }]
+        })
+        .to_string();
+        let (norm, raw) = cap_stored_event_payloads(
+            "available_commands_updated",
+            &small,
+            Some(&small),
+        );
+        assert_eq!(norm.as_ref(), small);
+        assert!(raw.is_none());
+
+        // Oversized available_commands_updated must be capped to <= MAX_STORED_EVENT_JSON_BYTES
+        // while staying valid JSON with kind + commands array.
+        let huge_desc = "x".repeat(4096);
+        let commands: Vec<Value> = (0..64)
+            .map(|i| {
+                serde_json::json!({
+                    "name": format!("cmd-{i}"),
+                    "description": huge_desc,
+                })
+            })
+            .collect();
+        let oversized = serde_json::json!({
+            "kind": "available_commands_updated",
+            "commands": commands,
+        })
+        .to_string();
+        assert!(oversized.len() > MAX_STORED_EVENT_JSON_BYTES);
+
+        let (capped, capped_raw) = cap_stored_event_payloads(
+            "available_commands_updated",
+            &oversized,
+            Some(&oversized),
+        );
+        assert!(capped.len() <= MAX_STORED_EVENT_JSON_BYTES);
+        assert!(capped_raw.is_none());
+        let parsed: Value = serde_json::from_str(&capped).expect("valid json");
+        assert_eq!(parsed["kind"], "available_commands_updated");
+        assert!(parsed["commands"].is_array());
+
+        // Identical raw_json is dropped for any event kind.
+        let generic = r#"{"kind":"plan_updated","entries":[]}"#;
+        let (_, dedup_raw) = cap_stored_event_payloads("plan_updated", generic, Some(generic));
+        assert!(dedup_raw.is_none());
     }
 }

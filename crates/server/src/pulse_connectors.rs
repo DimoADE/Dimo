@@ -34,6 +34,8 @@ const CHAT_CHANNELS_SECTION: &str = "chat_channels";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_POLL_INTERVAL_SECS: i64 = 30;
 const MIN_POLL_INTERVAL_SECS: i64 = 15;
+const MAX_GITHUB_POLL_EPOCH_ENTRIES: usize = 1024;
+const GITHUB_POLL_EPOCH_TTL_SECS: i64 = 86_400;
 
 static GITHUB_LAST_POLL_EPOCH: LazyLock<StdMutex<HashMap<String, i64>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
@@ -1016,14 +1018,27 @@ impl ServerApplicationDomains {
 }
 
 fn should_poll_github_source(source_id: &str, now_epoch: i64, interval_secs: i64) -> bool {
-    let Ok(mut map) = GITHUB_LAST_POLL_EPOCH.lock() else {
-        return true;
-    };
+    let mut map = GITHUB_LAST_POLL_EPOCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(&prev) = map.get(source_id)
         && now_epoch >= prev
         && now_epoch.saturating_sub(prev) < interval_secs
     {
         return false;
+    }
+    if !map.contains_key(source_id) && map.len() >= MAX_GITHUB_POLL_EPOCH_ENTRIES {
+        map.retain(|_, &mut ts| now_epoch.saturating_sub(ts) < GITHUB_POLL_EPOCH_TTL_SECS);
+        while map.len() >= MAX_GITHUB_POLL_EPOCH_ENTRIES {
+            let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest_key);
+        }
     }
     map.insert(source_id.to_string(), now_epoch);
     true
@@ -1210,9 +1225,6 @@ fn select_github_runs_for_watermark<'a>(
     let trimmed_prev = prev_watermark.map(str::trim).filter(|s| !s.is_empty());
 
     let Some(prev_raw) = trimmed_prev else {
-        if let Ok(mut map) = GITHUB_LAST_POLL_EPOCH.lock() {
-            let _ = &mut map;
-        }
         let initial = if emit_latest_on_init {
             runs.first().into_iter().collect()
         } else {
@@ -1530,6 +1542,31 @@ mod tests {
         assert_eq!(
             infer_github_api_base_from_repo_url("https://ghe.internal.example/org/service"),
             Some("https://ghe.internal.example/api/v3".to_string())
+        );
+    }
+
+    #[test]
+    fn github_last_poll_epoch_evicts_beyond_cap() {
+        use super::{
+            GITHUB_LAST_POLL_EPOCH, MAX_GITHUB_POLL_EPOCH_ENTRIES, Uuid, should_poll_github_source,
+        };
+
+        let prefix = format!("gh-poll-cap-{}", Uuid::new_v4().simple());
+        let base_epoch = 1_750_000_000i64;
+        for i in 0..(MAX_GITHUB_POLL_EPOCH_ENTRIES + 32) {
+            assert!(should_poll_github_source(
+                &format!("{prefix}-{i}"),
+                base_epoch + i as i64,
+                30,
+            ));
+        }
+        let len = GITHUB_LAST_POLL_EPOCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            len <= MAX_GITHUB_POLL_EPOCH_ENTRIES,
+            "GITHUB_LAST_POLL_EPOCH len {len} exceeded cap {MAX_GITHUB_POLL_EPOCH_ENTRIES}"
         );
     }
 }

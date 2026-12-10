@@ -153,7 +153,10 @@ pub async fn export_conversation_bundle(
         conversation_id,
     )
     .await?;
-    let tools = ConversationToolCallRecord::list_for_conversation(pool, conversation_id).await?;
+    let mut tools = reconstruct_tool_calls_from_events(conversation_id, &events)?;
+    if tools.is_empty() {
+        tools = ConversationToolCallRecord::list_for_conversation(pool, conversation_id).await?;
+    }
     let files = ConversationFileChangeRecord::list_for_conversation(pool, conversation_id).await?;
     let permissions =
         ConversationPermissionRecord::list_for_conversation(pool, conversation_id).await?;
@@ -383,6 +386,137 @@ async fn ensure_import_turn(
     .map_err(|error| ConversationBundleError::Internal(error.to_string()))?;
     turn_map.insert(old_turn_id, new_turn_id);
     Ok(new_turn_id)
+}
+
+fn normalize_tool_call_status(status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "pending" => "pending",
+        "running" => "running",
+        "completed" => "completed",
+        "failed" | "denied" | "declined" | "timed_out" | "timedout" | "error" => "failed",
+        "cancelled" | "canceled" => "cancelled",
+        _ => "running",
+    }
+}
+
+/// Reconstructs folded `ConversationToolCallRecord` rows directly from the
+/// authoritative `conversation_events` stream (`tool_call_upsert` events),
+/// matching the legacy `conversation_tool_calls` upsert semantics.
+pub(crate) fn reconstruct_tool_calls_from_events(
+    conversation_id: Uuid,
+    events: &[ConversationEventRecord],
+) -> Result<Vec<ConversationToolCallRecord>, serde_json::Error> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, ConversationToolCallRecord> = HashMap::new();
+
+    for record in events {
+        if record.event_kind != "tool_call_upsert" {
+            continue;
+        }
+        let Some(turn_id) = record.turn_id else {
+            continue;
+        };
+        let Ok(ConversationEvent::ToolCallUpsert { tool_call }) =
+            serde_json::from_str::<ConversationEvent>(&record.normalized_json)
+        else {
+            continue;
+        };
+
+        let raw_input_json = tool_call
+            .raw_input
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let raw_output_json = tool_call
+            .raw_output
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let content_json = tool_call
+            .content
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let locations_json = tool_call
+            .locations
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let metadata_json = tool_call
+            .metadata
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let images_json = if tool_call.images.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&tool_call.images)?)
+        };
+        let normalized_status = tool_call
+            .status
+            .as_deref()
+            .map(normalize_tool_call_status);
+
+        if let Some(existing) = by_id.get_mut(&tool_call.tool_call_id) {
+            existing.turn_id = turn_id;
+            if tool_call.title.is_some() {
+                existing.title = tool_call.title;
+            }
+            if tool_call.kind.is_some() {
+                existing.kind = tool_call.kind;
+            }
+            if let Some(status) = normalized_status {
+                existing.status = status.to_string();
+            }
+            if raw_input_json.is_some() {
+                existing.raw_input_json = raw_input_json;
+            }
+            if raw_output_json.is_some() {
+                existing.raw_output_json = raw_output_json;
+            }
+            if content_json.is_some() {
+                existing.content_json = content_json;
+            }
+            if locations_json.is_some() {
+                existing.locations_json = locations_json;
+            }
+            if metadata_json.is_some() {
+                existing.metadata_json = metadata_json;
+            }
+            if images_json.is_some() {
+                existing.images_json = images_json;
+            }
+            existing.updated_at = record.created_at;
+        } else {
+            let key = tool_call.tool_call_id.clone();
+            order.push(key.clone());
+            by_id.insert(
+                key,
+                ConversationToolCallRecord {
+                    id: record.id,
+                    conversation_id,
+                    turn_id,
+                    tool_call_id: tool_call.tool_call_id,
+                    title: tool_call.title,
+                    kind: tool_call.kind,
+                    status: normalized_status.unwrap_or("running").to_string(),
+                    raw_input_json,
+                    raw_output_json,
+                    content_json,
+                    locations_json,
+                    metadata_json,
+                    images_json,
+                    created_at: record.created_at,
+                    updated_at: record.created_at,
+                },
+            );
+        }
+    }
+
+    Ok(order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect())
 }
 
 async fn checkpoint_json(
@@ -734,5 +868,80 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["hello".to_string(), "hi".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn conversation_bundle_export_reconstructs_tool_calls_from_events_without_legacy_table() {
+        let pool = migrated_pool().await;
+        let (conversation_id, _) = seed_conversation(&pool).await;
+        let turn = ConversationTurnRecord::list_for_conversation(&pool, conversation_id)
+            .await
+            .expect("turns")
+            .into_iter()
+            .next()
+            .expect("turn");
+
+        append_event(
+            &pool,
+            conversation_id,
+            turn.id,
+            ConversationEvent::ToolCallUpsert {
+                tool_call: agents::conversation::ConversationToolCallPatch {
+                    tool_call_id: "call-42".into(),
+                    title: Some("Read file".into()),
+                    kind: Some("read".into()),
+                    status: Some("running".into()),
+                    raw_input: Some(serde_json::json!({ "path": "README.md" })),
+                    raw_output: None,
+                    raw_output_append: None,
+                    content: None,
+                    locations: None,
+                    metadata: None,
+                    images: Vec::new(),
+                },
+            },
+        )
+        .await;
+        append_event(
+            &pool,
+            conversation_id,
+            turn.id,
+            ConversationEvent::ToolCallUpsert {
+                tool_call: agents::conversation::ConversationToolCallPatch {
+                    tool_call_id: "call-42".into(),
+                    title: None,
+                    kind: None,
+                    status: Some("completed".into()),
+                    raw_input: None,
+                    raw_output: Some(serde_json::json!({ "ok": true })),
+                    raw_output_append: None,
+                    content: None,
+                    locations: None,
+                    metadata: None,
+                    images: Vec::new(),
+                },
+            },
+        )
+        .await;
+
+        let legacy_rows =
+            ConversationToolCallRecord::list_for_conversation(&pool, conversation_id)
+                .await
+                .expect("legacy table query");
+        assert!(
+            legacy_rows.is_empty(),
+            "conversation_tool_calls must receive zero new writes"
+        );
+
+        let exported = export_conversation_bundle(&pool, conversation_id, None, "test")
+            .await
+            .expect("export bundle");
+        let exported_tools: Vec<ConversationToolCallRecord> =
+            serde_json::from_value(exported.bundle.tool_calls_json).expect("decode tool calls");
+        assert_eq!(exported_tools.len(), 1);
+        assert_eq!(exported_tools[0].tool_call_id, "call-42");
+        assert_eq!(exported_tools[0].status, "completed");
+        assert!(exported_tools[0].raw_input_json.is_some());
+        assert!(exported_tools[0].raw_output_json.is_some());
     }
 }

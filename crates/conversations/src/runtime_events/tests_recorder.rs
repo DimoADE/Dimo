@@ -140,6 +140,7 @@ fn test_recorder(pool: SqlitePool) -> ConversationAgentEventRecorder {
         cached_binding_epoch: db::models::conversation::active_binding_mutation_epoch(),
         pending_step_text: std::collections::HashMap::new(),
         turn_had_tool_call: std::collections::HashSet::new(),
+        last_available_commands_digest: std::collections::HashMap::new(),
         turn_db_lookups: 0,
     }
 }
@@ -1041,4 +1042,152 @@ fn should_drain_queued_inputs_stops_on_fatal_turn_failures_and_continues_on_comp
             ),
         }
     ));
+}
+
+#[tokio::test]
+async fn raw_diagnostic_recorded_is_not_persisted_to_sqlite() {
+    let pool = setup_pool().await;
+    let (conversation_id, _turn_id) = seed_conversation_turn(&pool, "p-diag", "hello").await;
+    let connection_id = AgentConnectionId::new();
+    let mut recorder = test_recorder(pool.clone());
+
+    let diag_envelope = AgentEventEnvelope {
+        workspace_id: Uuid::nil(),
+        connection_id,
+        session_id: Some(AgentSessionId::from(conversation_id)),
+        sequence: 1,
+        created_at: Utc::now(),
+        event: AgentEvent::RawAcpDiagnostic {
+            raw: serde_json::json!({
+                "kind": "ext_notification",
+                "method": "debug/heartbeat",
+                "payload": "noisy",
+            }),
+        },
+    };
+    let batch = recorder.record(&diag_envelope).await.expect("record diag");
+    assert!(batch.events.is_empty());
+
+    let persisted_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM conversation_events WHERE conversation_id = ? AND event_kind = 'raw_diagnostic_recorded'",
+    )
+    .bind(conversation_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count diagnostics");
+    assert_eq!(
+        persisted_count, 0,
+        "runtime raw_diagnostic_recorded events must not be persisted into SQLite"
+    );
+}
+
+#[tokio::test]
+async fn available_commands_updated_deduplicates_consecutive_identical_payloads_and_omits_raw_json()
+{
+    let pool = setup_pool().await;
+    let (conversation_id, _turn_id) = seed_conversation_turn(&pool, "p-cmd", "hello").await;
+    let connection_id = AgentConnectionId::new();
+    let mut recorder = test_recorder(pool.clone());
+
+    let commands_v1 = vec![
+        agents::AgentAvailableCommand {
+            name: "review".into(),
+            description: Some("Review changes".into()),
+            input_schema: None,
+        },
+        agents::AgentAvailableCommand {
+            name: "test".into(),
+            description: Some("Run tests".into()),
+            input_schema: None,
+        },
+    ];
+
+    let env1 = AgentEventEnvelope {
+        workspace_id: Uuid::nil(),
+        connection_id,
+        session_id: Some(AgentSessionId::from(conversation_id)),
+        sequence: 1,
+        created_at: Utc::now(),
+        event: AgentEvent::AvailableCommands {
+            commands: commands_v1.clone(),
+        },
+    };
+    let env2 = AgentEventEnvelope {
+        workspace_id: Uuid::nil(),
+        connection_id,
+        session_id: Some(AgentSessionId::from(conversation_id)),
+        sequence: 2,
+        created_at: Utc::now(),
+        event: AgentEvent::AvailableCommands {
+            commands: commands_v1.clone(),
+        },
+    };
+
+    recorder.record(&env1).await.expect("first commands");
+    recorder.record(&env2).await.expect("duplicate commands");
+
+    // Simulate a fresh recorder after restart receiving the identical command list again.
+    let mut restarted_recorder = test_recorder(pool.clone());
+    let env3 = AgentEventEnvelope {
+        workspace_id: Uuid::nil(),
+        connection_id: AgentConnectionId::new(),
+        session_id: Some(AgentSessionId::from(conversation_id)),
+        sequence: 1,
+        created_at: Utc::now(),
+        event: AgentEvent::AvailableCommands {
+            commands: commands_v1.clone(),
+        },
+    };
+    restarted_recorder
+        .record(&env3)
+        .await
+        .expect("restarted duplicate commands");
+
+    let rows = db::models::conversation_event::ConversationEventRecord::events_of_kind_since(
+        &pool,
+        conversation_id,
+        "available_commands_updated",
+        0,
+    )
+    .await
+    .expect("load command events");
+    assert_eq!(rows.len(), 1, "identical consecutive payloads must be deduped");
+    assert!(
+        rows[0].raw_json.is_none(),
+        "available_commands_updated must not duplicate raw_json"
+    );
+
+    // Changing the command list persists a new row.
+    let mut commands_v2 = commands_v1;
+    commands_v2.push(agents::AgentAvailableCommand {
+        name: "deploy".into(),
+        description: Some("Deploy release".into()),
+        input_schema: None,
+    });
+    let env4 = AgentEventEnvelope {
+        workspace_id: Uuid::nil(),
+        connection_id: AgentConnectionId::new(),
+        session_id: Some(AgentSessionId::from(conversation_id)),
+        sequence: 2,
+        created_at: Utc::now(),
+        event: AgentEvent::AvailableCommands {
+            commands: commands_v2,
+        },
+    };
+    restarted_recorder
+        .record(&env4)
+        .await
+        .expect("updated commands");
+
+    let rows_after =
+        db::models::conversation_event::ConversationEventRecord::events_of_kind_since(
+            &pool,
+            conversation_id,
+            "available_commands_updated",
+            0,
+        )
+        .await
+        .expect("load command events after update");
+    assert_eq!(rows_after.len(), 2);
+    assert!(rows_after[1].raw_json.is_none());
 }

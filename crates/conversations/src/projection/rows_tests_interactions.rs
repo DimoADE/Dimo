@@ -184,13 +184,22 @@ async fn timeline_preserves_reported_tool_status_independently_of_output() {
         let timeline = ConversationProjector::project(&pool, conversation_id)
             .await
             .expect("project tool status");
-        let tools = ConversationToolCallRecord::list_for_turn(&pool, turn_id)
+        let legacy_tools = ConversationToolCallRecord::list_for_turn(&pool, turn_id)
             .await
-            .expect("stored tools");
+            .expect("legacy stored tools");
+        assert!(
+            legacy_tools.is_empty(),
+            "conversation_tool_calls must receive zero new writes"
+        );
+        let events = ConversationEventRecord::events_since(&pool, conversation_id, 0, 100)
+            .await
+            .expect("events");
+        let tools = crate::bundle::reconstruct_tool_calls_from_events(conversation_id, &events)
+            .expect("reconstructed tools");
         let stored = tools
             .iter()
             .find(|tool| tool.tool_call_id == call_id)
-            .expect("stored tool");
+            .expect("reconstructed tool");
         assert_eq!(
             stored.status,
             if expected_status == "in_progress" {

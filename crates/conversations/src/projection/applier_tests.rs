@@ -507,10 +507,20 @@ async fn conversation_tool_projection_updates_by_tool_call_id() {
     )
     .await;
 
-    let tools =
+    let legacy_tools =
         db::models::conversation_tool::ConversationToolCallRecord::list_for_turn(&pool, turn_id)
             .await
-            .expect("tools");
+            .expect("legacy tools query");
+    assert!(
+        legacy_tools.is_empty(),
+        "conversation_tool_calls must receive zero new writes"
+    );
+
+    let events = ConversationEventRecord::events_since(&pool, conversation_id, 0, 100)
+        .await
+        .expect("events");
+    let tools = crate::bundle::reconstruct_tool_calls_from_events(conversation_id, &events)
+        .expect("reconstructed tools");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].status, "completed");
     assert!(tools[0].raw_input_json.is_some());

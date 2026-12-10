@@ -1025,31 +1025,100 @@ async fn round_slot_is_detachable(
     Ok(false)
 }
 
+fn normalize_tool_call_status_for_round(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pending" => "pending",
+        "running" => "running",
+        "completed" => "completed",
+        "failed" | "denied" | "declined" | "timed_out" | "timedout" | "error" => "failed",
+        "cancelled" | "canceled" => "cancelled",
+        _ => "running",
+    }
+}
+
 async fn conversation_has_open_tool_calls(
     pool: &SqlitePool,
     conversation_id: Uuid,
 ) -> Result<bool, CollaborationError> {
-    let found: Option<i64> = sqlx::query_scalar(
-        r#"SELECT 1 FROM conversation_turns t
-           WHERE t.conversation_id = ?
-             AND (
-               t.status = 'blocked'
-               OR (
-                 t.status IN ('running', 'pending', 'queued')
-                 AND EXISTS (
-                   SELECT 1 FROM conversation_tool_calls tc
-                   WHERE tc.turn_id = t.id
-                     AND tc.status IN ('pending', 'running')
-                 )
-               )
-             )
-           LIMIT 1"#,
+    let active_turns: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT id, status FROM conversation_turns
+           WHERE conversation_id = ?
+             AND status IN ('blocked', 'running', 'pending', 'queued')"#,
     )
     .bind(conversation_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
     .map_err(db)?;
-    Ok(found.is_some())
+
+    if active_turns.iter().any(|(_, status)| status == "blocked") {
+        return Ok(true);
+    }
+
+    for (turn_id, _) in active_turns {
+        let payloads: Vec<String> = sqlx::query_scalar(
+            r#"SELECT normalized_json FROM conversation_events
+               WHERE conversation_id = ?
+                 AND turn_id = ?
+                 AND event_kind = 'tool_call_upsert'
+               ORDER BY sequence ASC"#,
+        )
+        .bind(conversation_id)
+        .bind(turn_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+
+        if !payloads.is_empty() {
+            let mut status_by_call: std::collections::HashMap<String, &'static str> =
+                std::collections::HashMap::new();
+            for payload in payloads {
+                if let Ok(agents::conversation::ConversationEvent::ToolCallUpsert { tool_call }) =
+                    serde_json::from_str::<agents::conversation::ConversationEvent>(&payload)
+                {
+                    let next = tool_call
+                        .status
+                        .as_deref()
+                        .map(normalize_tool_call_status_for_round);
+                    match status_by_call.get_mut(&tool_call.tool_call_id) {
+                        Some(existing) => {
+                            if let Some(status) = next {
+                                *existing = status;
+                            }
+                        }
+                        None => {
+                            status_by_call
+                                .insert(tool_call.tool_call_id, next.unwrap_or("running"));
+                        }
+                    }
+                }
+            }
+            if status_by_call
+                .values()
+                .any(|status| matches!(*status, "pending" | "running"))
+            {
+                return Ok(true);
+            }
+            continue;
+        }
+
+        // Legacy fallback for pre-upgrade turns whose tool calls were persisted
+        // only in `conversation_tool_calls`.
+        let legacy_open: Option<i64> = sqlx::query_scalar(
+            r#"SELECT 1 FROM conversation_tool_calls
+               WHERE turn_id = ?
+                 AND status IN ('pending', 'running')
+               LIMIT 1"#,
+        )
+        .bind(turn_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+        if legacy_open.is_some() {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 fn parse_stamp(raw: &str) -> Option<chrono::DateTime<Utc>> {

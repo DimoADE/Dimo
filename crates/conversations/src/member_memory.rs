@@ -481,32 +481,51 @@ pub struct ParsedMemoryFile {
     pub entries: Vec<ParsedMemoryEntry>,
 }
 
+const MAX_MEMBER_KNOWN_SPACES_MEMBERS: usize = 1024;
+const MAX_KNOWN_SPACES_PER_MEMBER: usize = 256;
+
+type MemberKnownSpacesMap = HashMap<String, (HashSet<String>, std::time::Instant)>;
+
 static NEXT_FACT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-static MEMBER_KNOWN_SPACES: OnceLock<std::sync::Mutex<HashMap<String, HashSet<String>>>> =
-    OnceLock::new();
+static MEMBER_KNOWN_SPACES: OnceLock<std::sync::Mutex<MemberKnownSpacesMap>> = OnceLock::new();
 
 fn remember_member_space(member_id: &str, space_id: &str) {
     if member_id.trim().is_empty() || space_id.trim().is_empty() {
         return;
     }
     let map = MEMBER_KNOWN_SPACES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    if let Ok(mut guard) = map.lock() {
-        guard
-            .entry(member_id.to_string())
-            .or_default()
-            .insert(space_id.to_string());
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if !guard.contains_key(member_id) && guard.len() >= MAX_MEMBER_KNOWN_SPACES_MEMBERS {
+        while guard.len() >= MAX_MEMBER_KNOWN_SPACES_MEMBERS {
+            let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_key);
+        }
+    }
+    let (spaces, last_used) = guard
+        .entry(member_id.to_string())
+        .or_insert_with(|| (HashSet::new(), now));
+    *last_used = now;
+    if spaces.len() < MAX_KNOWN_SPACES_PER_MEMBER {
+        spaces.insert(space_id.to_string());
     }
 }
 
 fn known_spaces_for_member(member_id: &str) -> Vec<String> {
     let mut out = vec![format!("direct:{member_id}")];
-    if let Some(map) = MEMBER_KNOWN_SPACES.get()
-        && let Ok(guard) = map.lock()
-        && let Some(spaces) = guard.get(member_id)
-    {
-        for s in spaces {
-            if !out.contains(s) {
-                out.push(s.clone());
+    if let Some(map) = MEMBER_KNOWN_SPACES.get() {
+        let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((spaces, _)) = guard.get(member_id) {
+            for s in spaces {
+                if !out.contains(s) {
+                    out.push(s.clone());
+                }
             }
         }
     }

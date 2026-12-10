@@ -384,7 +384,7 @@ async fn rebuild_projection_matches_incremental_and_repopulates_tables() {
         ConversationProjector::project_records(conversation_id, &all_events).expect("pure fold");
     assert_eq!(incremental, pure, "snapshot+tail must equal pure fold");
 
-    let tools_before =
+    let legacy_tools_before =
         db::models::conversation_tool::ConversationToolCallRecord::list_for_conversation(
             &pool,
             conversation_id,
@@ -392,7 +392,14 @@ async fn rebuild_projection_matches_incremental_and_repopulates_tables() {
         .await
         .expect("tools")
         .len();
-    assert_eq!(tools_before, 1);
+    assert_eq!(
+        legacy_tools_before, 0,
+        "conversation_tool_calls must receive zero new writes"
+    );
+    let reconstructed_before =
+        crate::bundle::reconstruct_tool_calls_from_events(conversation_id, &all_events)
+            .expect("reconstruct tools");
+    assert_eq!(reconstructed_before.len(), 1);
 
     // Authoritative rebuild from the event log must reproduce both the timeline
     // and the derived projection tables (without duplicating rows).
@@ -404,7 +411,7 @@ async fn rebuild_projection_matches_incremental_and_repopulates_tables() {
         .expect("project after rebuild");
     assert_eq!(rebuilt, pure, "rebuilt projection must equal pure fold");
 
-    let tools_after =
+    let legacy_tools_after =
         db::models::conversation_tool::ConversationToolCallRecord::list_for_conversation(
             &pool,
             conversation_id,
@@ -413,8 +420,8 @@ async fn rebuild_projection_matches_incremental_and_repopulates_tables() {
         .expect("tools")
         .len();
     assert_eq!(
-        tools_after, 1,
-        "rebuild must repopulate (not duplicate) derived tables"
+        legacy_tools_after, 0,
+        "rebuild must not write new rows into retired conversation_tool_calls table"
     );
 }
 
