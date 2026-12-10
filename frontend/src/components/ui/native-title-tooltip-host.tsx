@@ -63,15 +63,20 @@ export function NativeTitleTooltipHost() {
     const restore = (element: Element | null) => {
       if (!element || !suppressed.has(element)) return;
       suppressed.delete(element);
+      if (!element.isConnected) return;
       restoreNativeTitle(element);
     };
 
     const hide = () => {
+      const current = active;
       clearShowTimer();
       observer?.disconnect();
       observer = null;
       active = null;
       anchorRef.current = null;
+      if (current && !isOwnedAppTooltip(current)) {
+        restore(current);
+      }
       setTooltip(null);
     };
 
@@ -148,11 +153,7 @@ export function NativeTitleTooltipHost() {
     const onKeyDown = () => hide();
     const onScroll = () => hide();
     const onBlur = () => {
-      const current = active;
       hide();
-      if (current && !isOwnedAppTooltip(current)) {
-        restore(current);
-      }
     };
 
     document.addEventListener('pointerover', onPointerOver, true);

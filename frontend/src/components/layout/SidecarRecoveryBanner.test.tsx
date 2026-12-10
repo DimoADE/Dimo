@@ -156,4 +156,40 @@ describe('SidecarRecoveryBanner', () => {
     });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('renders as a fixed bottom floating overlay and catches fast sidecar exits during mount', async () => {
+    let status: ElectronSidecarStatus = 'running';
+    const pendingResolvers: Array<() => void> = [];
+    window.dimoDesktop = {
+      getSidecarStatus: () => status,
+      get sidecarStatus() {
+        return status;
+      },
+      restartSidecar: vi.fn(),
+      events: {
+        listen: vi.fn(
+          () =>
+            new Promise<() => void>((resolve) => {
+              pendingResolvers.push(() => resolve(() => {}));
+            })
+        ),
+        emit: vi.fn(async () => undefined),
+      },
+    } as unknown as ElectronDesktopBridge;
+
+    render(<SidecarRecoveryBanner />);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Sidecar stops BEFORE events.listen promises resolve.
+    status = 'stopped';
+    await act(async () => {
+      for (const resolve of pendingResolvers) {
+        resolve();
+      }
+      await Promise.resolve();
+    });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveClass('fixed', 'bottom-9', 'z-[19000]', 'bg-background');
+  });
 });

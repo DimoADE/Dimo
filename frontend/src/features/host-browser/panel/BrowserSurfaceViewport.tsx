@@ -88,7 +88,7 @@ export function BrowserSurfaceViewport({
           profileId={activeProfileId}
           surfaceHost={surfaceHost}
           panelVisible={panelVisible}
-          canHibernate={!picking && !tab.grant}
+          canHibernate={!picking}
           surfaceZIndex={surfaceZIndex}
           backgroundColor="var(--surface-content)"
           onHistoryAvailabilityChange={onHistoryAvailabilityChange}

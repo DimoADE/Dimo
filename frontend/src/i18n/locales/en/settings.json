@@ -4146,6 +4146,7 @@
     "freeDiskSpace": "Free disk",
     "legacyCheckpoints": "Legacy snapshots",
     "insufficientDiskSpace": "Needs > {{required}} free ({{available}} available)",
+    "compactionUnavailable": "Compaction status is currently unavailable. Refresh to retry.",
     "compactResult": "Compacted {{before}} → {{after}} (reclaimed {{reclaimed}}, auto-vacuum: {{mode}})"
   }
 }

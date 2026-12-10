@@ -29,6 +29,7 @@ export interface SessionCanvasCardData {
   sessionId: string;
   instanceId?: string;
   unresolved?: boolean;
+  offscreen?: boolean;
   slotIndex?: number | null;
   panelId?: string;
   panelComponent?: string;
@@ -199,7 +200,7 @@ function resolvePanelCardMeta(
   };
 }
 
-export const SessionCanvasCardNode = memo(function SessionCanvasCardNode({
+function SessionCanvasCardNodeContent({
   data,
   selected,
 }: NodeProps<SessionCanvasCardFlowNode>) {
@@ -454,4 +455,24 @@ export const SessionCanvasCardNode = memo(function SessionCanvasCardNode({
       {contextMenuElement}
     </div>
   );
+}
+
+export const SessionCanvasCardNode = memo(function SessionCanvasCardNode(
+  props: NodeProps<SessionCanvasCardFlowNode>
+) {
+  if (props.data.offscreen && !props.selected) {
+    const instanceId =
+      props.data.instanceId ??
+      props.data.sessionId ??
+      props.data.panelId ??
+      'card';
+    return (
+      <div
+        className="canvas-board-units canvas-session-card h-full w-full rounded-lg border border-border/50 bg-[var(--surface-card)]"
+        data-canvas-node-id={instanceId}
+        data-canvas-offscreen="true"
+      />
+    );
+  }
+  return <SessionCanvasCardNodeContent {...props} />;
 });

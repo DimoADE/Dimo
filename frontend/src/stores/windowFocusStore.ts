@@ -14,8 +14,17 @@ function readDocumentVisible(): boolean {
   return !document.hidden;
 }
 
+function isEmbeddedFrameActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  const tagName = document.activeElement?.tagName?.toUpperCase();
+  return tagName === 'WEBVIEW' || tagName === 'IFRAME';
+}
+
 function readDocumentFocused(): boolean {
   if (typeof document === 'undefined') return true;
+  if (isEmbeddedFrameActive()) {
+    return !document.hidden;
+  }
   if (typeof document.hasFocus === 'function') {
     return document.hasFocus();
   }
@@ -77,7 +86,10 @@ export function installWindowFocusListeners(): () => void {
   }
   listenersInstalled = true;
 
+  let focusSeq = 0;
+
   const handleFocus = () => {
+    focusSeq += 1;
     const visible = readDocumentVisible();
     useWindowFocusStore.setState((state) => {
       const active = visible;
@@ -93,10 +105,20 @@ export function installWindowFocusListeners(): () => void {
   };
 
   const handleBlur = () => {
-    useWindowFocusStore.getState().setFocused(false);
+    const seq = ++focusSeq;
+    queueMicrotask(() => {
+      if (seq !== focusSeq) {
+        return;
+      }
+      if (isEmbeddedFrameActive()) {
+        return;
+      }
+      useWindowFocusStore.getState().setFocused(false);
+    });
   };
 
   const handleVisibilityChange = () => {
+    focusSeq += 1;
     const visible = readDocumentVisible();
     const focused = visible ? readDocumentFocused() : false;
     useWindowFocusStore.setState((state) => {
@@ -130,6 +152,10 @@ installWindowFocusListeners();
 
 export function useWindowFocused(): boolean {
   return useWindowFocusStore((state) => state.active);
+}
+
+export function useWindowVisible(): boolean {
+  return useWindowFocusStore((state) => state.visible);
 }
 
 export function isWindowFocused(): boolean {

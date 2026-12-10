@@ -1,6 +1,7 @@
 import type { MutableRefObject, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ArrowRight, Pin, PinOff, RotateCw, X } from 'lucide-react';
+import { hasElectronDesktopRuntime } from '@/lib/desktopShell';
 import { cn } from '@/lib/utils';
 import type { BrowserAddressSuggestion } from '../addressSuggestions';
 import type {
@@ -10,6 +11,7 @@ import type {
 import {
   toggleElectronBrowserTabKeepAwake,
   useElectronBrowserSurfaceStore,
+  wakeElectronBrowserTab,
 } from '../electronBrowserSurfaceStore';
 import { BrowserAddressBar } from './BrowserAddressBar';
 import { BrowserMoreMenu } from './BrowserMoreMenu';
@@ -104,9 +106,19 @@ export function BrowserToolbar({
   onCopyRequestInfo,
 }: BrowserToolbarProps) {
   const { t } = useTranslation('panels');
+  const isElectronSurface = hasElectronDesktopRuntime();
   const keepAwake = useElectronBrowserSurfaceStore((state) =>
     tab ? Boolean(state.tabs[tab.tabId]?.keepAwake) : false
   );
+
+  const wakeTabIfNeeded = (nextUrl?: string) => {
+    if (isElectronSurface && tab) {
+      wakeElectronBrowserTab(tab.tabId, {
+        reason: 'user',
+        ...(nextUrl ? { url: nextUrl } : {}),
+      });
+    }
+  };
 
   return (
     <div
@@ -122,7 +134,10 @@ export function BrowserToolbar({
         title={t('browserPanel.back')}
         aria-label={t('browserPanel.back')}
         disabled={!tab || !canGoBack}
-        onClick={onBack}
+        onClick={() => {
+          wakeTabIfNeeded();
+          onBack();
+        }}
       >
         <ArrowLeft className="h-4 w-4" />
       </button>
@@ -132,7 +147,10 @@ export function BrowserToolbar({
         title={t('browserPanel.forward')}
         aria-label={t('browserPanel.forward')}
         disabled={!tab}
-        onClick={onForward}
+        onClick={() => {
+          wakeTabIfNeeded();
+          onForward();
+        }}
       >
         <ArrowRight className="h-4 w-4" />
       </button>
@@ -147,6 +165,7 @@ export function BrowserToolbar({
             onStopLoading();
             return;
           }
+          wakeTabIfNeeded();
           onReloadOrRetry();
         }}
       >
@@ -174,9 +193,18 @@ export function BrowserToolbar({
         onAddressChange={onAddressChange}
         onSuggestOpenChange={onSuggestOpenChange}
         onSuggestIndexChange={onSuggestIndexChange}
-        onNavigate={onNavigate}
-        onChooseSuggestion={onChooseSuggestion}
-        onGoToUrl={onGoToUrl}
+        onNavigate={() => {
+          wakeTabIfNeeded();
+          onNavigate();
+        }}
+        onChooseSuggestion={(suggestion) => {
+          wakeTabIfNeeded(suggestion.url);
+          onChooseSuggestion(suggestion);
+        }}
+        onGoToUrl={(url) => {
+          wakeTabIfNeeded(url);
+          onGoToUrl(url);
+        }}
         onFillCredential={onFillCredential}
         onAddBookmarkCurrent={onAddBookmarkCurrent}
         onRemoveBookmark={onRemoveBookmark}
@@ -185,20 +213,20 @@ export function BrowserToolbar({
         onTogglePick={onTogglePick}
         onShareGrant={onShareGrant}
       />
-      {tab ? (
+      {isElectronSurface && tab ? (
         <button
           type="button"
           data-testid="browser-toolbar-keep-awake"
           className={cn(ICON_BTN, keepAwake && 'text-primary')}
           title={
             keepAwake
-              ? 'Keep awake enabled (click to allow hibernation)'
-              : 'Keep awake (prevent tab hibernation)'
+              ? t('browserPanel.keepAwakeDisableTitle')
+              : t('browserPanel.keepAwakeEnableTitle')
           }
           aria-label={
             keepAwake
-              ? 'Keep awake enabled (click to allow hibernation)'
-              : 'Keep awake (prevent tab hibernation)'
+              ? t('browserPanel.keepAwakeDisableTitle')
+              : t('browserPanel.keepAwakeEnableTitle')
           }
           aria-pressed={keepAwake}
           onClick={() => {

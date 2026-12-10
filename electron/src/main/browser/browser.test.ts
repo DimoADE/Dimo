@@ -22,6 +22,10 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  ELECTRON_BROWSER_WAKE_TAB_EVENT,
+  IPC_CHANNELS,
+} from '../../shared/ipcContract';
+import {
   DIMO_PICK_CONSOLE_PREFIX,
   MAX_DIMO_PICK_QUEUE_LENGTH,
   applyDevicePreset,
@@ -2180,6 +2184,90 @@ describe('Electron browser host-slot lifecycle, security, and navigation hardeni
       setTimeoutSpy.mockRestore();
       (globalThis as unknown as { WebSocket: unknown }).WebSocket =
         OriginalWebSocket;
+    }
+  });
+
+  it('emits electron-browser-wake-tab when a dimo-browser MCP RPC targets a detached UI tab and completes once re-attached', async () => {
+    const { BrowserWindow, webContents } = await import('electron');
+    const sendSpy = vi.fn();
+    const origGetAllWindows = (
+      BrowserWindow as unknown as { getAllWindows?: unknown }
+    ).getAllWindows;
+    (BrowserWindow as unknown as { getAllWindows: () => unknown[] }).getAllWindows =
+      () => [
+        {
+          isDestroyed: () => false,
+          webContents: {
+            isDestroyed: () => false,
+            send: sendSpy,
+          },
+        },
+      ];
+
+    const wakeCallback = vi.fn();
+    const fakeWc = {
+      id: 777,
+      isDestroyed: () => false,
+      getURL: () => 'https://hibernated.example.com',
+      getTitle: () => 'Hibernated',
+      isLoading: () => false,
+      session: { on: vi.fn() },
+      navigationHistory: {
+        canGoBack: () => false,
+        canGoForward: () => false,
+      },
+      executeJavaScript: vi.fn().mockResolvedValue('woken-ok'),
+      on: vi.fn(),
+      once: vi.fn(),
+      removeListener: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+    };
+    vi.mocked(webContents.fromId).mockImplementation((id: number) =>
+      id === 777 ? (fakeWc as unknown as Electron.WebContents) : undefined
+    );
+
+    try {
+      const controller = new ElectronBrowserController({
+        onEvent: () => {},
+        onWakeTab: wakeCallback,
+      });
+
+      // Open a UI-owned tab (visible bounds -> expectWebviewAttach = true), attach, then detach (hibernate).
+      await controller.handleRpc('open', {
+        tabId: 'tab-hibernated-mcp',
+        url: 'https://hibernated.example.com',
+        profileId: 'default',
+        bounds: { x: 0, y: 0, width: 800, height: 600, visible: true },
+      });
+      controller.attachWebContents({
+        tabId: 'tab-hibernated-mcp',
+        webContentsId: 777,
+      });
+      controller.detachWebContents('tab-hibernated-mcp', 777);
+
+      // MCP eval targets the detached UI tab -> emits wake event to renderer.
+      const evalPromise = controller.handleRpc('eval', {
+        tabId: 'tab-hibernated-mcp',
+        expression: 'document.title',
+      });
+
+      expect(wakeCallback).toHaveBeenCalledWith('tab-hibernated-mcp');
+      expect(sendSpy).toHaveBeenCalledWith(IPC_CHANNELS.EVENTS_MESSAGE, {
+        event: ELECTRON_BROWSER_WAKE_TAB_EVENT,
+        payload: { tabId: 'tab-hibernated-mcp' },
+      });
+
+      // Renderer wakes and re-attaches within the 3s attach window -> eval resolves cleanly!
+      controller.attachWebContents({
+        tabId: 'tab-hibernated-mcp',
+        webContentsId: 777,
+      });
+
+      await expect(evalPromise).resolves.toBe('woken-ok');
+    } finally {
+      (
+        BrowserWindow as unknown as { getAllWindows?: unknown }
+      ).getAllWindows = origGetAllWindows;
     }
   });
 });

@@ -43,7 +43,34 @@ describe('MemberBotAvatar session motion', () => {
     expect(avatar).not.toHaveAttribute('data-bot-animation-nonce');
   });
 
-  it('gates emote timers on SurfaceVisibilityProvider and window focus', () => {
+  it('animates automatically when sessionActive is true while explicit animated={false} still forces static', () => {
+    const config = deriveMemberBotAvatar('小A');
+    const { getByTestId } = render(
+      <>
+        <MemberBotAvatar
+          config={config}
+          sessionActive
+          data-testid="active-default-avatar"
+        />
+        <MemberBotAvatar
+          config={config}
+          sessionActive
+          animated={false}
+          data-testid="active-forced-static-avatar"
+        />
+      </>
+    );
+
+    const activeDefault = getByTestId('active-default-avatar');
+    expect(activeDefault).toHaveClass('collaboration-bot-avatar--animated');
+    expect(activeDefault.getAttribute('data-bot-emote')).not.toBe('idle');
+
+    const forcedStatic = getByTestId('active-forced-static-avatar');
+    expect(forcedStatic).not.toHaveClass('collaboration-bot-avatar--animated');
+    expect(forcedStatic).toHaveAttribute('data-bot-emote', 'idle');
+  });
+
+  it('gates emote timers on SurfaceVisibilityProvider and window focus', async () => {
     vi.useFakeTimers();
     const config = deriveMemberBotAvatar('小A');
     const { getByTestId, rerender } = render(
@@ -74,8 +101,9 @@ describe('MemberBotAvatar session motion', () => {
     expect(avatar).toHaveClass('collaboration-bot-avatar--animated');
     expect(avatar.getAttribute('data-bot-emote')).not.toBe('idle');
 
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(new Event('blur'));
+      await Promise.resolve();
     });
     expect(avatar).not.toHaveClass('collaboration-bot-avatar--animated');
     expect(avatar).toHaveAttribute('data-bot-emote', 'idle');

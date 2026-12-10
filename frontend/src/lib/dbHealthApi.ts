@@ -106,25 +106,18 @@ export function normalizeDbHealthReport(raw: unknown): DbHealthReport {
     string,
     unknown
   >;
-  const rawTables = (rec.tableSizes ?? rec.table_sizes ?? {}) as Record<
-    string,
-    unknown
-  >;
+  const rawTables = (rec.tableSizes ?? {}) as Record<string, unknown>;
   const tableSizes: Record<string, number> = {};
   if (rawTables && typeof rawTables === 'object') {
     for (const [table, count] of Object.entries(rawTables)) {
       tableSizes[table] = toSafeNumber(count, 0);
     }
   }
-  const pageCount = toSafeNumber(rec.pageCount ?? rec.page_count, 0);
-  const freelistCount = toSafeNumber(
-    rec.freelistCount ?? rec.freelist_count,
-    0
-  );
-  const rawFrag = rec.fragmentationRatio ?? rec.fragmentation_ratio;
+  const pageCount = toSafeNumber(rec.pageCount, 0);
+  const freelistCount = toSafeNumber(rec.freelistCount, 0);
   const fragmentationRatio =
-    rawFrag !== undefined
-      ? toSafeNumber(rawFrag, 0)
+    rec.fragmentationRatio !== undefined
+      ? toSafeNumber(rec.fragmentationRatio, 0)
       : pageCount > 0
         ? freelistCount / pageCount
         : 0;
@@ -134,24 +127,12 @@ export function normalizeDbHealthReport(raw: unknown): DbHealthReport {
     freelistCount,
     fragmentationRatio,
     tableSizes,
-    walSizeBytes: toSafeNumber(rec.walSizeBytes ?? rec.wal_size_bytes, 0),
-    totalDbSizeBytes: toSafeNumber(
-      rec.totalDbSizeBytes ?? rec.total_db_size_bytes,
-      0
-    ),
-    conversationCount: toSafeNumber(
-      rec.conversationCount ?? rec.conversation_count,
-      0
-    ),
-    eventCount: toSafeNumber(rec.eventCount ?? rec.event_count, 0),
-    timelineRowCount: toSafeNumber(
-      rec.timelineRowCount ?? rec.timeline_row_count,
-      0
-    ),
-    foldedEventCount: toSafeNumber(
-      rec.foldedEventCount ?? rec.folded_event_count,
-      0
-    ),
+    walSizeBytes: toSafeNumber(rec.walSizeBytes, 0),
+    totalDbSizeBytes: toSafeNumber(rec.totalDbSizeBytes, 0),
+    conversationCount: toSafeNumber(rec.conversationCount, 0),
+    eventCount: toSafeNumber(rec.eventCount, 0),
+    timelineRowCount: toSafeNumber(rec.timelineRowCount, 0),
+    foldedEventCount: toSafeNumber(rec.foldedEventCount, 0),
   };
 }
 
@@ -160,13 +141,10 @@ export function normalizeDbOptimizeReport(raw: unknown): DbOptimizeReport {
     string,
     unknown
   >;
-  const walSizeBefore = toSafeNumber(
-    rec.walSizeBefore ?? rec.wal_size_before,
-    0
-  );
-  const walSizeAfter = toSafeNumber(rec.walSizeAfter ?? rec.wal_size_after, 0);
+  const walSizeBefore = toSafeNumber(rec.walSizeBefore, 0);
+  const walSizeAfter = toSafeNumber(rec.walSizeAfter, 0);
   const bytesReclaimed = toSafeNumber(
-    rec.bytesReclaimed ?? rec.bytes_reclaimed,
+    rec.bytesReclaimed,
     Math.max(0, walSizeBefore - walSizeAfter)
   );
   return {
@@ -205,14 +183,11 @@ export function normalizeEventFoldReport(raw: unknown): EventFoldReport {
     unknown
   >;
   return {
-    conversationsScanned: toSafeNumber(
-      rec.conversationsScanned ?? rec.conversations_scanned,
-      0
-    ),
-    eventsBefore: toSafeNumber(rec.eventsBefore ?? rec.events_before, 0),
-    eventsAfter: toSafeNumber(rec.eventsAfter ?? rec.events_after, 0),
-    bytesReclaimed: toSafeNumber(rec.bytesReclaimed ?? rec.bytes_reclaimed, 0),
-    foldOperations: toSafeNumber(rec.foldOperations ?? rec.fold_operations, 0),
+    conversationsScanned: toSafeNumber(rec.conversationsScanned, 0),
+    eventsBefore: toSafeNumber(rec.eventsBefore, 0),
+    eventsAfter: toSafeNumber(rec.eventsAfter, 0),
+    bytesReclaimed: toSafeNumber(rec.bytesReclaimed, 0),
+    foldOperations: toSafeNumber(rec.foldOperations, 0),
   };
 }
 
@@ -223,46 +198,40 @@ export function normalizeDatabaseMaintenanceStats(
     string,
     unknown
   >;
-  const dbSizeBytes = toSafeNumber(rec.dbSizeBytes ?? rec.db_size_bytes, 0);
-  const walSizeBytes = toSafeNumber(rec.walSizeBytes ?? rec.wal_size_bytes, 0);
-  const shmSizeBytes = toSafeNumber(rec.shmSizeBytes ?? rec.shm_size_bytes, 0);
+  const dbSizeBytes = toSafeNumber(rec.dbSizeBytes, 0);
+  const walSizeBytes = toSafeNumber(rec.walSizeBytes, 0);
+  const shmSizeBytes = toSafeNumber(rec.shmSizeBytes, 0);
   const totalSizeBytes = toSafeNumber(
-    rec.totalSizeBytes ?? rec.total_size_bytes,
+    rec.totalSizeBytes,
     dbSizeBytes + walSizeBytes + shmSizeBytes
   );
-  const rawAvail = rec.availableDiskBytes ?? rec.available_disk_bytes;
   const availableDiskBytes =
-    rawAvail === null || rawAvail === undefined ? null : toSafeNumber(rawAvail);
+    rec.availableDiskBytes === null || rec.availableDiskBytes === undefined
+      ? null
+      : toSafeNumber(rec.availableDiskBytes);
   const requiredDiskBytes = toSafeNumber(
-    rec.requiredDiskBytes ?? rec.required_disk_bytes,
+    rec.requiredDiskBytes,
     dbSizeBytes * 2
   );
   const canCompact =
     typeof rec.canCompact === 'boolean'
       ? rec.canCompact
-      : typeof rec.can_compact === 'boolean'
-        ? rec.can_compact
-        : availableDiskBytes !== null && availableDiskBytes > requiredDiskBytes;
+      : availableDiskBytes !== null && availableDiskBytes > requiredDiskBytes;
 
   return {
     dbSizeBytes,
     walSizeBytes,
     shmSizeBytes,
     totalSizeBytes,
-    pageCount: toSafeNumber(rec.pageCount ?? rec.page_count, 0),
-    pageSize: toSafeNumber(rec.pageSize ?? rec.page_size, 4096),
-    freelistCount: toSafeNumber(rec.freelistCount ?? rec.freelist_count, 0),
-    freelistBytes: toSafeNumber(rec.freelistBytes ?? rec.freelist_bytes, 0),
-    autoVacuumMode: String(
-      rec.autoVacuumMode ?? rec.auto_vacuum_mode ?? 'NONE'
-    ),
+    pageCount: toSafeNumber(rec.pageCount, 0),
+    pageSize: toSafeNumber(rec.pageSize, 4096),
+    freelistCount: toSafeNumber(rec.freelistCount, 0),
+    freelistBytes: toSafeNumber(rec.freelistBytes, 0),
+    autoVacuumMode: String(rec.autoVacuumMode ?? 'NONE'),
     availableDiskBytes,
     requiredDiskBytes,
     canCompact,
-    legacyInlineCheckpointRows: toSafeNumber(
-      rec.legacyInlineCheckpointRows ?? rec.legacy_inline_checkpoint_rows,
-      0
-    ),
+    legacyInlineCheckpointRows: toSafeNumber(rec.legacyInlineCheckpointRows, 0),
   };
 }
 
@@ -274,79 +243,36 @@ export function normalizeDatabaseCompactResult(
     unknown
   >;
   const rawComp = (rec.compaction ?? {}) as Record<string, unknown>;
-  const rawSkipped = (rawComp.skippedReasons ??
-    rawComp.skipped_reasons ??
-    {}) as Record<string, unknown>;
+  const rawSkipped = (rawComp.skippedReasons ?? {}) as Record<string, unknown>;
   const skippedReasons: Record<string, number> = {};
   for (const [k, v] of Object.entries(rawSkipped)) {
     skippedReasons[k] = toSafeNumber(v, 0);
   }
-  const beforeTotalSizeBytes = toSafeNumber(
-    rec.beforeTotalSizeBytes ?? rec.before_total_size_bytes,
-    0
-  );
-  const afterTotalSizeBytes = toSafeNumber(
-    rec.afterTotalSizeBytes ?? rec.after_total_size_bytes,
-    0
-  );
+  const beforeTotalSizeBytes = toSafeNumber(rec.beforeTotalSizeBytes, 0);
+  const afterTotalSizeBytes = toSafeNumber(rec.afterTotalSizeBytes, 0);
   return {
-    beforeDbSizeBytes: toSafeNumber(
-      rec.beforeDbSizeBytes ?? rec.before_db_size_bytes,
-      0
-    ),
-    beforeWalSizeBytes: toSafeNumber(
-      rec.beforeWalSizeBytes ?? rec.before_wal_size_bytes,
-      0
-    ),
-    beforeShmSizeBytes: toSafeNumber(
-      rec.beforeShmSizeBytes ?? rec.before_shm_size_bytes,
-      0
-    ),
+    beforeDbSizeBytes: toSafeNumber(rec.beforeDbSizeBytes, 0),
+    beforeWalSizeBytes: toSafeNumber(rec.beforeWalSizeBytes, 0),
+    beforeShmSizeBytes: toSafeNumber(rec.beforeShmSizeBytes, 0),
     beforeTotalSizeBytes,
-    afterDbSizeBytes: toSafeNumber(
-      rec.afterDbSizeBytes ?? rec.after_db_size_bytes,
-      0
-    ),
-    afterWalSizeBytes: toSafeNumber(
-      rec.afterWalSizeBytes ?? rec.after_wal_size_bytes,
-      0
-    ),
-    afterShmSizeBytes: toSafeNumber(
-      rec.afterShmSizeBytes ?? rec.after_shm_size_bytes,
-      0
-    ),
+    afterDbSizeBytes: toSafeNumber(rec.afterDbSizeBytes, 0),
+    afterWalSizeBytes: toSafeNumber(rec.afterWalSizeBytes, 0),
+    afterShmSizeBytes: toSafeNumber(rec.afterShmSizeBytes, 0),
     afterTotalSizeBytes,
     bytesReclaimed: toSafeNumber(
-      rec.bytesReclaimed ?? rec.bytes_reclaimed,
+      rec.bytesReclaimed,
       Math.max(0, beforeTotalSizeBytes - afterTotalSizeBytes)
     ),
-    autoVacuumMode: String(
-      rec.autoVacuumMode ?? rec.auto_vacuum_mode ?? 'INCREMENTAL'
-    ),
+    autoVacuumMode: String(rec.autoVacuumMode ?? 'INCREMENTAL'),
     compaction: {
-      rowsScanned: toSafeNumber(
-        rawComp.rowsScanned ?? rawComp.rows_scanned,
-        0
-      ),
-      rowsCompacted: toSafeNumber(
-        rawComp.rowsCompacted ?? rawComp.rows_compacted,
-        0
-      ),
-      bytesReclaimedEstimate: toSafeNumber(
-        rawComp.bytesReclaimedEstimate ?? rawComp.bytes_reclaimed_estimate,
-        0
-      ),
-      duplicateEventsPruned: toSafeNumber(
-        rawComp.duplicateEventsPruned ?? rawComp.duplicate_events_pruned,
-        0
-      ),
-      diagnosticsTrimmed: toSafeNumber(
-        rawComp.diagnosticsTrimmed ?? rawComp.diagnostics_trimmed,
-        0
-      ),
+      rowsScanned: toSafeNumber(rawComp.rowsScanned, 0),
+      rowsCompacted: toSafeNumber(rawComp.rowsCompacted, 0),
+      bytesReclaimedEstimate: toSafeNumber(rawComp.bytesReclaimedEstimate, 0),
+      duplicateEventsPruned: toSafeNumber(rawComp.duplicateEventsPruned, 0),
+      diagnosticsTrimmed: toSafeNumber(rawComp.diagnosticsTrimmed, 0),
       skippedReasons,
     },
-    durationMs: toSafeNumber(rec.durationMs ?? rec.duration_ms, 0),
+    durationMs: toSafeNumber(rec.durationMs, 0),
   };
 }
 
@@ -361,7 +287,7 @@ function isUnavailableDbHealthTransport(transport: BackendTransport): boolean {
 
 function isUnimplementedDbHealthError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
-  return /404|not\s*found|unknown\s+command|unimplemented|not\s+implemented|__tauri_internals__|reading\s+'invoke'/i.test(
+  return /404|not\s*found|unknown\s+command|unimplemented|not\s+implemented/i.test(
     msg
   );
 }
@@ -401,17 +327,10 @@ export function createDbHealthApi(transport: BackendTransport): DbHealthApi {
 
     async getMaintenanceStats(): Promise<DatabaseMaintenanceStats> {
       if (isUnavailableDbHealthTransport(transport)) {
-        return normalizeDatabaseMaintenanceStats({});
+        throw new Error('Database maintenance telemetry is unavailable');
       }
-      try {
-        const raw = await call<unknown>('database_maintenance_stats');
-        return normalizeDatabaseMaintenanceStats(raw);
-      } catch (error) {
-        if (isUnimplementedDbHealthError(error)) {
-          return normalizeDatabaseMaintenanceStats({});
-        }
-        throw error;
-      }
+      const raw = await call<unknown>('database_maintenance_stats');
+      return normalizeDatabaseMaintenanceStats(raw);
     },
 
     async compactDatabase(): Promise<DatabaseCompactResult> {

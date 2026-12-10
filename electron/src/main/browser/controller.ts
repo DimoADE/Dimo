@@ -14,6 +14,10 @@ import {
 } from 'electron';
 
 import {
+  ELECTRON_BROWSER_WAKE_TAB_EVENT,
+  IPC_CHANNELS,
+} from '../../shared/ipcContract';
+import {
   DIMO_PICK_CONSOLE_PREFIX,
   applyDevicePreset,
   captureFreezeFrame,
@@ -279,6 +283,7 @@ export interface BrowserNavigationPolicy {
 
 export interface ElectronBrowserControllerOptions {
   onEvent: (payload: Record<string, unknown>) => void;
+  onWakeTab?: (tabId: string) => void;
   getDownloadsDir?: () => string | undefined;
   checkNavigation?: (url: string) => Promise<BrowserNavigationPolicy>;
   guestPreloadPath?: string;
@@ -295,6 +300,7 @@ export class ElectronBrowserController {
   private readonly reservedDownloadPaths = new Set<string>();
   private readonly approvedNavigations = new Set<string>();
   private readonly onEvent: (payload: Record<string, unknown>) => void;
+  private readonly onWakeTab?: (tabId: string) => void;
   private readonly getDownloadsDir: () => string | undefined;
   private readonly checkNavigation?: (url: string) => Promise<BrowserNavigationPolicy>;
   private readonly guestPreloadPath?: string;
@@ -303,6 +309,7 @@ export class ElectronBrowserController {
 
   constructor(options: ElectronBrowserControllerOptions) {
     this.onEvent = options.onEvent;
+    this.onWakeTab = options.onWakeTab;
     this.getDownloadsDir = options.getDownloadsDir ?? (() => undefined);
     this.checkNavigation = options.checkNavigation;
     this.guestPreloadPath = options.guestPreloadPath;
@@ -1276,9 +1283,40 @@ export class ElectronBrowserController {
     }
   }
 
+  private notifyRendererWakeTab(tabId: string): void {
+    this.onWakeTab?.(tabId);
+    const getAllWindows =
+      typeof BrowserWindow?.getAllWindows === 'function'
+        ? BrowserWindow.getAllWindows
+        : null;
+    if (!getAllWindows) {
+      return;
+    }
+    for (const win of getAllWindows()) {
+      if (!win || win.isDestroyed?.()) {
+        continue;
+      }
+      const wc = win.webContents;
+      if (!wc || wc.isDestroyed?.()) {
+        continue;
+      }
+      try {
+        wc.send(IPC_CHANNELS.EVENTS_MESSAGE, {
+          event: ELECTRON_BROWSER_WAKE_TAB_EVENT,
+          payload: { tabId },
+        });
+      } catch {
+        // Ignore windows that tore down mid-broadcast.
+      }
+    }
+  }
+
   private async awaitAttachOrCreateHeadless(
     entry: TabState
   ): Promise<WebContents> {
+    if (entry.expectWebviewAttach) {
+      this.notifyRendererWakeTab(entry.tabId);
+    }
     const waitMs = entry.expectWebviewAttach
       ? UI_ATTACH_WAIT_TIMEOUT_MS
       : ATTACH_WAIT_TIMEOUT_MS;
@@ -1513,6 +1551,9 @@ export class ElectronBrowserController {
       await safeLoadUrl(wc, url);
     } else {
       entry.pendingNavigationUrl = url;
+      if (entry.expectWebviewAttach) {
+        this.notifyRendererWakeTab(entry.tabId);
+      }
     }
     return { ok: true };
   }
@@ -1592,6 +1633,8 @@ export class ElectronBrowserController {
     const wc = this.getAttachedWebContents(entry);
     if (wc) {
       wc.reload();
+    } else if (entry.expectWebviewAttach) {
+      this.notifyRendererWakeTab(entry.tabId);
     }
     return { ok: true };
   }

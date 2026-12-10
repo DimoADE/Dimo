@@ -8,6 +8,7 @@ export const SIDECAR_RESTARTED_EVENT = 'sidecar-restarted';
 export const GPU_MODE_CHANGED_EVENT = 'gpu-mode-changed';
 export const DEVELOPER_MODE_CHANGED_EVENT = 'developer-mode-changed';
 export const SYSTEM_POWER_RESUMED_EVENT = 'system-power-resumed';
+export const ELECTRON_BROWSER_WAKE_TAB_EVENT = 'electron-browser-wake-tab';
 
 export const MAIN_PROCESS_ONLY_EVENTS = new Set<string>([
   SIDECAR_READY_EVENT,
@@ -16,6 +17,7 @@ export const MAIN_PROCESS_ONLY_EVENTS = new Set<string>([
   GPU_MODE_CHANGED_EVENT,
   DEVELOPER_MODE_CHANGED_EVENT,
   SYSTEM_POWER_RESUMED_EVENT,
+  ELECTRON_BROWSER_WAKE_TAB_EVENT,
 ]);
 
 export function isMainProcessOnlyEvent(eventName: string): boolean {

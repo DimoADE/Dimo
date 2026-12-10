@@ -22,6 +22,8 @@ export interface RegisteredElectronBrowserTab {
   audible: boolean;
   lastActiveAt: number;
   lastInteractionAt: number;
+  lastAgentActivityAt: number;
+  wakeSeq: number;
 }
 
 export interface ElectronBrowserSurfacePresentation {
@@ -105,6 +107,7 @@ export function registerElectronBrowserTab(input: {
   audible?: boolean;
   lastActiveAt?: number;
   lastInteractionAt?: number;
+  lastAgentActivityAt?: number;
 }): void {
   const { tabId } = input;
   if (!tabId) return;
@@ -124,6 +127,9 @@ export function registerElectronBrowserTab(input: {
       lastActiveAt: input.lastActiveAt ?? existing?.lastActiveAt ?? Date.now(),
       lastInteractionAt:
         input.lastInteractionAt ?? existing?.lastInteractionAt ?? 0,
+      lastAgentActivityAt:
+        input.lastAgentActivityAt ?? existing?.lastAgentActivityAt ?? 0,
+      wakeSeq: existing?.wakeSeq ?? 0,
     };
     if (
       existing &&
@@ -137,7 +143,9 @@ export function registerElectronBrowserTab(input: {
       existing.keepAwake === nextTab.keepAwake &&
       existing.audible === nextTab.audible &&
       existing.lastActiveAt === nextTab.lastActiveAt &&
-      existing.lastInteractionAt === nextTab.lastInteractionAt
+      existing.lastInteractionAt === nextTab.lastInteractionAt &&
+      existing.lastAgentActivityAt === nextTab.lastAgentActivityAt &&
+      existing.wakeSeq === nextTab.wakeSeq
     ) {
       return state;
     }
@@ -178,7 +186,9 @@ export function updateElectronBrowserTab(
       existing.keepAwake === nextTab.keepAwake &&
       existing.audible === nextTab.audible &&
       existing.lastActiveAt === nextTab.lastActiveAt &&
-      existing.lastInteractionAt === nextTab.lastInteractionAt
+      existing.lastInteractionAt === nextTab.lastInteractionAt &&
+      existing.lastAgentActivityAt === nextTab.lastAgentActivityAt &&
+      existing.wakeSeq === nextTab.wakeSeq
     ) {
       return state;
     }
@@ -196,9 +206,12 @@ export function setElectronBrowserTabKeepAwake(
   tabId: string,
   keepAwake: boolean
 ): void {
+  const existing = useElectronBrowserSurfaceStore.getState().tabs[tabId];
   updateElectronBrowserTab(tabId, {
     keepAwake,
-    ...(keepAwake ? { hibernated: false } : {}),
+    ...(keepAwake
+      ? { hibernated: false, wakeSeq: (existing?.wakeSeq ?? 0) + 1 }
+      : {}),
   });
 }
 
@@ -230,6 +243,40 @@ export function touchElectronBrowserTabInteraction(
   updateElectronBrowserTab(tabId, {
     lastActiveAt: now,
     lastInteractionAt: now,
+  });
+}
+
+export function touchElectronBrowserTabAgentActivity(
+  tabId: string,
+  now = Date.now()
+): void {
+  const existing = useElectronBrowserSurfaceStore.getState().tabs[tabId];
+  const nextAt = Math.max(existing?.lastAgentActivityAt ?? 0, now);
+  updateElectronBrowserTab(tabId, {
+    lastActiveAt: Math.max(existing?.lastActiveAt ?? 0, nextAt),
+    lastAgentActivityAt: nextAt,
+  });
+}
+
+export function wakeElectronBrowserTab(
+  tabId: string,
+  options?: { reason?: 'user' | 'agent'; url?: string; now?: number }
+): void {
+  if (!tabId) return;
+  const existing = useElectronBrowserSurfaceStore.getState().tabs[tabId];
+  if (!existing) return;
+  const now = options?.now ?? Date.now();
+  const nextUrl =
+    options?.url && options.url.trim().length > 0 ? options.url : existing.url;
+  const isAgent = options?.reason === 'agent';
+  updateElectronBrowserTab(tabId, {
+    url: nextUrl,
+    hibernated: false,
+    wakeSeq: existing.wakeSeq + 1,
+    lastActiveAt: Math.max(existing.lastActiveAt, now),
+    ...(isAgent
+      ? { lastAgentActivityAt: Math.max(existing.lastAgentActivityAt, now) }
+      : { lastInteractionAt: Math.max(existing.lastInteractionAt, now) }),
   });
 }
 
@@ -399,7 +446,6 @@ export function acquireElectronBrowserSurface(
               geometrySeq: nextGeometrySeq++,
               visible: false,
               interactive: false,
-              keepPaintableWhenInactive: undefined,
               slotElement: null,
             },
           },

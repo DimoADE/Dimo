@@ -29,13 +29,14 @@ describe('windowFocusStore', () => {
     });
   });
 
-  it('tracks focus and blur window events', () => {
+  it('tracks focus and blur window events', async () => {
     const { result } = renderHook(() => useWindowFocused());
     expect(result.current).toBe(true);
     expect(isWindowFocused()).toBe(true);
 
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(new Event('blur'));
+      await Promise.resolve();
     });
     expect(result.current).toBe(false);
     expect(isWindowFocused()).toBe(false);
@@ -45,6 +46,38 @@ describe('windowFocusStore', () => {
     });
     expect(result.current).toBe(true);
     expect(isWindowFocused()).toBe(true);
+  });
+
+  it('does not treat blur into an embedded <webview> or <iframe> as losing window focus', async () => {
+    const { result } = renderHook(() => useWindowFocused());
+    expect(result.current).toBe(true);
+
+    const webview = document.createElement('webview');
+    webview.tabIndex = 0;
+    document.body.appendChild(webview);
+    webview.focus();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      await Promise.resolve();
+    });
+    expect(result.current).toBe(true);
+    expect(isWindowFocused()).toBe(true);
+
+    const iframe = document.createElement('iframe');
+    iframe.tabIndex = 0;
+    document.body.appendChild(iframe);
+    iframe.focus();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      await Promise.resolve();
+    });
+    expect(result.current).toBe(true);
+    expect(isWindowFocused()).toBe(true);
+
+    webview.remove();
+    iframe.remove();
   });
 
   it('pauses when document becomes hidden and syncs focus when visible again', () => {

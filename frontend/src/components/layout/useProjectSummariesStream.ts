@@ -5,16 +5,48 @@ import type {
   ProjectSummaryEntry,
 } from 'shared/types';
 import { backendCall, backendListen } from '@/lib/backendTransport';
+import { hasElectronDesktopRuntime } from '@/lib/desktopShell';
+import { getBackendTransport } from '@/lib/transport/transportRegistry';
 import { useBackendCapabilities } from '@/lib/transport/useBackendCapabilities';
+import { onWebTransportReconnected } from '@/lib/transport/webTransport';
 
 export const PROJECT_SUMMARIES_EVENT_CHANNEL = 'projects-stream:summaries';
 export const SUBSCRIBE_PROJECT_SUMMARIES_COMMAND =
   'subscribe_project_summaries';
 
+const SIDECAR_RESTARTED_EVENT = 'sidecar-restarted';
+const BASE_RETRY_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 15_000;
+
 export interface ProjectSummariesStreamState {
   summariesByProjectId: Record<string, ProjectSummaryEntry>;
   isLoading: boolean;
   isSupported: boolean;
+}
+
+const UNSUPPORTED_COMMAND_CODES = new Set([
+  'unknown_command',
+  'command_not_found',
+  'unimplemented',
+  'capability_unimplemented',
+  'not_implemented',
+]);
+
+export function isUnsupportedProjectSummariesError(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      typeof code === 'string' &&
+      UNSUPPORTED_COMMAND_CODES.has(code.toLowerCase())
+    ) {
+      return true;
+    }
+  }
+  const message =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /unknown\s+command|command\s+.*not\s+found|not\s+implemented|unimplemented|method\s+not\s+found/i.test(
+    message
+  );
 }
 
 function toSummaryMap(
@@ -53,14 +85,21 @@ export function applyProjectSummariesEvent(
   return current;
 }
 
+interface ReconnectableTransport {
+  onReconnected?: (listener: () => void) => () => void;
+}
+
 /**
  * Opens ONE aggregated project-summary subscription (`projects-stream:summaries`
  * + `subscribe_project_summaries`) covering every project on the host, replacing
  * N-project `subscribe_project_workspaces_stream` patch_stream fanout.
  *
- * Gracefully reports `isSupported: false` if an older host does not implement
- * `subscribe_project_summaries` (or does not advertise `application.call`),
- * allowing callers to fall back to per-project fetches.
+ * - Automatically re-subscribes and refreshes on WebSocket reconnect and
+ *   Electron `sidecar-restarted`.
+ * - Retries transient startup/network errors with exponential backoff instead
+ *   of permanently falling back to N-project fanout.
+ * - Only flips `isSupported: false` on explicit unknown-command/unsupported
+ *   errors (or missing `application.call` capability).
  */
 export function useProjectSummariesStream(
   enabled: boolean
@@ -92,19 +131,64 @@ export function useProjectSummariesStream(
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    let runSeq = 0;
+    let reconnectQueued = false;
+    let permanentlyUnsupported = false;
     hasSnapshotRef.current = false;
     setIsSupported(true);
     setIsLoading(true);
 
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const disposeStreamListener = () => {
+      unlisten?.();
+      unlisten = undefined;
+    };
+
+    const scheduleRetry = () => {
+      if (cancelled || permanentlyUnsupported) {
+        return;
+      }
+      clearRetryTimer();
+      const delayMs = Math.min(
+        MAX_RETRY_DELAY_MS,
+        BASE_RETRY_DELAY_MS * 2 ** Math.min(retryAttempt, 6)
+      );
+      retryAttempt += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!cancelled && !permanentlyUnsupported) {
+          void start();
+        }
+      }, delayMs);
+    };
+
     const start = async () => {
+      const currentSeq = ++runSeq;
+      clearRetryTimer();
+      disposeStreamListener();
+
       try {
         const dispose = await backendListen<ProjectSummariesEvent>(
           PROJECT_SUMMARIES_EVENT_CHANNEL,
           (event) => {
-            if (cancelled || !event || typeof event !== 'object') {
+            if (
+              cancelled ||
+              currentSeq !== runSeq ||
+              !event ||
+              typeof event !== 'object'
+            ) {
               return;
             }
             hasSnapshotRef.current = true;
+            retryAttempt = 0;
             setSummariesByProjectId((current) =>
               applyProjectSummariesEvent(current, event)
             );
@@ -112,7 +196,7 @@ export function useProjectSummariesStream(
           }
         );
 
-        if (cancelled) {
+        if (cancelled || currentSeq !== runSeq) {
           dispose();
           return;
         }
@@ -123,40 +207,110 @@ export function useProjectSummariesStream(
           {}
         );
 
-        if (cancelled) {
+        if (cancelled || currentSeq !== runSeq) {
           return;
         }
 
         if (snapshot && Array.isArray(snapshot.summaries)) {
           hasSnapshotRef.current = true;
+          retryAttempt = 0;
+          setIsSupported(true);
           setSummariesByProjectId(toSummaryMap(snapshot.summaries));
           setIsLoading(false);
         } else {
-          // Unexpected / empty response from an incompatible server -> fallback cleanly.
-          unlisten?.();
-          unlisten = undefined;
+          // Unexpected / incompatible response from an older host -> fall back cleanly.
+          permanentlyUnsupported = true;
+          disposeStreamListener();
           setIsSupported(false);
           setIsLoading(false);
         }
-      } catch {
-        if (cancelled) {
+      } catch (error) {
+        if (cancelled || currentSeq !== runSeq) {
           return;
         }
-        unlisten?.();
-        unlisten = undefined;
-        if (!hasSnapshotRef.current) {
-          setIsSupported(false);
-          setIsLoading(false);
+        disposeStreamListener();
+        if (isUnsupportedProjectSummariesError(error)) {
+          permanentlyUnsupported = true;
+          if (!hasSnapshotRef.current) {
+            setIsSupported(false);
+            setIsLoading(false);
+          }
+          return;
         }
+        // Transient startup/network error: keep aggregated mode active and retry with backoff.
+        scheduleRetry();
       }
     };
+
+    const triggerResubscribe = (resetUnsupported = false) => {
+      if (cancelled) {
+        return;
+      }
+      if (resetUnsupported) {
+        permanentlyUnsupported = false;
+      } else if (permanentlyUnsupported) {
+        return;
+      }
+      if (reconnectQueued) {
+        return;
+      }
+      reconnectQueued = true;
+      queueMicrotask(() => {
+        reconnectQueued = false;
+        if (cancelled || permanentlyUnsupported) {
+          return;
+        }
+        retryAttempt = 0;
+        void start();
+      });
+    };
+
+    const unsubGlobalReconnect = onWebTransportReconnected(() => {
+      triggerResubscribe(false);
+    });
+
+    let unsubTransportReconnect: (() => void) | undefined;
+    try {
+      const transport = getBackendTransport() as ReconnectableTransport;
+      if (typeof transport?.onReconnected === 'function') {
+        unsubTransportReconnect = transport.onReconnected(() => {
+          triggerResubscribe(false);
+        });
+      }
+    } catch {
+      // Ignore if registry transport is unavailable in isolated test harnesses.
+    }
+
+    let unsubSidecarRestarted: (() => void) | undefined;
+    if (
+      hasElectronDesktopRuntime() &&
+      typeof window !== 'undefined' &&
+      typeof window.dimoDesktop?.events?.listen === 'function'
+    ) {
+      void window.dimoDesktop.events
+        .listen(SIDECAR_RESTARTED_EVENT, () => {
+          triggerResubscribe(true);
+        })
+        .then((dispose) => {
+          if (cancelled) {
+            dispose();
+          } else {
+            unsubSidecarRestarted = dispose;
+          }
+        })
+        .catch(() => undefined);
+    }
 
     void start();
 
     return () => {
       cancelled = true;
-      unlisten?.();
-      unlisten = undefined;
+      runSeq += 1;
+      clearRetryTimer();
+      disposeStreamListener();
+      unsubGlobalReconnect();
+      unsubTransportReconnect?.();
+      unsubSidecarRestarted?.();
     };
   }, [enabled, explicitlyUnsupportedByCaps]);
 

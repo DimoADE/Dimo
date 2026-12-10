@@ -888,7 +888,7 @@ export function MemberBotAvatar({
   config,
   className,
   reactionKey,
-  animated = false,
+  animated,
   sessionActive = false,
   selectedOutline = false,
   silhouetteOutline,
@@ -916,7 +916,8 @@ export function MemberBotAvatar({
   const strokeColor = isLight ? 'rgba(15, 23, 42, 0.14)' : undefined;
   const surfaceVisible = useSurfaceVisible();
   const windowFocused = useWindowFocused();
-  const isLiveAnimated = animated && surfaceVisible && windowFocused;
+  const isLiveAnimated =
+    (animated ?? sessionActive) && surfaceVisible && windowFocused;
 
   const [sessionEmote, setSessionEmote] = useState<BotSessionEmote>('idle');
   const [completedReactionKey, setCompletedReactionKey] = useState(0);

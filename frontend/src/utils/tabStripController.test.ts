@@ -163,4 +163,48 @@ describe('tabStripController installTabStripLayout', () => {
       global.MutationObserver = NativeMutationObserver;
     }
   });
+
+  it('binds and unbinds tab headers when .dv-header-hidden is dynamically removed and re-added on .dv-groupview', async () => {
+    const OriginalResizeObserver = global.ResizeObserver;
+    global.ResizeObserver = vi.fn().mockImplementation(() => ({
+      observe: vi.fn(),
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    }));
+    try {
+      const root = document.createElement('div');
+      const viewContainer = document.createElement('div');
+      viewContainer.className = 'dv-view-container';
+      const { groupView, header } = createDockviewGroup(['p1', 'p2']);
+      groupView.classList.add('dv-header-hidden');
+      viewContainer.appendChild(groupView);
+      root.appendChild(viewContainer);
+      document.body.appendChild(root);
+
+      const removeListenerSpy = vi.spyOn(header, 'removeEventListener');
+      const layout = installTabStripLayout(root);
+
+      // Initially hidden -> tabs do not receive strip layout widths.
+      const tabs = header.querySelectorAll<HTMLElement>('.dv-tab');
+      expect(tabs[0]?.style.width).toBe('');
+
+      // Dynamically removing .dv-header-hidden binds the header and lays out widths.
+      groupView.classList.remove('dv-header-hidden');
+      await flushMicrotasks();
+      expect(tabs[0]?.style.width).toMatch(/px$/);
+      expect(tabs[1]?.style.width).toMatch(/px$/);
+
+      // Dynamically re-adding .dv-header-hidden cleanly unbinds the header.
+      groupView.classList.add('dv-header-hidden');
+      await flushMicrotasks();
+      expect(removeListenerSpy).toHaveBeenCalledWith(
+        'pointerenter',
+        expect.any(Function)
+      );
+
+      layout.dispose();
+    } finally {
+      global.ResizeObserver = OriginalResizeObserver;
+    }
+  });
 });

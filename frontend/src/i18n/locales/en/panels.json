@@ -106,7 +106,11 @@
     "elementRackClear": "Clear all",
     "elementRackCollapse": "Collapse to floating ball",
     "elementRackExpand": "Expand selected elements ({{count}})",
-    "elementRackResize": "Drag to resize height"
+    "elementRackResize": "Drag to resize height",
+    "keepAwake": "Keep awake",
+    "keepAwakeEnableTitle": "Keep awake (prevent tab hibernation)",
+    "keepAwakeDisableTitle": "Keep awake enabled (click to allow hibernation)",
+    "keepAwakeAllowHibernation": "Allow idle hibernation"
   },
   "welcomePanel": {
     "actionFilesLabel": "Browse files",

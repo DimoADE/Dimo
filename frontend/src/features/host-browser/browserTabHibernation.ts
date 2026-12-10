@@ -1,14 +1,17 @@
 export const CANVAS_HIBERNATE_DELAY_MS = 60_000;
 export const DOCKVIEW_HIBERNATE_IDLE_MS = 10 * 60_000;
 export const HIBERNATE_INTERACTION_GRACE_MS = 30_000;
+export const HIBERNATE_AGENT_ACTIVITY_GRACE_MS = 60_000;
 export const AUDIBLE_RECHECK_INTERVAL_MS = 15_000;
 
 export interface HibernateScheduleInput {
   now: number;
   hiddenSince: number;
   lastInteractionAt: number;
+  lastAgentActivityAt?: number;
   idleDelayMs: number;
   interactionGraceMs: number;
+  agentActivityGraceMs?: number;
   canHibernate: boolean;
   keepAwake: boolean;
   audible: boolean;
@@ -23,8 +26,10 @@ export function computeNextHibernateDelayMs({
   now,
   hiddenSince,
   lastInteractionAt,
+  lastAgentActivityAt = 0,
   idleDelayMs,
   interactionGraceMs,
+  agentActivityGraceMs = HIBERNATE_AGENT_ACTIVITY_GRACE_MS,
   canHibernate,
   keepAwake,
   audible,
@@ -34,10 +39,13 @@ export function computeNextHibernateDelayMs({
   }
   const safeIdleMs = Math.max(0, idleDelayMs);
   const safeGraceMs = Math.max(0, interactionGraceMs);
+  const safeAgentGraceMs = Math.max(0, agentActivityGraceMs);
   const idleDeadline = hiddenSince + safeIdleMs;
   const graceDeadline =
     lastInteractionAt > 0 ? lastInteractionAt + safeGraceMs : 0;
-  const targetAt = Math.max(idleDeadline, graceDeadline);
+  const agentGraceDeadline =
+    lastAgentActivityAt > 0 ? lastAgentActivityAt + safeAgentGraceMs : 0;
+  const targetAt = Math.max(idleDeadline, graceDeadline, agentGraceDeadline);
   return Math.max(0, targetAt - now);
 }
 

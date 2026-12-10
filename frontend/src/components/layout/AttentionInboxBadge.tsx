@@ -26,7 +26,7 @@ import { useOpenProjectSession } from '@/hooks/useOpenProjectSession';
 import { usePulseDeckSnapshot } from '@/hooks/usePulseDeckSnapshot';
 import { backendListen } from '@/lib/backendTransport';
 import { cn } from '@/lib/utils';
-import { useWindowFocused } from '@/stores/windowFocusStore';
+import { useWindowVisible } from '@/stores/windowFocusStore';
 
 type SessionAttentionKind =
   | 'permission'
@@ -196,14 +196,14 @@ export function AttentionInboxBadge() {
     () => new Set()
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
-  const windowFocused = useWindowFocused();
+  const windowVisible = useWindowVisible();
   const openProjectSession = useOpenProjectSession();
   const queryClient = useQueryClient();
 
   const { data } = useQuery({
     queryKey: ['attention-inbox'],
     queryFn: () => attentionApi.list(),
-    refetchInterval: !pushSubscribed && windowFocused ? POLL_MS : false,
+    refetchInterval: !pushSubscribed && windowVisible ? POLL_MS : false,
     refetchOnWindowFocus: true,
     meta: { suppressGlobalError: true },
   });

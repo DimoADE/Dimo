@@ -470,8 +470,31 @@ export function installTabStripLayout(root: HTMLElement): {
       return;
     }
     if (!structuralObservers.has(node)) {
+      const isGroupView = node.classList.contains('dv-groupview');
       const observer = new MutationObserver((records) => {
         for (const record of records) {
+          if (
+            record.type === 'attributes' &&
+            record.target instanceof HTMLElement
+          ) {
+            const group = record.target;
+            const hidden =
+              group.classList.contains('dv-header-hidden') ||
+              Boolean(group.closest('.dv-header-hidden'));
+            for (const child of Array.from(group.children)) {
+              if (
+                child instanceof HTMLElement &&
+                child.classList.contains('dv-tabs-and-actions-container')
+              ) {
+                if (hidden) {
+                  unbindHeader(child);
+                } else {
+                  bindHeader(child);
+                }
+              }
+            }
+            continue;
+          }
           for (const removed of Array.from(record.removedNodes)) {
             if (removed instanceof HTMLElement) {
               unwatchSubtree(removed);
@@ -484,7 +507,12 @@ export function installTabStripLayout(root: HTMLElement): {
           }
         }
       });
-      observer.observe(node, { childList: true });
+      observer.observe(
+        node,
+        isGroupView
+          ? { childList: true, attributes: true, attributeFilter: ['class'] }
+          : { childList: true }
+      );
       structuralObservers.set(node, observer);
     }
     for (const child of Array.from(node.children)) {
