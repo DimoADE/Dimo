@@ -5,8 +5,11 @@
 //! the bitmap until a visible, expanded image asks for that one hash.
 
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{
@@ -19,6 +22,35 @@ use sha2::{Digest, Sha256};
 use crate::conversation::{ContentBlock, ImageData};
 
 pub const TIMELINE_IMAGE_URI_PREFIX: &str = "dimo-image:";
+pub const DEFAULT_TIMELINE_IMAGE_MAX_BYTES: u64 = 200 * 1024 * 1024; // 200 MiB
+pub const DEFAULT_TIMELINE_IMAGE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60); // 30 days
+const AUTO_GC_MIN_INTERVAL_SECS: u64 = 10 * 60; // 10 minutes
+static LAST_AUTO_GC_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimelineImageGcPolicy {
+    pub max_bytes: u64,
+    pub max_age: Duration,
+}
+
+impl Default for TimelineImageGcPolicy {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_TIMELINE_IMAGE_MAX_BYTES,
+            max_age: DEFAULT_TIMELINE_IMAGE_MAX_AGE,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TimelineImageGcReport {
+    pub scanned_entries: usize,
+    pub removed_expired: usize,
+    pub removed_for_budget: usize,
+    pub removed_orphan_sidecars: usize,
+    pub reclaimed_bytes: u64,
+    pub remaining_bytes: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineImageBytes {
@@ -78,6 +110,7 @@ pub fn externalize_image_data_in(image: &mut ImageData, dir: &Path) {
         image.width,
         image.height,
     );
+    maybe_gc_timeline_images_in(dir);
     image.data.clear();
     image.uri = Some(format!("{TIMELINE_IMAGE_URI_PREFIX}{hash}"));
 }
@@ -123,7 +156,35 @@ pub fn spill_content_block_in(block: &mut ContentBlock, dir: &Path) {
 }
 
 pub fn read_timeline_image(hash: &str) -> Result<TimelineImageBytes, TimelineImageError> {
-    read_timeline_image_in(&default_timeline_image_dir(), hash)
+    let primary = default_timeline_image_dir();
+    let legacy = legacy_timeline_image_dirs(&primary);
+    let fallback_refs: Vec<&Path> = legacy.iter().map(PathBuf::as_path).collect();
+    read_timeline_image_with_fallbacks(&primary, &fallback_refs, hash)
+}
+
+/// Dual-read lookup: check `primary` first, then fall back to legacy directories
+/// so persisted messages referencing images written before relocation remain readable.
+pub fn read_timeline_image_with_fallbacks(
+    primary: &Path,
+    fallbacks: &[&Path],
+    hash: &str,
+) -> Result<TimelineImageBytes, TimelineImageError> {
+    match read_timeline_image_in(primary, hash) {
+        Ok(bytes) => return Ok(bytes),
+        Err(TimelineImageError::InvalidHash) => return Err(TimelineImageError::InvalidHash),
+        Err(TimelineImageError::NotFound | TimelineImageError::Io(_)) => {}
+    }
+    for dir in fallbacks {
+        if *dir == primary {
+            continue;
+        }
+        match read_timeline_image_in(dir, hash) {
+            Ok(bytes) => return Ok(bytes),
+            Err(TimelineImageError::InvalidHash) => return Err(TimelineImageError::InvalidHash),
+            Err(TimelineImageError::NotFound | TimelineImageError::Io(_)) => {}
+        }
+    }
+    Err(TimelineImageError::NotFound)
 }
 
 pub fn read_timeline_image_in(
@@ -145,6 +206,7 @@ pub fn read_timeline_image_in(
         return Err(TimelineImageError::InvalidHash);
     }
     let bytes = fs::read(&file).map_err(TimelineImageError::Io)?;
+    touch_mtime_best_effort(&file);
     let sidecar = fs::read(dir.join(format!("{hash}.json")))
         .ok()
         .and_then(|raw| serde_json::from_slice::<ImageSidecar>(&raw).ok())
@@ -161,7 +223,7 @@ pub fn read_timeline_image_in(
     })
 }
 
-fn default_timeline_image_dir() -> PathBuf {
+pub fn default_timeline_image_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("DIMO_TIMELINE_IMAGE_DIR") {
         return PathBuf::from(dir);
     }
@@ -171,10 +233,161 @@ fn default_timeline_image_dir() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        dirs::data_local_dir()
-            .unwrap_or_else(workspace_utils::path::get_dimo_temp_dir)
-            .join("dimo")
-            .join("timeline-images")
+        workspace_utils::assets::asset_dir().join("timeline-images")
+    }
+}
+
+fn legacy_timeline_image_dirs(primary: &Path) -> Vec<PathBuf> {
+    let mut dirs_out = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if candidate != primary && !dirs_out.contains(&candidate) {
+            dirs_out.push(candidate);
+        }
+    };
+    if let Some(local) = dirs::data_local_dir() {
+        push_unique(local.join("dimo").join("timeline-images"));
+    }
+    let temp = workspace_utils::path::get_dimo_temp_dir();
+    push_unique(temp.join("dimo").join("timeline-images"));
+    push_unique(temp.join("timeline-images"));
+    dirs_out
+}
+
+fn touch_mtime_best_effort(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Evict expired and over-budget timeline images (LRU by modification time)
+/// in the canonical timeline-images directory.
+pub fn gc_default_timeline_images(
+    policy: TimelineImageGcPolicy,
+) -> io::Result<TimelineImageGcReport> {
+    gc_timeline_images_in(&default_timeline_image_dir(), policy, SystemTime::now())
+}
+
+/// Bounded age + LRU size garbage collection for spilled timeline images in `dir`.
+pub fn gc_timeline_images_in(
+    dir: &Path,
+    policy: TimelineImageGcPolicy,
+    now: SystemTime,
+) -> io::Result<TimelineImageGcReport> {
+    let mut report = TimelineImageGcReport::default();
+    if !dir.exists() {
+        return Ok(report);
+    }
+
+    struct Entry {
+        hash: String,
+        bin_path: PathBuf,
+        json_path: PathBuf,
+        bytes: u64,
+        mtime: SystemTime,
+    }
+
+    let mut bin_entries = Vec::new();
+    let mut bin_hashes = HashSet::new();
+    let mut json_candidates = Vec::new();
+
+    for dir_entry in fs::read_dir(dir)? {
+        let Ok(dir_entry) = dir_entry else {
+            continue;
+        };
+        let path = dir_entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(hash) = name.strip_suffix(".bin")
+            && is_sha256_hex(hash)
+        {
+            let Ok(meta) = dir_entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let json_path = dir.join(format!("{hash}.json"));
+            let json_bytes = fs::metadata(&json_path).map(|m| m.len()).unwrap_or(0);
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            bin_hashes.insert(hash.to_string());
+            bin_entries.push(Entry {
+                hash: hash.to_string(),
+                bin_path: path,
+                json_path,
+                bytes: meta.len().saturating_add(json_bytes),
+                mtime,
+            });
+        } else if let Some(hash) = name.strip_suffix(".json")
+            && is_sha256_hex(hash)
+        {
+            json_candidates.push((hash.to_string(), path));
+        }
+    }
+
+    // Remove orphaned `.json` sidecars whose `.bin` payload is gone.
+    for (hash, json_path) in json_candidates {
+        if !bin_hashes.contains(&hash) {
+            let bytes = fs::metadata(&json_path).map(|m| m.len()).unwrap_or(0);
+            if fs::remove_file(&json_path).is_ok() {
+                report.removed_orphan_sidecars += 1;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+            }
+        }
+    }
+
+    report.scanned_entries = bin_entries.len();
+
+    // Phase 1: Age-based TTL expiration.
+    let cutoff = now.checked_sub(policy.max_age).unwrap_or(UNIX_EPOCH);
+    let mut survivors = Vec::with_capacity(bin_entries.len());
+    let mut total_bytes = 0_u64;
+
+    for entry in bin_entries {
+        if entry.mtime < cutoff {
+            let _ = fs::remove_file(&entry.bin_path);
+            let _ = fs::remove_file(&entry.json_path);
+            report.removed_expired += 1;
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.bytes);
+        } else {
+            total_bytes = total_bytes.saturating_add(entry.bytes);
+            survivors.push(entry);
+        }
+    }
+
+    // Phase 2: LRU size-budget eviction (oldest mtime first).
+    if total_bytes > policy.max_bytes {
+        survivors.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.hash.cmp(&b.hash)));
+        for entry in survivors {
+            if total_bytes <= policy.max_bytes {
+                break;
+            }
+            let _ = fs::remove_file(&entry.bin_path);
+            let _ = fs::remove_file(&entry.json_path);
+            total_bytes = total_bytes.saturating_sub(entry.bytes);
+            report.removed_for_budget += 1;
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.bytes);
+        }
+    }
+
+    report.remaining_bytes = total_bytes;
+    Ok(report)
+}
+
+fn maybe_gc_timeline_images_in(dir: &Path) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_AUTO_GC_EPOCH_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(prev) < AUTO_GC_MIN_INTERVAL_SECS {
+        return;
+    }
+    if LAST_AUTO_GC_EPOCH_SECS
+        .compare_exchange(prev, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        let _ = gc_timeline_images_in(dir, TimelineImageGcPolicy::default(), SystemTime::now());
     }
 }
 
@@ -360,5 +573,98 @@ mod tests {
         };
         externalize_image_data_in(&mut image, &dir);
         assert_eq!(image.uri.as_deref(), Some(".vibe-images/shot.png"));
+    }
+
+    #[test]
+    fn dual_read_falls_back_to_legacy_directory() {
+        let primary = tempfile::tempdir().expect("primary dir");
+        let legacy = tempfile::tempdir().expect("legacy dir");
+
+        let mut image = ImageData {
+            data: STANDARD.encode(b"legacy-image-bytes"),
+            mime_type: "image/png".to_string(),
+            uri: None,
+            width: None,
+            height: None,
+        };
+        externalize_image_data_in(&mut image, legacy.path());
+        let hash = image
+            .uri
+            .as_deref()
+            .and_then(|uri| uri.strip_prefix(TIMELINE_IMAGE_URI_PREFIX))
+            .expect("hash");
+
+        // Primary dir does not have the file; dual-read must resolve it from legacy dir.
+        assert!(read_timeline_image_in(primary.path(), hash).is_err());
+        let loaded = read_timeline_image_with_fallbacks(primary.path(), &[legacy.path()], hash)
+            .expect("dual-read fallback");
+        assert_eq!(loaded.data_base64, STANDARD.encode(b"legacy-image-bytes"));
+        assert_eq!(loaded.mime_type, "image/png");
+    }
+
+    #[test]
+    fn gc_evicts_expired_over_budget_lru_and_orphan_sidecars() {
+        let dir = tempfile::tempdir().expect("gc dir");
+        let now = SystemTime::now();
+
+        let spill = |payload: &[u8]| -> String {
+            let mut img = ImageData {
+                data: STANDARD.encode(payload),
+                mime_type: "image/png".to_string(),
+                uri: None,
+                width: None,
+                height: None,
+            };
+            externalize_image_data_in(&mut img, dir.path());
+            img.uri
+                .as_deref()
+                .and_then(|u| u.strip_prefix(TIMELINE_IMAGE_URI_PREFIX))
+                .expect("hash")
+                .to_string()
+        };
+
+        let expired_hash = spill(&vec![1u8; 512]);
+        let older_hash = spill(&vec![2u8; 512]);
+        let newest_hash = spill(&vec![3u8; 512]);
+
+        // Set explicit mtimes: expired (40 days ago), older (2 days ago), newest (now).
+        let set_age = |hash: &str, secs_ago: u64| {
+            let bin = dir.path().join(format!("{hash}.bin"));
+            let ts = now - Duration::from_secs(secs_ago);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&bin)
+                .expect("open bin")
+                .set_modified(ts)
+                .expect("set mtime");
+        };
+        set_age(&expired_hash, 40 * 24 * 3600);
+        set_age(&older_hash, 2 * 24 * 3600);
+        set_age(&newest_hash, 10);
+
+        // Add an orphaned .json sidecar with a valid sha256 hex filename.
+        let orphan_hash = "0".repeat(64);
+        fs::write(
+            dir.path().join(format!("{orphan_hash}.json")),
+            br#"{"mime_type":"image/png","width":null,"height":null}"#,
+        )
+        .expect("write orphan sidecar");
+
+        // Budget allows only 1 remaining entry (~560 bytes), max_age = 30 days.
+        let policy = TimelineImageGcPolicy {
+            max_bytes: 700,
+            max_age: Duration::from_secs(30 * 24 * 3600),
+        };
+        let report = gc_timeline_images_in(dir.path(), policy, now).expect("gc");
+        assert_eq!(report.scanned_entries, 3);
+        assert_eq!(report.removed_expired, 1);
+        assert_eq!(report.removed_for_budget, 1);
+        assert_eq!(report.removed_orphan_sidecars, 1);
+        assert!(report.remaining_bytes <= policy.max_bytes);
+
+        assert!(read_timeline_image_in(dir.path(), &expired_hash).is_err());
+        assert!(read_timeline_image_in(dir.path(), &older_hash).is_err());
+        assert!(read_timeline_image_in(dir.path(), &newest_hash).is_ok());
+        assert!(!dir.path().join(format!("{orphan_hash}.json")).exists());
     }
 }

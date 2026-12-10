@@ -6,6 +6,7 @@
 //! (`connectors`), global multi-Bot `GroupSpace` governance (`group`), and legacy
 //! migration (`migration`).
 
+pub mod cleanup_outbox;
 pub mod connectors;
 pub mod error;
 pub mod group;
@@ -14,6 +15,9 @@ pub mod items;
 pub mod memory;
 pub mod migration;
 
+pub use cleanup_outbox::{
+    CleanupOutboxEntry, CleanupResourceKind, CleanupRetryReport, retry_pending_cleanups,
+};
 pub use connectors::BotConnectorService;
 pub use error::{BotError, BotResult};
 pub use group::GroupSpaceV2Service;

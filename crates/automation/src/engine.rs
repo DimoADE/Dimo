@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,12 @@ pub trait ClaimStorePort: Clone + Send + Sync + 'static {
     /// Atomically advances the due key and inserts the returned running rows
     /// before this future resolves.
     async fn claim_due(&self, now: DateTime<Utc>) -> Result<Vec<ClaimedRun>, EngineError>;
+
+    /// Returns the earliest upcoming scheduled `next_run_at` timestamp, if any,
+    /// so event-driven schedulers can sleep until due instead of fixed-interval polling.
+    async fn next_due_at(&self) -> Result<Option<DateTime<Utc>>, EngineError> {
+        Ok(None)
+    }
 }
 
 pub struct AutomationEngine<L> {
@@ -99,5 +107,59 @@ where
 {
     pub async fn tick(&self) -> Result<Vec<ClaimedRun>, EngineError> {
         self.claim_store.claim_due(self.clock.now()).await
+    }
+
+    /// Computes how long an event-driven scheduler should sleep before the next
+    /// scheduled automation is due, capped at `max_idle`.
+    pub async fn sleep_duration_until_next_due(
+        &self,
+        max_idle: Duration,
+    ) -> Result<Duration, EngineError> {
+        let now = self.clock.now();
+        let next_due = self.claim_store.next_due_at().await?;
+        Ok(compute_sleep_until_due(now, next_due, max_idle))
+    }
+}
+
+/// Pure helper computing sleep duration until `next_due`, clamped to `[0, max_idle]`.
+pub fn compute_sleep_until_due(
+    now: DateTime<Utc>,
+    next_due: Option<DateTime<Utc>>,
+    max_idle: Duration,
+) -> Duration {
+    match next_due {
+        Some(due) if due <= now => Duration::ZERO,
+        Some(due) => {
+            let delta = (due - now).to_std().unwrap_or(Duration::ZERO);
+            delta.min(max_idle)
+        }
+        None => max_idle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration as ChronoDuration;
+
+    use super::*;
+
+    #[test]
+    fn compute_sleep_until_due_respects_overdue_future_and_idle_cap() {
+        let now = Utc::now();
+        let cap = Duration::from_secs(300);
+
+        assert_eq!(compute_sleep_until_due(now, None, cap), cap);
+        assert_eq!(
+            compute_sleep_until_due(now, Some(now - ChronoDuration::seconds(5)), cap),
+            Duration::ZERO
+        );
+        assert_eq!(
+            compute_sleep_until_due(now, Some(now + ChronoDuration::seconds(42)), cap),
+            Duration::from_secs(42)
+        );
+        assert_eq!(
+            compute_sleep_until_due(now, Some(now + ChronoDuration::seconds(900)), cap),
+            cap
+        );
     }
 }

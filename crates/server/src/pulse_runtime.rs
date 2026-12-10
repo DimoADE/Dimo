@@ -34,7 +34,8 @@ use pulse::{
     DEFAULT_CATCHUP_GRACE_WINDOW_SECS, LookAroundAutomationConfig, MAX_WEBHOOK_PAYLOAD_BYTES,
     MemoryTidyUpAutomationConfig, PulseDispatchPlan, PulseEngine, PulseError,
     StandardWebhookHeaders, TemporalEvaluator, UsageLimitResumePlan, catchup_candidate_from_rule,
-    classify_builtin_bot_rule, dry_run_rule, verify_standard_webhook,
+    classify_builtin_bot_rule, dry_run_rule, notify_pulse_temporal, pulse_temporal_wake,
+    verify_standard_webhook,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 use workflows::{DecideUserGate, WorkflowCore, WorkflowStore, notify_workflow_work};
 
+#[cfg(test)]
+use crate::pulse_dispatch::ServerLookAroundInspector;
 use crate::{
     domains::ServerApplicationDomains,
     pulse_dispatch::{
@@ -52,8 +55,6 @@ use crate::{
         lowercase_headers, normalize_platform_webhook_payload, verify_platform_webhook_secret,
     },
 };
-#[cfg(test)]
-use crate::pulse_dispatch::ServerLookAroundInspector;
 
 pub const PULSE_DECK_CHANGED_EVENT: &str = "vibex://pulse-deck-changed";
 
@@ -85,6 +86,10 @@ pub(crate) const fn is_pulse_domain_command(command: DomainCommand) -> bool {
     )
 }
 
+const PULSE_IDLE_FALLBACK_CAP: Duration = Duration::from_secs(5 * 60);
+const PULSE_GITHUB_POLL_CAP: Duration = Duration::from_secs(60);
+const PULSE_USAGE_LIMIT_CAP: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PulseWorkerWakeKind {
     Tick,
@@ -93,10 +98,13 @@ enum PulseWorkerWakeKind {
 }
 
 async fn next_pulse_worker_wake<T: Clone>(
-    interval: &mut tokio::time::Interval,
-    mut woken: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    sleep_duration: Duration,
+    mut outbox_woken: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    mut temporal_woken: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
     after_turn_rx: &mut Option<tokio::sync::broadcast::Receiver<T>>,
 ) -> PulseWorkerWakeKind {
+    let sleep = tokio::time::sleep(sleep_duration);
+    tokio::pin!(sleep);
     loop {
         let turn_branch = async {
             match after_turn_rx.as_mut() {
@@ -105,8 +113,9 @@ async fn next_pulse_worker_wake<T: Clone>(
             }
         };
         tokio::select! {
-            _ = interval.tick() => return PulseWorkerWakeKind::Tick,
-            _ = &mut woken => return PulseWorkerWakeKind::Outbox,
+            _ = &mut sleep => return PulseWorkerWakeKind::Tick,
+            _ = &mut temporal_woken => return PulseWorkerWakeKind::Tick,
+            _ = &mut outbox_woken => return PulseWorkerWakeKind::Outbox,
             turn_evt = turn_branch => match turn_evt {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     return PulseWorkerWakeKind::TurnSettled;
@@ -124,7 +133,7 @@ async fn next_pulse_worker_wake<T: Clone>(
 
 impl ServerApplicationDomains {
     pub(crate) async fn ensure_pulse_ready(&self) -> Result<&PulseEngine, ApplicationError> {
-        ensure_pulse_schema(&self.pool)
+        ensure_pulse_schema(self.writer_pool())
             .await
             .map_err(|err| ApplicationError::internal(err.to_string()))?;
         Ok(self.pulse_engine.as_ref())
@@ -137,70 +146,141 @@ impl ServerApplicationDomains {
         );
     }
 
+    async fn compute_next_pulse_sleep_duration(&self) -> Duration {
+        let Ok(engine) = self.ensure_pulse_ready().await else {
+            return PULSE_IDLE_FALLBACK_CAP;
+        };
+        let now = Utc::now();
+        let mut earliest: Option<DateTime<Utc>> = engine.next_due_at().await.ok().flatten();
+
+        let wf_store =
+            WorkflowStore::with_pools(self.reader_pool().clone(), self.writer_pool().clone());
+        if let Ok(Some(wf_timeout)) = wf_store.next_waiting_step_timeout().await {
+            earliest = Some(match earliest {
+                Some(cur) => cur.min(wf_timeout),
+                None => wf_timeout,
+            });
+        }
+
+        let mut cap = PULSE_IDLE_FALLBACK_CAP;
+        let has_github_poll: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pulse_sources WHERE enabled = 1 AND kind = 'github_poll' LIMIT 1)",
+        )
+        .fetch_one(self.reader_pool())
+        .await
+        .unwrap_or(0);
+        if has_github_poll != 0 {
+            cap = cap.min(PULSE_GITHUB_POLL_CAP);
+        }
+
+        let has_usage_paused: i64 = sqlx::query_scalar(
+            "SELECT CASE
+                 WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_worker_runs')
+                  AND EXISTS(SELECT 1 FROM bot_worker_runs WHERE status = 'usage_limit_paused' LIMIT 1)
+                 THEN 1 ELSE 0
+             END",
+        )
+        .fetch_one(self.reader_pool())
+        .await
+        .unwrap_or(0);
+        if has_usage_paused != 0 {
+            cap = cap.min(PULSE_USAGE_LIMIT_CAP);
+        }
+
+        automation::compute_sleep_until_due(now, earliest, cap)
+    }
+
     pub(crate) fn spawn_pulse_temporal_worker(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         crate::chat_inbound::register_bot_v2_event_bus(self.events.clone());
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(15));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            interval.tick().await;
             let mut after_turn_rx = Some(conversations::subscribe_after_turn_events());
             let mut drain_pending = true;
             let mut crash_recovered = false;
             loop {
-                let woken = pulse_outbox_wake().notified();
-                tokio::pin!(woken);
-                woken.as_mut().enable();
+                let outbox_woken = pulse_outbox_wake().notified();
+                tokio::pin!(outbox_woken);
+                outbox_woken.as_mut().enable();
+
+                let temporal_woken = pulse_temporal_wake().notified();
+                tokio::pin!(temporal_woken);
+                temporal_woken.as_mut().enable();
 
                 if !crash_recovered {
                     if let Some(host) = weak.upgrade() {
                         if host.automation_ownership.current()
                             && let Ok(engine) = host.ensure_pulse_ready().await
                         {
-                            let now_iso = Utc::now().to_rfc3339();
-                            let outbox_ok = match engine
-                                .store()
-                                .recover_in_flight_outbox(&now_iso)
-                                .await
-                            {
-                                Ok(count) => {
-                                    if count > 0 {
-                                        tracing::warn!(
-                                            recovered = count,
-                                            "Recovered crash-stuck in_flight Pulse outbox rows back to pending"
-                                        );
-                                        drain_pending = true;
+                            // Gate startup recovery writes with fast ReadPool EXISTS probes.
+                            let has_in_flight_outbox: i64 = sqlx::query_scalar(
+                                "SELECT EXISTS(SELECT 1 FROM pulse_outbox WHERE status = 'in_flight' LIMIT 1)",
+                            )
+                            .fetch_one(host.reader_pool())
+                            .await
+                            .unwrap_or(1);
+                            let outbox_ok = if has_in_flight_outbox == 0 {
+                                true
+                            } else {
+                                let now_iso = Utc::now().to_rfc3339();
+                                match engine.store().recover_in_flight_outbox(&now_iso).await {
+                                    Ok(count) => {
+                                        if count > 0 {
+                                            tracing::warn!(
+                                                recovered = count,
+                                                "Recovered crash-stuck in_flight Pulse outbox rows back to pending"
+                                            );
+                                            drain_pending = true;
+                                        }
+                                        true
                                     }
-                                    true
-                                }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        %error,
-                                        "Failed to recover in_flight Pulse outbox rows on startup"
-                                    );
-                                    false
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            %error,
+                                            "Failed to recover in_flight Pulse outbox rows on startup"
+                                        );
+                                        false
+                                    }
                                 }
                             };
-                            let turns_ok = match engine.store().recover_claimed_bot_turns().await {
-                                Ok(count) => {
-                                    if count > 0 {
-                                        tracing::warn!(
-                                            recovered = count,
-                                            "Recovered crash-stuck claimed Pulse bot mailbox rows back to queued"
-                                        );
-                                        host.drain_all_queued_bot_mailboxes().await;
+
+                            let has_claimed_turns: i64 = sqlx::query_scalar(
+                                "SELECT EXISTS(SELECT 1 FROM pulse_bot_mailbox WHERE status = 'claimed' LIMIT 1)",
+                            )
+                            .fetch_one(host.reader_pool())
+                            .await
+                            .unwrap_or(1);
+                            let turns_ok = if has_claimed_turns == 0 {
+                                true
+                            } else {
+                                match engine.store().recover_claimed_bot_turns().await {
+                                    Ok(count) => {
+                                        if count > 0 {
+                                            tracing::warn!(
+                                                recovered = count,
+                                                "Recovered crash-stuck claimed Pulse bot mailbox rows back to queued"
+                                            );
+                                            host.drain_all_queued_bot_mailboxes().await;
+                                        }
+                                        true
                                     }
-                                    true
-                                }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        %error,
-                                        "Failed to recover claimed Pulse bot mailbox rows on startup"
-                                    );
-                                    false
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            %error,
+                                            "Failed to recover claimed Pulse bot mailbox rows on startup"
+                                        );
+                                        false
+                                    }
                                 }
                             };
                             if outbox_ok && turns_ok {
+                                if let Err(error) = host.bots.homes.retry_pending_deletions().await
+                                {
+                                    tracing::warn!(%error, "Failed to retry pending bot home deletions on startup");
+                                }
+                                if let Err(error) = host.bots.groups.retry_pending_deletions().await
+                                {
+                                    tracing::warn!(%error, "Failed to retry pending group home deletions on startup");
+                                }
                                 crash_recovered = true;
                             }
                         }
@@ -221,8 +301,25 @@ impl ServerApplicationDomains {
                     drop(host);
                 }
 
-                let wake_kind =
-                    next_pulse_worker_wake(&mut interval, woken, &mut after_turn_rx).await;
+                let sleep_duration = match weak.upgrade() {
+                    Some(host) if host.automation_ownership.current() => {
+                        host.compute_next_pulse_sleep_duration().await
+                    }
+                    Some(_) => PULSE_IDLE_FALLBACK_CAP,
+                    None => break,
+                };
+
+                let wake_kind = if sleep_duration.is_zero() {
+                    PulseWorkerWakeKind::Tick
+                } else {
+                    next_pulse_worker_wake(
+                        sleep_duration,
+                        outbox_woken,
+                        temporal_woken,
+                        &mut after_turn_rx,
+                    )
+                    .await
+                };
                 let Some(host) = weak.upgrade() else {
                     break;
                 };
@@ -255,7 +352,10 @@ impl ServerApplicationDomains {
             .await
             .map_err(map_pulse_error)?;
 
-        let wf_core = WorkflowCore::new(WorkflowStore::new(self.pool.clone()));
+        let wf_core = WorkflowCore::new(WorkflowStore::with_pools(
+            self.reader_pool().clone(),
+            self.writer_pool().clone(),
+        ));
         for envelope in &report.emitted_events {
             if let Ok(resumed) = wf_core
                 .dispatch_event_to_waiting_runs(envelope, Uuid::new_v4())
@@ -280,7 +380,8 @@ impl ServerApplicationDomains {
         self.drain_all_queued_bot_mailboxes().await;
 
         if let Ok(resumed_workers) =
-            dispatch_usage_limit_resume_with(&self.pool, self.worker_resume_adapter(), now).await
+            dispatch_usage_limit_resume_with(self.writer_pool(), self.worker_resume_adapter(), now)
+                .await
         {
             for worker in resumed_workers {
                 self.emit_bot_v2_event(&BotHostEvent::BotWorkerUpdated {
@@ -320,7 +421,7 @@ impl ServerApplicationDomains {
         let engine = self.ensure_pulse_ready().await?;
         let busy_rule_ids = self.compute_busy_pulse_rule_ids().await;
         let execution = run_power_resume_catchup_with(
-            &self.pool,
+            self.writer_pool(),
             engine,
             &request,
             &busy_rule_ids,
@@ -454,7 +555,7 @@ impl ServerApplicationDomains {
                 busy_ids.sort();
                 snapshot.busy_rule_ids = busy_ids;
                 snapshot.recent_outbox = engine
-                    .store()
+                    .read_store()
                     .list_recent_outbox(30)
                     .await
                     .map_err(map_sqlx_error)?
@@ -466,7 +567,7 @@ impl ServerApplicationDomains {
             }
             DomainCommand::PulseSourceList => {
                 let sources = engine
-                    .store()
+                    .read_store()
                     .list_sources()
                     .await
                     .map_err(map_sqlx_error)?;
@@ -484,7 +585,7 @@ impl ServerApplicationDomains {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| Uuid::new_v4().to_string());
                 let existing = engine
-                    .store()
+                    .read_store()
                     .get_source(&id)
                     .await
                     .map_err(map_sqlx_error)?;
@@ -536,6 +637,7 @@ impl ServerApplicationDomains {
                     record = cleared;
                 }
                 crate::pulse_connectors::reset_github_poll_cooldown(&id);
+                notify_pulse_temporal();
                 self.emit_pulse_deck_changed();
                 let view: PulseSourceView = record.view;
                 to_json_value(view)
@@ -562,7 +664,7 @@ impl ServerApplicationDomains {
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty());
                 let rules = engine
-                    .store()
+                    .read_store()
                     .list_rules(project_id)
                     .await
                     .map_err(map_sqlx_error)?;
@@ -594,7 +696,7 @@ impl ServerApplicationDomains {
                 let payload = unwrap_input(&args);
                 let input: PulseRuleSetModeArgs = decode_args(payload)?;
                 let existing = engine
-                    .store()
+                    .read_store()
                     .get_rule(&input.id)
                     .await
                     .map_err(map_sqlx_error)?
@@ -639,6 +741,7 @@ impl ServerApplicationDomains {
                     .ok_or_else(|| {
                         ApplicationError::not_found(format!("pulse rule `{}`", input.id))
                     })?;
+                notify_pulse_temporal();
                 self.emit_pulse_deck_changed();
                 to_json_value(updated)
             }
@@ -646,7 +749,7 @@ impl ServerApplicationDomains {
                 let payload = unwrap_input(&args);
                 let input: PulseRuleSetEnabledArgs = decode_args(payload)?;
                 let existing = engine
-                    .store()
+                    .read_store()
                     .get_rule(&input.id)
                     .await
                     .map_err(map_sqlx_error)?
@@ -677,6 +780,7 @@ impl ServerApplicationDomains {
                     .ok_or_else(|| {
                         ApplicationError::not_found(format!("pulse rule `{}`", input.id))
                     })?;
+                notify_pulse_temporal();
                 self.emit_pulse_deck_changed();
                 to_json_value(updated)
             }
@@ -744,7 +848,7 @@ impl ServerApplicationDomains {
                     .and_then(|n| u32::try_from(n).ok())
                     .unwrap_or(25);
                 let events = engine
-                    .store()
+                    .read_store()
                     .list_recent_envelopes(limit)
                     .await
                     .map_err(map_sqlx_error)?;
@@ -770,7 +874,7 @@ impl ServerApplicationDomains {
                 let payload = unwrap_input(&args);
                 let input: PulseResolveInteractionArgs = decode_args(payload)?;
                 let existing = engine
-                    .store()
+                    .read_store()
                     .get_user_interaction(&input.interaction_id)
                     .await
                     .map_err(map_sqlx_error)?
@@ -786,7 +890,10 @@ impl ServerApplicationDomains {
                     existing.view.step_id.as_deref(),
                 ) && let Ok(wf_run_id) = Uuid::parse_str(raw_run_id)
                 {
-                    let wf_core = WorkflowCore::new(WorkflowStore::new(self.pool.clone()));
+                    let wf_core = WorkflowCore::new(WorkflowStore::with_pools(
+                        self.reader_pool().clone(),
+                        self.writer_pool().clone(),
+                    ));
                     wf_core
                         .decide_user_gate(DecideUserGate {
                             run_id: wf_run_id,
@@ -2621,21 +2728,28 @@ mod power_resume_catchup_tests {
         drop(tx);
         let mut after_turn_rx = Some(rx);
 
-        let notify = tokio::sync::Notify::new();
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(120));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        interval.tick().await;
+        let outbox_notify = tokio::sync::Notify::new();
+        let temporal_notify = tokio::sync::Notify::new();
 
-        let woken = notify.notified();
-        tokio::pin!(woken);
-        woken.as_mut().enable();
+        let outbox_woken = outbox_notify.notified();
+        tokio::pin!(outbox_woken);
+        outbox_woken.as_mut().enable();
+
+        let temporal_woken = temporal_notify.notified();
+        tokio::pin!(temporal_woken);
+        temporal_woken.as_mut().enable();
 
         let kind = {
-            let wake_fut = next_pulse_worker_wake(&mut interval, woken, &mut after_turn_rx);
+            let wake_fut = next_pulse_worker_wake(
+                std::time::Duration::from_millis(120),
+                outbox_woken,
+                temporal_woken,
+                &mut after_turn_rx,
+            );
             tokio::pin!(wake_fut);
 
             // If RecvError::Closed spun into WakeKind::Tick, this 40ms timeout would
-            // resolve immediately instead of timing out while waiting for the 120ms interval.
+            // resolve immediately instead of waiting for the 120ms sleep duration.
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(40), &mut wake_fut)
                     .await
@@ -2643,13 +2757,35 @@ mod power_resume_catchup_tests {
                 "closed after_turn_rx must not spin into immediate WakeKind::Tick"
             );
 
-            // Once the 120ms interval elapses, the timer tick still fires normally and
+            // Once the 120ms deadline elapses, the timer tick still fires normally and
             // `after_turn_rx` remains disabled (`None`).
             tokio::time::timeout(std::time::Duration::from_secs(2), wake_fut)
                 .await
-                .expect("interval tick should still fire after after_turn_rx closes")
+                .expect("deadline tick should still fire after after_turn_rx closes")
         };
         assert_eq!(kind, PulseWorkerWakeKind::Tick);
         assert!(after_turn_rx.is_none());
+
+        // Event-driven temporal notification wakes immediately without waiting for the 5m idle cap.
+        let outbox_woken2 = outbox_notify.notified();
+        tokio::pin!(outbox_woken2);
+        outbox_woken2.as_mut().enable();
+        let temporal_woken2 = temporal_notify.notified();
+        tokio::pin!(temporal_woken2);
+        temporal_woken2.as_mut().enable();
+
+        temporal_notify.notify_waiters();
+        let woke = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            next_pulse_worker_wake(
+                PULSE_IDLE_FALLBACK_CAP,
+                outbox_woken2,
+                temporal_woken2,
+                &mut after_turn_rx,
+            ),
+        )
+        .await
+        .expect("temporal notify must wake idle sleeper immediately");
+        assert_eq!(woke, PulseWorkerWakeKind::Tick);
     }
 }

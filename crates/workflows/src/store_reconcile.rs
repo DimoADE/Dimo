@@ -14,6 +14,21 @@ use crate::{
 
 impl WorkflowStore {
     pub async fn reconcile_interrupted(&self) -> Result<usize, WorkflowError> {
+        // Gate startup reconciliation with a fast ReadPool existence probe so idle
+        // startups with 0 active/claimed rows never acquire WritePool(1) or scan tables.
+        let has_work: i64 = sqlx::query_scalar(
+            "SELECT CASE
+                 WHEN EXISTS(SELECT 1 FROM workflow_runs WHERE status IN ('running', 'waiting') LIMIT 1)
+                   OR EXISTS(SELECT 1 FROM workflow_ready_steps WHERE status = 'claimed' LIMIT 1)
+                 THEN 1 ELSE 0
+             END",
+        )
+        .fetch_one(&self.read_pool)
+        .await?;
+        if has_work == 0 {
+            return Ok(0);
+        }
+
         let mut conn = self.begin_immediate().await?;
         let result = async {
             recover_stale_claims(&mut conn, Utc::now()).await?;
@@ -82,6 +97,15 @@ impl WorkflowStore {
     }
 
     pub async fn reconcile_completed_evidence(&self) -> Result<usize, WorkflowError> {
+        let has_active_runs: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE status IN ('running', 'waiting') LIMIT 1)",
+        )
+        .fetch_one(&self.read_pool)
+        .await?;
+        if has_active_runs == 0 {
+            return Ok(0);
+        }
+
         let mut conn = self.begin_immediate().await?;
         let result = async {
             let rows = sqlx::query(

@@ -84,7 +84,7 @@ pub(crate) struct PromptEnhancementRun {
 
 impl ServerApplicationDomains {
     pub(super) fn automation_store(&self) -> SqliteAutomationStore {
-        SqliteAutomationStore::new(self.pool.clone())
+        SqliteAutomationStore::new(self.writer_pool().clone())
     }
 
     pub(crate) fn db_service(&self) -> &db::DBService {
@@ -135,7 +135,24 @@ impl ServerApplicationDomains {
         } else {
             None
         };
-        self.dispatch_command(principal, command, args).await
+        let result = self.dispatch_command(principal, command, args).await;
+        if result.is_ok()
+            && matches!(
+                command,
+                DomainCommand::AutomationCreate
+                    | DomainCommand::AutomationCreateWorkflow
+                    | DomainCommand::AutomationUpdate
+                    | DomainCommand::AutomationUpdateWorkflow
+                    | DomainCommand::AutomationSetEnabled
+                    | DomainCommand::AutomationDelete
+                    | DomainCommand::AutomationRunNow
+                    | DomainCommand::AutomationCancelRun
+                    | DomainCommand::AutomationImportSpec
+            )
+        {
+            crate::automation_runtime::notify_automation_schedule();
+        }
+        result
     }
 
     fn dispatch_command<'a>(

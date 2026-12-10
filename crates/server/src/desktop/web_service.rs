@@ -797,6 +797,13 @@ pub async fn list_host_devices(
         .map_err(|error| DesktopError::Internal(error.to_string()))
 }
 
+/// Read-only device listing explicitly routed onto `DBService::read_pool()`.
+pub async fn list_host_devices_from_db(
+    db: &db::DBService,
+) -> Result<Vec<crate::PairedDeviceRecord>, DesktopError> {
+    list_host_devices(db.read_pool()).await
+}
+
 pub async fn list_host_connect_requests(
     pool: &SqlitePool,
 ) -> Result<Vec<remote_protocol::PendingDeviceConnectRequest>, DesktopError> {
@@ -805,6 +812,13 @@ pub async fn list_host_connect_requests(
     auth.list_connect_requests(&crate::AuthenticatedCredential::host_console_owner())
         .await
         .map_err(|error| DesktopError::Internal(error.to_string()))
+}
+
+/// Read-only connect-request listing explicitly routed onto `DBService::read_pool()`.
+pub async fn list_host_connect_requests_from_db(
+    db: &db::DBService,
+) -> Result<Vec<remote_protocol::PendingDeviceConnectRequest>, DesktopError> {
+    list_host_connect_requests(db.read_pool()).await
 }
 
 #[derive(Debug, Clone, Deserialize)]

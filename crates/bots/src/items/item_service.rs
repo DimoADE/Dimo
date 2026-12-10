@@ -67,6 +67,7 @@ pub(crate) fn normalize_rfc3339_utc(raw: &str, field: &str) -> BotResult<String>
 #[derive(Clone)]
 pub struct SqliteBotItemService {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     event_tx: broadcast::Sender<BotHostEvent>,
 }
 
@@ -74,17 +75,36 @@ impl SqliteBotItemService {
     /// Creates a new service with a dedicated broadcast channel for [`BotHostEvent`]s.
     pub fn new(pool: SqlitePool) -> Self {
         let (event_tx, _) = broadcast::channel(DEFAULT_EVENT_CHANNEL_CAPACITY);
-        Self { pool, event_tx }
+        Self {
+            read_pool: pool.clone(),
+            pool,
+            event_tx,
+        }
     }
 
     /// Creates a new service sharing an existing [`BotHostEvent`] broadcast channel.
     pub fn with_event_sender(pool: SqlitePool, event_tx: broadcast::Sender<BotHostEvent>) -> Self {
-        Self { pool, event_tx }
+        Self {
+            read_pool: pool.clone(),
+            pool,
+            event_tx,
+        }
     }
 
-    /// Returns a reference to the underlying SQLite pool.
+    /// Routes read-only queries (`list_items`, `get_item`, `list_group_items`, `list_due_waiting`) onto `read_pool`.
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
+    }
+
+    /// Returns a reference to the underlying SQLite write pool.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Returns a reference to the underlying SQLite read pool.
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
     }
 
     /// Returns a clone of the [`BotHostEvent`] broadcast sender.
@@ -106,13 +126,13 @@ impl SqliteBotItemService {
         if group_id.trim().is_empty() {
             return Err(BotError::InvalidInput("group_id cannot be empty".into()));
         }
-        Ok(BotItemDb::list_by_group(&self.pool, group_id, status).await?)
+        Ok(BotItemDb::list_by_group(&self.read_pool, group_id, status).await?)
     }
 
     /// Lists `waiting` items whose `waiting_until <= now`.
     pub async fn list_due_waiting(&self, now: DateTime<Utc>) -> BotResult<Vec<BotItemRecord>> {
         let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-        Ok(BotItemDb::list_due_waiting(&self.pool, &now_iso).await?)
+        Ok(BotItemDb::list_due_waiting(&self.read_pool, &now_iso).await?)
     }
 
     /// Deletes a `BotItem` by ID.
@@ -144,14 +164,14 @@ impl BotItemService for SqliteBotItemService {
             status: query.status,
             limit: query.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
         };
-        Ok(BotItemDb::list_by_bot(&self.pool, &query.bot_id, filter).await?)
+        Ok(BotItemDb::list_by_bot(&self.read_pool, &query.bot_id, filter).await?)
     }
 
     async fn get_item(&self, item_id: &str) -> BotResult<BotItemRecord> {
         if item_id.trim().is_empty() {
             return Err(BotError::InvalidInput("item_id cannot be empty".into()));
         }
-        BotItemDb::get_by_id(&self.pool, item_id)
+        BotItemDb::get_by_id(&self.read_pool, item_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("bot_item `{item_id}`")))
     }
@@ -166,12 +186,12 @@ impl BotItemService for SqliteBotItemService {
             return Err(BotError::InvalidInput("title cannot be empty".into()));
         }
 
-        if BotDb::get_by_id(&self.pool, &bot_id).await?.is_none() {
+        if BotDb::get_by_id(&self.read_pool, &bot_id).await?.is_none() {
             return Err(BotError::NotFound(format!("bot `{bot_id}`")));
         }
 
         if let Some(ref parent_id) = request.parent_item_id {
-            let parent = BotItemDb::get_by_id(&self.pool, parent_id)
+            let parent = BotItemDb::get_by_id(&self.read_pool, parent_id)
                 .await?
                 .ok_or_else(|| BotError::NotFound(format!("parent bot_item `{parent_id}`")))?;
             if parent.bot_id != bot_id {

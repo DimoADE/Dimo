@@ -357,10 +357,13 @@ pub fn sync_group_manifest(
     write_manifest_in_home(&canonical_home, manifest)
 }
 
-/// Delete a `GroupSpace` home directory after confirming it is a strict child of `groups_root`.
-pub fn delete_group_home(groups_root: &Path, home_path: &Path) -> BotResult<bool> {
+/// Validates that `home_path` exists and is a strict child of `groups_root`.
+pub fn validate_deletable_group_home(
+    groups_root: &Path,
+    home_path: &Path,
+) -> BotResult<Option<PathBuf>> {
     if !home_path.exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let canonical_root = canonicalize_clean(groups_root)?;
     let canonical_home = canonicalize_clean(home_path)?;
@@ -370,6 +373,14 @@ pub fn delete_group_home(groups_root: &Path, home_path: &Path) -> BotResult<bool
             home_path.display()
         )));
     }
+    Ok(Some(canonical_home))
+}
+
+/// Delete a `GroupSpace` home directory after confirming it is a strict child of `groups_root`.
+pub fn delete_group_home(groups_root: &Path, home_path: &Path) -> BotResult<bool> {
+    let Some(canonical_home) = validate_deletable_group_home(groups_root, home_path)? else {
+        return Ok(false);
+    };
     std::fs::remove_dir_all(&canonical_home)?;
     Ok(true)
 }

@@ -1,7 +1,9 @@
 //! Concrete SQLite + filesystem implementation of [`GroupSpaceV2Service`].
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use api_types::bot_v2::{
     BotHostEvent, BotItemRecord, BotItemStatus, BotStatus, GroupGovernanceMode, GroupMemberRole,
@@ -33,6 +35,7 @@ use crate::error::{BotError, BotResult};
 #[derive(Clone)]
 pub struct DefaultGroupSpaceV2Service {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     groups_root: PathBuf,
     event_tx: Option<broadcast::Sender<BotHostEvent>>,
 }
@@ -50,6 +53,7 @@ impl DefaultGroupSpaceV2Service {
     /// Construct a service using the default `~/.dimo/groups` root and no event broadcaster.
     pub fn new(pool: SqlitePool) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             groups_root: default_groups_root(),
             event_tx: None,
@@ -59,10 +63,17 @@ impl DefaultGroupSpaceV2Service {
     /// Construct a service with an explicit `groups_root` (ideal for tests and custom data dirs).
     pub fn with_groups_root(pool: SqlitePool, groups_root: PathBuf) -> Self {
         Self {
+            read_pool: pool.clone(),
             pool,
             groups_root,
             event_tx: None,
         }
+    }
+
+    /// Routes read-only queries (`list_groups`, `get_group`, roster lookups) onto `read_pool`.
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.read_pool = read_pool;
+        self
     }
 
     /// Attach an optional [`BotHostEvent`] broadcaster to publish `GroupSpaceChanged` updates.
@@ -79,6 +90,21 @@ impl DefaultGroupSpaceV2Service {
         &self.pool
     }
 
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
+    }
+
+    /// Retries any deferred group home deletions recorded in `fs_cleanup_outbox`.
+    pub async fn retry_pending_deletions(&self) -> BotResult<crate::CleanupRetryReport> {
+        crate::cleanup_outbox::retry_pending_cleanups(
+            &self.read_pool,
+            &self.pool,
+            crate::CleanupResourceKind::Group,
+            std::slice::from_ref(&self.groups_root),
+        )
+        .await
+    }
+
     /// Load the active/inactive roster of member Bots for `group_id` hydrated with their
     /// Bot `slug`, `name`, `status`, and `GroupMemberRole`, ready for mention routing and
     /// [`super::rounds::GroupRoundScheduler`].
@@ -86,7 +112,7 @@ impl DefaultGroupSpaceV2Service {
         let detail = self.get_group(group_id).await?;
         let mut roster = Vec::with_capacity(detail.memberships.len());
         for membership in detail.memberships {
-            if let Some(bot) = BotDb::get_by_id(&self.pool, &membership.bot_id).await? {
+            if let Some(bot) = BotDb::get_by_id(&self.read_pool, &membership.bot_id).await? {
                 roster.push(
                     GroupSeatMember::local(bot.id, bot.slug, bot.name, membership.role)
                         .with_active(bot.status == BotStatus::Active),
@@ -117,7 +143,7 @@ impl DefaultGroupSpaceV2Service {
                     "member bot_id cannot be empty".to_string(),
                 ));
             }
-            let bot = BotDb::get_by_id(&self.pool, bot_id)
+            let bot = BotDb::get_by_id(&self.read_pool, bot_id)
                 .await?
                 .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
             let already_member = existing_member_ids.is_some_and(|set| set.contains(bot_id));
@@ -163,14 +189,14 @@ impl DefaultGroupSpaceV2Service {
 #[async_trait]
 impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
     async fn list_groups(&self, status: Option<BotStatus>) -> BotResult<Vec<GroupSpaceV2Record>> {
-        Ok(GroupSpaceV2Db::list(&self.pool, status).await?)
+        Ok(GroupSpaceV2Db::list(&self.read_pool, status).await?)
     }
 
     async fn get_group(&self, group_id: &str) -> BotResult<GroupSpaceV2Detail> {
-        let group = GroupSpaceV2Db::get_by_id(&self.pool, group_id)
+        let group = GroupSpaceV2Db::get_by_id(&self.read_pool, group_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("group_space_v2 `{group_id}`")))?;
-        let memberships = GroupMembershipV2Db::list_by_group(&self.pool, &group.id).await?;
+        let memberships = GroupMembershipV2Db::list_by_group(&self.read_pool, &group.id).await?;
         Ok(GroupSpaceV2Detail { group, memberships })
     }
 
@@ -183,7 +209,7 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
         }
 
         let slug = normalize_and_validate_slug(input.slug.as_deref(), &name)?;
-        if GroupSpaceV2Db::get_by_slug(&self.pool, &slug)
+        if GroupSpaceV2Db::get_by_slug(&self.read_pool, &slug)
             .await?
             .is_some()
         {
@@ -368,18 +394,65 @@ impl GroupSpaceV2Service for DefaultGroupSpaceV2Service {
     }
 
     async fn delete_group(&self, group_id: &str, delete_home_dir: bool) -> BotResult<bool> {
-        let Some(existing) = GroupSpaceV2Db::get_by_id(&self.pool, group_id).await? else {
+        let Some(existing) = GroupSpaceV2Db::get_by_id(&self.read_pool, group_id).await? else {
             return Ok(false);
         };
 
-        let deleted = GroupSpaceV2Db::delete(&self.pool, group_id).await?;
-        if deleted && delete_home_dir {
-            delete_group_home(&self.groups_root, Path::new(&existing.home_path))?;
+        let validated_home_to_delete = if delete_home_dir {
+            super::fs::validate_deletable_group_home(
+                &self.groups_root,
+                Path::new(&existing.home_path),
+            )?
+        } else {
+            None
+        };
+
+        // Phase 1: durably record `deleting` outbox entry before DB delete & FS removal.
+        let outbox_id = if let Some(ref canonical_home) = validated_home_to_delete {
+            Some(
+                crate::cleanup_outbox::begin_deleting(
+                    &self.pool,
+                    crate::CleanupResourceKind::Group,
+                    group_id,
+                    canonical_home,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+
+        let deleted = match GroupSpaceV2Db::delete(&self.pool, group_id).await {
+            Ok(deleted) => deleted,
+            Err(err) => {
+                if let Some(ref entry_id) = outbox_id {
+                    let _ = crate::cleanup_outbox::cancel_deleting(&self.pool, entry_id).await;
+                }
+                return Err(err.into());
+            }
+        };
+
+        if !deleted {
+            if let Some(ref entry_id) = outbox_id {
+                let _ = crate::cleanup_outbox::cancel_deleting(&self.pool, entry_id).await;
+            }
+            return Ok(false);
         }
-        if deleted {
-            self.emit_group_changed(group_id);
+
+        // Phase 2: remove directory or defer to `fs_cleanup_outbox` on lock/sharing violation.
+        if let (Some(canonical_home), Some(entry_id)) =
+            (validated_home_to_delete, outbox_id.as_deref())
+        {
+            let _ = crate::cleanup_outbox::finalize_or_defer_directory_removal(
+                &self.pool,
+                entry_id,
+                &canonical_home,
+            )
+            .await?;
         }
-        Ok(deleted)
+
+        self.emit_group_changed(group_id);
+        Ok(true)
     }
 
     async fn upsert_membership(

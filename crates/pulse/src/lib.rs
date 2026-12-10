@@ -26,7 +26,7 @@ pub use builtin_bot::{
 };
 pub use engine::{
     PulseDispatchAction, PulseDispatchPlan, PulseEngine, PulseError, PulseIngestOutcome,
-    PulseTemporalTickReport,
+    PulseTemporalTickReport, notify_pulse_temporal, pulse_temporal_wake,
 };
 pub use filter::{
     FilterEvalOutcome, dry_run_rule, evaluate_condition, evaluate_filter_ast,

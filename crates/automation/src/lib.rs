@@ -13,6 +13,7 @@ mod templates;
 pub use adapters::FileOwnerLock;
 pub use engine::{
     AutomationEngine, AutomationService, ClaimStorePort, ClaimedRun, EngineError, OwnerLockPort,
+    compute_sleep_until_due,
 };
 pub use isolation::{
     GitWorkspacePort, PreparedWorkspace, SharedRootState, WorkspaceError,

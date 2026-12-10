@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use application::{
     Principal, StartWorkflowRequest, WorkflowExecutionPort, WorkflowStoreExecutionPort,
@@ -11,7 +15,9 @@ use automation::{
     RunExecutionRequest, RunStatus, StartupRecoveryReport, SystemClock, ToolLockVersionEvidence,
     TurnLaunchSpec, TurnLauncherPort, WorkflowLaunchSpec, WorkspaceError,
     WorkspacePreparationRequest, WorkspacePreparerPort, WorkspaceRetentionPort,
+    compute_sleep_until_due,
 };
+use chrono::{DateTime, Utc};
 use db::models::{
     conversation_turn::ConversationTurnRecord,
     project_repo::ProjectRepo,
@@ -23,9 +29,25 @@ use db::models::{
 use deployment::Deployment;
 use local_deployment::LocalDeployment;
 use plugins::PromptBlock;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::automation_store::{AutomationRunRecord, SqliteAutomationStore};
+
+const AUTOMATION_IDLE_FALLBACK_CAP: Duration = Duration::from_secs(5 * 60);
+const AUTOMATION_ACTIVE_RECONCILE_CAP: Duration = Duration::from_secs(15);
+
+static AUTOMATION_SCHEDULE_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+/// Shared wakeup handle notified whenever an Automation schedule or run state changes.
+pub fn automation_schedule_wake() -> &'static Notify {
+    &AUTOMATION_SCHEDULE_WAKE
+}
+
+/// Wakes the background `HeadlessAutomationRuntime` scheduler immediately.
+pub fn notify_automation_schedule() {
+    AUTOMATION_SCHEDULE_WAKE.notify_waiters();
+}
 
 #[derive(Clone)]
 pub struct HeadlessAutomationRuntime {
@@ -42,11 +64,28 @@ impl HeadlessAutomationRuntime {
         plugin_control_plane: Arc<plugins::PluginControlPlane>,
     ) -> Self {
         Self {
-            store: SqliteAutomationStore::new(deployment.db().pool.clone()),
+            store: SqliteAutomationStore::new(deployment.db().write_pool().clone()),
             deployment,
             conversation_context,
             plugin_control_plane,
         }
+    }
+
+    async fn has_running_runs(&self) -> Result<bool, sqlx::Error> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE status = 'running' LIMIT 1)",
+        )
+        .fetch_one(self.deployment.db().read_pool())
+        .await?;
+        Ok(exists != 0)
+    }
+
+    async fn next_due_at(&self) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT MIN(next_run_at) FROM automations WHERE enabled = 1 AND next_run_at IS NOT NULL",
+        )
+        .fetch_one(self.deployment.db().read_pool())
+        .await
     }
 
     pub(crate) async fn run(
@@ -60,14 +99,24 @@ impl HeadlessAutomationRuntime {
             }
         }
         let service = engine.with_claim_store(self.store.clone(), SystemClock);
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut after_turn_rx = Some(conversations::subscribe_after_turn_events());
         let mut next_retention = std::time::Instant::now();
         loop {
-            interval.tick().await;
-            if let Err(error) = self.reconcile_running_turns().await {
+            let woken = automation_schedule_wake().notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+
+            let has_running = match self.has_running_runs().await {
+                Ok(running) => running,
+                Err(error) => {
+                    tracing::warn!("headless Automation running-run probe failed: {error}");
+                    true
+                }
+            };
+            if has_running && let Err(error) = self.reconcile_running_turns().await {
                 tracing::warn!("headless Automation terminal reconciliation failed: {error}");
             }
+
             if std::time::Instant::now() >= next_retention {
                 let retention = AutomationRetentionService::new(
                     self.store.clone(),
@@ -76,21 +125,64 @@ impl HeadlessAutomationRuntime {
                     },
                     RetentionPolicy::default(),
                 );
-                if let Err(error) = retention.enforce(chrono::Utc::now()).await {
+                if let Err(error) = retention.enforce(Utc::now()).await {
                     tracing::warn!("headless Automation retention failed: {error}");
                 }
                 next_retention = std::time::Instant::now() + Duration::from_secs(60 * 60);
             }
-            match service.tick().await {
-                Ok(claimed) => {
-                    for run in claimed {
-                        let runtime = self.clone();
-                        tokio::spawn(async move {
-                            runtime.execute_claimed(run).await;
-                        });
+
+            let now = Utc::now();
+            let next_due = match self.next_due_at().await {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!("headless Automation next_due_at probe failed: {error}");
+                    Some(now)
+                }
+            };
+
+            if next_due.is_some_and(|due| due <= now) {
+                match service.tick().await {
+                    Ok(claimed) => {
+                        for run in claimed {
+                            let runtime = self.clone();
+                            tokio::spawn(async move {
+                                runtime.execute_claimed(run).await;
+                            });
+                        }
+                    }
+                    Err(error) => tracing::warn!("headless Automation tick failed: {error}"),
+                }
+            }
+
+            // Recompute next sleep duration from ReadPool without fixed high-frequency polling.
+            let has_running_after = self.has_running_runs().await.unwrap_or(false);
+            let next_due_after = self.next_due_at().await.unwrap_or(None);
+            let cap = if has_running_after {
+                AUTOMATION_ACTIVE_RECONCILE_CAP
+            } else {
+                AUTOMATION_IDLE_FALLBACK_CAP
+            };
+            let sleep_dur = compute_sleep_until_due(Utc::now(), next_due_after, cap);
+            if sleep_dur.is_zero() {
+                tokio::task::yield_now().await;
+                continue;
+            }
+
+            let turn_branch = async {
+                match after_turn_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(sleep_dur) => {}
+                _ = &mut woken => {}
+                turn_evt = turn_branch => match turn_evt {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        after_turn_rx = None;
                     }
                 }
-                Err(error) => tracing::warn!("headless Automation tick failed: {error}"),
             }
         }
     }
@@ -200,7 +292,7 @@ impl HeadlessAutomationRuntime {
             }
         };
         let workflows = WorkflowStoreExecutionPort::with_conversations(
-            self.deployment.db().pool.clone(),
+            self.deployment.db().write_pool().clone(),
             self.conversation_context.clone(),
         );
         let run = match workflows
@@ -282,7 +374,7 @@ impl HeadlessAutomationRuntime {
                 && let Some(workflow_run_id) = run.workflow_run_id
             {
                 WorkflowStoreExecutionPort::with_conversations(
-                    self.deployment.db().pool.clone(),
+                    self.deployment.db().write_pool().clone(),
                     self.conversation_context.clone(),
                 )
                 .cancel(
@@ -301,10 +393,11 @@ impl HeadlessAutomationRuntime {
 
     async fn reconcile_run_terminal(&self, run: &AutomationRunRecord) -> Result<bool, String> {
         if let Some(workflow_run_id) = run.workflow_run_id {
-            let workflow = WorkflowStoreExecutionPort::new(self.deployment.db().pool.clone())
-                .show(workflow_run_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let workflow =
+                WorkflowStoreExecutionPort::new(self.deployment.db().read_pool().clone())
+                    .show(workflow_run_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
             let terminal = match workflow.status.as_str() {
                 "completed" => Some((RunStatus::Completed, None)),
                 "failed" => Some((RunStatus::Failed, Some("workflow failed".to_string()))),
@@ -330,9 +423,10 @@ impl HeadlessAutomationRuntime {
         let Some(turn_id) = run.snapshot.turn_id else {
             return Ok(false);
         };
-        let Some(turn) = ConversationTurnRecord::find_by_id(self.store.pool(), turn_id)
-            .await
-            .map_err(|error| error.to_string())?
+        let Some(turn) =
+            ConversationTurnRecord::find_by_id(self.deployment.db().read_pool(), turn_id)
+                .await
+                .map_err(|error| error.to_string())?
         else {
             return Ok(false);
         };
@@ -365,7 +459,7 @@ struct ServerRetentionWorkspaces {
 #[async_trait]
 impl WorkspaceRetentionPort for ServerRetentionWorkspaces {
     async fn release_retained_workspace(&self, workspace_id: Uuid) -> Result<(), RetentionError> {
-        let workspace = Workspace::find_by_id(&self.deployment.db().pool, workspace_id)
+        let workspace = Workspace::find_by_id(self.deployment.db().read_pool(), workspace_id)
             .await
             .map_err(|error| RetentionError::Workspace(error.to_string()))?;
         if let Some(workspace) = workspace {
@@ -391,8 +485,8 @@ impl WorkspacePreparerPort for ServerWorkspacePreparer {
         &self,
         request: &WorkspacePreparationRequest,
     ) -> Result<PreparedWorkspace, WorkspaceError> {
-        let pool = &self.deployment.db().pool;
-        let repos = ProjectRepo::find_repos_for_project(pool, request.target.project_id)
+        let read_pool = self.deployment.db().read_pool();
+        let repos = ProjectRepo::find_repos_for_project(read_pool, request.target.project_id)
             .await
             .map_err(adapter_error)?;
         if repos.is_empty() {
@@ -459,7 +553,7 @@ impl WorkspacePreparerPort for ServerWorkspacePreparer {
             }
             return Err(adapter_error(error));
         }
-        let workspace = Workspace::find_by_id(pool, workspace.id)
+        let workspace = Workspace::find_by_id(read_pool, workspace.id)
             .await
             .map_err(adapter_error)?
             .ok_or_else(|| WorkspaceError::Adapter("prepared workspace disappeared".to_string()))?;
@@ -473,7 +567,8 @@ impl WorkspacePreparerPort for ServerWorkspacePreparer {
     }
 
     async fn release(&self, workspace: &PreparedWorkspace) -> Result<(), WorkspaceError> {
-        let pool = &self.deployment.db().pool;
+        let read_pool = self.deployment.db().read_pool();
+        let write_pool = self.deployment.db().write_pool();
         let isolation: Option<String> = sqlx::query_scalar(
             "SELECT a.isolation
              FROM automation_runs r
@@ -483,10 +578,10 @@ impl WorkspacePreparerPort for ServerWorkspacePreparer {
              LIMIT 1",
         )
         .bind(workspace.workspace_id)
-        .fetch_optional(pool)
+        .fetch_optional(read_pool)
         .await
         .map_err(adapter_error)?;
-        if let Some(db_workspace) = Workspace::find_by_id(pool, workspace.workspace_id)
+        if let Some(db_workspace) = Workspace::find_by_id(read_pool, workspace.workspace_id)
             .await
             .map_err(adapter_error)?
         {
@@ -500,8 +595,8 @@ impl WorkspacePreparerPort for ServerWorkspacePreparer {
                     .await
                     .map_err(adapter_error)?;
                 if unattached_run_worktree {
-                    let _ = Workspace::delete(pool, db_workspace.id).await;
-                    let _ = Task::delete(pool, db_workspace.task_id).await;
+                    let _ = Workspace::delete(write_pool, db_workspace.id).await;
+                    let _ = Task::delete(write_pool, db_workspace.task_id).await;
                 }
             }
         }
@@ -514,7 +609,7 @@ async fn create_run_workspace(
     request: &WorkspacePreparationRequest,
     repos: &[db::models::repo::Repo],
 ) -> Result<Workspace, WorkspaceError> {
-    let pool = &deployment.db().pool;
+    let pool = deployment.db().write_pool();
     let title = format!("Automation {}", request.automation_id);
     let task = Task::create(
         pool,
@@ -592,8 +687,9 @@ async fn find_or_create_shared_workspace(
     request: &WorkspacePreparationRequest,
     repos: &[db::models::repo::Repo],
 ) -> Result<Workspace, WorkspaceError> {
-    let pool = &deployment.db().pool;
-    if let Some(workspace) = Workspace::fetch_by_project_id(pool, request.target.project_id)
+    let read_pool = deployment.db().read_pool();
+    let pool = deployment.db().write_pool();
+    if let Some(workspace) = Workspace::fetch_by_project_id(read_pool, request.target.project_id)
         .await
         .map_err(adapter_error)?
         .into_iter()
@@ -675,7 +771,7 @@ impl TurnLauncherPort for ServerTurnLauncher {
         spec: &TurnLaunchSpec,
         _workspace: &PreparedWorkspace,
     ) -> Result<ResolvedVersionEvidence, RunError> {
-        let pool = &self.deployment.db().pool;
+        let pool = self.deployment.db().read_pool();
         let managed_lock: Option<(String, String)> = sqlx::query_as(
             "SELECT l.id, l.registry_version
              FROM agent_installation i
@@ -765,13 +861,13 @@ impl TurnLauncherPort for ServerTurnLauncher {
         workspace: &PreparedWorkspace,
     ) -> Result<Uuid, RunError> {
         let workspace_row =
-            Workspace::find_by_id(&self.deployment.db().pool, workspace.workspace_id)
+            Workspace::find_by_id(self.deployment.db().read_pool(), workspace.workspace_id)
                 .await
                 .map_err(launcher_error)?
                 .ok_or_else(|| RunError::Launcher("workspace disappeared".to_string()))?;
         let id = Uuid::new_v4();
         Session::create(
-            &self.deployment.db().pool,
+            self.deployment.db().write_pool(),
             &CreateSession {
                 executor: Some(spec.agent.agent_id.as_str().to_string()),
                 agent_id: Some(spec.agent.agent_id.clone()),

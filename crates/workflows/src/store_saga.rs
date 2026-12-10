@@ -14,7 +14,7 @@ use crate::{
 impl WorkflowStore {
     /// Lists all active `WaitForEvent` Saga steps currently suspended and awaiting a matching event.
     pub async fn waiting_event_steps(&self) -> Result<Vec<WaitingWorkflowStep>, WorkflowError> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.read_pool.acquire().await?;
         let rows = sqlx::query(
             "SELECT step.run_id, run.workspace_id, run.input_json,
                     wdv.normalized_json,
@@ -241,13 +241,37 @@ impl WorkflowStore {
         self.finish(conn, result).await
     }
 
+    /// Returns the earliest pending SLA/WaitForEvent timeout timestamp across active runs (ReadPool).
+    pub async fn next_waiting_step_timeout(&self) -> Result<Option<DateTime<Utc>>, WorkflowError> {
+        let evidence_rows: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT step.execution_evidence_json
+             FROM workflow_step_runs step
+             JOIN workflow_runs run ON run.id = step.run_id
+             WHERE step.status = 'waiting_approval'
+               AND run.status IN ('running', 'waiting')
+               AND run.control_state = 'active'
+               AND step.execution_evidence_json IS NOT NULL
+               AND step.attempt = (
+                   SELECT MAX(latest.attempt)
+                   FROM workflow_step_runs latest
+                   WHERE latest.run_id = step.run_id AND latest.step_id = step.step_id
+               )",
+        )
+        .fetch_all(&self.read_pool)
+        .await?;
+        Ok(evidence_rows
+            .into_iter()
+            .filter_map(|raw| parse_timeout_from_evidence(raw.as_deref()))
+            .min())
+    }
+
     /// Fails any suspended `WaitForEvent` or SLA-bounded `UserGate` step whose deadline has passed.
     pub async fn expire_timed_out_waiting_steps(
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<WorkflowRunView>, WorkflowError> {
         let candidates = {
-            let mut conn = self.pool.acquire().await?;
+            let mut conn = self.read_pool.acquire().await?;
             let rows = sqlx::query(
                 "SELECT step.run_id, step.step_id, step.execution_evidence_json
                  FROM workflow_step_runs step
@@ -297,7 +321,7 @@ impl WorkflowStore {
             let has_table: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pulse_user_interactions' LIMIT 1",
             )
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.read_pool)
             .await?;
             if has_table.is_some() {
                 let _ = sqlx::query(
