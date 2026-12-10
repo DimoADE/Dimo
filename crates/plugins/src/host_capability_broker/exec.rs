@@ -90,6 +90,8 @@ impl HostCapabilityBroker {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
+                #[cfg(unix)]
+                cmd.process_group(0);
                 if let Some(cwd) = input
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -307,9 +309,10 @@ fn reap_exited_spawned_processes(processes: &mut HashMap<String, SpawnedPluginPr
 
 async fn kill_spawned_plugin_process(proc: &mut SpawnedPluginProcess) {
     if let Some(pid) = proc.pid.or_else(|| proc.child.id()) {
-        crate::worker_host::kill_os_process_tree(pid);
+        kill_process_tree_before_reap(pid, None).await;
     }
     let _ = proc.child.kill().await;
+    let _ = proc.child.wait().await;
 }
 
 #[derive(Debug)]
@@ -330,6 +333,9 @@ pub(super) async fn run_child_with_pipes(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), PipeExecError> {
+    // Capture PID and process-tree job handle before `child.wait()` can clear `child.id()`.
+    let child_pid = child.id();
+    let process_job = child_pid.map(utils::process::ProcessTreeJob::create_and_assign);
     let child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take();
     let child_stderr = child.stderr.take();
@@ -359,13 +365,18 @@ pub(super) async fn run_child_with_pipes(
     .await;
 
     match io_result {
-        Ok(Ok(result)) => Ok(result),
+        Ok(Ok(result)) => {
+            if let Some(job) = process_job {
+                job.close();
+            }
+            Ok(result)
+        }
         Ok(Err(err)) => {
-            kill_and_reap_child(child).await;
+            kill_and_reap_child(child, child_pid, process_job).await;
             Err(err)
         }
         Err(_) => {
-            kill_and_reap_child(child).await;
+            kill_and_reap_child(child, child_pid, process_job).await;
             Err(PipeExecError::Timeout)
         }
     }
@@ -390,10 +401,63 @@ async fn read_pipe_bounded<R: AsyncRead + Unpin>(
     Ok(buf)
 }
 
-async fn kill_and_reap_child(child: &mut tokio::process::Child) {
+async fn kill_process_tree_before_reap(
+    pid: u32,
+    process_job: Option<utils::process::ProcessTreeJob>,
+) {
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
-        crate::worker_host::kill_os_process_tree(pid);
+    {
+        let mut cmd = tokio::process::Command::new("taskkill");
+        utils::process::configure_tokio_command_no_window(&mut cmd);
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(mut taskkill) = cmd.spawn() {
+            let _ = timeout(Duration::from_secs(2), taskkill.wait()).await;
+        } else {
+            crate::worker_host::kill_os_process_tree(pid);
+        }
+        if let Some(job) = process_job {
+            let _ = job.terminate();
+        }
+    }
+    #[cfg(unix)]
+    {
+        let terminated = process_job.is_some_and(|job| job.terminate());
+        if !terminated {
+            crate::worker_host::kill_os_process_tree(pid);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Ok(pgid) = libc::pid_t::try_from(pid)
+                && pgid > 1
+            {
+                // SAFETY: `cmd.process_group(0)` placed the child in its own process
+                // group whose pgid equals `pid`; signaling `-pgid` kills grandchildren
+                // even if the leader exited. Guarded against signaling our own pgid.
+                unsafe {
+                    if libc::getpgrp() != pgid {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (pid, process_job);
+    }
+}
+
+async fn kill_and_reap_child(
+    child: &mut tokio::process::Child,
+    captured_pid: Option<u32>,
+    process_job: Option<utils::process::ProcessTreeJob>,
+) {
+    if let Some(pid) = captured_pid.or_else(|| child.id()) {
+        kill_process_tree_before_reap(pid, process_job).await;
+    } else if let Some(job) = process_job {
+        let _ = job.terminate();
     }
     let _ = child.kill().await;
     let _ = child.wait().await;

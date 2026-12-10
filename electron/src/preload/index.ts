@@ -185,6 +185,9 @@ ipcRenderer.on(
       );
       currentSidecarStatus = willRestart ? 'restarting' : 'stopped';
       currentCapabilities = null;
+      if (!willRestart) {
+        currentBackend = undefined;
+      }
     }
     if (message.event === GPU_MODE_CHANGED_EVENT) {
       const mode = (message.payload as { mode?: unknown } | undefined)?.mode;

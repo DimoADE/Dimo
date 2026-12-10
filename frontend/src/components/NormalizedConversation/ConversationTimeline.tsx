@@ -1517,6 +1517,7 @@ const AgentTimelineConversation = forwardRef<
                                   resetKey={`${virtualRow.key}:${row?.phase ?? ''}:${row?.turn.blocks.length ?? 0}`}
                                   kind="row"
                                   dataIndex={virtualRow.index}
+                                  measureElement={rowVirtualizer.measureElement}
                                   fallbackText={
                                     row ? turnCopyText(row.turn) : undefined
                                   }

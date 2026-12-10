@@ -871,7 +871,21 @@ function attachExportedWorkerLoop(slot, mod) {
 }
 
 let mountCounter = 0;
+let shutdownScheduled = false;
+let exitFailsafe = null;
+function scheduleExit() {
+  if (shutdownScheduled) return;
+  shutdownScheduled = true;
+  exitFailsafe = setTimeout(() => process.exit(0), 1500);
+  if (typeof exitFailsafe.unref === "function") {
+    exitFailsafe.unref();
+  }
+}
+realStdin.on("end", scheduleExit);
+realStdin.on("close", scheduleExit);
+
 const hostInput = createInterface({ input: realStdin, crlfDelay: Infinity });
+hostInput.on("close", scheduleExit);
 for await (const rawLine of hostInput) {
   if (!rawLine.trim()) continue;
   let msg;
@@ -994,10 +1008,7 @@ for await (const rawLine of hostInput) {
   }
 }
 
-const exitFailsafe = setTimeout(() => process.exit(0), 1500);
-if (typeof exitFailsafe.unref === "function") {
-  exitFailsafe.unref();
-}
+scheduleExit();
 try {
   for (const [key, slot] of [...slots.entries()]) {
     slots.delete(key);
@@ -1013,7 +1024,7 @@ try {
     } catch {}
   }
 } finally {
-  clearTimeout(exitFailsafe);
+  if (exitFailsafe) clearTimeout(exitFailsafe);
   process.exit(0);
 }
 "#;

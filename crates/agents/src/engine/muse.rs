@@ -475,6 +475,31 @@ impl MuseServer {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, EngineError> {
+        self.request_with_timeout(method, params, MUSE_RPC_TIMEOUT_MS)
+            .await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, EngineError> {
+        struct PendingCleanup<'a> {
+            pending: &'a Mutex<PendingRpcMap>,
+            id: u64,
+            armed: bool,
+        }
+        impl Drop for PendingCleanup<'_> {
+            fn drop(&mut self) {
+                if self.armed
+                    && let Ok(mut map) = self.pending.lock()
+                {
+                    map.remove(&self.id);
+                }
+            }
+        }
+
         let mark = self.stderr_tail.mark();
         if !self.is_alive() {
             return Err(EngineError::Transport(format_bounded_diagnostic(
@@ -488,31 +513,35 @@ impl MuseServer {
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(id, (tx, mark));
         }
+        let mut cleanup = PendingCleanup {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
 
         let payload = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if let Err(err) = self.write_line(&payload).await {
-            if let Ok(mut pending) = self.pending.lock() {
-                pending.remove(&id);
+        let rpc_fut = async {
+            self.write_line_raw(&payload).await?;
+            match rx.await {
+                Ok(result) => result,
+                Err(_) => Err(EngineError::Transport(format_bounded_diagnostic(
+                    &format!("muse serve closed before replying to `{method}`"),
+                    Some(&self.stderr_tail),
+                    Some(mark),
+                ))),
             }
-            return Err(err);
-        }
+        };
 
-        match timeout(Duration::from_millis(MUSE_RPC_TIMEOUT_MS), rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(EngineError::Transport(format_bounded_diagnostic(
-                &format!("muse serve closed before replying to `{method}`"),
-                Some(&self.stderr_tail),
-                Some(mark),
-            ))),
-            Err(_) => {
-                if let Ok(mut pending) = self.pending.lock() {
-                    pending.remove(&id);
-                }
-                Err(EngineError::Timeout {
-                    method: method.to_string(),
-                    timeout_ms: MUSE_RPC_TIMEOUT_MS,
-                })
+        match timeout(Duration::from_millis(timeout_ms), rpc_fut).await {
+            Ok(Ok(result)) => {
+                cleanup.armed = false;
+                Ok(result)
             }
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(EngineError::Timeout {
+                method: method.to_string(),
+                timeout_ms,
+            }),
         }
     }
 
@@ -537,7 +566,7 @@ impl MuseServer {
         } else {
             json!({ "jsonrpc": "2.0", "method": method, "params": params })
         };
-        self.write_line(&payload).await
+        self.write_line(&payload, method).await
     }
 
     pub(crate) fn publish_event(&self, event: EngineEvent) {
@@ -545,7 +574,22 @@ impl MuseServer {
         let _ = self.event_tx.send(event);
     }
 
-    async fn write_line(&self, message: &Value) -> Result<(), EngineError> {
+    async fn write_line(&self, message: &Value, method: &str) -> Result<(), EngineError> {
+        match timeout(
+            Duration::from_millis(MUSE_RPC_TIMEOUT_MS),
+            self.write_line_raw(message),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err(EngineError::Timeout {
+                method: method.to_string(),
+                timeout_ms: MUSE_RPC_TIMEOUT_MS,
+            }),
+        }
+    }
+
+    async fn write_line_raw(&self, message: &Value) -> Result<(), EngineError> {
         let mut bytes = serde_json::to_vec(message)?;
         bytes.push(b'\n');
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -1072,11 +1116,32 @@ async fn run_writer_loop<W>(
         let Some(frame) = next else {
             break;
         };
-        let write_res = async {
-            writer.write_all(&frame.bytes).await?;
-            writer.flush().await
+        if !alive.load(Ordering::Acquire) {
+            if let Some(ack) = frame.ack {
+                let _ = ack.send(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "muse serve stdin writer closed",
+                )));
+            }
+            break;
         }
-        .await;
+        let write_outcome = tokio::select! {
+            biased;
+            _ = writer_shutdown.notified() => None,
+            res = async {
+                writer.write_all(&frame.bytes).await?;
+                writer.flush().await
+            } => Some(res),
+        };
+        let Some(write_res) = write_outcome else {
+            if let Some(ack) = frame.ack {
+                let _ = ack.send(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "muse serve stdin writer closed",
+                )));
+            }
+            break;
+        };
         match write_res {
             Ok(()) => {
                 if let Some(ack) = frame.ack {
@@ -1884,6 +1949,56 @@ mod stdio_pipe_tests {
             .expect("peer task should complete")
             .unwrap();
         let _ = server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn request_times_out_when_stdin_write_blocks_and_shutdown_aborts_writer() {
+        let (_server_stdout_tx, client_stdout_rx) = tokio::io::duplex(64);
+        let (client_stdin_tx, _server_stdin_rx) = tokio::io::duplex(32);
+        let server = MuseServer::connect_over_io_with_stderr(
+            Uuid::new_v4(),
+            false,
+            client_stdout_rx,
+            client_stdin_tx,
+            None,
+            None,
+            Arc::new(StderrTail::new()),
+        );
+
+        let large_payload = json!({ "blob": "x".repeat(512) });
+        let err = timeout(
+            Duration::from_secs(2),
+            server.request_with_timeout("test/wedged", large_payload, 100),
+        )
+        .await
+        .expect("wedged stdin write must be bounded by RPC timeout")
+        .expect_err("expected RPC timeout error");
+        assert!(
+            matches!(err, EngineError::Timeout { ref method, timeout_ms: 100 } if method == "test/wedged"),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            server.pending.lock().unwrap().is_empty(),
+            "timed-out RPC must clean up pending map entry"
+        );
+
+        let server_clone = Arc::clone(&server);
+        let blocked_notify = tokio::spawn(async move {
+            server_clone
+                .notify("test/blocked", json!({ "blob": "y".repeat(512) }))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        server.shutdown().await.expect("shutdown succeeds");
+        let notify_res = timeout(Duration::from_secs(2), blocked_notify)
+            .await
+            .expect("shutdown must immediately cancel blocked write_all and unblock callers")
+            .expect("notify task join");
+        assert!(
+            notify_res.is_err(),
+            "blocked notify must fail promptly once writer shuts down"
+        );
     }
 }
 

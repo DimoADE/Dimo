@@ -1962,6 +1962,130 @@ describe('Electron browser host-slot lifecycle, security, and navigation hardeni
     expect(fakeEphemeralSession.clearCache).toHaveBeenCalledTimes(1);
   });
 
+  it('serializes ephemeral partition clear (including clearAuthCache) against concurrent rpcOpen and skips clearing if a new ephemeral tab is already open', async () => {
+    const controller = new ElectronBrowserController({ onEvent: () => {} });
+
+    let resolveStorageClear!: () => void;
+    const clearStorageData = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStorageClear = resolve;
+        })
+    );
+    const clearCache = vi.fn().mockResolvedValue(undefined);
+    const clearAuthCache = vi.fn().mockResolvedValue(undefined);
+    const fakeEphemeralSession = {
+      clearStorageData,
+      clearCache,
+      clearAuthCache,
+      on: vi.fn(),
+    };
+
+    const { session, webContents } = await import('electron');
+    vi.mocked(session.fromPartition).mockImplementation((partition: string) => {
+      if (partition === EPHEMERAL_BROWSER_PARTITION) {
+        return fakeEphemeralSession as unknown as Electron.Session;
+      }
+      return {
+        clearStorageData: vi.fn().mockResolvedValue(undefined),
+        clearCache: vi.fn().mockResolvedValue(undefined),
+        clearAuthCache: vi.fn().mockResolvedValue(undefined),
+        on: vi.fn(),
+      } as unknown as Electron.Session;
+    });
+
+    await controller.handleRpc('open', {
+      tabId: 'tab-eph-1',
+      url: 'https://first.example',
+      profileId: 'ephemeral',
+    });
+
+    // Closing the last ephemeral tab starts clearing asynchronously
+    const closePromise = controller.handleRpc('close', { tabId: 'tab-eph-1' });
+    expect(clearStorageData).toHaveBeenCalledTimes(1);
+
+    // Opening a new ephemeral tab while clearing is in-flight must wait for clear to complete
+    let openResolved = false;
+    const openPromise = controller
+      .handleRpc('open', {
+        tabId: 'tab-eph-2',
+        url: 'https://second.example',
+        profileId: 'ephemeral',
+      })
+      .then((res) => {
+        openResolved = true;
+        return res;
+      });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openResolved).toBe(false);
+    await expect(
+      controller.handleRpc('current_url', { tabId: 'tab-eph-2' })
+    ).rejects.toMatchObject({ code: 'browser_no_such_tab' });
+
+    // Completing clear unblocks both close and the serialized ephemeral open
+    resolveStorageClear();
+    await closePromise;
+    await openPromise;
+
+    expect(openResolved).toBe(true);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearAuthCache).toHaveBeenCalledTimes(1);
+    expect(
+      await controller.handleRpc('current_url', { tabId: 'tab-eph-2' })
+    ).toBe('https://second.example');
+
+    // If a new ephemeral tab attaches while a queued clear is pending, the queued clear skips wiping it
+    clearStorageData.mockClear();
+    clearCache.mockClear();
+    clearAuthCache.mockClear();
+
+    let resolveFirstQueuedClear!: () => void;
+    clearStorageData.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirstQueuedClear = resolve;
+        })
+    );
+    const closeTab2 = controller.handleRpc('close', { tabId: 'tab-eph-2' });
+    expect(clearStorageData).toHaveBeenCalledTimes(1);
+
+    // Queue a second clear via reset_all, then attach a new ephemeral tab before the queued clear runs
+    const queuedClear = (
+      controller as unknown as { clearEphemeralSessionSerialized: () => Promise<void> }
+    ).clearEphemeralSessionSerialized();
+
+    const fakeWc = {
+      id: 777,
+      isDestroyed: () => false,
+      getURL: () => 'https://attached.example',
+      getTitle: () => 'Attached',
+      isLoading: () => false,
+      session: fakeEphemeralSession,
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      on: vi.fn(),
+      once: vi.fn(),
+      removeListener: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+    };
+    vi.mocked(webContents.fromId).mockReturnValueOnce(
+      fakeWc as unknown as Electron.WebContents
+    );
+    controller.attachWebContents({
+      tabId: 'tab-eph-3',
+      webContentsId: 777,
+      profileId: 'ephemeral',
+      url: 'https://attached.example',
+    });
+
+    resolveFirstQueuedClear();
+    await closeTab2;
+    await queuedClear;
+    // Only the first clear ran; the second queued clear saw tab-eph-3 and skipped clearing.
+    expect(clearStorageData).toHaveBeenCalledTimes(1);
+  });
+
   it('applies Full Jitter, unrefs reconnect timers, and halts reconnects when NativeTabsRpcClient.stop() is called', async () => {
     vi.useFakeTimers();
 

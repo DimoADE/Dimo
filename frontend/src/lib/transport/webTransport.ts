@@ -964,12 +964,22 @@ export class WebTransport implements BackendTransport {
   }
 
   private connectSocket(): void {
-    if (
-      this.destroyed ||
-      this.socket ||
-      this.socketOpening ||
-      this.subscriptions.size === 0
-    ) {
+    if (this.destroyed || this.subscriptions.size === 0) {
+      return;
+    }
+    if (this.socket) {
+      const closingState = WebSocket.CLOSING ?? 2;
+      const closedState = WebSocket.CLOSED ?? 3;
+      if (
+        this.socket.readyState === closingState ||
+        this.socket.readyState === closedState
+      ) {
+        this.detachAndClearSocket(this.socket, false);
+      } else {
+        return;
+      }
+    }
+    if (this.socketOpening) {
       return;
     }
     if (this.isE2eeMandatoryFor(this.baseUrl) && !hasSubtleCrypto()) {
@@ -1347,7 +1357,19 @@ export class WebTransport implements BackendTransport {
     this.stopKeepalive();
     this.pingTimer = setInterval(() => {
       const socket = this.socket;
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (!socket) {
+        return;
+      }
+      const closingState = WebSocket.CLOSING ?? 2;
+      const closedState = WebSocket.CLOSED ?? 3;
+      if (
+        socket.readyState === closingState ||
+        socket.readyState === closedState
+      ) {
+        this.handleBrokenSocket(socket);
+        return;
+      }
+      if (socket.readyState !== WebSocket.OPEN) {
         return;
       }
       if (this.awaitingPong) {

@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dimo_plugin_sdk::protocol::{FrameCodec, FrameDecode, FrameReassembler, MAX_FRAME_BYTES};
+use dimo_plugin_sdk::protocol::{
+    FrameCodec, FrameDecode, FrameReassembler, MAX_LOGICAL_MESSAGE_BYTES,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
@@ -36,31 +38,74 @@ pub(super) enum SharedNodeStdoutEvent {
     Error(WorkerHostError),
 }
 
+struct SharedNodeStdoutQueueState {
+    items: VecDeque<SharedNodeStdoutEvent>,
+    terminal_error: Option<(&'static str, String)>,
+}
+
 pub(super) struct SharedNodeStdoutQueue {
-    items: std::sync::Mutex<VecDeque<SharedNodeStdoutEvent>>,
+    state: std::sync::Mutex<SharedNodeStdoutQueueState>,
     notify: Notify,
+    space_notify: Notify,
 }
 
 impl SharedNodeStdoutQueue {
     fn new() -> Self {
         Self {
-            items: std::sync::Mutex::new(VecDeque::new()),
+            state: std::sync::Mutex::new(SharedNodeStdoutQueueState {
+                items: VecDeque::new(),
+                terminal_error: None,
+            }),
             notify: Notify::new(),
+            space_notify: Notify::new(),
         }
     }
 
-    fn push(&self, event: SharedNodeStdoutEvent) {
-        if let Ok(mut items) = self.items.lock() {
-            if items.len() >= SHARED_NODE_STDOUT_QUEUE_CAP {
-                items.pop_front();
-                tracing::warn!(
-                    cap = SHARED_NODE_STDOUT_QUEUE_CAP,
-                    "shared node stdout queue reached capacity; dropping oldest unread frame"
-                );
+    async fn push(&self, event: SharedNodeStdoutEvent) {
+        let mut pending = Some(event);
+        loop {
+            let space_notified = self.space_notify.notified();
+            tokio::pin!(space_notified);
+            space_notified.as_mut().enable();
+            if let Ok(mut state) = self.state.lock() {
+                if state.terminal_error.is_some() {
+                    return;
+                }
+                if state.items.len() < SHARED_NODE_STDOUT_QUEUE_CAP {
+                    if let Some(ev) = pending.take() {
+                        state.items.push_back(ev);
+                    }
+                    drop(state);
+                    self.notify.notify_one();
+                    return;
+                }
+            } else {
+                return;
             }
-            items.push_back(event);
+            space_notified.await;
         }
-        self.notify.notify_one();
+    }
+
+    fn push_terminal_error(&self, error: WorkerHostError) {
+        if let Ok(mut state) = self.state.lock()
+            && state.terminal_error.is_none()
+        {
+            state.terminal_error = Some((error.code(), error.message().to_owned()));
+        }
+        self.notify.notify_waiters();
+        self.space_notify.notify_waiters();
+    }
+
+    fn push_front_batch(&self, events: Vec<SharedNodeStdoutEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            for event in events.into_iter().rev() {
+                state.items.push_front(event);
+            }
+        }
+        self.notify.notify_waiters();
     }
 
     async fn recv(&self) -> SharedNodeStdoutEvent {
@@ -68,12 +113,34 @@ impl SharedNodeStdoutQueue {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Ok(mut items) = self.items.lock()
-                && let Some(event) = items.pop_front()
-            {
-                return event;
+            if let Ok(mut state) = self.state.lock() {
+                if let Some(event) = state.items.pop_front() {
+                    drop(state);
+                    self.space_notify.notify_one();
+                    return event;
+                }
+                if let Some((code, ref message)) = state.terminal_error {
+                    return SharedNodeStdoutEvent::Error(WorkerHostError::new(
+                        code,
+                        message.clone(),
+                    ));
+                }
             }
             notified.await;
+        }
+    }
+}
+
+struct DeferredEnvelopeGuard {
+    queue: Arc<SharedNodeStdoutQueue>,
+    deferred: Vec<SharedNodeStdoutEvent>,
+}
+
+impl Drop for DeferredEnvelopeGuard {
+    fn drop(&mut self) {
+        if !self.deferred.is_empty() {
+            self.queue
+                .push_front_batch(std::mem::take(&mut self.deferred));
         }
     }
 }
@@ -102,6 +169,7 @@ pub(super) struct SharedNodeProcess {
     pub(super) stdout_queue: Arc<SharedNodeStdoutQueue>,
     pub(super) stdout_reader_task: tokio::task::JoinHandle<()>,
     pub(super) sequence: u64,
+    pub(super) last_lock_id: usize,
     pub(super) mounted_slots: BTreeSet<(String, u64)>,
     pub(super) brokers: BTreeMap<(String, u64), Arc<ScopedCapabilityBroker>>,
     pub(super) slot_specs: BTreeMap<(String, u64), MountedSlotSpec>,
@@ -244,7 +312,7 @@ fn spawn_shared_node_stdout_reader(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
-        let max_bytes = stdout_line_max_bytes(MAX_FRAME_BYTES);
+        let max_bytes = stdout_line_max_bytes(MAX_LOGICAL_MESSAGE_BYTES);
         loop {
             match read_worker_stdout_line(&mut reader, max_bytes).await {
                 Ok(raw_line) => {
@@ -303,14 +371,15 @@ fn spawn_shared_node_stdout_reader(
                             }
                         }
                     }
-                    queue.push(SharedNodeStdoutEvent::Envelope(envelope));
+                    queue.push(SharedNodeStdoutEvent::Envelope(envelope)).await;
                 }
                 Err(error) => {
                     let fatal = error.code() != "worker_frame_too_large";
-                    queue.push(SharedNodeStdoutEvent::Error(error));
                     if fatal {
+                        queue.push_terminal_error(error);
                         break;
                     }
+                    queue.push(SharedNodeStdoutEvent::Error(error)).await;
                 }
             }
         }
@@ -334,6 +403,7 @@ pub(super) fn spawn_fresh_shared_node_process(
         stdout_queue,
         stdout_reader_task,
         sequence: 0,
+        last_lock_id: 0,
         mounted_slots: BTreeSet::new(),
         brokers: BTreeMap::new(),
         slot_specs: BTreeMap::new(),
@@ -345,6 +415,9 @@ pub(super) async fn mount_and_activate_slot_muxed(
     spec: &MountedSlotSpec,
     lock_id: usize,
 ) -> Result<Vec<String>, WorkerHostError> {
+    if lock_id != 0 {
+        process.last_lock_id = lock_id;
+    }
     mount_slot_muxed(
         process,
         &spec.plugin_id,
@@ -352,6 +425,7 @@ pub(super) async fn mount_and_activate_slot_muxed(
         &worker_process_path(&spec.entrypoint),
         &worker_process_path(&spec.package_root),
         Duration::from_secs(10),
+        lock_id,
     )
     .await?;
 
@@ -514,40 +588,68 @@ async fn mount_slot_muxed(
     entrypoint: &Path,
     cwd: &Path,
     deadline: Duration,
+    lock_id: usize,
 ) -> Result<(), WorkerHostError> {
-    write_raw_json_line(
-        &mut process.stdin,
-        &json!({
-            "__mux": 1,
-            "action": "mount",
-            "pluginId": plugin_id,
-            "generation": generation,
-            "entrypoint": entrypoint.to_string_lossy(),
-            "cwd": cwd.to_string_lossy(),
-        }),
+    let mut remaining_budget = deadline;
+    let write_started = Instant::now();
+    timeout(
+        remaining_budget,
+        write_raw_json_line(
+            &mut process.stdin,
+            &json!({
+                "__mux": 1,
+                "action": "mount",
+                "pluginId": plugin_id,
+                "generation": generation,
+                "entrypoint": entrypoint.to_string_lossy(),
+                "cwd": cwd.to_string_lossy(),
+            }),
+        ),
     )
-    .await?;
-
-    timeout(deadline, async {
-        loop {
-            let envelope = process.next_stdout_envelope().await?;
-            if envelope.get("control").and_then(Value::as_str) == Some("mounted")
-                && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
-                && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
-            {
-                if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
-                    return Ok(());
-                }
-                let detail = envelope
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Failed to mount plugin worker in shared Node runner");
-                return Err(WorkerHostError::new("worker_spawn_failed", detail));
-            }
-        }
-    })
     .await
-    .map_err(|_| WorkerHostError::new("worker_timeout", "Worker mount timed out"))?
+    .map_err(|_| WorkerHostError::new("worker_timeout", "Worker mount timed out"))??;
+    remaining_budget = remaining_budget.saturating_sub(write_started.elapsed());
+
+    let host_call_timeout = HOST_CALL_MAX_TIMEOUT.max(deadline);
+    let mut deferred = DeferredEnvelopeGuard {
+        queue: Arc::clone(&process.stdout_queue),
+        deferred: Vec::new(),
+    };
+    loop {
+        let read_started = Instant::now();
+        let envelope = timeout(remaining_budget, process.next_stdout_envelope())
+            .await
+            .map_err(|_| WorkerHostError::new("worker_timeout", "Worker mount timed out"))??;
+        remaining_budget = remaining_budget.saturating_sub(read_started.elapsed());
+
+        if envelope.get("control").and_then(Value::as_str) == Some("mounted")
+            && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
+            && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
+        {
+            if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
+                return Ok(());
+            }
+            let detail = envelope
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to mount plugin worker in shared Node runner");
+            return Err(WorkerHostError::new("worker_spawn_failed", detail));
+        }
+        if try_dispatch_sibling_host_call_muxed(
+            process,
+            &envelope,
+            &mut remaining_budget,
+            host_call_timeout,
+            lock_id,
+        )
+        .await?
+        {
+            continue;
+        }
+        deferred
+            .deferred
+            .push(SharedNodeStdoutEvent::Envelope(envelope));
+    }
 }
 
 pub(super) async fn unmount_slot_muxed_checked(
@@ -556,30 +658,58 @@ pub(super) async fn unmount_slot_muxed_checked(
     generation: u64,
     deadline: Duration,
 ) -> Result<(), WorkerHostError> {
-    write_raw_json_line(
-        &mut process.stdin,
-        &json!({
-            "__mux": 1,
-            "action": "plugin.unload",
-            "pluginId": plugin_id,
-            "generation": generation,
-        }),
+    let mut remaining_budget = deadline;
+    let write_started = Instant::now();
+    timeout(
+        remaining_budget,
+        write_raw_json_line(
+            &mut process.stdin,
+            &json!({
+                "__mux": 1,
+                "action": "plugin.unload",
+                "pluginId": plugin_id,
+                "generation": generation,
+            }),
+        ),
     )
-    .await?;
-
-    timeout(deadline, async {
-        loop {
-            let envelope = process.next_stdout_envelope().await?;
-            if envelope.get("control").and_then(Value::as_str) == Some("unmounted")
-                && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
-                && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
-            {
-                return Ok(());
-            }
-        }
-    })
     .await
-    .map_err(|_| WorkerHostError::new("worker_timeout", "Worker unmount timed out"))?
+    .map_err(|_| WorkerHostError::new("worker_timeout", "Worker unmount timed out"))??;
+    remaining_budget = remaining_budget.saturating_sub(write_started.elapsed());
+
+    let lock_id = process.last_lock_id;
+    let host_call_timeout = HOST_CALL_MAX_TIMEOUT.max(deadline);
+    let mut deferred = DeferredEnvelopeGuard {
+        queue: Arc::clone(&process.stdout_queue),
+        deferred: Vec::new(),
+    };
+    loop {
+        let read_started = Instant::now();
+        let envelope = timeout(remaining_budget, process.next_stdout_envelope())
+            .await
+            .map_err(|_| WorkerHostError::new("worker_timeout", "Worker unmount timed out"))??;
+        remaining_budget = remaining_budget.saturating_sub(read_started.elapsed());
+
+        if envelope.get("control").and_then(Value::as_str) == Some("unmounted")
+            && envelope.get("pluginId").and_then(Value::as_str) == Some(plugin_id)
+            && envelope.get("generation").and_then(Value::as_u64) == Some(generation)
+        {
+            return Ok(());
+        }
+        if try_dispatch_sibling_host_call_muxed(
+            process,
+            &envelope,
+            &mut remaining_budget,
+            host_call_timeout,
+            lock_id,
+        )
+        .await?
+        {
+            continue;
+        }
+        deferred
+            .deferred
+            .push(SharedNodeStdoutEvent::Envelope(envelope));
+    }
 }
 
 pub(super) async fn unmount_slot_muxed(
@@ -619,6 +749,53 @@ async fn write_message_muxed(
     Ok(())
 }
 
+async fn try_dispatch_sibling_host_call_muxed(
+    process: &mut SharedNodeProcess,
+    envelope: &Value,
+    remaining_budget: &mut Duration,
+    host_call_timeout: Duration,
+    lock_id: usize,
+) -> Result<bool, WorkerHostError> {
+    let Some(other_id) = envelope.get("pluginId").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let Some(other_gen) = envelope.get("generation").and_then(Value::as_u64) else {
+        return Ok(false);
+    };
+    let Some(inner_line) = envelope.get("line").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let Ok(other_msg) = serde_json::from_str::<Value>(inner_line) else {
+        return Ok(false);
+    };
+    if other_msg.get("method").and_then(Value::as_str) != Some("host.call") {
+        return Ok(false);
+    }
+    let slot_key = (other_id.to_owned(), other_gen);
+    let Some(other_broker) = process.brokers.get(&slot_key).cloned() else {
+        return Ok(false);
+    };
+    let other_codec = process
+        .slot_specs
+        .get(&slot_key)
+        .map(|spec| spec.frame_codec)
+        .unwrap_or_else(FrameCodec::protocol);
+    if inner_line.len() > stdout_line_max_bytes(other_codec.max_frame_bytes()) {
+        return Ok(false);
+    }
+    dispatch_host_call_muxed(
+        process,
+        &other_broker,
+        other_codec,
+        &other_msg,
+        host_call_timeout,
+        remaining_budget,
+        lock_id,
+    )
+    .await?;
+    Ok(true)
+}
+
 pub(super) async fn exchange_muxed(
     process: &mut SharedNodeProcess,
     broker: &ScopedCapabilityBroker,
@@ -628,21 +805,31 @@ pub(super) async fn exchange_muxed(
     deadline: Duration,
     lock_id: usize,
 ) -> Result<Value, WorkerHostError> {
+    if lock_id != 0 {
+        process.last_lock_id = lock_id;
+    }
     let plugin_id = broker.plugin_id.as_str();
     let generation = broker.generation;
     process.sequence = process.sequence.saturating_add(1);
     let current_sequence = process.sequence;
     let request_id = format!("host:{current_sequence}");
-    write_message_muxed(
-        &mut process.stdin,
-        plugin_id,
-        generation,
-        &json!({ "id": request_id, "method": method, "params": params }),
-        codec,
-    )
-    .await?;
-    let mut frames = FrameReassembler::new(codec);
     let mut remaining_worker_budget = deadline;
+    let write_started = Instant::now();
+    timeout(
+        remaining_worker_budget,
+        write_message_muxed(
+            &mut process.stdin,
+            plugin_id,
+            generation,
+            &json!({ "id": request_id, "method": method, "params": params }),
+            codec,
+        ),
+    )
+    .await
+    .map_err(|_| WorkerHostError::new("worker_timeout", "Worker request timed out"))??;
+    remaining_worker_budget = remaining_worker_budget.saturating_sub(write_started.elapsed());
+
+    let mut frames = FrameReassembler::new(codec);
     let host_call_timeout = HOST_CALL_MAX_TIMEOUT.max(deadline);
     loop {
         let read_started = Instant::now();
@@ -659,32 +846,22 @@ pub(super) async fn exchange_muxed(
         let Some(inner_line) = envelope.get("line").and_then(Value::as_str) else {
             continue;
         };
+        if env_plugin_id != Some(plugin_id) || env_generation != Some(generation) {
+            let _ = try_dispatch_sibling_host_call_muxed(
+                process,
+                &envelope,
+                &mut remaining_worker_budget,
+                host_call_timeout,
+                lock_id,
+            )
+            .await?;
+            continue;
+        }
         if inner_line.len() > stdout_line_max_bytes(codec.max_frame_bytes()) {
             return Err(WorkerHostError::new(
                 "worker_frame_too_large",
                 "Worker stdout line exceeded the bounded read limit",
             ));
-        }
-        if env_plugin_id != Some(plugin_id) || env_generation != Some(generation) {
-            if let (Some(other_id), Some(other_gen)) = (env_plugin_id, env_generation)
-                && let Ok(other_msg) = serde_json::from_str::<Value>(inner_line)
-                && other_msg.get("method").and_then(Value::as_str) == Some("host.call")
-                && let Some(other_broker) = process
-                    .brokers
-                    .get(&(other_id.to_owned(), other_gen))
-                    .cloned()
-            {
-                dispatch_host_call_muxed(
-                    process,
-                    &other_broker,
-                    codec,
-                    &other_msg,
-                    host_call_timeout,
-                    lock_id,
-                )
-                .await?;
-            }
-            continue;
         }
         let message = match frames.push_line(inner_line) {
             Ok(FrameDecode::NeedMore) => continue,
@@ -704,6 +881,7 @@ pub(super) async fn exchange_muxed(
                     codec,
                     &message,
                     host_call_timeout,
+                    &mut remaining_worker_budget,
                     lock_id,
                 )
                 .await?;
@@ -757,6 +935,7 @@ async fn dispatch_host_call_muxed(
     codec: FrameCodec,
     message: &Value,
     host_call_timeout: Duration,
+    remaining_budget: &mut Duration,
     lock_id: usize,
 ) -> Result<(), WorkerHostError> {
     let id = message
@@ -800,14 +979,26 @@ async fn dispatch_host_call_muxed(
             }
         }),
     };
-    write_message_muxed(
-        &mut process.stdin,
-        &broker.plugin_id,
-        broker.generation,
-        &response,
-        codec,
+    let write_started = Instant::now();
+    timeout(
+        (*remaining_budget).min(host_call_timeout),
+        write_message_muxed(
+            &mut process.stdin,
+            &broker.plugin_id,
+            broker.generation,
+            &response,
+            codec,
+        ),
     )
     .await
+    .map_err(|_| {
+        WorkerHostError::new(
+            "worker_timeout",
+            "Worker host.call response write timed out",
+        )
+    })??;
+    *remaining_budget = remaining_budget.saturating_sub(write_started.elapsed());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1026,5 +1217,106 @@ export default {
             .expect("wait on shared node child");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn stdout_queue_sticky_terminal_error_returns_immediately_on_repeated_recv_after_eof() {
+        let queue = Arc::new(SharedNodeStdoutQueue::new());
+        let (mut writer, reader) = tokio::io::duplex(256);
+        let reader_task =
+            spawn_shared_node_stdout_reader(Box::new(reader), Arc::clone(&queue));
+
+        // Write one valid envelope then close stdout to simulate worker EOF/crash.
+        use tokio::io::AsyncWriteExt;
+        writer
+            .write_all(b"{\"__mux\":1,\"control\":\"mounted\",\"pluginId\":\"p\",\"generation\":1,\"ok\":true}\n")
+            .await
+            .expect("write envelope");
+        drop(writer);
+
+        // First recv drains the buffered envelope before EOF.
+        let first = timeout(Duration::from_secs(2), queue.recv())
+            .await
+            .expect("first recv must not time out");
+        match first {
+            SharedNodeStdoutEvent::Envelope(env) => {
+                assert_eq!(env["control"], json!("mounted"));
+            }
+            SharedNodeStdoutEvent::Error(err) => panic!("unexpected early error: {err}"),
+        }
+
+        // Subsequent recvs (including concurrent callers) must all immediately observe the sticky error.
+        for attempt in 0..3 {
+            let started = Instant::now();
+            let ev = timeout(Duration::from_millis(500), queue.recv())
+                .await
+                .unwrap_or_else(|_| panic!("recv attempt {attempt} hung instead of returning sticky terminal error"));
+            match ev {
+                SharedNodeStdoutEvent::Error(err) => {
+                    assert_eq!(err.code(), "worker_closed");
+                }
+                SharedNodeStdoutEvent::Envelope(env) => {
+                    panic!("expected sticky worker_closed error on attempt {attempt}, got {env}");
+                }
+            }
+            assert!(started.elapsed() < Duration::from_millis(250));
+        }
+
+        let _ = reader_task.await;
+    }
+
+    #[tokio::test]
+    async fn stdout_queue_wakes_all_parked_waiters_on_terminal_error() {
+        let queue = Arc::new(SharedNodeStdoutQueue::new());
+        let q1 = Arc::clone(&queue);
+        let q2 = Arc::clone(&queue);
+
+        let w1 = tokio::spawn(async move { q1.recv().await });
+        let w2 = tokio::spawn(async move { q2.recv().await });
+        tokio::task::yield_now().await;
+
+        queue.push_terminal_error(WorkerHostError::new(
+            "worker_closed",
+            "Worker closed stdout",
+        ));
+
+        for handle in [w1, w2] {
+            let ev = timeout(Duration::from_millis(500), handle)
+                .await
+                .expect("parked waiter must wake immediately on terminal error")
+                .expect("waiter task join");
+            match ev {
+                SharedNodeStdoutEvent::Error(err) => assert_eq!(err.code(), "worker_closed"),
+                SharedNodeStdoutEvent::Envelope(env) => panic!("unexpected envelope: {env}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_envelope_guard_preserves_fifo_order_on_drop() {
+        let queue = Arc::new(SharedNodeStdoutQueue::new());
+        queue
+            .push(SharedNodeStdoutEvent::Envelope(json!({ "seq": 3 })))
+            .await;
+
+        {
+            let mut guard = DeferredEnvelopeGuard {
+                queue: Arc::clone(&queue),
+                deferred: Vec::new(),
+            };
+            guard
+                .deferred
+                .push(SharedNodeStdoutEvent::Envelope(json!({ "seq": 1 })));
+            guard
+                .deferred
+                .push(SharedNodeStdoutEvent::Envelope(json!({ "seq": 2 })));
+        }
+
+        for expected in [1, 2, 3] {
+            match queue.recv().await {
+                SharedNodeStdoutEvent::Envelope(env) => assert_eq!(env["seq"], json!(expected)),
+                SharedNodeStdoutEvent::Error(err) => panic!("unexpected error: {err}"),
+            }
+        }
     }
 }

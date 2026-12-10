@@ -20,6 +20,7 @@ import { useLogStream } from '@/hooks/useLogStream';
 import { useAgentCommandOutputStore } from '@/stores/useAgentCommandOutputStore';
 import { useUserSystem } from '@/components/ConfigProvider';
 import { usePanelActionsContext } from '@/contexts/PanelActionsContext';
+import { useSurfaceVisible } from '@/contexts/SurfaceVisibilityContext';
 import { backendCall } from '@/lib/backendTransport';
 import { desktopShellCall } from '@/lib/desktopShell';
 import {
@@ -130,6 +131,8 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
   const panelRootRef = useRef<HTMLDivElement>(null);
   const resizingListRef = useRef(false);
   const [isPanelVisible, setIsPanelVisible] = useState(props.api.isVisible);
+  const isSurfaceVisible = useSurfaceVisible();
+  const effectivePanelVisible = isPanelVisible && isSurfaceVisible;
 
   useEffect(() => {
     setIsPanelVisible(props.api.isVisible);
@@ -210,7 +213,7 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
     ).filter(isWorkspacePanelTerminal);
     if (
       !shouldCreateInitialTerminal({
-        panelVisible: isPanelVisible,
+        panelVisible: effectivePanelVisible,
         sessionCount: currentSessions.length,
         isExternalShell: isExternalTerminalShell(defaultShell),
       })
@@ -226,8 +229,8 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
     defaultShell,
     editorShell,
     editorTabId,
+    effectivePanelVisible,
     isEditorSurface,
-    isPanelVisible,
     panelParams.cwd,
     workspaceId,
   ]);
@@ -412,6 +415,7 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
               key={session.tabId}
               session={session}
               isActive={activeTabId === session.tabId}
+              isPanelVisible={effectivePanelVisible}
               onOpenUrl={openPreviewUrl}
             />
           ) : session.type === 'agent-command' ? (
@@ -419,6 +423,7 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
               key={session.tabId}
               session={session}
               isActive={activeTabId === session.tabId}
+              isPanelVisible={effectivePanelVisible}
             />
           ) : (
             <TerminalTabContent
@@ -430,7 +435,7 @@ function DockviewTerminalPanel(props: IDockviewPanelProps) {
               shell={session.shell}
               cwd={session.cwd ?? panelParams.cwd}
               readOnly={session.readOnly}
-              isPanelVisible={isPanelVisible}
+              isPanelVisible={effectivePanelVisible}
               refitSignal={panelRefitVersion + listPaneWidth}
               onSessionId={setSessionId}
               onOpenUrl={openPreviewUrl}
@@ -641,9 +646,11 @@ function TerminalTabContent({
 function AgentCommandTab({
   session,
   isActive,
+  isPanelVisible = true,
 }: {
   session: TerminalSession;
   isActive: boolean;
+  isPanelVisible?: boolean;
 }) {
   const output = useAgentCommandOutputStore((state) =>
     session.sessionId ? (state.outputByTool[session.sessionId] ?? '') : ''
@@ -651,11 +658,12 @@ function AgentCommandTab({
   const containerRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
+    if (!isActive || !isPanelVisible) return;
     const element = containerRef.current;
     if (element) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [output]);
+  }, [isActive, isPanelVisible, output]);
 
   return (
     <div
@@ -725,10 +733,12 @@ const LogLineItem = memo(function LogLineItem({
 function LogViewerTab({
   session,
   isActive,
+  isPanelVisible = true,
   onOpenUrl,
 }: {
   session: TerminalSession;
   isActive: boolean;
+  isPanelVisible?: boolean;
   onOpenUrl: (url: string) => void;
 }) {
   const { logs, error } = useLogStream(session.processId ?? '');
@@ -742,11 +752,12 @@ function LogViewerTab({
   });
 
   useEffect(() => {
+    if (!isActive || !isPanelVisible) return;
     const element = containerRef.current;
     if (element && logs.length > 0) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [logs.length]);
+  }, [isActive, isPanelVisible, logs.length]);
 
   const virtualItems = virtualizer.getVirtualItems();
 

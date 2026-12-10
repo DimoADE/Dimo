@@ -2,7 +2,10 @@
 //! backed by SQLite (`bot_worker_runs` + `bot_items`), [`SqliteBotItemService`],
 //! and the [`WorkerExecutionAdapter`] runtime seam (ADR-0094).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use api_types::bot_v2::{
     BotHostEvent, BotItemRecord, BotItemStatus, BotWorkerRunRecord, BotWorkerStatus,
@@ -130,11 +133,12 @@ impl DefaultBotWorkerOrchestrator {
         let total = requests.len();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_DISPATCH_CONCURRENCY));
         let mut join_set = tokio::task::JoinSet::new();
+        let mut task_indices: HashMap<tokio::task::Id, usize> = HashMap::with_capacity(total);
 
         for (index, request) in requests.into_iter().enumerate() {
             let orchestrator = self.clone();
             let semaphore = Arc::clone(&semaphore);
-            join_set.spawn(async move {
+            let handle = join_set.spawn(async move {
                 let _permit = semaphore
                     .acquire_owned()
                     .await
@@ -142,6 +146,7 @@ impl DefaultBotWorkerOrchestrator {
                 let outcome = orchestrator.dispatch_single_internal(request).await;
                 (index, outcome)
             });
+            task_indices.insert(handle.id(), index);
         }
 
         let mut indexed = Vec::with_capacity(total);
@@ -149,7 +154,18 @@ impl DefaultBotWorkerOrchestrator {
             match joined {
                 Ok(entry) => indexed.push(entry),
                 Err(join_err) => {
-                    tracing::error!(error = %join_err, "worker batch dispatch task panicked");
+                    let index = task_indices.remove(&join_err.id()).unwrap_or(usize::MAX);
+                    tracing::error!(
+                        index,
+                        error = %join_err,
+                        "worker batch dispatch task panicked"
+                    );
+                    indexed.push((
+                        index,
+                        SingleDispatchOutcome::Rejected(BotError::Internal(anyhow::anyhow!(
+                            "worker batch dispatch task panicked: {join_err}"
+                        ))),
+                    ));
                 }
             }
         }
@@ -1463,5 +1479,205 @@ mod batch_parallel_tests {
             .await
             .expect("get updated item");
         assert_eq!(updated_item.status, BotItemStatus::Working);
+    }
+
+    struct PanickingLaunchAdapter {
+        panic_role_prefix: String,
+    }
+
+    #[async_trait]
+    impl WorkerExecutionAdapter for PanickingLaunchAdapter {
+        async fn launch_worker(&self, spec: WorkerLaunchSpec) -> BotResult<WorkerLaunchHandle> {
+            let role = spec.role_label.unwrap_or_default();
+            if role.starts_with(&self.panic_role_prefix) {
+                panic!("simulated worker launch panic for {role}");
+            }
+            Ok(WorkerLaunchHandle {
+                conversation_id: format!("conv-{role}"),
+                delegation_run_id: None,
+                worktree_path: None,
+                git_branch: None,
+            })
+        }
+
+        async fn inspect_conversation(
+            &self,
+            _conversation_id: &str,
+            _target_environment_id: Option<&str>,
+        ) -> BotResult<(Vec<String>, Option<serde_json::Value>)> {
+            Ok((Vec::new(), None))
+        }
+
+        async fn steer_conversation(
+            &self,
+            _conversation_id: &str,
+            _target_environment_id: Option<&str>,
+            _instruction: &str,
+        ) -> BotResult<()> {
+            Ok(())
+        }
+
+        async fn respond_pending_request(
+            &self,
+            _conversation_id: &str,
+            _target_environment_id: Option<&str>,
+            _response: serde_json::Value,
+        ) -> BotResult<WorkerRespondOutcome> {
+            Ok(WorkerRespondOutcome::Resolved)
+        }
+
+        async fn cancel_execution(
+            &self,
+            _conversation_id: Option<&str>,
+            _delegation_run_id: Option<&str>,
+            _target_environment_id: Option<&str>,
+            _reason: Option<&str>,
+        ) -> BotResult<()> {
+            Ok(())
+        }
+
+        async fn promote_to_user_thread(
+            &self,
+            conversation_id: &str,
+            _worktree_path: Option<&str>,
+        ) -> BotResult<String> {
+            Ok(conversation_id.to_string())
+        }
+
+        async fn query_topology(&self) -> BotResult<WorkspaceTopologySnapshot> {
+            Ok(WorkspaceTopologySnapshot {
+                hosts: Vec::new(),
+                projects: Vec::new(),
+                agents: Vec::new(),
+                generated_at: Utc::now().to_rfc3339(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_worker_batch_preserves_indices_and_surfaces_error_on_task_panic() {
+        use std::str::FromStr;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("sqlite options")
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("in-memory sqlite");
+        ensure_bot_v2_schema(&pool).await.expect("bot v2 schema");
+        BotDb::insert(
+            &pool,
+            NewBotRow {
+                id: "bot-panic".into(),
+                slug: "bot-panic".into(),
+                name: "Panic Test Bot".into(),
+                home_path: "/tmp/bot-panic".into(),
+                default_agent_id: Some("claude_code".into()),
+                default_model: None,
+                avatar_json: None,
+                is_supervisor: false,
+                status: BotStatus::Active,
+            },
+        )
+        .await
+        .expect("insert bot");
+
+        let adapter = Arc::new(PanickingLaunchAdapter {
+            panic_role_prefix: "panic-".into(),
+        });
+        let (event_tx, _rx) = broadcast::channel(64);
+        let orchestrator = DefaultBotWorkerOrchestrator::with_event_sender(
+            pool.clone(),
+            adapter,
+            event_tx,
+        );
+
+        let item = orchestrator
+            .item_service()
+            .create_item(CreateBotItemRequest {
+                bot_id: "bot-panic".into(),
+                group_id: None,
+                parent_item_id: None,
+                title: "Panic batch item".into(),
+                summary: "Verify panic handling preserves indices and surfaces errors".into(),
+                status: BotItemStatus::Open,
+                priority: BotItemPriority::Normal,
+                source_kind: BotItemSourceKind::User,
+                source_ref: None,
+                needs_you_reason: None,
+                needs_you_payload: None,
+                waiting_until: None,
+                waiting_event_topic: None,
+            })
+            .await
+            .expect("create item");
+
+        let make_req = |role: &str| DispatchWorkerRequest {
+            bot_id: "bot-panic".into(),
+            item_id: item.id.clone(),
+            prompt: format!("Run {role}"),
+            role_label: Some(role.into()),
+            target_environment_id: None,
+            target_project_id: None,
+            worktree_strategy: BotWorktreeStrategy::Scratch,
+            worktree_path: None,
+            git_branch: None,
+            agent_id: Some("claude_code".into()),
+            model_id: None,
+            completion_wake: BotWorkerCompletionWake::Always,
+            connector_grants: Vec::new(),
+        };
+
+        // 1. Middle task panics: detailed outcomes must preserve length 3 and exact indices.
+        let detailed = orchestrator
+            .dispatch_worker_batch_detailed(vec![
+                make_req("ok-0"),
+                make_req("panic-1"),
+                make_req("ok-2"),
+            ])
+            .await
+            .expect("detailed batch dispatch");
+        assert_eq!(detailed.len(), 3);
+        match &detailed[0] {
+            WorkerBatchDispatchOutcome::Persisted { worker } => {
+                assert_eq!(worker.role_label.as_deref(), Some("ok-0"));
+            }
+            other => panic!("expected index 0 Persisted, got {other:?}"),
+        }
+        match &detailed[1] {
+            WorkerBatchDispatchOutcome::Rejected { index, error } => {
+                assert_eq!(*index, 1, "panicked task must keep original index 1");
+                assert!(
+                    error.contains("panicked"),
+                    "expected panic message, got: {error}"
+                );
+            }
+            other => panic!("expected index 1 Rejected, got {other:?}"),
+        }
+        match &detailed[2] {
+            WorkerBatchDispatchOutcome::Persisted { worker } => {
+                assert_eq!(worker.role_label.as_deref(), Some("ok-2"));
+            }
+            other => panic!("expected index 2 Persisted without index shift, got {other:?}"),
+        }
+
+        // 2. All tasks panic: `dispatch_worker_batch` must return Err, never Ok(vec![]).
+        let all_panic_err = orchestrator
+            .dispatch_worker_batch(vec![make_req("panic-a"), make_req("panic-b")])
+            .await
+            .expect_err("all-panicked batch must return Err instead of Ok(vec![])");
+        match all_panic_err {
+            BotError::Internal(err) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("panicked"),
+                    "expected panic detail in BotError::Internal, got: {msg}"
+                );
+            }
+            other => panic!("expected BotError::Internal, got {other:?}"),
+        }
     }
 }

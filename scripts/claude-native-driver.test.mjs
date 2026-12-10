@@ -2118,3 +2118,125 @@ test('turn_error clears activeTurn before emitting and does not duplicate when c
     await harness.close();
   }
 });
+
+test('stdin EOF skips queued prompt/send after in-flight RPC and flushes stdout before onExit(0)', async () => {
+  let releaseSdkLoad;
+  const sdkLoadGate = new Promise((resolve) => {
+    releaseSdkLoad = resolve;
+  });
+  let queryCalls = 0;
+  const mockSdk = {
+    query() {
+      queryCalls += 1;
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', result: 'should not run' };
+      })();
+    },
+  };
+
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const chunks = [];
+  stdout.setEncoding('utf8');
+  stdout.on('data', (chunk) => chunks.push(chunk));
+
+  let exitCode = null;
+  let resolveExit;
+  const exitPromise = new Promise((resolve) => {
+    resolveExit = resolve;
+  });
+
+  startClaudeNativeDriverStdioServer({
+    stdin,
+    stdout,
+    sdkLoader: async () => {
+      await sdkLoadGate;
+      return mockSdk;
+    },
+    onExit: (code) => {
+      exitCode = code;
+      resolveExit(code);
+    },
+  });
+
+  // Queue initialize (which blocks on sdkLoadGate) followed immediately by prompt/send, then close stdin.
+  stdin.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { skipModelProbe: true } })}\n`
+  );
+  stdin.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'prompt/send', params: { promptId: 'p-eof', text: 'must not start' } })}\n`
+  );
+  stdin.end();
+
+  // Allow rl 'close' to fire while initialize is still pending, then unblock initialize.
+  await new Promise((r) => setTimeout(r, 20));
+  releaseSdkLoad();
+
+  const code = await Promise.race([
+    exitPromise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('onExit timed out')), 3_000)),
+  ]);
+  assert.equal(code, 0);
+  assert.equal(exitCode, 0);
+  assert.equal(queryCalls, 0, 'queued prompt/send must not start after stdin EOF');
+
+  const lines = chunks
+    .join('')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    lines.some((frame) => frame.id === 1 && frame.result?.engineId === 'claude-native'),
+    'stdout must flush in-flight initialize response before onExit(0)'
+  );
+  assert.equal(
+    lines.some((frame) => frame.id === 2),
+    false,
+    'queued prompt/send must be skipped once closing is true'
+  );
+});
+
+test('driver child process exits promptly with code 0 on stdin EOF', async () => {
+  const child = spawn(process.execPath, [DRIVER_SCRIPT], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdoutText = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    stdoutText += chunk;
+  });
+
+  try {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'status/get', params: {} })}\n`);
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('Timed out waiting for status/get reply')), 3_000);
+      const check = () => {
+        if (stdoutText.includes('"id":1')) {
+          clearTimeout(deadline);
+          resolve();
+        } else {
+          setTimeout(check, 10);
+        }
+      };
+      check();
+    });
+
+    const exitPromise = new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('Driver process did not exit on stdin EOF')), 5_000);
+      child.once('exit', (code, signal) => {
+        clearTimeout(deadline);
+        resolve({ code, signal });
+      });
+    });
+
+    child.stdin.end();
+    const { code, signal } = await exitPromise;
+    assert.equal(code, 0);
+    assert.equal(signal, null);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGKILL');
+    }
+  }
+});

@@ -139,4 +139,24 @@ describe('ConversationItemErrorBoundary', () => {
     expect(fallback).toHaveAttribute('data-error-kind', 'tool');
     expect(fallback).toHaveTextContent('read_file');
   });
+
+  it('attaches measureElement ref to the fallback element for virtualizer height measurement', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const measureElement = vi.fn();
+
+    render(
+      <ConversationItemErrorBoundary
+        kind="row"
+        dataIndex={7}
+        measureElement={measureElement}
+        fallbackText="Raw row text"
+      >
+        <ThrowingChild shouldThrow message="row render crash" />
+      </ConversationItemErrorBoundary>
+    );
+
+    const fallback = screen.getByTestId('conversation-item-error-fallback');
+    expect(fallback).toHaveAttribute('data-index', '7');
+    expect(measureElement).toHaveBeenCalledWith(fallback);
+  });
 });

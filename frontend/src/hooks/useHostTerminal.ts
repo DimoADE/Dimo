@@ -381,6 +381,11 @@ export function useHostTerminal({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const webglAddonRef = useRef<PooledWebglAddon | null>(null);
   const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const prevVisibleRef = useRef(isVisible);
+  const savedScrollRef = useRef<{ atBottom: boolean; viewportY: number } | null>(
+    null
+  );
   const sessionIdRef = useRef<string | null>(sessionId ?? null);
   const cwdRef = useRef<string | undefined>(cwd);
   const unlistenRef = useRef<UnlistenFn | null>(null);
@@ -441,9 +446,13 @@ export function useHostTerminal({
   }, []);
 
   const attachWebglAddon = useCallback((terminal: Terminal) => {
+    const container = containerElRef.current;
     if (
       webglAddonRef.current ||
       !isVisibleRef.current ||
+      !container ||
+      !hasLiveTerminalElement(terminal, container) ||
+      !hasUsableTerminalContainer(container) ||
       document.documentElement.dataset.gpuMode === 'software'
     ) {
       return null;
@@ -470,6 +479,28 @@ export function useHostTerminal({
       return null;
     }
   }, []);
+
+  const restorePendingScroll = useCallback(
+    (terminal: Terminal, container: HTMLElement) => {
+      const savedScroll = savedScrollRef.current;
+      if (!savedScroll || !hasUsableTerminalContainer(container)) {
+        return false;
+      }
+      savedScrollRef.current = null;
+      try {
+        if (savedScroll.atBottom) {
+          terminal.scrollToBottom?.();
+        } else {
+          terminal.scrollToLine?.(savedScroll.viewportY);
+        }
+        terminal.refresh(0, Math.max(0, terminal.rows - 1));
+      } catch {
+        // Terminal may be mid-dispose or hidden.
+      }
+      return true;
+    },
+    []
+  );
 
   const disposeView = useCallback(
     (options?: { preserveInput?: boolean }) => {
@@ -536,6 +567,7 @@ export function useHostTerminal({
       writeQueueRef.current?.dispose();
       writeQueueRef.current = null;
       snapshotSeqFloorRef.current = 0;
+      savedScrollRef.current = null;
       fitAddonRef.current = null;
       errorRef.current = null;
       terminalOpenedRef.current = false;
@@ -1064,7 +1096,9 @@ export function useHostTerminal({
         resizeFitFrameRef.current = window.requestAnimationFrame(() => {
           resizeFitFrameRef.current = null;
           if (fitAddonRef.current && isCurrentInitialization()) {
+            attachWebglAddon(terminal);
             fitTerminalIfReady(fitAddonRef.current, terminal, container);
+            restorePendingScroll(terminal, container);
           }
         });
       });
@@ -1080,14 +1114,26 @@ export function useHostTerminal({
       readOnly,
       disposeView,
       attachWebglAddon,
+      restorePendingScroll,
       enqueueTerminalInput,
     ]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
     isVisibleRef.current = isVisible;
     const terminal = terminalRef.current;
     if (!isVisible) {
+      if (wasVisible && terminal && terminalOpenedRef.current) {
+        const activeBuffer = terminal.buffer?.active;
+        if (activeBuffer) {
+          savedScrollRef.current = {
+            atBottom: activeBuffer.viewportY >= activeBuffer.baseY,
+            viewportY: activeBuffer.viewportY,
+          };
+        }
+      }
       disposeWebglAddon();
       return;
     }
@@ -1102,7 +1148,17 @@ export function useHostTerminal({
     if (fitAddonRef.current) {
       fitTerminalIfReady(fitAddonRef.current, terminal, container);
     }
-  }, [isVisible, attachWebglAddon, disposeWebglAddon]);
+    if (!wasVisible) {
+      const restored = restorePendingScroll(terminal, container);
+      if (!restored && hasUsableTerminalContainer(container)) {
+        try {
+          terminal.refresh(0, Math.max(0, terminal.rows - 1));
+        } catch {
+          // Terminal may be mid-dispose or hidden.
+        }
+      }
+    }
+  }, [isVisible, attachWebglAddon, disposeWebglAddon, restorePendingScroll]);
 
   const initializeWhenReady = useCallback(
     (container: HTMLDivElement) => {
@@ -1193,8 +1249,11 @@ export function useHostTerminal({
         attachWebglAddon(terminal);
       }
       fitTerminalIfReady(fitAddon, terminal, container);
+      if (isVisibleRef.current && hasLiveTerminalElement(terminal, container)) {
+        restorePendingScroll(terminal, container);
+      }
     }
-  }, [attachWebglAddon]);
+  }, [attachWebglAddon, restorePendingScroll]);
 
   return {
     containerRef,

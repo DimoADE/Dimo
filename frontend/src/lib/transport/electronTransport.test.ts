@@ -1080,12 +1080,24 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
       expect(wsInstances[0]!.close).toHaveBeenCalled();
       expect(cancelledRequestIds).toEqual(seenRequestIds);
 
-      // Subsequent calls reject immediately with non-retryable sidecar_exited error
+      // Subsequent calls and capabilities() reject immediately with non-retryable sidecar_exited error
       await expect(transport.call('get_projects', {})).rejects.toMatchObject({
         name: 'WebTransportError',
         code: 'sidecar_exited',
         retryable: false,
       });
+      await expect(transport.capabilities()).rejects.toMatchObject({
+        name: 'WebTransportError',
+        code: 'sidecar_exited',
+        retryable: false,
+      });
+      expect(
+        (
+          window as unknown as {
+            dimoDesktop: { hostRpc: { capabilities: ReturnType<typeof vi.fn> } };
+          }
+        ).dimoDesktop.hostRpc.capabilities
+      ).not.toHaveBeenCalled();
 
       unlisten();
       transport.destroy();

@@ -1455,9 +1455,11 @@ export function startClaudeNativeDriverStdioServer({
   });
 
   let rpcQueue = Promise.resolve();
+  let closing = false;
   const rl = readline.createInterface({ input: stdin, crlfDelay: Infinity });
 
   rl.on('line', (line) => {
+    if (closing) return;
     let method = null;
     try {
       method = JSON.parse(line)?.method ?? null;
@@ -1468,15 +1470,28 @@ export function startClaudeNativeDriverStdioServer({
       void server.handleRpcMessage(line);
       return;
     }
-    rpcQueue = rpcQueue.then(() => server.handleRpcMessage(line)).catch(() => undefined);
+    rpcQueue = rpcQueue
+      .then(() => {
+        if (closing) return;
+        return server.handleRpcMessage(line);
+      })
+      .catch(() => undefined);
   });
 
-  let closing = false;
   rl.on('close', () => {
     if (closing) return;
     closing = true;
+    let exited = false;
+    let flushFailsafe = null;
+    const invokeExit = (code) => {
+      if (exited) return;
+      exited = true;
+      if (failsafe) clearTimeout(failsafe);
+      if (flushFailsafe) clearTimeout(flushFailsafe);
+      if (typeof onExit === 'function') onExit(code);
+    };
     const failsafe =
-      typeof onExit === 'function' ? setTimeout(() => onExit(0), 1500) : null;
+      typeof onExit === 'function' ? setTimeout(() => invokeExit(0), 1500) : null;
     if (failsafe && typeof failsafe.unref === 'function') {
       failsafe.unref();
     }
@@ -1491,8 +1506,27 @@ export function startClaudeNativeDriverStdioServer({
       .then(() => server.handleShutdown())
       .catch(() => undefined)
       .finally(() => {
-        if (failsafe) clearTimeout(failsafe);
-        if (typeof onExit === 'function') onExit(0);
+        if (typeof onExit !== 'function' || exited) {
+          if (failsafe) clearTimeout(failsafe);
+          return;
+        }
+        if (
+          typeof stdout?.write === 'function' &&
+          !stdout.writableEnded &&
+          !stdout.destroyed
+        ) {
+          flushFailsafe = setTimeout(() => invokeExit(0), 250);
+          if (typeof flushFailsafe.unref === 'function') {
+            flushFailsafe.unref();
+          }
+          try {
+            stdout.write('', () => invokeExit(0));
+            return;
+          } catch {
+            // Fall through to immediate exit if stdout is already closed/broken.
+          }
+        }
+        invokeExit(0);
       });
   });
 

@@ -1140,25 +1140,9 @@ fn write_bytes_atomic_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Before older installs overwrite `<data_root>/host-identity.json` with
-/// `{"host_id": "..."}`, preserve any legacy Ed25519 E2EE keypair stored there
-/// into `<data_root>/host-e2ee-identity.json` so pinned client keys survive.
-fn migrate_legacy_e2ee_keypair_if_present(host_identity_file: &Path) {
-    if host_identity_file.file_name().and_then(|n| n.to_str()) != Some("host-identity.json") {
-        return;
-    }
-    let Some(parent) = host_identity_file.parent() else {
-        return;
-    };
-    let e2ee_path = host_e2ee_identity_path(parent);
-    if e2ee_path.exists() {
-        return;
-    }
-    let Ok(raw) = std::fs::read_to_string(host_identity_file) else {
-        return;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return;
+fn is_valid_e2ee_identity_json(raw: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
     };
     let has_pkcs8 = value
         .get("pkcs8B64")
@@ -1168,14 +1152,145 @@ fn migrate_legacy_e2ee_keypair_if_present(host_identity_file: &Path) {
         .get("publicKeyEd25519")
         .and_then(serde_json::Value::as_str)
         .is_some_and(|v| !v.trim().is_empty());
-    if !has_pkcs8 || !has_pub {
-        return;
+    has_pkcs8 && has_pub
+}
+
+fn has_valid_e2ee_identity_file(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .is_some_and(|raw| is_valid_e2ee_identity_json(&raw))
+}
+
+/// Atomically writes `bytes` to `path` without ever clobbering an existing file.
+/// Returns `Ok(true)` if this call created `path`, `Ok(false)` if a regular file
+/// already existed at `path`, or `Err` on write failure (including when `path` is
+/// occupied by a directory).
+fn write_bytes_create_new_atomic_synced(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Write as _;
+
+    if path.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "cannot create identity file because a directory exists at {}",
+                path.display()
+            ),
+        ));
     }
-    let _ = write_bytes_atomic_synced(&e2ee_path, raw.as_bytes());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let staging = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    restrict_owner_read_write(&staging);
+
+    match std::fs::hard_link(&staging, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&staging);
+            restrict_owner_read_write(path);
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&staging);
+            if path.is_dir() {
+                return Err(error);
+            }
+            Ok(false)
+        }
+        Err(link_err) => {
+            let _ = std::fs::remove_file(&staging);
+            if path.is_dir() {
+                return Err(link_err);
+            }
+            if path.exists() {
+                return Ok(false);
+            }
+            // Fallback for filesystems that do not support hard links (e.g. FAT32/FUSE).
+            let mut open_opts = std::fs::OpenOptions::new();
+            open_opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open_opts.mode(0o600);
+            }
+            match open_opts.open(path) {
+                Ok(mut file) => {
+                    if let Err(write_err) =
+                        file.write_all(bytes).and_then(|()| file.sync_all())
+                    {
+                        let _ = std::fs::remove_file(path);
+                        return Err(write_err);
+                    }
+                    restrict_owner_read_write(path);
+                    Ok(true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if path.is_dir() {
+                        Err(error)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                Err(_) => Err(link_err),
+            }
+        }
+    }
+}
+
+/// Before older installs overwrite `<data_root>/host-identity.json` with
+/// `{"host_id": "..."}`, preserve any legacy Ed25519 E2EE keypair stored there
+/// into `<data_root>/host-e2ee-identity.json` so pinned client keys survive.
+///
+/// Propagates any non-`NotFound` read error or migration write failure so callers
+/// never overwrite `host-identity.json` if the legacy keypair was not safely preserved.
+fn migrate_legacy_e2ee_keypair_if_present(host_identity_file: &Path) -> std::io::Result<()> {
+    if host_identity_file.file_name().and_then(|n| n.to_str()) != Some("host-identity.json") {
+        return Ok(());
+    }
+    let Some(parent) = host_identity_file.parent() else {
+        return Ok(());
+    };
+    let raw = match std::fs::read_to_string(host_identity_file) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !is_valid_e2ee_identity_json(&raw) {
+        return Ok(());
+    }
+    let e2ee_path = host_e2ee_identity_path(parent);
+    if has_valid_e2ee_identity_file(&e2ee_path) {
+        return Ok(());
+    }
+    let created = write_bytes_create_new_atomic_synced(&e2ee_path, raw.as_bytes())?;
+    if !created && !has_valid_e2ee_identity_file(&e2ee_path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "refusing to overwrite {} because {} already exists without a valid E2EE keypair",
+                host_identity_file.display(),
+                e2ee_path.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn write_host_id_file_atomic(path: &Path, host_id: &str) -> std::io::Result<String> {
-    migrate_legacy_e2ee_keypair_if_present(path);
+    migrate_legacy_e2ee_keypair_if_present(path)?;
     let encoded = serde_json::to_vec_pretty(&serde_json::json!({ "host_id": host_id }))
         .map_err(std::io::Error::other)?;
     match write_bytes_atomic_synced(path, &encoded) {
@@ -1478,5 +1593,67 @@ mod host_identity_separation_tests {
             serde_json::from_str(&migrated_raw).expect("valid migrated JSON");
         assert_eq!(migrated_val["pkcs8B64"], "legacy-pkcs8-payload");
         assert_eq!(migrated_val["publicKeyEd25519"], "legacy-pubkey-payload");
+    }
+
+    #[test]
+    fn write_host_id_file_atomic_preserves_legacy_e2ee_when_migration_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let legacy_path = host_identity_path(dir.path());
+        let e2ee_path = host_e2ee_identity_path(dir.path());
+
+        let legacy_e2ee_json = serde_json::json!({
+            "pkcs8B64": "legacy-pkcs8-must-survive",
+            "publicKeyEd25519": "legacy-pubkey-must-survive"
+        })
+        .to_string();
+        std::fs::write(&legacy_path, &legacy_e2ee_json).expect("write legacy e2ee file");
+
+        // Occupy `host-e2ee-identity.json` with a directory so migration cannot write the file.
+        std::fs::create_dir(&e2ee_path).expect("create blocking directory at e2ee path");
+
+        let err = write_host_id_file_atomic(&legacy_path, "new-host-id-should-not-overwrite")
+            .expect_err("must fail instead of overwriting legacy keypair");
+        assert!(
+            e2ee_path.is_dir(),
+            "blocking directory remains untouched (err={err})"
+        );
+
+        // Original legacy Ed25519 JSON in `host-identity.json` must remain untouched.
+        let preserved =
+            std::fs::read_to_string(&legacy_path).expect("legacy host-identity.json still readable");
+        assert_eq!(preserved, legacy_e2ee_json);
+    }
+
+    #[test]
+    fn write_host_id_file_atomic_never_clobbers_existing_valid_e2ee_identity() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let legacy_path = host_identity_path(dir.path());
+        let e2ee_path = host_e2ee_identity_path(dir.path());
+
+        let existing_e2ee_json = serde_json::json!({
+            "pkcs8B64": "existing-e2ee-pkcs8",
+            "publicKeyEd25519": "existing-e2ee-pubkey"
+        })
+        .to_string();
+        let legacy_e2ee_json = serde_json::json!({
+            "pkcs8B64": "legacy-e2ee-pkcs8",
+            "publicKeyEd25519": "legacy-e2ee-pubkey"
+        })
+        .to_string();
+        std::fs::write(&e2ee_path, &existing_e2ee_json).expect("write existing e2ee file");
+        std::fs::write(&legacy_path, &legacy_e2ee_json).expect("write legacy e2ee file");
+
+        let host_id =
+            write_host_id_file_atomic(&legacy_path, "host-id-after-existing-e2ee").expect("ok");
+        assert_eq!(host_id, "host-id-after-existing-e2ee");
+        assert_eq!(
+            std::fs::read_to_string(&e2ee_path).expect("read e2ee"),
+            existing_e2ee_json,
+            "existing valid host-e2ee-identity.json must not be clobbered"
+        );
+        assert_eq!(
+            read_host_id_file(&legacy_path).as_deref(),
+            Some("host-id-after-existing-e2ee")
+        );
     }
 }

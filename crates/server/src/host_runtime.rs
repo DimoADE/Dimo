@@ -55,6 +55,7 @@ pub struct HostRuntime {
     pub bots: crate::bot_runtime::BotRuntime,
     pub(crate) domains: Arc<crate::ServerApplicationDomains>,
     pub secret_vault: Arc<delegation::SecretVault>,
+    background_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 pub struct HostRuntimeParts {
@@ -80,6 +81,7 @@ pub struct HostRuntimeParts {
     pub delegation_broker: Option<Arc<delegation::DelegationBroker>>,
     pub browser_service: Option<Arc<browser_host::BrowserService>>,
     pub bots: Option<crate::bot_runtime::BotRuntime>,
+    pub shutdown_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl HostRuntime {
@@ -101,19 +103,31 @@ impl HostRuntime {
         let agent_management_runtime = parts
             .agent_management_runtime
             .unwrap_or_else(|| Arc::new(AgentManagementRuntimeState::default()));
+        let shutdown = parts
+            .shutdown_notify
+            .unwrap_or_else(|| Arc::new(tokio::sync::Notify::new()));
+        let mut background_tasks = Vec::new();
         {
             let db_service = parts.deployment.db();
             conversations::register_acp_replay_history_probe(db_service.reader().clone());
             conversations::register_projection_repair_hook(db_service.writer().clone());
             if tokio::runtime::Handle::try_current().is_ok() {
-                std::mem::drop(conversations::spawn_legacy_jsonl_backfill_worker(
+                let backfill_handle = conversations::spawn_legacy_jsonl_backfill_worker(
                     db_service.reader().clone(),
                     db_service.writer().clone(),
-                ));
-                std::mem::drop(conversations::spawn_periodic_event_folding_worker(
+                );
+                let backfill_abort = backfill_handle.abort_handle();
+                let backfill_shutdown = Arc::clone(&shutdown);
+                let backfill_shutdown_watcher = tokio::spawn(async move {
+                    backfill_shutdown.notified().await;
+                    backfill_abort.abort();
+                });
+                background_tasks.push(backfill_handle);
+                background_tasks.push(backfill_shutdown_watcher);
+                background_tasks.push(conversations::spawn_periodic_event_folding_worker(
                     db_service.reader().clone(),
                     db_service.writer().clone(),
-                    Arc::new(tokio::sync::Notify::new()),
+                    Arc::clone(&shutdown),
                 ));
             }
         }
@@ -164,7 +178,15 @@ impl HostRuntime {
             bots,
             domains,
             secret_vault,
+            background_tasks: Arc::new(std::sync::Mutex::new(background_tasks)),
         }
+    }
+
+    pub(crate) fn take_background_tasks(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.background_tasks
+            .lock()
+            .map(|mut tasks| std::mem::take(&mut *tasks))
+            .unwrap_or_default()
     }
 
     pub fn capability_scopes(&self) -> Vec<&'static str> {

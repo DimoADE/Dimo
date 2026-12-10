@@ -533,6 +533,13 @@ export class ElectronTransport implements BackendTransport {
   }
 
   async capabilities(): Promise<ServerCapabilities> {
+    if (this.sidecarPermanentlyExited) {
+      throw new WebTransportError(
+        'dimo-server sidecar exited permanently',
+        'sidecar_exited',
+        false
+      );
+    }
     if (this.capabilitiesCache) {
       return this.capabilitiesCache;
     }

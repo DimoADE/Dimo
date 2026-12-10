@@ -681,7 +681,7 @@ async fn session_load_replay_suppresses_ext_notifications_and_historical_usage()
         Arc::new(Mutex::new(HashMap::new())),
         Arc::new(Mutex::new(AgentAutoApproveMode::default())),
         Arc::new(Mutex::new(HashMap::new())),
-        Arc::new(Mutex::new(Instant::now())),
+        Arc::new(std::sync::Mutex::new(Instant::now())),
         Arc::new(Mutex::new(GrokSubagentTracker::default())),
         Arc::new(Mutex::new(GrokMcpTracker::default())),
         Arc::new(Mutex::new(Some(session_id))),

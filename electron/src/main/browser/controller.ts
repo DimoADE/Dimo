@@ -298,6 +298,7 @@ export class ElectronBrowserController {
   private readonly getDownloadsDir: () => string | undefined;
   private readonly checkNavigation?: (url: string) => Promise<BrowserNavigationPolicy>;
   private readonly guestPreloadPath?: string;
+  private ephemeralClearPromise: Promise<void> | null = null;
   private destroyed = false;
 
   constructor(options: ElectronBrowserControllerOptions) {
@@ -1425,6 +1426,18 @@ export class ElectronBrowserController {
       );
     }
 
+    if (profileId === 'ephemeral') {
+      while (this.ephemeralClearPromise) {
+        await this.ephemeralClearPromise;
+      }
+      if (this.destroyed) {
+        throw new BrowserRpcError(
+          'browser_closed',
+          'browser controller is destroyed'
+        );
+      }
+    }
+
     const existing = this.tabs.get(tabId);
     if (existing) {
       existing.url = url;
@@ -1495,7 +1508,7 @@ export class ElectronBrowserController {
     this.clearApprovedNavigationsForTab(tabId);
     this.tabs.delete(tabId);
     if (wasEphemeral && !this.hasOpenEphemeralTabs()) {
-      await this.clearSessionData(EPHEMERAL_BROWSER_PARTITION);
+      await this.clearEphemeralSessionSerialized();
     }
     return { ok: true };
   }
@@ -1710,6 +1723,33 @@ export class ElectronBrowserController {
     return false;
   }
 
+  private clearEphemeralSessionSerialized(): Promise<void> {
+    const previous = this.ephemeralClearPromise;
+    let settled = false;
+    let next: Promise<void> | null = null;
+    const clearPromise = (async () => {
+      try {
+        if (previous) {
+          await previous.catch(() => undefined);
+        }
+        if (this.hasOpenEphemeralTabs()) {
+          return;
+        }
+        await this.clearSessionData(EPHEMERAL_BROWSER_PARTITION);
+      } finally {
+        settled = true;
+        if (next && this.ephemeralClearPromise === next) {
+          this.ephemeralClearPromise = null;
+        }
+      }
+    })();
+    next = clearPromise;
+    if (!settled) {
+      this.ephemeralClearPromise = clearPromise;
+    }
+    return clearPromise;
+  }
+
   private async clearSessionData(partition: string): Promise<void> {
     const targetSession = session.fromPartition(partition);
     if (!targetSession) {
@@ -1717,6 +1757,7 @@ export class ElectronBrowserController {
     }
     await targetSession.clearStorageData?.().catch(() => undefined);
     await targetSession.clearCache?.().catch(() => undefined);
+    await targetSession.clearAuthCache?.().catch(() => undefined);
   }
 
   private async rpcResetAll(): Promise<{ ok: true }> {
@@ -1726,7 +1767,12 @@ export class ElectronBrowserController {
     }
     this.clearAllTabs();
     for (const profileId of seenProfiles) {
-      await this.clearSessionData(partitionForProfile(profileId));
+      const partition = partitionForProfile(profileId);
+      if (partition === EPHEMERAL_BROWSER_PARTITION) {
+        await this.clearEphemeralSessionSerialized();
+      } else {
+        await this.clearSessionData(partition);
+      }
     }
     return { ok: true };
   }

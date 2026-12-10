@@ -27,7 +27,7 @@ impl AgentConnectionRunner {
         // (for example the cancel notification) deliberately leaves it set so
         // `run()` closes the turn.
         *self.active_prompt.lock().await = Some((session_id, prompt_id));
-        *self.last_activity.lock().await = Instant::now();
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let cleared_suggestion =
             if let Some(stored) = self.session_controls.write().await.get_mut(&session_id) {
                 stored.drift_retry_counts.clear();
@@ -567,7 +567,7 @@ impl AgentConnectionRunner {
                     let Some(idle_timeout) = idle_timeout else {
                         continue;
                     };
-                    let elapsed = self.last_activity.lock().await.elapsed();
+                    let elapsed = self.last_activity.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
                     if elapsed < idle_timeout {
                         continue;
                     }
@@ -851,7 +851,7 @@ impl AgentConnectionRunner {
                             if result.as_ref().is_ok_and(|receipt| {
                                 receipt.outcome == AgentSteerOutcome::Injected
                             }) {
-                                *self.last_activity.lock().await = Instant::now();
+                                *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                                 self.record_steer(&acp_session_id, &recorded_steer_blocks).await;
                             }
                             let _ = result_tx.send(result);
@@ -892,17 +892,17 @@ impl AgentConnectionRunner {
                         Some(AgentConnectionCommand::RespondPermission { permission_id, response }) => {
                             // The user acted — treat as activity so the watchdog
                             // doesn't fire on the freshly-resumed turn.
-                            *self.last_activity.lock().await = Instant::now();
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                             turn_probe.note_progress();
                             self.respond_pending_permission(&permission_id, response).await;
                         }
                         Some(AgentConnectionCommand::SetAutoApproveMode { mode }) => {
-                            *self.last_activity.lock().await = Instant::now();
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                             turn_probe.note_progress();
                             self.set_connection_auto_approve_mode(mode).await;
                         }
                         Some(AgentConnectionCommand::RespondElicitation { elicitation_id, response }) => {
-                            *self.last_activity.lock().await = Instant::now();
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                             turn_probe.note_progress();
                             self.respond_pending_elicitation(&elicitation_id, response).await;
                         }
@@ -924,7 +924,7 @@ impl AgentConnectionRunner {
                             action,
                             result_tx,
                         }) => {
-                            *self.last_activity.lock().await = Instant::now();
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                             let result = self
                                 .execute_goal_control(
                                     conn,
@@ -940,7 +940,7 @@ impl AgentConnectionRunner {
                             task_id,
                             result_tx,
                         }) => {
-                            *self.last_activity.lock().await = Instant::now();
+                            *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                             let result = self
                                 .execute_stop_async_task(conn, task_session, &task_id)
                                 .await;

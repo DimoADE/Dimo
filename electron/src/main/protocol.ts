@@ -220,6 +220,11 @@ const SENSITIVE_PATH_SEGMENTS = new Set([
   '.kube',
   '.azure',
   '.docker',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.git-credentials',
+  '.gitconfig',
 ]);
 
 const POSIX_BROAD_ROOT_DIRS = new Set([
@@ -267,6 +272,23 @@ export function isBlockedPreviewAssetPath(
     platform
   );
 
+  const effectiveHome =
+    typeof homeDir === 'string' && homeDir.trim().length > 0
+      ? homeDir
+      : (() => {
+          try {
+            return os.homedir();
+          } catch {
+            return '';
+          }
+        })();
+  const normHome = effectiveHome
+    ? trimTrailingSeparators(
+        normalizeForCompare(effectiveHome, platform),
+        platform
+      )
+    : '';
+
   if (platform === 'win32') {
     const parsed = path.win32.parse(norm);
     const normalizedRoot = trimTrailingSeparators(parsed.root, 'win32');
@@ -290,27 +312,19 @@ export function isBlockedPreviewAssetPath(
       return true;
     }
     for (const blockedDir of POSIX_BLOCKED_SYSTEM_DIRS) {
+      // When running as root in a Linux container (`homedir() === '/root'`),
+      // block exact `/root` (via the home check below) rather than blocking
+      // every workspace subdirectory under `/root/...`.
+      if (blockedDir === '/root' && normHome === '/root') {
+        continue;
+      }
       if (isWithinDirectory(norm, blockedDir, platform)) {
         return true;
       }
     }
   }
 
-  const effectiveHome =
-    typeof homeDir === 'string' && homeDir.trim().length > 0
-      ? homeDir
-      : (() => {
-          try {
-            return os.homedir();
-          } catch {
-            return '';
-          }
-        })();
   if (effectiveHome) {
-    const normHome = trimTrailingSeparators(
-      normalizeForCompare(effectiveHome, platform),
-      platform
-    );
     if (norm === normHome) {
       return true;
     }

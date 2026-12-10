@@ -69,6 +69,8 @@ impl HostCapabilityBroker {
             .clamp(100, 300_000);
         let mut command = Command::new(&runtime.executable_path);
         utils::process::configure_tokio_command_no_window(&mut command);
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .arg(operation)
             .arg("--json")

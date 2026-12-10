@@ -12,6 +12,10 @@ const { backendCall, backendListen, terminalInstances, webglAddonInstances } =
     terminalInstances: [] as Array<{
       emitData: (data: string) => void;
       write: ReturnType<typeof vi.fn>;
+      refresh: ReturnType<typeof vi.fn>;
+      scrollToBottom: ReturnType<typeof vi.fn>;
+      scrollToLine: ReturnType<typeof vi.fn>;
+      buffer: { active: { baseY: number; viewportY: number } };
     }>,
     webglAddonInstances: [] as Array<{
       onContextLoss: ReturnType<typeof vi.fn>;
@@ -26,6 +30,12 @@ vi.mock('@xterm/xterm', () => ({
       cols: 80,
       rows: 24,
       element: undefined as HTMLDivElement | undefined,
+      buffer: {
+        active: {
+          baseY: 0,
+          viewportY: 0,
+        },
+      },
       options: {
         fontFamily: 'monospace',
         theme: {},
@@ -37,6 +47,8 @@ vi.mock('@xterm/xterm', () => ({
       }),
       dispose: vi.fn(() => instance.element?.remove()),
       refresh: vi.fn(),
+      scrollToBottom: vi.fn(),
+      scrollToLine: vi.fn(),
       hasSelection: vi.fn(() => false),
       getSelection: vi.fn(() => ''),
       attachCustomKeyEventHandler: vi.fn(),
@@ -593,5 +605,103 @@ describe('useHostTerminal', () => {
 
     unmount();
     expect(secondAddon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves and restores xterm scroll position across isVisible true -> false -> true transitions', async () => {
+    backendCall.mockResolvedValue(undefined);
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        width: 800,
+        height: 600,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        left: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+
+    const { rerender, unmount } = render(<TerminalHarness isVisible={true} />);
+    const term = terminalInstances[0]!;
+
+    // Case 1: user is scrolled to the bottom (viewportY >= baseY)
+    term.buffer.active.baseY = 120;
+    term.buffer.active.viewportY = 120;
+    term.refresh.mockClear();
+
+    rerender(<TerminalHarness isVisible={false} />);
+    // Simulate Chromium resetting viewportY to 0 while hidden under display: none
+    term.buffer.active.viewportY = 0;
+
+    rerender(<TerminalHarness isVisible={true} />);
+    expect(term.scrollToBottom).toHaveBeenCalledTimes(1);
+    expect(term.scrollToLine).not.toHaveBeenCalled();
+    expect(term.refresh).toHaveBeenCalledWith(0, 23);
+
+    // Case 2: user scrolled up to an explicit line in history
+    term.scrollToBottom.mockClear();
+    term.refresh.mockClear();
+    term.buffer.active.baseY = 200;
+    term.buffer.active.viewportY = 42;
+
+    rerender(<TerminalHarness isVisible={false} />);
+    term.buffer.active.viewportY = 0;
+
+    rerender(<TerminalHarness isVisible={true} />);
+    expect(term.scrollToBottom).not.toHaveBeenCalled();
+    expect(term.scrollToLine).toHaveBeenCalledWith(42);
+    expect(term.refresh).toHaveBeenCalledWith(0, 23);
+
+    unmount();
+  });
+
+  it('does not attach WebglAddon onto a 0x0 container when becoming visible', async () => {
+    const { WebglAddon } = await import('@xterm/addon-webgl');
+    backendCall.mockResolvedValue(undefined);
+    let containerSize = { width: 800, height: 600 };
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        width: containerSize.width,
+        height: containerSize.height,
+        top: 0,
+        right: containerSize.width,
+        bottom: containerSize.height,
+        left: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+
+    const { rerender, unmount } = render(<TerminalHarness isVisible={true} />);
+    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(1);
+
+    rerender(<TerminalHarness isVisible={false} />);
+    expect(webglAddonInstances[0]!.dispose).toHaveBeenCalledTimes(1);
+
+    // Container is temporarily 0x0 (e.g. ancestor still display: none) when isVisible flips true
+    containerSize = { width: 0, height: 0 };
+    rerender(<TerminalHarness isVisible={true} />);
+    expect(vi.mocked(WebglAddon)).toHaveBeenCalledTimes(1);
+
+    unmount();
   });
 });

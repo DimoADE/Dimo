@@ -107,6 +107,7 @@ export interface ConversationItemErrorBoundaryProps {
   resetKey?: string | number | null;
   kind?: 'row' | 'markdown' | 'tool';
   dataIndex?: number;
+  measureElement?: (node: HTMLDivElement | null) => void;
 }
 
 interface ConversationItemErrorBoundaryState {
@@ -153,6 +154,7 @@ export class ConversationItemErrorBoundary extends Component<
       const rawText = this.props.fallbackText?.trim();
       return (
         <div
+          ref={this.props.measureElement}
           role="alert"
           data-index={this.props.dataIndex}
           data-testid="conversation-item-error-fallback"

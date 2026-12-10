@@ -552,7 +552,7 @@ impl AgentConnectionRunner {
         *char_accumulator = char_accumulator.saturating_add(estimated_chars);
 
         *self.active_prompt.lock().await = Some((session_id, prompt_id));
-        *self.last_activity.lock().await = Instant::now();
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
 
         let mut stream = match driver
             .send_prompt(
@@ -616,7 +616,7 @@ impl AgentConnectionRunner {
                         }
                         break;
                     };
-                    *self.last_activity.lock().await = Instant::now();
+                    *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                     if self
                         .handle_native_stream_event(
                             &driver,
@@ -683,11 +683,11 @@ impl AgentConnectionRunner {
                             self.has_running_terminal_for(session_id).await,
                         );
                     if blocked {
-                        *self.last_activity.lock().await = Instant::now();
+                        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                         turn_state.silence_waiting_emitted = false;
                         continue;
                     }
-                    let elapsed = self.last_activity.lock().await.elapsed();
+                    let elapsed = self.last_activity.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
                     if cancel_deadline.is_none()
                         && !turn_state.in_retry
                         && !turn_state.silence_waiting_emitted

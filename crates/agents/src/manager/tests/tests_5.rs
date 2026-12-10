@@ -104,7 +104,7 @@ async fn insert_dead_test_connection(
             capabilities: Arc::new(RwLock::new(AcpCapabilitySnapshot::default())),
             session_map,
             session_controls: Arc::new(RwLock::new(HashMap::new())),
-            last_activity: Arc::new(Mutex::new(Instant::now())),
+            last_activity: Arc::new(std::sync::Mutex::new(Instant::now())),
             active_prompt,
             pending_session_id: Arc::new(Mutex::new(None)),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),

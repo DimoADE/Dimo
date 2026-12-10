@@ -244,7 +244,7 @@ pub(in crate::manager) struct AcpClientBridge {
     pub(in crate::manager) stream_dedup: Arc<Mutex<HashMap<String, StreamDedupState>>>,
     // Shared idle-watchdog clock: every inbound ACP request/notification
     // refreshes it so an opt-in prompt watchdog only fires on true silence.
-    pub(in crate::manager) last_activity: Arc<Mutex<Instant>>,
+    pub(in crate::manager) last_activity: Arc<std::sync::Mutex<Instant>>,
     pub(in crate::manager) grok_subagent: Arc<Mutex<GrokSubagentTracker>>,
     pub(in crate::manager) grok_mcp: Arc<Mutex<GrokMcpTracker>>,
     pub(in crate::manager) edit_diff: Arc<Mutex<EditDiffTracker>>,
@@ -268,7 +268,7 @@ impl AcpClientBridge {
         pending_elicitations: Arc<Mutex<HashMap<String, PendingElicitation>>>,
         auto_approve_mode: Arc<Mutex<AgentAutoApproveMode>>,
         stream_dedup: Arc<Mutex<HashMap<String, StreamDedupState>>>,
-        last_activity: Arc<Mutex<Instant>>,
+        last_activity: Arc<std::sync::Mutex<Instant>>,
         grok_subagent: Arc<Mutex<GrokSubagentTracker>>,
         grok_mcp: Arc<Mutex<GrokMcpTracker>>,
         pending_session_id: Arc<Mutex<Option<AgentSessionId>>>,
@@ -370,7 +370,10 @@ impl AcpClientBridge {
     }
 
     pub(in crate::manager) async fn note_activity(&self) {
-        *self.last_activity.lock().await = Instant::now();
+        *self
+            .last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 
     pub(in crate::manager) async fn handle_agent_notification(

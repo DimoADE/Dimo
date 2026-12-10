@@ -48,6 +48,8 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
     new Set<(params: Record<string, unknown>) => void>()
   );
 
+  const PanelComponent = panelComponents[panelComponent];
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -88,7 +90,7 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
       observer?.disconnect();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [PanelComponent]);
 
   useEffect(() => {
     for (const listener of titleListenersRef.current) {
@@ -199,11 +201,10 @@ export const CanvasPanelNodeBody = memo(function CanvasPanelNodeBody({
     [panelParams, stableApis]
   );
 
-  const PanelComponent = panelComponents[panelComponent];
-
   if (!PanelComponent) {
     return (
       <div
+        ref={containerRef}
         className="flex h-full w-full items-center justify-center p-4 text-xs text-muted-foreground"
         data-testid={`canvas-panel-placeholder-${panelComponent}`}
       >

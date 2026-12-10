@@ -832,4 +832,210 @@ describe('registerIpcHandlers Host RPC proxy & bootstrap capabilities', () => {
     expect(capturedSignals[2]!.aborted).toBe(true);
     await expect(call3).resolves.toMatchObject({ ok: false, code: 'aborted' });
   });
+
+  it('allows set_app_icon from host-* and no-ops from desktop-toast, while enforcing ACLs on UPDATER_* and WINDOW_SET_ZOOM', async () => {
+    const mainSender = Object.assign(createFakeSender(300), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const settingsSender = Object.assign(createFakeSender(301), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const remoteSender = Object.assign(createFakeSender(302), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const toastSender = Object.assign(createFakeSender(303), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+    const webviewSender = Object.assign(
+      createFakeSender(304, { type: 'webview' }),
+      {
+        isDestroyed: () => false,
+        send: vi.fn(),
+        setZoomFactor: vi.fn(),
+      }
+    );
+    const unknownSender = Object.assign(createFakeSender(305), {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      setZoomFactor: vi.fn(),
+    });
+
+    const labels = new Map<unknown, string>([
+      [mainSender, 'main'],
+      [settingsSender, 'settings'],
+      [remoteSender, 'host-remote-1'],
+      [toastSender, 'desktop-toast'],
+      [webviewSender, 'main'],
+    ]);
+
+    const setAppIcon = vi.fn();
+    const setZoomFactor = vi.fn();
+    const updaterCheck = vi.fn(async () => null);
+    const updaterDownload = vi.fn(async () => undefined);
+    const updaterInstall = vi.fn(async () => undefined);
+    const updaterClose = vi.fn(async () => undefined);
+    const updaterRelaunch = vi.fn(async () => undefined);
+
+    registerIpcHandlers({
+      appVersion: '0.5.4',
+      windows: {
+        getLabelForWebContents: (wc: unknown) => labels.get(wc) ?? 'main',
+        getRegisteredLabelForWebContents: (wc: unknown) =>
+          labels.get(wc) ?? null,
+        getWindowForWebContents: () => undefined,
+        getAllowedAppOrigin: () => 'dimo://app',
+        isDeveloperModeEnabled: () => false,
+        isDevSession: () => false,
+        broadcastEvent: vi.fn(),
+        setZoomFactor,
+      },
+      sidecar: {
+        getConnectionOrNull: () => null,
+        getStatus: () => 'running',
+        getCachedCapabilities: () => null,
+        fetchCapabilities: vi.fn(),
+        proxyHostCommand: vi.fn(),
+      },
+      assetScope: new PreviewAssetScope(),
+      toast: {},
+      deeplinks: {},
+      chrome: { setAppIcon },
+      browser: {},
+      browserRpc: {},
+      updater: {
+        check: updaterCheck,
+        download: updaterDownload,
+        install: updaterInstall,
+        close: updaterClose,
+        relaunch: updaterRelaunch,
+      },
+      onExitRequested: vi.fn(async () => undefined),
+    } as unknown as IpcContext);
+
+    const shellInvoke = handleHandlers.get(IPC_CHANNELS.SHELL_INVOKE)!;
+    const updaterCheckHandler = handleHandlers.get(IPC_CHANNELS.UPDATER_CHECK)!;
+    const updaterDownloadHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_DOWNLOAD
+    )!;
+    const updaterInstallHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_INSTALL
+    )!;
+    const updaterCloseHandler = handleHandlers.get(IPC_CHANNELS.UPDATER_CLOSE)!;
+    const updaterRelaunchHandler = handleHandlers.get(
+      IPC_CHANNELS.UPDATER_RELAUNCH
+    )!;
+    const windowSetZoomHandler = handleHandlers.get(
+      IPC_CHANNELS.WINDOW_SET_ZOOM
+    )!;
+
+    // 1. set_app_icon succeeds from host-* and delegates callerLabel to chrome.setAppIcon
+    await expect(
+      shellInvoke(createInvokeEvent({ sender: remoteSender }), 'set_app_icon', {
+        style: 'lite',
+        theme: 'dark',
+      })
+    ).resolves.toBeNull();
+    expect(setAppIcon).toHaveBeenCalledWith('host-remote-1', 'lite', 'dark');
+
+    // desktop-toast calling set_app_icon (e.g. from <ThemeProvider>) safely no-ops without throwing
+    setAppIcon.mockClear();
+    await expect(
+      shellInvoke(createInvokeEvent({ sender: toastSender }), 'set_app_icon', {
+        style: 'default',
+        theme: 'dark',
+      })
+    ).resolves.toBeNull();
+    expect(setAppIcon).not.toHaveBeenCalled();
+
+    // 2. All five UPDATER_* handlers reject remote host-*, desktop-toast, and untrusted frames
+    const deniedUpdaterEvents = [
+      createInvokeEvent({ sender: remoteSender }),
+      createInvokeEvent({ sender: toastSender }),
+      createInvokeEvent({ sender: webviewSender }),
+      createInvokeEvent({ sender: unknownSender }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameParent: { url: 'dimo://app/' },
+      }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameUrl: 'https://evil.example/app',
+      }),
+      createInvokeEvent({ sender: mainSender, omitFrame: true }),
+    ];
+
+    for (const badEvent of deniedUpdaterEvents) {
+      await expect(
+        Promise.resolve().then(() => updaterCheckHandler(badEvent, {}))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterDownloadHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterInstallHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterCloseHandler(badEvent, 'tok-1'))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+      await expect(
+        Promise.resolve().then(() => updaterRelaunchHandler(badEvent))
+      ).rejects.toThrow(/restricted to trusted local windows/i);
+    }
+
+    expect(updaterCheck).not.toHaveBeenCalled();
+    expect(updaterDownload).not.toHaveBeenCalled();
+    expect(updaterInstall).not.toHaveBeenCalled();
+    expect(updaterClose).not.toHaveBeenCalled();
+    expect(updaterRelaunch).not.toHaveBeenCalled();
+
+    // Local main/settings windows succeed on all UPDATER_* handlers
+    const mainEv = createInvokeEvent({ sender: mainSender });
+    const settingsEv = createInvokeEvent({ sender: settingsSender });
+    await updaterCheckHandler(mainEv, { timeout: 1000 });
+    await updaterDownloadHandler(settingsEv, 'tok-1');
+    await updaterInstallHandler(mainEv, 'tok-1');
+    await updaterCloseHandler(mainEv, 'tok-1');
+    await updaterRelaunchHandler(mainEv);
+    expect(updaterCheck).toHaveBeenCalledTimes(1);
+    expect(updaterDownload).toHaveBeenCalledTimes(1);
+    expect(updaterInstall).toHaveBeenCalledTimes(1);
+    expect(updaterClose).toHaveBeenCalledTimes(1);
+    expect(updaterRelaunch).toHaveBeenCalledTimes(1);
+
+    // 3. WINDOW_SET_ZOOM rejects untrusted frames and desktop-toast, allows trusted app windows
+    const deniedZoomEvents = [
+      createInvokeEvent({ sender: toastSender }),
+      createInvokeEvent({ sender: webviewSender }),
+      createInvokeEvent({ sender: unknownSender }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameParent: { url: 'dimo://app/' },
+      }),
+      createInvokeEvent({
+        sender: mainSender,
+        frameUrl: 'https://evil.example/app',
+      }),
+      createInvokeEvent({ sender: mainSender, omitFrame: true }),
+    ];
+
+    for (const badEvent of deniedZoomEvents) {
+      await expect(
+        Promise.resolve().then(() => windowSetZoomHandler(badEvent, 1.25))
+      ).rejects.toThrow(/restricted to trusted desktop application windows/i);
+    }
+    expect(setZoomFactor).not.toHaveBeenCalled();
+
+    await windowSetZoomHandler(mainEv, 1.25);
+    await windowSetZoomHandler(createInvokeEvent({ sender: remoteSender }), 1.1);
+    expect(setZoomFactor).toHaveBeenCalledWith(1.25);
+    expect(setZoomFactor).toHaveBeenCalledWith(1.1);
+  });
 });

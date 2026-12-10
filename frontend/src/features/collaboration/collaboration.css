@@ -6197,6 +6197,8 @@ body.is-dragging-collaboration-member.is-drag-blocked * {
 }
 
 html[data-gpu-mode='software'] .bot-glass-capsule:not(.is-in-header),
+html.host-windows .bot-glass-capsule:not(.is-in-header),
+html.host-linux .bot-glass-capsule:not(.is-in-header),
 :where(.reduced-transparency) .bot-glass-capsule:not(.is-in-header) {
   background: var(--surface-dialog);
   backdrop-filter: none;

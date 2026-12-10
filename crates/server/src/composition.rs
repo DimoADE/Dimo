@@ -143,6 +143,7 @@ pub struct HeadlessServer {
     plugin_startup_task: Option<JoinHandle<()>>,
     backfill_task: Option<JoinHandle<()>>,
     wal_checkpoint_task: Option<JoinHandle<()>>,
+    host_background_tasks: Vec<JoinHandle<()>>,
     developer_link_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
     web_service_autostart_task: Option<JoinHandle<()>>,
     settings_watcher: Option<crate::desktop::settings_watcher::SettingsWatcherHandle>,
@@ -628,6 +629,10 @@ impl HeadlessServer {
             });
         }
 
+        let shutdown_notify = config
+            .shutdown_notify
+            .unwrap_or_else(|| Arc::new(Notify::new()));
+
         let host = crate::HostRuntime::build_with_outbox_policy(
             crate::HostRuntimeParts {
                 pool: pool.clone(),
@@ -656,9 +661,11 @@ impl HeadlessServer {
                 delegation_broker: Some(delegation_broker.clone()),
                 browser_service: Some(browser_service),
                 bots: Some(bots.clone()),
+                shutdown_notify: Some(Arc::clone(&shutdown_notify)),
             },
             config.allow_loopback_outbox_for_tests,
         );
+        let host_background_tasks = host.take_background_tasks();
         let initial_relay_url = if config.server.listen_addr.port() != 0 {
             Some(format!(
                 "http://127.0.0.1:{}",
@@ -776,9 +783,6 @@ impl HeadlessServer {
                 }
             })
         };
-        let shutdown_notify = config
-            .shutdown_notify
-            .unwrap_or_else(|| Arc::new(Notify::new()));
         let mut backfill_task = None;
         let mut web_service_autostart_task = None;
         let mut settings_watcher = None;
@@ -962,6 +966,7 @@ impl HeadlessServer {
             plugin_startup_task,
             backfill_task,
             wal_checkpoint_task: Some(wal_checkpoint_task),
+            host_background_tasks,
             developer_link_slot,
             web_service_autostart_task,
             settings_watcher,
@@ -1099,7 +1104,7 @@ impl HeadlessServer {
             handle.take_task()
         });
         let developer_link_task = self.developer_link_slot.lock().await.take();
-        let background_tasks: Vec<JoinHandle<()>> = [
+        let mut background_tasks: Vec<JoinHandle<()>> = [
             automation_task,
             connectivity_daemon_task,
             plugin_dev_task,
@@ -1121,6 +1126,7 @@ impl HeadlessServer {
         .into_iter()
         .flatten()
         .collect();
+        background_tasks.extend(std::mem::take(&mut self.host_background_tasks));
         for task in &background_tasks {
             task.abort();
         }
@@ -1167,12 +1173,16 @@ impl HeadlessServer {
 
         // 6. Close ReadPool BEFORE WAL truncation so idle read connections do not
         //    block `PRAGMA wal_checkpoint(TRUNCATE)`.
-        if tokio::time::timeout(Duration::from_secs(1), self.db.close_reader())
-            .await
-            .is_err()
-        {
-            tracing::warn!("timed out closing SQLite ReadPool before shutdown WAL checkpoint");
-        }
+        let reader_closed_cleanly =
+            match tokio::time::timeout(Duration::from_secs(1), self.db.close_reader()).await {
+                Ok(()) => true,
+                Err(_) => {
+                    tracing::warn!(
+                        "timed out closing SQLite ReadPool before shutdown WAL checkpoint"
+                    );
+                    false
+                }
+            };
         match tokio::time::timeout(
             Duration::from_secs(2),
             sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1211,18 +1221,33 @@ impl HeadlessServer {
             .join("pending.json")
             .is_file();
         if self.desktop_mode || has_pending_restore {
-            let _ = tokio::time::timeout(Duration::from_secs(2), self.pool.close()).await;
-            if has_pending_restore
-                && self.pool.is_closed()
-                && let Err(error) = crate::desktop::backup::apply_pending_backup_restore_async(
-                    self.data_dir.clone(),
-                )
-                .await
-            {
-                tracing::warn!(
-                    %error,
-                    "could not apply pending backup restore on shutdown; will retry on next startup"
-                );
+            let writer_closed_cleanly =
+                match tokio::time::timeout(Duration::from_secs(2), self.pool.close()).await {
+                    Ok(()) => true,
+                    Err(_) => {
+                        tracing::warn!("timed out closing SQLite WritePool during shutdown");
+                        false
+                    }
+                };
+            if has_pending_restore {
+                if reader_closed_cleanly && writer_closed_cleanly {
+                    if let Err(error) = crate::desktop::backup::apply_pending_backup_restore_async(
+                        self.data_dir.clone(),
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            %error,
+                            "could not apply pending backup restore on shutdown; will retry on next startup"
+                        );
+                    }
+                } else {
+                    tracing::warn!(
+                        reader_closed_cleanly,
+                        writer_closed_cleanly,
+                        "deferring pending backup restore to next startup because SQLite pools did not close cleanly"
+                    );
+                }
             }
         }
         result
@@ -1457,6 +1482,7 @@ async fn shutdown_plugin_control_plane(
 
 impl Drop for HeadlessServer {
     fn drop(&mut self) {
+        self.shutdown_notify.notify_waiters();
         self.bots.shutdown();
         self.settings_watcher.take();
         self.plugin_dev_server.take();
@@ -1483,6 +1509,7 @@ impl Drop for HeadlessServer {
         ]
         .into_iter()
         .flatten()
+        .chain(std::mem::take(&mut self.host_background_tasks))
         {
             task.abort();
         }

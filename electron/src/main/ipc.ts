@@ -83,6 +83,7 @@ const DESKTOP_TOAST_ALLOWED_SHELL_COMMANDS = new Set<string>([
   'desktop_toast_window_ready',
   'activate_desktop_toast',
   'hide_desktop_toast',
+  'set_app_icon',
 ]);
 
 const LOCAL_HOST_ONLY_SHELL_COMMANDS = new Set<string>([
@@ -92,7 +93,6 @@ const LOCAL_HOST_ONLY_SHELL_COMMANDS = new Set<string>([
   'take_pending_desktop_toast_activation',
   'take_pending_open_files',
   'update_tray_badge',
-  'set_app_icon',
   'electron_browser_attach',
   'electron_browser_detach',
   'electron_browser_capture_thumbnail',
@@ -469,15 +469,6 @@ export function registerIpcHandlers(context: IpcContext): void {
     // Window dragging in Electron is handled natively via CSS `-webkit-app-region: drag`.
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ZOOM, (event, scale: number) => {
-    if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) {
-      windows.setZoomFactor(scale);
-      if (!windows.getWindowForWebContents(event.sender)) {
-        event.sender.setZoomFactor(scale);
-      }
-    }
-  });
-
   const authorizedLocalPaths = new AuthorizedLocalPathRegistry();
 
   const assertTrustedDesktopAppSender = (
@@ -490,6 +481,27 @@ export function registerIpcHandlers(context: IpcContext): void {
       );
     }
   };
+
+  const assertTrustedLocalHostSender = (
+    event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
+    channelLabel: string
+  ): void => {
+    if (!isTrustedLocalHostSender(event, windows)) {
+      throw new Error(
+        `${channelLabel} is restricted to trusted local windows`
+      );
+    }
+  };
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ZOOM, (event, scale: number) => {
+    assertTrustedDesktopAppSender(event, 'Window zoom');
+    if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) {
+      windows.setZoomFactor(scale);
+      if (!windows.getWindowForWebContents(event.sender)) {
+        event.sender.setZoomFactor(scale);
+      }
+    }
+  });
 
   // Dialogs
   ipcMain.handle(
@@ -611,24 +623,31 @@ export function registerIpcHandlers(context: IpcContext): void {
   // Electron auto-updater handlers (electron-updater)
   ipcMain.handle(
     IPC_CHANNELS.UPDATER_CHECK,
-    (_event, options?: { timeout?: number }) => updater.check(options)
+    (event, options?: { timeout?: number }) => {
+      assertTrustedLocalHostSender(event, 'Updater check');
+      return updater.check(options);
+    }
   );
-  ipcMain.handle(
-    IPC_CHANNELS.UPDATER_DOWNLOAD,
-    (event, token: string) =>
-      updater.download(token, (payload) => {
-        if (!event.sender.isDestroyed()) {
-          event.sender.send(IPC_CHANNELS.UPDATER_DOWNLOAD_EVENT, payload);
-        }
-      })
-  );
-  ipcMain.handle(IPC_CHANNELS.UPDATER_INSTALL, (_event, token: string) =>
-    updater.install(token)
-  );
-  ipcMain.handle(IPC_CHANNELS.UPDATER_CLOSE, (_event, token: string) =>
-    updater.close(token)
-  );
-  ipcMain.handle(IPC_CHANNELS.UPDATER_RELAUNCH, () => updater.relaunch());
+  ipcMain.handle(IPC_CHANNELS.UPDATER_DOWNLOAD, (event, token: string) => {
+    assertTrustedLocalHostSender(event, 'Updater download');
+    return updater.download(token, (payload) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send(IPC_CHANNELS.UPDATER_DOWNLOAD_EVENT, payload);
+      }
+    });
+  });
+  ipcMain.handle(IPC_CHANNELS.UPDATER_INSTALL, (event, token: string) => {
+    assertTrustedLocalHostSender(event, 'Updater install');
+    return updater.install(token);
+  });
+  ipcMain.handle(IPC_CHANNELS.UPDATER_CLOSE, (event, token: string) => {
+    assertTrustedLocalHostSender(event, 'Updater close');
+    return updater.close(token);
+  });
+  ipcMain.handle(IPC_CHANNELS.UPDATER_RELAUNCH, (event) => {
+    assertTrustedLocalHostSender(event, 'Updater relaunch');
+    return updater.relaunch();
+  });
 
   // Shell & migrated desktop command dispatcher
   ipcMain.handle(
@@ -905,6 +924,9 @@ export function registerIpcHandlers(context: IpcContext): void {
           return null;
         }
         case 'set_app_icon': {
+          if (callerLabel === 'desktop-toast') {
+            return null;
+          }
           const style = typeof args?.style === 'string' ? args.style : 'default';
           const theme = typeof args?.theme === 'string' ? args.theme : 'light';
           chrome.setAppIcon(callerLabel, style, theme);

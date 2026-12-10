@@ -146,9 +146,17 @@ export interface DesktopUpdaterManagerOptions {
    * IPC response reaches the renderer before its window is destroyed.
    */
   deferInstall?: boolean;
+  /**
+   * Post-`quitAndInstall` watchdog duration in milliseconds. If Electron is
+   * still alive after `beforeQuitForUpdate()` tore down windows and
+   * `quitAndInstall()` silently failed to quit, the watchdog logs an error and
+   * exits deterministically. Set <= 0 to disable. Defaults to 15000ms.
+   */
+  installExitWatchdogMs?: number;
 }
 
 const DEFAULT_CHECK_TIMEOUT_MS = 15_000;
+const DEFAULT_INSTALL_EXIT_WATCHDOG_MS = 15_000;
 
 export function normalizeReleaseNotes(
   raw: UpdaterUpdateInfo['releaseNotes']
@@ -331,6 +339,9 @@ export class DesktopUpdaterManager {
   private readonly pending = new Map<string, PendingUpdateSession>();
   private updater: AutoUpdaterLike | null = null;
   private installStarted = false;
+  private postTeardownExitHandled = false;
+  private installExitWatchdogTimer: NodeJS.Timeout | null = null;
+  private willQuitListener: (() => void) | null = null;
 
   constructor(options: DesktopUpdaterManagerOptions) {
     this.options = options;
@@ -382,6 +393,10 @@ export class DesktopUpdaterManager {
       // Native Squirrel.Mac / NSIS errors are emitted on the autoUpdater
       // EventEmitter; attach a listener so they never crash the main process.
       instance.on('error', (error: unknown) => {
+        if (this.installStarted) {
+          this.handlePostTeardownError(error, 'install', true);
+          return;
+        }
         this.logger.error('[electron:updater] autoUpdater error:', error);
       });
       this.updater = instance;
@@ -543,11 +558,59 @@ export class DesktopUpdaterManager {
     }
   }
 
+  private clearInstallExitWatchdog(): void {
+    if (this.installExitWatchdogTimer) {
+      clearTimeout(this.installExitWatchdogTimer);
+      this.installExitWatchdogTimer = null;
+    }
+    if (this.willQuitListener) {
+      if (typeof app?.removeListener === 'function') {
+        app.removeListener('will-quit', this.willQuitListener);
+      }
+      this.willQuitListener = null;
+    }
+  }
+
+  private armInstallExitWatchdog(version: string): void {
+    const watchdogMs =
+      typeof this.options.installExitWatchdogMs === 'number'
+        ? this.options.installExitWatchdogMs
+        : DEFAULT_INSTALL_EXIT_WATCHDOG_MS;
+    if (!Number.isFinite(watchdogMs) || watchdogMs <= 0) {
+      return;
+    }
+    this.clearInstallExitWatchdog();
+    const onWillQuit = () => {
+      this.clearInstallExitWatchdog();
+    };
+    this.willQuitListener = onWillQuit;
+    if (typeof app?.once === 'function') {
+      app.once('will-quit', onWillQuit);
+    }
+    const timer = setTimeout(() => {
+      this.clearInstallExitWatchdog();
+      if (this.postTeardownExitHandled || !this.installStarted) {
+        return;
+      }
+      const timeoutError = new Error(
+        `quitAndInstall for version ${version} did not exit within ${watchdogMs}ms`
+      );
+      this.handlePostTeardownError(timeoutError, 'install', true);
+    }, watchdogMs);
+    timer.unref?.();
+    this.installExitWatchdogTimer = timer;
+  }
+
   private handlePostTeardownError(
     error: unknown,
     phase: 'install' | 'relaunch',
     teardownStarted: boolean
   ): void {
+    if (this.postTeardownExitHandled) {
+      return;
+    }
+    this.postTeardownExitHandled = true;
+    this.clearInstallExitWatchdog();
     this.installStarted = false;
     this.logger.error(`[electron:updater] ${phase} failed:`, error);
     try {
@@ -577,6 +640,7 @@ export class DesktopUpdaterManager {
     }
 
     this.installStarted = true;
+    this.postTeardownExitHandled = false;
     this.pending.delete(token);
     const updater = this.getUpdater();
 
@@ -589,6 +653,9 @@ export class DesktopUpdaterManager {
           `[electron:updater] installing version ${session.version} via quitAndInstall`
         );
         updater.quitAndInstall(false, true);
+        if (this.installStarted && !this.postTeardownExitHandled) {
+          this.armInstallExitWatchdog(session.version);
+        }
       } catch (error) {
         this.handlePostTeardownError(error, 'install', teardownStarted);
         if (!this.options.deferInstall) {
@@ -640,6 +707,7 @@ export class DesktopUpdaterManager {
       return;
     }
     this.installStarted = true;
+    this.postTeardownExitHandled = false;
 
     const runRelaunch = async () => {
       let teardownStarted = false;

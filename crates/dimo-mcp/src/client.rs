@@ -35,6 +35,7 @@ pub(crate) fn shared_http_client() -> std::io::Result<&'static reqwest::Client> 
 fn timeout_for_broker_message(message: &BrokerMessage) -> Duration {
     match message {
         BrokerMessage::Ask(_) | BrokerMessage::RequestSecret(_) => LONG_WAIT_HTTP_TIMEOUT,
+        BrokerMessage::Collaborate(req) if req.name == "request_approval" => LONG_WAIT_HTTP_TIMEOUT,
         BrokerMessage::Status(req) => match req.wait_ms {
             None => DEFAULT_HTTP_TIMEOUT,
             Some(0) => LONG_WAIT_HTTP_TIMEOUT,
@@ -53,12 +54,16 @@ fn timeout_for_broker_message(message: &BrokerMessage) -> Duration {
 }
 
 fn timeout_for_mcp_tool(tool_name: &str, arguments: &serde_json::Value) -> Duration {
-    let is_long_wait = tool_name == "task_wait"
-        || (tool_name == "delegate_task"
-            && arguments
-                .get("mode")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|mode| mode.eq_ignore_ascii_case("sync")));
+    let is_long_wait = matches!(
+        tool_name,
+        "thread_wait" | "project_clone" | "worker_dispatch" | "worker_batch_dispatch"
+    ) || (tool_name == "delegate_task"
+        && arguments
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|mode| {
+                matches!(mode.to_ascii_lowercase().as_str(), "wait" | "sync")
+            }));
     if !is_long_wait {
         return DEFAULT_HTTP_TIMEOUT;
     }
@@ -66,11 +71,13 @@ fn timeout_for_mcp_tool(tool_name: &str, arguments: &serde_json::Value) -> Durat
         .get("wait_ms")
         .or_else(|| arguments.get("timeout_ms"))
         .and_then(serde_json::Value::as_u64)
+        .filter(|&ms| ms > 0)
         .map(Duration::from_millis)
         .or_else(|| {
             arguments
                 .get("timeout_seconds")
                 .and_then(serde_json::Value::as_u64)
+                .filter(|&secs| secs > 0)
                 .map(Duration::from_secs)
         });
     explicit_wait
@@ -538,7 +545,7 @@ async fn open_pipe(
 
 #[cfg(test)]
 mod tests {
-    use delegation_proto::{BrokerAskRequest, BrokerStatusRequest};
+    use delegation_proto::{BrokerAskRequest, BrokerCollaborateRequest, BrokerStatusRequest};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -565,6 +572,22 @@ mod tests {
                 questions: serde_json::json!([]),
             })),
             LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Collaborate(BrokerCollaborateRequest {
+                token: "t".into(),
+                name: "request_approval".into(),
+                arguments: serde_json::json!({}),
+            })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_broker_message(&BrokerMessage::Collaborate(BrokerCollaborateRequest {
+                token: "t".into(),
+                name: "list_spaces".into(),
+                arguments: serde_json::json!({}),
+            })),
+            DEFAULT_HTTP_TIMEOUT
         );
         assert_eq!(
             timeout_for_broker_message(&BrokerMessage::Status(BrokerStatusRequest {
@@ -595,8 +618,27 @@ mod tests {
             DEFAULT_HTTP_TIMEOUT
         );
         assert_eq!(
-            timeout_for_mcp_tool("task_wait", &serde_json::json!({})),
+            timeout_for_mcp_tool("thread_list", &serde_json::json!({})),
+            DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("thread_wait", &serde_json::json!({})),
             LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("thread_wait", &serde_json::json!({ "timeout_ms": 60_000 })),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "wait" })),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool(
+                "delegate_task",
+                &serde_json::json!({ "mode": "WAIT", "timeout_ms": 120_000 })
+            ),
+            Duration::from_secs(150)
         );
         assert_eq!(
             timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "sync" })),
@@ -605,6 +647,18 @@ mod tests {
         assert_eq!(
             timeout_for_mcp_tool("delegate_task", &serde_json::json!({ "mode": "async" })),
             DEFAULT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("project_clone", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("worker_dispatch", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
+        );
+        assert_eq!(
+            timeout_for_mcp_tool("worker_batch_dispatch", &serde_json::json!({})),
+            LONG_WAIT_HTTP_TIMEOUT
         );
     }
 

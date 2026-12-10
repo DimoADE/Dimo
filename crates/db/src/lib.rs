@@ -1056,7 +1056,7 @@ mod tests {
             .await
             .expect("open read pool");
 
-        #[cfg(target_pointer_width = "64")]
+        #[cfg(all(target_pointer_width = "64", not(windows)))]
         {
             let write_mmap: i64 = sqlx::query_scalar("PRAGMA mmap_size")
                 .fetch_one(&write_pool)
@@ -1069,17 +1069,107 @@ mod tests {
             assert_eq!(
                 write_mmap,
                 256 * 1024 * 1024,
-                "write pool mmap_size must be 256 MiB on 64-bit targets"
+                "write pool mmap_size must be 256 MiB on 64-bit non-Windows targets"
             );
             assert_eq!(
                 read_mmap,
                 256 * 1024 * 1024,
-                "read pool mmap_size must be 256 MiB on 64-bit targets"
+                "read pool mmap_size must be 256 MiB on 64-bit non-Windows targets"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let write_mmap: i64 = sqlx::query_scalar("PRAGMA mmap_size")
+                .fetch_one(&write_pool)
+                .await
+                .expect("query write mmap_size");
+            let read_mmap: i64 = sqlx::query_scalar("PRAGMA mmap_size")
+                .fetch_one(&read_pool)
+                .await
+                .expect("query read mmap_size");
+            assert_eq!(
+                write_mmap, 0,
+                "write pool mmap_size must be 0 on Windows NTFS"
+            );
+            assert_eq!(
+                read_mmap, 0,
+                "read pool mmap_size must be 0 on Windows NTFS"
             );
         }
 
         read_pool.close().await;
         write_pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn close_reader_allows_wal_checkpoint_truncate_without_busy() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let db = super::DBService::new_at(temp.path())
+            .await
+            .expect("open file-backed DBService");
+
+        // Write WAL frames through WritePool.
+        for idx in 0..16 {
+            sqlx::query(
+                "INSERT INTO conversation_fts (conversation_id, row_id, role, text)
+                 VALUES (?1, ?2, 'assistant', ?3)",
+            )
+            .bind(format!("conv-{idx}"))
+            .bind(format!("row-{idx}"))
+            .bind("wal checkpoint truncate verification payload ".repeat(16))
+            .execute(db.writer().as_pool())
+            .await
+            .expect("write WAL rows");
+        }
+
+        // Actively exercise ReadPool and confirm an open read snapshot blocks TRUNCATE.
+        let mut reader_tx = db.reader().as_pool().begin().await.expect("begin read tx");
+        let seen_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
+            .fetch_one(&mut *reader_tx)
+            .await
+            .expect("read count on ReadPool");
+        assert_eq!(seen_rows, 16);
+
+        let (busy_while_reading, _, _): (i64, i64, i64) =
+            sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(db.writer().as_pool())
+                .await
+                .expect("wal_checkpoint while reader active");
+        assert_ne!(
+            busy_while_reading, 0,
+            "active ReadPool snapshot should block TRUNCATE checkpoint"
+        );
+        reader_tx.rollback().await.expect("end read tx");
+
+        // Run one more pooled read so ReadPool holds live idle connections, then close it.
+        let count_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
+            .fetch_one(db.reader().as_pool())
+            .await
+            .expect("pooled read");
+        assert_eq!(count_after, 16);
+
+        db.close_reader().await;
+
+        let (busy, log, checkpointed): (i64, i64, i64) =
+            sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(db.writer().as_pool())
+                .await
+                .expect("wal_checkpoint(TRUNCATE) after close_reader");
+        assert_eq!(
+            busy, 0,
+            "wal_checkpoint(TRUNCATE) must report busy == 0 after close_reader()"
+        );
+        assert_eq!(
+            log, checkpointed,
+            "all WAL frames must be checkpointed after close_reader()"
+        );
+
+        let wal_path = temp.path().join("db.sqlite-wal");
+        let wal_len = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "db.sqlite-wal must be truncated to 0 bytes");
+
+        db.writer().as_pool().close().await;
     }
 }
 
@@ -1180,8 +1270,14 @@ impl CommitVisibilityFence {
 }
 
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: &str = "16777216"; // 16 MiB
-#[cfg(target_pointer_width = "64")]
+// Memory-mapped I/O accelerates reads on 64-bit Unix, but on Windows NTFS any
+// active `MapViewOfFile` handle (including idle `ReadPool` connections) blocks
+// `SetEndOfFile` truncation during `VACUUM` and `PRAGMA incremental_vacuum`.
+// Explicitly keep `mmap_size = 0` on Windows.
+#[cfg(all(target_pointer_width = "64", not(windows)))]
 const SQLITE_MMAP_SIZE_BYTES: &str = "268435456"; // 256 MiB
+#[cfg(windows)]
+const SQLITE_MMAP_SIZE_BYTES: &str = "0";
 
 fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
     // WAL lets readers (git-status polls, conversation detail) run concurrently
@@ -1199,7 +1295,7 @@ fn sqlite_write_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .pragma("temp_store", "MEMORY")
         .pragma("journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)
         .pragma("wal_autocheckpoint", "1000");
-    #[cfg(target_pointer_width = "64")]
+    #[cfg(any(target_pointer_width = "64", windows))]
     let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
     options
 }
@@ -1213,7 +1309,7 @@ fn sqlite_read_connect_options(database_path: &Path) -> SqliteConnectOptions {
         .pragma("cache_size", "-16000")
         .pragma("temp_store", "MEMORY")
         .pragma("query_only", "ON");
-    #[cfg(target_pointer_width = "64")]
+    #[cfg(any(target_pointer_width = "64", windows))]
     let options = options.pragma("mmap_size", SQLITE_MMAP_SIZE_BYTES);
     options
 }
