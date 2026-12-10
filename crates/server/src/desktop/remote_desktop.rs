@@ -21,10 +21,15 @@ use crate::host::connectivity::e2ee_client::{
 pub const HOST_CLIENT_ROUTE_CHANGED: &str = "host-client-route-changed";
 
 const WS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const WS_PONG_DEADLINE: Duration = Duration::from_secs(45);
 const FAILOVER_TRIGGER_FAILURES: u32 = 2;
 const FAILOVER_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const WS_INITIAL_BACKOFF_MS: u64 = 500;
 const WS_MAX_BACKOFF_MS: u64 = 8_000;
+
+fn pong_deadline_exceeded(last_activity: tokio::time::Instant, now: tokio::time::Instant) -> bool {
+    now.saturating_duration_since(last_activity) >= WS_PONG_DEADLINE
+}
 
 fn websocket_keepalive_ticker() -> tokio::time::Interval {
     let mut ticker = tokio::time::interval_at(
@@ -376,8 +381,7 @@ impl RemoteDesktopRegistry {
             profiles: Arc::new(RwLock::new(HashMap::new())),
             subscription_owners: Arc::new(RwLock::new(HashMap::new())),
             events: Arc::new(StdRwLock::new(None)),
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
+            client: crate::http_client::configured_client_builder()
                 .timeout(Duration::from_secs(60))
                 .build()
                 .map_err(internal)?,
@@ -1019,6 +1023,7 @@ async fn try_failover_route(
                 .await
                 .ok()?;
             if !resp.status().is_success() {
+                crate::http_client::drain_response_body(resp).await;
                 return None;
             }
             let body = resp.json::<FailoverHealthBody>().await.ok()?;
@@ -1252,6 +1257,7 @@ async fn run_multiplexed_ws_loop(
         }
 
         let mut keepalive = websocket_keepalive_ticker();
+        let mut last_pong = tokio::time::Instant::now();
         let mut auth_revoked = false;
 
         loop {
@@ -1307,6 +1313,11 @@ async fn run_multiplexed_ws_loop(
                     }
                 }
                 _ = keepalive.tick() => {
+                    if pong_deadline_exceeded(last_pong, tokio::time::Instant::now()) {
+                        tracing::warn!("remote desktop multiplexed WS pong deadline exceeded; reconnecting");
+                        let _ = stream.close(None).await;
+                        break;
+                    }
                     if stream.send(Message::Ping(Vec::new().into())).await.is_err() {
                         break;
                     }
@@ -1317,12 +1328,16 @@ async fn run_multiplexed_ws_loop(
                     match frame {
                         Message::Close(_) => break,
                         Message::Ping(payload) => {
+                            last_pong = tokio::time::Instant::now();
                             if stream.send(Message::Pong(payload)).await.is_err() {
                                 break;
                             }
                         }
-                        Message::Pong(_) => {}
+                        Message::Pong(_) => {
+                            last_pong = tokio::time::Instant::now();
+                        }
                         Message::Text(text) => {
+                            last_pong = tokio::time::Instant::now();
                             let Some(plain) = decode_ws_frame(e2ee.as_ref(), &text) else {
                                 continue;
                             };
@@ -2384,6 +2399,15 @@ mod tests {
         assert!(err.to_string().contains("E2EE"), "got: {err}");
 
         task.abort();
+    }
+
+    #[test]
+    fn pong_deadline_triggers_at_45_seconds() {
+        use std::time::Duration;
+        let base = tokio::time::Instant::now();
+        assert!(!super::pong_deadline_exceeded(base, base + Duration::from_secs(44)));
+        assert!(super::pong_deadline_exceeded(base, base + Duration::from_secs(45)));
+        assert!(super::pong_deadline_exceeded(base, base + Duration::from_secs(90)));
     }
 }
 

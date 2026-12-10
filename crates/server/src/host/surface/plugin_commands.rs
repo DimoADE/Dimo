@@ -457,14 +457,15 @@ fn verify_optional_archive_digest(
 }
 
 async fn download_surface_marketplace_archive(url: &str) -> Result<PathBuf, ApplicationError> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    let response = crate::http_client::shared_http_client()
+        .get(url)
         .timeout(std::time::Duration::from_secs(30))
-        .user_agent("Dimo")
-        .build()
+        .header(reqwest::header::USER_AGENT, "Dimo")
+        .send()
+        .await
         .map_err(internal_error)?;
-    let response = client.get(url).send().await.map_err(internal_error)?;
     if !response.status().is_success() {
+        crate::http_client::drain_response_body(response).await;
         return Err(ApplicationError::not_found(url.to_owned()));
     }
     let bytes = response.bytes().await.map_err(internal_error)?;

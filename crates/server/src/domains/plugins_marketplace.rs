@@ -997,17 +997,15 @@ pub(super) fn plugin_control_item_with_quarantine(
 pub(super) async fn download_marketplace_archive(
     url: &str,
 ) -> Result<std::path::PathBuf, ApplicationError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|error| ApplicationError::internal(error.to_string()))?;
-    let response = client
+    let response = crate::http_client::shared_http_client()
         .get(url)
+        .timeout(std::time::Duration::from_secs(60))
         .header("user-agent", "Dimo")
         .send()
         .await
         .map_err(|error| ApplicationError::internal(error.to_string()))?;
     if !response.status().is_success() {
+        crate::http_client::drain_response_body(response).await;
         return Err(ApplicationError::not_found(url.to_owned()));
     }
     let bytes = response

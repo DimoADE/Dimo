@@ -191,8 +191,11 @@ pub async fn distill_member_memory(
 }
 
 /// Run [`distill_member_memory`] every `interval` with the installed or default distiller.
-pub fn spawn_memory_distiller(pool: SqlitePool, interval: std::time::Duration) {
-    spawn_memory_distiller_with(pool, fact_distiller(), interval);
+pub fn spawn_memory_distiller(
+    pool: SqlitePool,
+    interval: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    spawn_memory_distiller_with(pool, fact_distiller(), interval)
 }
 
 /// Run [`distill_member_memory`] every `interval` with an explicit `distiller`.
@@ -200,7 +203,7 @@ pub fn spawn_memory_distiller_with(
     pool: SqlitePool,
     distiller: Arc<dyn FactDistiller>,
     interval: std::time::Duration,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let period = if interval.is_zero() {
             std::time::Duration::from_secs(120)
@@ -215,7 +218,7 @@ pub fn spawn_memory_distiller_with(
                 tracing::warn!(%error, "member memory distillation failed");
             }
         }
-    });
+    })
 }
 
 // ---------------------------------------------------------------------------

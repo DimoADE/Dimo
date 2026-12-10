@@ -410,10 +410,10 @@ impl SshHostRuntime {
         Self {
             store_path,
             store_lock: Mutex::new(()),
-            client: reqwest::Client::builder()
+            client: crate::http_client::configured_streaming_client_builder()
                 .connect_timeout(Duration::from_secs(15))
                 .build()
-                .expect("ssh host http client"),
+                .unwrap_or_else(|_| crate::http_client::shared_http_client().clone()),
             sessions: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
             job_cancels: Mutex::new(HashMap::new()),

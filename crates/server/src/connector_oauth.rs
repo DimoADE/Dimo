@@ -7,7 +7,10 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -58,9 +61,27 @@ pub const PREFERRED_OAUTH_LOOPBACK_PORT: u16 = 43821;
 pub const HOST_GOOGLE_CLIENT_VAULT_KEY: &str = "bot_v2.host_google_oauth_client";
 const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
 const OAUTH_SESSION_TTL_SECS: i64 = 15 * 60;
+const OAUTH_IDLE_TTL: Duration = Duration::from_secs(OAUTH_SESSION_TTL_SECS as u64);
+const OAUTH_POST_CALLBACK_GRACE: Duration = Duration::from_secs(2);
+const MAX_OAUTH_SESSIONS: usize = 256;
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const TOKEN_REFRESH_SKEW_SECS: i64 = 60;
 const DIMO_USER_AGENT: &str = "Dimo-Connector-Runtime/1.0";
+
+static SHARED_OAUTH_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    crate::http_client::configured_client_builder()
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .user_agent(DIMO_USER_AGENT)
+        .build()
+        .unwrap_or_else(|_| crate::http_client::shared_http_client().clone())
+});
+
+struct LoopbackOAuthServer {
+    redirect_uri: String,
+    generation: u64,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    last_activity: tokio::time::Instant,
+}
 
 /// Stored JSON schema inside Host [`CredentialVault`] for built-in provider accounts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,27 +153,47 @@ pub struct ConnectorOAuthManager {
     http_client: reqwest::Client,
     sessions: Arc<AsyncRwLock<HashMap<String, PendingOAuthSession>>>,
     state_to_session: Arc<AsyncRwLock<HashMap<String, String>>>,
-    loopback_redirect_uri: Arc<AsyncMutex<Option<String>>>,
+    loopback_server: Arc<AsyncMutex<Option<LoopbackOAuthServer>>>,
+    loopback_generation: Arc<AtomicU64>,
+    idle_ttl: Duration,
+    post_callback_grace: Duration,
     offer_cleanup: Arc<std::sync::RwLock<Option<OfferCleanupHook>>>,
     google_oauth_complete: Arc<std::sync::RwLock<Option<GoogleOAuthCompleteHook>>>,
 }
 
 impl ConnectorOAuthManager {
     pub fn new(connectors: Arc<DefaultBotConnectorService>) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let http_client = reqwest::Client::builder()
-            .timeout(OAUTH_HTTP_TIMEOUT)
-            .user_agent(DIMO_USER_AGENT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             connectors,
-            http_client,
+            http_client: SHARED_OAUTH_HTTP_CLIENT.clone(),
             sessions: Arc::new(AsyncRwLock::new(HashMap::new())),
             state_to_session: Arc::new(AsyncRwLock::new(HashMap::new())),
-            loopback_redirect_uri: Arc::new(AsyncMutex::new(None)),
+            loopback_server: Arc::new(AsyncMutex::new(None)),
+            loopback_generation: Arc::new(AtomicU64::new(0)),
+            idle_ttl: OAUTH_IDLE_TTL,
+            post_callback_grace: OAUTH_POST_CALLBACK_GRACE,
             offer_cleanup: Arc::new(std::sync::RwLock::new(None)),
             google_oauth_complete: Arc::new(std::sync::RwLock::new(None)),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_timeouts_for_tests(mut self, idle_ttl: Duration, post_callback_grace: Duration) -> Self {
+        self.idle_ttl = idle_ttl;
+        self.post_callback_grace = post_callback_grace;
+        self
+    }
+
+    pub async fn is_loopback_server_running(&self) -> bool {
+        self.loopback_server.lock().await.is_some()
+    }
+
+    pub async fn shutdown_loopback_server(&self) {
+        let existing = self.loopback_server.lock().await.take();
+        if let Some(mut server) = existing
+            && let Some(tx) = server.shutdown_tx.take()
+        {
+            let _ = tx.send(());
         }
     }
 
@@ -176,11 +217,13 @@ impl ConnectorOAuthManager {
         }
     }
 
-    /// Ensures the loopback OAuth callback server is running and returns its `redirect_uri`.
+    /// Ensures the on-demand loopback OAuth callback server is running and returns its `redirect_uri`.
+    /// The listener automatically shuts down once all active OAuth flows finish or expire.
     pub async fn ensure_redirect_uri(&self) -> BotResult<String> {
-        let mut guard = self.loopback_redirect_uri.lock().await;
-        if let Some(uri) = guard.clone() {
-            return Ok(uri);
+        let mut guard = self.loopback_server.lock().await;
+        if let Some(ref mut running) = *guard {
+            running.last_activity = tokio::time::Instant::now();
+            return Ok(running.redirect_uri.clone());
         }
 
         let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_OAUTH_LOOPBACK_PORT)).await {
@@ -195,18 +238,120 @@ impl ConnectorOAuthManager {
             BotError::Internal(anyhow::anyhow!("failed to inspect OAuth loopback port: {err}"))
         })?;
         let redirect_uri = format!("http://127.0.0.1:{}{OAUTH_CALLBACK_PATH}", addr.port());
+        let generation = self.loopback_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
         let router = Router::new()
             .route(OAUTH_CALLBACK_PATH, get(handle_oauth_callback))
             .with_state(self.clone());
+        let server_slot = Arc::clone(&self.loopback_server);
         tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, router).await {
+            let serve_result = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+            if let Err(err) = serve_result {
                 tracing::warn!(%err, "connector OAuth loopback listener stopped");
+            }
+            let mut slot = server_slot.lock().await;
+            if slot.as_ref().is_some_and(|s| s.generation == generation) {
+                *slot = None;
             }
         });
 
-        *guard = Some(redirect_uri.clone());
+        *guard = Some(LoopbackOAuthServer {
+            redirect_uri: redirect_uri.clone(),
+            generation,
+            shutdown_tx: Some(shutdown_tx),
+            last_activity: tokio::time::Instant::now(),
+        });
+        drop(guard);
+
+        self.spawn_idle_watchdog(generation);
         Ok(redirect_uri)
+    }
+
+    fn spawn_idle_watchdog(&self, generation: u64) {
+        let manager = self.clone();
+        let idle_ttl = self.idle_ttl;
+        tokio::spawn(async move {
+            let poll_interval = (idle_ttl / 4)
+                .max(Duration::from_millis(25))
+                .min(Duration::from_secs(30));
+            loop {
+                tokio::time::sleep(poll_interval).await;
+                manager.expire_stale_pending_states().await;
+                let has_pending_loopback = !manager.state_to_session.read().await.is_empty();
+                let mut guard = manager.loopback_server.lock().await;
+                let Some(ref mut running) = *guard else {
+                    break;
+                };
+                if running.generation != generation {
+                    break;
+                }
+                if !has_pending_loopback && running.last_activity.elapsed() >= idle_ttl {
+                    if let Some(tx) = running.shutdown_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    *guard = None;
+                    tracing::debug!(generation, "shut down idle connector OAuth loopback listener");
+                    break;
+                }
+            }
+        });
+    }
+
+    async fn expire_stale_pending_states(&self) {
+        let now = Utc::now();
+        let expired_states: Vec<String> = {
+            let mut sessions = self.sessions.write().await;
+            let mut states = Vec::new();
+            for session in sessions.values_mut() {
+                if session.status == ConnectorOAuthSessionStatus::Pending && now > session.expires_at
+                {
+                    session.status = ConnectorOAuthSessionStatus::Expired;
+                    session.error =
+                        Some("Authorization timed out. Please try again.".to_string());
+                    states.push(session.state_token.clone());
+                }
+            }
+            states
+        };
+        if !expired_states.is_empty() {
+            let mut map = self.state_to_session.write().await;
+            for state in expired_states {
+                map.remove(&state);
+            }
+        }
+    }
+
+    async fn touch_loopback_activity(&self) {
+        if let Some(ref mut running) = *self.loopback_server.lock().await {
+            running.last_activity = tokio::time::Instant::now();
+        }
+    }
+
+    fn schedule_post_callback_shutdown_check(&self) {
+        let manager = self.clone();
+        let grace = self.post_callback_grace;
+        tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            manager.expire_stale_pending_states().await;
+            if !manager.state_to_session.read().await.is_empty() {
+                return;
+            }
+            let mut guard = manager.loopback_server.lock().await;
+            if let Some(ref mut running) = *guard
+                && running.last_activity.elapsed() >= grace
+            {
+                if let Some(tx) = running.shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+                *guard = None;
+                tracing::debug!("shut down connector OAuth loopback listener after flow completion");
+            }
+        });
     }
 
     /// Starts an OAuth 2.0 Authorization Code + PKCE (`S256`) session for a built-in provider.
@@ -303,6 +448,7 @@ impl ConnectorOAuthManager {
         };
 
         self.prune_expired_sessions().await;
+        self.touch_loopback_activity().await;
         self.sessions
             .write()
             .await
@@ -392,6 +538,7 @@ impl ConnectorOAuthManager {
         };
 
         self.prune_expired_sessions().await;
+        self.touch_loopback_activity().await;
         self.sessions
             .write()
             .await
@@ -953,19 +1100,41 @@ impl ConnectorOAuthManager {
     async fn prune_expired_sessions(&self) {
         let cutoff = Utc::now() - ChronoDuration::minutes(30);
         let mut sessions = self.sessions.write().await;
-        let removed_states: Vec<String> = sessions
+        let mut removed_states: Vec<String> = sessions
             .values()
             .filter(|s| s.expires_at < cutoff)
             .map(|s| s.state_token.clone())
             .collect();
         sessions.retain(|_, s| s.expires_at >= cutoff);
-        drop(sessions);
-        if !removed_states.is_empty() {
-            let mut map = self.state_to_session.write().await;
-            for st in removed_states {
-                map.remove(&st);
+        if sessions.len() >= MAX_OAUTH_SESSIONS {
+            let mut candidates: Vec<(String, String, bool, DateTime<Utc>)> = sessions
+                .iter()
+                .map(|(id, s)| {
+                    (
+                        id.clone(),
+                        s.state_token.clone(),
+                        s.status == ConnectorOAuthSessionStatus::Pending,
+                        s.expires_at,
+                    )
+                })
+                .collect();
+            // Evict completed/failed/expired sessions before pending ones, oldest first.
+            candidates.sort_by_key(|(_, _, is_pending, expires_at)| (*is_pending, *expires_at));
+            let remove_count = sessions
+                .len()
+                .saturating_sub(MAX_OAUTH_SESSIONS.saturating_sub(1));
+            for (id, state_token, _, _) in candidates.into_iter().take(remove_count) {
+                sessions.remove(&id);
+                removed_states.push(state_token);
             }
         }
+        let live_session_ids: BTreeSet<String> = sessions.keys().cloned().collect();
+        drop(sessions);
+        let mut map = self.state_to_session.write().await;
+        for st in removed_states {
+            map.remove(&st);
+        }
+        map.retain(|_, session_id| live_session_ids.contains(session_id));
     }
 }
 
@@ -981,9 +1150,11 @@ async fn handle_oauth_callback(
     State(manager): State<ConnectorOAuthManager>,
     Query(query): Query<CallbackQuery>,
 ) -> impl IntoResponse {
+    manager.touch_loopback_activity().await;
     let (status, message, ok) = manager
         .complete_callback(query.state, query.code, query.error, query.error_description)
         .await;
+    manager.schedule_post_callback_shutdown_check();
     (status, Html(render_callback_html(&message, ok)))
 }
 
@@ -1699,6 +1870,7 @@ pub async fn probe_google_services_readiness(
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
+                    crate::http_client::drain_response_body(resp).await;
                     GoogleServiceReadiness {
                         service: service.to_string(),
                         state: GoogleServiceReadinessState::Ready,
@@ -1889,5 +2061,119 @@ mod tests {
         assert!(gh_scopes.iter().any(|s| s == "repo"));
         assert!(gh_scopes.iter().any(|s| s == "workflow"));
         assert!(gh_url.starts_with("https://github.com/login/oauth/authorize"));
+    }
+
+    async fn build_test_oauth_manager(
+        idle_ttl: Duration,
+        post_callback_grace: Duration,
+    ) -> ConnectorOAuthManager {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite memory pool");
+        db::models::bot_v2::ensure_bot_v2_schema(&pool)
+            .await
+            .expect("bot_v2 schema");
+        let connectors = Arc::new(DefaultBotConnectorService::new(
+            pool,
+            Arc::new(services::vault::MemoryVault::new()),
+        ));
+        ConnectorOAuthManager::new(connectors)
+            .with_timeouts_for_tests(idle_ttl, post_callback_grace)
+    }
+
+    #[tokio::test]
+    async fn on_demand_oauth_server_shuts_down_after_callback_and_on_idle_expiry() {
+        let manager =
+            build_test_oauth_manager(Duration::from_millis(200), Duration::from_millis(60)).await;
+        assert!(
+            !manager.is_loopback_server_running().await,
+            "OAuth loopback server must not bind before a flow starts"
+        );
+
+        let started = manager
+            .start_oauth(ConnectorOAuthStartRequest {
+                bot_id: "bot-1".to_string(),
+                provider: "github".to_string(),
+                client_id: "test-client".to_string(),
+                client_secret: None,
+                selected_services: vec!["repo_read".to_string()],
+                inheritable_by_workers: Some(false),
+                offer_id: None,
+                custom_redirect_uri: None,
+            })
+            .await
+            .expect("start oauth");
+        assert!(manager.is_loopback_server_running().await);
+
+        let parsed = Url::parse(&started.authorize_url).expect("authorize url");
+        let state = parsed
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .expect("state query param");
+
+        // Trigger callback with error=access_denied so the session settles cleanly without external HTTP.
+        let callback_url = format!("{}?state={state}&error=access_denied", started.redirect_uri);
+        let resp = crate::http_client::shared_loopback_http_client()
+            .get(&callback_url)
+            .send()
+            .await
+            .expect("callback request");
+        assert!(resp.status().is_success());
+        crate::http_client::drain_response_body(resp).await;
+
+        // Wait for post-callback graceful shutdown.
+        for _ in 0..40 {
+            if !manager.is_loopback_server_running().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !manager.is_loopback_server_running().await,
+            "OAuth loopback server should shut down cleanly after all flows finish"
+        );
+
+        // Starting again via ensure_redirect_uri without a flow should shut down after idle_ttl.
+        let _uri = manager.ensure_redirect_uri().await.expect("rebind on demand");
+        assert!(manager.is_loopback_server_running().await);
+        for _ in 0..40 {
+            if !manager.is_loopback_server_running().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !manager.is_loopback_server_running().await,
+            "idle OAuth loopback server should shut down after idle TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_session_maps_stay_bounded() {
+        let manager =
+            build_test_oauth_manager(Duration::from_secs(60), Duration::from_secs(60)).await;
+        for idx in 0..(MAX_OAUTH_SESSIONS + 24) {
+            let _ = manager
+                .start_oauth(ConnectorOAuthStartRequest {
+                    bot_id: format!("bot-{idx}"),
+                    provider: "github".to_string(),
+                    client_id: "test-client".to_string(),
+                    client_secret: None,
+                    selected_services: vec!["repo_read".to_string()],
+                    inheritable_by_workers: Some(false),
+                    offer_id: None,
+                    custom_redirect_uri: Some("http://127.0.0.1:9/callback".to_string()),
+                })
+                .await
+                .expect("start oauth");
+        }
+        assert!(
+            manager.sessions.read().await.len() <= MAX_OAUTH_SESSIONS,
+            "sessions map exceeded cap"
+        );
+        assert!(
+            manager.state_to_session.read().await.len() <= MAX_OAUTH_SESSIONS,
+            "state_to_session map exceeded cap"
+        );
     }
 }

@@ -1,30 +1,14 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::get,
 };
 use plugins::{PluginActivation, PluginControlPlane};
 use remote_protocol::{ErrorCode, ErrorEnvelope, OperationId};
-
-pub async fn start_plugin_artifact_http(plugins: Arc<PluginControlPlane>) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    plugins::set_artifact_origin(format!("http://{address}"));
-    let router = Router::new()
-        .route("/{plugin_id}/{*path}", get(serve_loopback_plugin_artifact))
-        .with_state(plugins);
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
-            tracing::warn!(%error, "Plugin artifact server stopped");
-        }
-    });
-    Ok(())
-}
 
 /// Authenticates `/api/v1/plugin-artifacts/{plugin_id}/{*path}` requests using
 /// either `Authorization: Bearer <token>` or a `?token=<token>` query parameter
@@ -113,22 +97,13 @@ pub async fn serve_runtime_plugin_artifact<R>(
     };
     // Do NOT attach `Access-Control-Allow-Origin: *` here: the outer
     // `enforce_origin` middleware in `runtime.rs` applies origin-checked CORS.
-    serve_plugin_artifact_inner(&plugins, &plugin_id, &path, false).await
-}
-
-async fn serve_loopback_plugin_artifact(
-    State(plugins): State<Arc<PluginControlPlane>>,
-    Path((plugin_id, path)): Path<(String, String)>,
-) -> Response {
-    // Dedicated 127.0.0.1 loopback server used by desktop module federation.
-    serve_plugin_artifact_inner(&plugins, &plugin_id, &path, true).await
+    serve_plugin_artifact_inner(&plugins, &plugin_id, &path).await
 }
 
 async fn serve_plugin_artifact_inner(
     plugins: &PluginControlPlane,
     plugin_id: &str,
     path: &str,
-    allow_wildcard_cors: bool,
 ) -> Response {
     let Ok(Some(plugin)) = plugins.plugin(plugin_id).await else {
         return StatusCode::NOT_FOUND.into_response();
@@ -143,21 +118,14 @@ async fn serve_plugin_artifact_inner(
         return StatusCode::NOT_FOUND.into_response();
     };
     let content_type = content_type_for_path(path);
-    let mut response = (
+    (
         [
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-cache"),
         ],
         bytes,
     )
-        .into_response();
-    if allow_wildcard_cors {
-        response.headers_mut().insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            axum::http::HeaderValue::from_static("*"),
-        );
-    }
-    response
+        .into_response()
 }
 
 fn content_type_for_path(path: &str) -> &'static str {

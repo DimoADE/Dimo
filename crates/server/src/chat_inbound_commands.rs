@@ -22,7 +22,8 @@ use uuid::Uuid;
 use super::{
     InboundImMessage, InboundImRouteOutcome, agent_bridge, connection_states, folder_bridge,
     is_sender_authorized, load_store, normalize_sender_base, route_inbound_im_message,
-    selected_conversation, session_bridge, value_to_id,
+    selected_conversation, session_bridge, set_agent_bridge_entry, set_folder_bridge_entry,
+    set_session_bridge_entry, value_to_id,
 };
 use crate::chat_notify::ImPlatform;
 
@@ -790,12 +791,7 @@ async fn select_conversation(
                 .await
                 {
                     Ok(Some(found)) => {
-                        if let Ok(mut bridge) = session_bridge().lock() {
-                            bridge.insert(
-                                (channel_id.to_string(), sender_id.to_string()),
-                                found.id.to_string(),
-                            );
-                        }
+                        set_session_bridge_entry(channel_id, sender_id, found.id.to_string());
                         return format!(
                             "selected {} · {}",
                             found.title.clone().unwrap_or_else(|| "untitled".into()),
@@ -811,12 +807,7 @@ async fn select_conversation(
             return format!("index out of range; {count} conversations");
         }
     };
-    if let Ok(mut bridge) = session_bridge().lock() {
-        bridge.insert(
-            (channel_id.to_string(), sender_id.to_string()),
-            row.id.to_string(),
-        );
-    }
+    set_session_bridge_entry(channel_id, sender_id, row.id.to_string());
     format!(
         "selected {} · {}",
         row.title.clone().unwrap_or_else(|| "untitled".into()),
@@ -946,9 +937,7 @@ async fn select_folder(
     let Some(project) = resolve_project(&projects, args) else {
         return CommandReply::text(format!("usage: {prefix} folder <n|name>"));
     };
-    if let Ok(mut bridge) = folder_bridge().lock() {
-        bridge.insert((channel_id.to_string(), sender_id.to_string()), project.0);
-    }
+    set_folder_bridge_entry(channel_id, sender_id, project.0);
     CommandReply::text(format!("selected project {}", project.1))
 }
 
@@ -1070,12 +1059,7 @@ async fn select_agent(
     if agents::AgentId::parse(&agent_id).is_err() {
         return CommandReply::text(format!("invalid agent id: {agent_id}"));
     }
-    if let Ok(mut bridge) = agent_bridge().lock() {
-        bridge.insert(
-            (channel_id.to_string(), sender_id.to_string()),
-            agent_id.clone(),
-        );
-    }
+    set_agent_bridge_entry(channel_id, sender_id, agent_id.clone());
     CommandReply::text(format!("selected agent {agent_id}"))
 }
 
@@ -1221,12 +1205,7 @@ async fn send_task(
         .bind(conversation_id)
         .execute(pool)
         .await;
-        if let Ok(mut bridge) = session_bridge().lock() {
-            bridge.insert(
-                (channel_id.to_string(), sender_id.to_string()),
-                conversation_id.to_string(),
-            );
-        }
+        set_session_bridge_entry(channel_id, sender_id, conversation_id.to_string());
         let created_event = ConversationEvent::ConversationCreated {
             title: Some(title.clone()),
         };
@@ -1272,12 +1251,13 @@ async fn send_task(
             {
                 Ok(thread_id) => {
                     let scoped = format!("{sender_id}:topic:{thread_id}");
-                    if let Ok(mut bridge) = session_bridge().lock()
-                        && let Some(value) = bridge
+                    let existing = session_bridge().lock().ok().and_then(|bridge| {
+                        bridge
                             .get(&(channel_id.to_string(), sender_id.to_string()))
                             .cloned()
-                    {
-                        bridge.insert((channel_id.to_string(), scoped), value);
+                    });
+                    if let Some(value) = existing {
+                        set_session_bridge_entry(channel_id, &scoped, value);
                     }
                     reply_thread = Some(thread_id.to_string());
                 }

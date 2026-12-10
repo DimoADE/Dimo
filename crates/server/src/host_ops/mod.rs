@@ -39,122 +39,142 @@ use workspaces::{derive_workspace_seed_title, map_workspace_git_error};
 use crate::domains::{ServerApplicationDomains, internal_error};
 
 impl ServerApplicationDomains {
-    pub(crate) async fn host_ops(
-        &self,
+    pub(crate) fn host_ops<'a>(
+        &'a self,
         command: DomainCommand,
         args: Value,
-    ) -> Result<Value, ApplicationError> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Value, ApplicationError>> + Send + 'a>,
+    > {
         match command {
-            DomainCommand::ProjectGet => self.get_project(args).await,
-            DomainCommand::ProjectCreate => self.create_project(args).await,
-            DomainCommand::ProjectUpdate => self.update_project(args).await,
-            DomainCommand::ProjectDelete => self.delete_project(args).await,
-            DomainCommand::ProjectSearchFiles => self.search_project_files(args).await,
-            DomainCommand::ProjectAddRepository => self.add_project_repository(args).await,
-            DomainCommand::ProjectDeleteRepository => self.delete_project_repository(args).await,
-            DomainCommand::ProjectPreviewImport => self.preview_project_import(args).await,
-            DomainCommand::ProjectHide => self.hide_project(args).await,
-            DomainCommand::ProjectSetParent => self.set_project_parent(args).await,
-            DomainCommand::ProjectInitGit => self.init_project_git(args).await,
-            DomainCommand::ProjectGitChildren => self.get_project_git_children(args).await,
-            DomainCommand::ProjectLinksList => self.get_project_links(args).await,
-            DomainCommand::ProjectLinkAdd => self.add_project_link(args).await,
-            DomainCommand::ProjectLinkRemove => self.remove_project_link(args).await,
-            DomainCommand::ProjectLinksBatchSet => self.set_project_links(args).await,
-            DomainCommand::RepoList => self.list_repos().await,
-            DomainCommand::RepoGet => self.get_repo(args).await,
-            DomainCommand::RepoRegister => self.register_repo(args).await,
-            DomainCommand::RepoRecent => self.recent_repos().await,
-            DomainCommand::RepoInit => self.init_repo(args).await,
-            DomainCommand::RepoCheckPath => self.check_repo_path(args).await,
-            DomainCommand::RepoClone => self.clone_repo(args).await,
-            DomainCommand::RepoWorktrees => self.repo_worktrees(args).await,
-            DomainCommand::RepoBranchDiffs => self.repo_branch_diffs(args).await,
-            DomainCommand::RepoWorktreeDiffs => self.repo_worktree_diffs(args).await,
-            DomainCommand::RepoGitStatus => self.repo_git_status(args).await,
-            DomainCommand::RepoFileDiffs => self.repo_file_diffs(args).await,
-            DomainCommand::RepoStageFile => self.repo_stage_file(args).await,
-            DomainCommand::RepoUnstageFile => self.repo_unstage_file(args).await,
-            DomainCommand::RepoRevertFile => self.repo_revert_file(args).await,
-            DomainCommand::RepoStageAll => self.repo_stage_all(args).await,
-            DomainCommand::RepoRevertAll => self.repo_revert_all(args).await,
-            DomainCommand::RepoCommit => self.repo_commit(args).await,
-            DomainCommand::RepoGitLog => self.repo_git_log(args).await,
-            DomainCommand::RepoCheckoutBranch => self.repo_checkout_branch(args).await,
-            DomainCommand::RepoCreateBranch => self.repo_create_branch(args).await,
-            DomainCommand::RepoDeleteBranch => self.repo_delete_branch(args).await,
-            DomainCommand::WorkspaceList => self.list_workspaces(args).await,
-            DomainCommand::WorkspaceListByProject => self.list_workspaces_by_project(args).await,
-            DomainCommand::WorkspaceGet => self.get_workspace(args).await,
-            DomainCommand::WorkspaceCount => self.count_workspaces().await,
-            DomainCommand::WorkspaceRepos => self.workspace_repos(args).await,
-            DomainCommand::WorkspacePreflightBundle => self.preflight_workspace_bundle(args).await,
-            DomainCommand::WorkspaceAddLinkedRepo => self.add_workspace_linked_repo(args).await,
-            DomainCommand::WorkspaceRepoStatuses => self.get_workspace_repo_statuses(args).await,
-            DomainCommand::WorkspaceBundleDelete => self.delete_workspace_bundle(args).await,
-            DomainCommand::WorkspaceGitStatus => self.workspace_git_status(args).await,
-            DomainCommand::WorkspaceStageFile => self.workspace_stage_file(args).await,
-            DomainCommand::WorkspaceStageAll => self.workspace_stage_all(args).await,
-            DomainCommand::WorkspaceUnstageFile => self.workspace_unstage_file(args).await,
-            DomainCommand::WorkspaceRevertFile => self.workspace_revert_file(args).await,
-            DomainCommand::WorkspaceRevertAll => self.workspace_revert_all(args).await,
-            DomainCommand::WorkspaceFileDiffs => self.workspace_file_diffs(args).await,
-            DomainCommand::WorkspaceCommit => self.workspace_commit(args).await,
-            DomainCommand::WorkspaceGitLog => self.workspace_git_log(args).await,
-            DomainCommand::WorkspaceCommitDetail => self.workspace_commit_detail(args).await,
-            DomainCommand::WorkspaceCheckoutBranch => self.workspace_checkout_branch(args).await,
-            DomainCommand::WorkspaceCreateBranch => self.workspace_create_branch(args).await,
-            DomainCommand::WorkspaceDeleteBranch => self.workspace_delete_branch(args).await,
-            DomainCommand::SessionList => self.list_sessions(args).await,
-            DomainCommand::SessionSummaries => self.session_summaries(args).await,
-            DomainCommand::SessionGet => self.get_session(args).await,
-            DomainCommand::SessionCreate => self.create_session(args).await,
-            DomainCommand::SessionCreateProjectRoot => self.create_project_root_session(args).await,
-            DomainCommand::SessionCreateProject => self.create_project_session(args).await,
-            DomainCommand::SessionEnsureWorkspace => self.ensure_project_workspace(args).await,
-            DomainCommand::SessionRename => self.rename_session(args).await,
-            DomainCommand::SessionUpdateWorkspace => self.update_session_workspace(args).await,
-            DomainCommand::SessionUpdateStatus => self.update_session_status(args).await,
-            DomainCommand::SessionMarkViewed => self.mark_session_viewed(args).await,
-            DomainCommand::SessionSetPinned => self.set_session_pinned(args).await,
-            DomainCommand::SessionDelete => self.delete_session(args).await,
+            DomainCommand::ProjectGet => Box::pin(self.get_project(args)),
+            DomainCommand::ProjectCreate => Box::pin(self.create_project(args)),
+            DomainCommand::ProjectUpdate => Box::pin(self.update_project(args)),
+            DomainCommand::ProjectDelete => Box::pin(self.delete_project(args)),
+            DomainCommand::ProjectSearchFiles => Box::pin(self.search_project_files(args)),
+            DomainCommand::ProjectAddRepository => Box::pin(self.add_project_repository(args)),
+            DomainCommand::ProjectDeleteRepository => {
+                Box::pin(self.delete_project_repository(args))
+            }
+            DomainCommand::ProjectPreviewImport => Box::pin(self.preview_project_import(args)),
+            DomainCommand::ProjectHide => Box::pin(self.hide_project(args)),
+            DomainCommand::ProjectSetParent => Box::pin(self.set_project_parent(args)),
+            DomainCommand::ProjectInitGit => Box::pin(self.init_project_git(args)),
+            DomainCommand::ProjectGitChildren => Box::pin(self.get_project_git_children(args)),
+            DomainCommand::ProjectLinksList => Box::pin(self.get_project_links(args)),
+            DomainCommand::ProjectLinkAdd => Box::pin(self.add_project_link(args)),
+            DomainCommand::ProjectLinkRemove => Box::pin(self.remove_project_link(args)),
+            DomainCommand::ProjectLinksBatchSet => Box::pin(self.set_project_links(args)),
+            DomainCommand::RepoList => Box::pin(self.list_repos()),
+            DomainCommand::RepoGet => Box::pin(self.get_repo(args)),
+            DomainCommand::RepoRegister => Box::pin(self.register_repo(args)),
+            DomainCommand::RepoRecent => Box::pin(self.recent_repos()),
+            DomainCommand::RepoInit => Box::pin(self.init_repo(args)),
+            DomainCommand::RepoCheckPath => Box::pin(self.check_repo_path(args)),
+            DomainCommand::RepoClone => Box::pin(self.clone_repo(args)),
+            DomainCommand::RepoWorktrees => Box::pin(self.repo_worktrees(args)),
+            DomainCommand::RepoBranchDiffs => Box::pin(self.repo_branch_diffs(args)),
+            DomainCommand::RepoWorktreeDiffs => Box::pin(self.repo_worktree_diffs(args)),
+            DomainCommand::RepoGitStatus => Box::pin(self.repo_git_status(args)),
+            DomainCommand::RepoFileDiffs => Box::pin(self.repo_file_diffs(args)),
+            DomainCommand::RepoStageFile => Box::pin(self.repo_stage_file(args)),
+            DomainCommand::RepoUnstageFile => Box::pin(self.repo_unstage_file(args)),
+            DomainCommand::RepoRevertFile => Box::pin(self.repo_revert_file(args)),
+            DomainCommand::RepoStageAll => Box::pin(self.repo_stage_all(args)),
+            DomainCommand::RepoRevertAll => Box::pin(self.repo_revert_all(args)),
+            DomainCommand::RepoCommit => Box::pin(self.repo_commit(args)),
+            DomainCommand::RepoGitLog => Box::pin(self.repo_git_log(args)),
+            DomainCommand::RepoCheckoutBranch => Box::pin(self.repo_checkout_branch(args)),
+            DomainCommand::RepoCreateBranch => Box::pin(self.repo_create_branch(args)),
+            DomainCommand::RepoDeleteBranch => Box::pin(self.repo_delete_branch(args)),
+            DomainCommand::WorkspaceList => Box::pin(self.list_workspaces(args)),
+            DomainCommand::WorkspaceListByProject => {
+                Box::pin(self.list_workspaces_by_project(args))
+            }
+            DomainCommand::WorkspaceGet => Box::pin(self.get_workspace(args)),
+            DomainCommand::WorkspaceCount => Box::pin(self.count_workspaces()),
+            DomainCommand::WorkspaceRepos => Box::pin(self.workspace_repos(args)),
+            DomainCommand::WorkspacePreflightBundle => {
+                Box::pin(self.preflight_workspace_bundle(args))
+            }
+            DomainCommand::WorkspaceAddLinkedRepo => {
+                Box::pin(self.add_workspace_linked_repo(args))
+            }
+            DomainCommand::WorkspaceRepoStatuses => {
+                Box::pin(self.get_workspace_repo_statuses(args))
+            }
+            DomainCommand::WorkspaceBundleDelete => Box::pin(self.delete_workspace_bundle(args)),
+            DomainCommand::WorkspaceGitStatus => Box::pin(self.workspace_git_status(args)),
+            DomainCommand::WorkspaceStageFile => Box::pin(self.workspace_stage_file(args)),
+            DomainCommand::WorkspaceStageAll => Box::pin(self.workspace_stage_all(args)),
+            DomainCommand::WorkspaceUnstageFile => Box::pin(self.workspace_unstage_file(args)),
+            DomainCommand::WorkspaceRevertFile => Box::pin(self.workspace_revert_file(args)),
+            DomainCommand::WorkspaceRevertAll => Box::pin(self.workspace_revert_all(args)),
+            DomainCommand::WorkspaceFileDiffs => Box::pin(self.workspace_file_diffs(args)),
+            DomainCommand::WorkspaceCommit => Box::pin(self.workspace_commit(args)),
+            DomainCommand::WorkspaceGitLog => Box::pin(self.workspace_git_log(args)),
+            DomainCommand::WorkspaceCommitDetail => Box::pin(self.workspace_commit_detail(args)),
+            DomainCommand::WorkspaceCheckoutBranch => {
+                Box::pin(self.workspace_checkout_branch(args))
+            }
+            DomainCommand::WorkspaceCreateBranch => Box::pin(self.workspace_create_branch(args)),
+            DomainCommand::WorkspaceDeleteBranch => Box::pin(self.workspace_delete_branch(args)),
+            DomainCommand::SessionList => Box::pin(self.list_sessions(args)),
+            DomainCommand::SessionSummaries => Box::pin(self.session_summaries(args)),
+            DomainCommand::SessionGet => Box::pin(self.get_session(args)),
+            DomainCommand::SessionCreate => Box::pin(self.create_session(args)),
+            DomainCommand::SessionCreateProjectRoot => {
+                Box::pin(self.create_project_root_session(args))
+            }
+            DomainCommand::SessionCreateProject => Box::pin(self.create_project_session(args)),
+            DomainCommand::SessionEnsureWorkspace => Box::pin(self.ensure_project_workspace(args)),
+            DomainCommand::SessionRename => Box::pin(self.rename_session(args)),
+            DomainCommand::SessionUpdateWorkspace => Box::pin(self.update_session_workspace(args)),
+            DomainCommand::SessionUpdateStatus => Box::pin(self.update_session_status(args)),
+            DomainCommand::SessionMarkViewed => Box::pin(self.mark_session_viewed(args)),
+            DomainCommand::SessionSetPinned => Box::pin(self.set_session_pinned(args)),
+            DomainCommand::SessionDelete => Box::pin(self.delete_session(args)),
             DomainCommand::SessionExtraDirectoriesList => {
-                self.get_session_extra_directories(args).await
+                Box::pin(self.get_session_extra_directories(args))
             }
-            DomainCommand::SessionExtraDirectoryAdd => self.add_session_extra_directory(args).await,
+            DomainCommand::SessionExtraDirectoryAdd => {
+                Box::pin(self.add_session_extra_directory(args))
+            }
             DomainCommand::SessionExtraDirectoryRemove => {
-                self.remove_session_extra_directory(args).await
+                Box::pin(self.remove_session_extra_directory(args))
             }
-            DomainCommand::FileTree => self.file_tree(args).await,
-            DomainCommand::FileRead => self.read_file(args).await,
-            DomainCommand::FileSave => self.save_file(args).await,
-            DomainCommand::FileWriteSshHostFiles => self.write_ssh_host_files(args).await,
-            DomainCommand::FileDelete => self.delete_file(args).await,
-            DomainCommand::FileTrash => self.trash_item(args).await,
-            DomainCommand::FileListChildren => self.list_directory_children(args).await,
-            DomainCommand::FileReadTruncated => self.read_file_truncated(args).await,
-            DomainCommand::FileCopy => self.copy_item(args).await,
-            DomainCommand::FileMove => self.move_item(args).await,
-            DomainCommand::FileCreateDirectory => self.create_directory(args).await,
-            DomainCommand::FileSearchText => self.search_workspace_text(args).await,
-            DomainCommand::FileListDirectory => self.list_directory(args).await,
-            DomainCommand::FileListGitRepos => self.list_git_repos(args).await,
-            DomainCommand::FileAtHead => self.file_at_head(args).await,
-            DomainCommand::TerminalCreate => self.create_terminal(args).await,
-            DomainCommand::TerminalWrite => self.write_terminal(args).await,
-            DomainCommand::TerminalResize => self.resize_terminal(args).await,
-            DomainCommand::TerminalClose => self.close_terminal(args).await,
-            DomainCommand::TerminalAttach => self.attach_terminal(args).await,
-            DomainCommand::TerminalSnapshot => self.snapshot_terminal(args).await,
-            DomainCommand::AgentManagementDetail => self.agent_management_detail(args).await,
+            DomainCommand::FileTree => Box::pin(self.file_tree(args)),
+            DomainCommand::FileRead => Box::pin(self.read_file(args)),
+            DomainCommand::FileSave => Box::pin(self.save_file(args)),
+            DomainCommand::FileWriteSshHostFiles => Box::pin(self.write_ssh_host_files(args)),
+            DomainCommand::FileDelete => Box::pin(self.delete_file(args)),
+            DomainCommand::FileTrash => Box::pin(self.trash_item(args)),
+            DomainCommand::FileListChildren => Box::pin(self.list_directory_children(args)),
+            DomainCommand::FileReadTruncated => Box::pin(self.read_file_truncated(args)),
+            DomainCommand::FileCopy => Box::pin(self.copy_item(args)),
+            DomainCommand::FileMove => Box::pin(self.move_item(args)),
+            DomainCommand::FileCreateDirectory => Box::pin(self.create_directory(args)),
+            DomainCommand::FileSearchText => Box::pin(self.search_workspace_text(args)),
+            DomainCommand::FileListDirectory => Box::pin(self.list_directory(args)),
+            DomainCommand::FileListGitRepos => Box::pin(self.list_git_repos(args)),
+            DomainCommand::FileAtHead => Box::pin(self.file_at_head(args)),
+            DomainCommand::TerminalCreate => Box::pin(self.create_terminal(args)),
+            DomainCommand::TerminalWrite => Box::pin(self.write_terminal(args)),
+            DomainCommand::TerminalResize => Box::pin(self.resize_terminal(args)),
+            DomainCommand::TerminalClose => Box::pin(self.close_terminal(args)),
+            DomainCommand::TerminalAttach => Box::pin(self.attach_terminal(args)),
+            DomainCommand::TerminalSnapshot => Box::pin(self.snapshot_terminal(args)),
+            DomainCommand::AgentManagementDetail => Box::pin(self.agent_management_detail(args)),
             DomainCommand::AgentManagementSetEnabled => {
-                self.agent_management_set_enabled(args).await
+                Box::pin(self.agent_management_set_enabled(args))
             }
-            DomainCommand::AgentManagementRefresh => self.agent_management_refresh().await,
-            other => Err(ApplicationError::not_found(format!(
-                "command `{}` is not registered",
-                other.as_str()
-            ))),
+            DomainCommand::AgentManagementRefresh => Box::pin(self.agent_management_refresh()),
+            other => Box::pin(async move {
+                Err(ApplicationError::not_found(format!(
+                    "command `{}` is not registered",
+                    other.as_str()
+                )))
+            }),
         }
     }
 }

@@ -43,10 +43,11 @@ fn main() -> ExitCode {
         CapturedStartupTokens::default()
     };
 
-    // Match the desktop Host: debug command futures exceed Tokio's default stack.
+    // Boxed command dispatch keeps async frames compact; 4 MiB safely accommodates
+    // debug builds on Windows without reserving 16 MiB per worker thread.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(16 * 1024 * 1024)
+        .thread_stack_size(4 * 1024 * 1024)
         .build()
         .expect("could not initialize Host runtime")
         .block_on(run_command(parsed, startup_tokens))

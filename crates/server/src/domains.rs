@@ -317,7 +317,7 @@ impl ServerApplicationDomains {
             | DomainCommand::FrontendPreferencesUpdate
             | DomainCommand::ProjectWorktreeSettingsGet
             | DomainCommand::ProjectWorktreeSettingsUpdate
-            | DomainCommand::ReadBinaryAsset => Box::pin(self.product_command(command, args)),
+            | DomainCommand::ReadBinaryAsset => self.product_command(command, args),
             DomainCommand::SubscribeDiffStream
             | DomainCommand::SubscribeConversationStream
             | DomainCommand::SubscribeExecutionProcessesStream
@@ -493,7 +493,7 @@ impl ServerApplicationDomains {
             other if crate::host::catalog::handles(other) => {
                 Box::pin(crate::host::catalog::dispatch(self, other, args))
             }
-            other => Box::pin(self.host_ops(other, args)),
+            other => self.host_ops(other, args),
         }
     }
 

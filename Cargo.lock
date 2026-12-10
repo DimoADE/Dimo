@@ -3646,6 +3646,7 @@ dependencies = [
  "notify-debouncer-full",
  "reqwest",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",

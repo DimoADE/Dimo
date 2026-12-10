@@ -19,115 +19,127 @@ impl ServerApplicationDomains {
         WorkspaceHostStore::new(self.db_service())
     }
 
-    pub(crate) async fn product_command(
-        &self,
+    pub(crate) fn product_command<'a>(
+        &'a self,
         command: DomainCommand,
         args: Value,
-    ) -> Result<Value, ApplicationError> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Value, ApplicationError>> + Send + 'a>,
+    > {
         match command {
-            DomainCommand::WorkspaceCreate => self.create_workspace(args).await,
-            DomainCommand::WorkspaceUpdate => self.update_workspace(args).await,
-            DomainCommand::WorkspaceDelete => self.delete_workspace(args).await,
+            DomainCommand::WorkspaceCreate => Box::pin(self.create_workspace(args)),
+            DomainCommand::WorkspaceUpdate => Box::pin(self.update_workspace(args)),
+            DomainCommand::WorkspaceDelete => Box::pin(self.delete_workspace(args)),
             DomainCommand::WorkspaceInitializationStatus => {
-                self.workspace_initialization_status(args).await
+                Box::pin(self.workspace_initialization_status(args))
             }
             DomainCommand::WorkspaceCancelInitialization => {
-                self.workspace_cancel_initialization(args).await
+                Box::pin(self.workspace_cancel_initialization(args))
             }
             DomainCommand::WorkspaceRetryInitialization => {
-                self.workspace_retry_initialization(args).await
+                Box::pin(self.workspace_retry_initialization(args))
             }
-            DomainCommand::WorkspaceMarkSeen => self.workspace_mark_seen(args).await,
-            DomainCommand::WorkspaceChildren => self.workspace_children(args).await,
+            DomainCommand::WorkspaceMarkSeen => Box::pin(self.workspace_mark_seen(args)),
+            DomainCommand::WorkspaceChildren => Box::pin(self.workspace_children(args)),
             DomainCommand::WorkspaceBranchStatus
             | DomainCommand::WorkspaceCommitHistory
             | DomainCommand::WorkspaceCommitGraph
-            | DomainCommand::WorkspaceCommitDiffs => self.workspace_git_read(command, args).await,
-            DomainCommand::WorkspacePush => self.push_workspace_branch(args).await,
-            DomainCommand::WorkspacePull => self.pull_workspace_branch(args).await,
-            DomainCommand::WorkspaceFetch => self.fetch_workspace(args).await,
-            DomainCommand::WorkspaceMerge => self.merge_workspace(args).await,
-            DomainCommand::WorkspaceRebase => self.rebase_workspace(args).await,
-            DomainCommand::WorkspaceRebaseBack => self.rebase_back_workspace(args).await,
-            DomainCommand::WorkspaceContinueRebase => self.continue_workspace_rebase(args).await,
-            DomainCommand::WorkspaceAbortConflicts => self.abort_workspace_conflicts(args).await,
-            DomainCommand::WorkspaceStash => self.stash_workspace(args).await,
-            DomainCommand::WorkspaceStashList => self.workspace_stash_list(args).await,
+            | DomainCommand::WorkspaceCommitDiffs => {
+                Box::pin(self.workspace_git_read(command, args))
+            }
+            DomainCommand::WorkspacePush => Box::pin(self.push_workspace_branch(args)),
+            DomainCommand::WorkspacePull => Box::pin(self.pull_workspace_branch(args)),
+            DomainCommand::WorkspaceFetch => Box::pin(self.fetch_workspace(args)),
+            DomainCommand::WorkspaceMerge => Box::pin(self.merge_workspace(args)),
+            DomainCommand::WorkspaceRebase => Box::pin(self.rebase_workspace(args)),
+            DomainCommand::WorkspaceRebaseBack => Box::pin(self.rebase_back_workspace(args)),
+            DomainCommand::WorkspaceContinueRebase => {
+                Box::pin(self.continue_workspace_rebase(args))
+            }
+            DomainCommand::WorkspaceAbortConflicts => {
+                Box::pin(self.abort_workspace_conflicts(args))
+            }
+            DomainCommand::WorkspaceStash => Box::pin(self.stash_workspace(args)),
+            DomainCommand::WorkspaceStashList => Box::pin(self.workspace_stash_list(args)),
             DomainCommand::WorkspaceStashApply => {
-                self.stash_op(args, git::GitService::stash_apply).await
+                Box::pin(self.stash_op(args, git::GitService::stash_apply))
             }
             DomainCommand::WorkspaceStashPop => {
-                self.stash_op(args, git::GitService::stash_pop).await
+                Box::pin(self.stash_op(args, git::GitService::stash_pop))
             }
             DomainCommand::WorkspaceStashDrop => {
-                self.stash_op(args, git::GitService::stash_drop).await
+                Box::pin(self.stash_op(args, git::GitService::stash_drop))
             }
-            DomainCommand::WorkspaceRenameBranch => self.rename_workspace_branch(args).await,
+            DomainCommand::WorkspaceRenameBranch => Box::pin(self.rename_workspace_branch(args)),
             DomainCommand::WorkspaceChangeTargetBranch => {
-                self.change_workspace_target_branch(args).await
+                Box::pin(self.change_workspace_target_branch(args))
             }
-            DomainCommand::AttentionInboxList => self.attention_inbox().await,
-            DomainCommand::ScratchGet => self.scratch_get(args).await,
-            DomainCommand::ScratchCreate => self.scratch_create(args).await,
-            DomainCommand::ScratchUpdate => self.scratch_update(args).await,
-            DomainCommand::ScratchDelete => self.scratch_delete(args).await,
-            DomainCommand::TagList => self.tag_list(args).await,
-            DomainCommand::TagCreate => self.tag_create(args).await,
-            DomainCommand::TagUpdate => self.tag_update(args).await,
-            DomainCommand::TagDelete => self.tag_delete(args).await,
-            DomainCommand::TaskGet => self.task_get(args).await,
-            DomainCommand::TaskCreate => self.task_create(args).await,
-            DomainCommand::TaskCreateAndStart => self.create_task_and_start_host(args).await,
-            DomainCommand::TaskUpdate => self.task_update(args).await,
-            DomainCommand::TaskDelete => self.task_delete(args).await,
-            DomainCommand::RepoUpdate => self.repo_update(args).await,
-            DomainCommand::RepoPush => self.repo_push(args).await,
-            DomainCommand::RepoPull => self.pull_repo(args).await,
-            DomainCommand::RepoFetch => self.repo_fetch(args).await,
-            DomainCommand::RepoRemotes => self.repo_remotes(args).await,
-            DomainCommand::RepoAddRemote => self.repo_add_remote(args).await,
-            DomainCommand::RepoRemoveRemote => self.repo_remove_remote(args).await,
-            DomainCommand::RepoSetRemoteUrl => self.repo_set_remote_url(args).await,
-            DomainCommand::RepoCommitDetail => self.commit_read(args).await,
-            DomainCommand::RepoCommitDiffs => self.repo_commit_diffs(args).await,
-            DomainCommand::RepoSearch => self.repo_search(args).await,
-            DomainCommand::RepoIssues => self.repo_issues(args).await,
-            DomainCommand::RepoOpenPrs => self.repo_open_prs(args).await,
-            DomainCommand::WorkflowSourceRead => self.workflow_source_read(args).await,
-            DomainCommand::WorkflowSourceWrite => self.workflow_source_write(args).await,
-            DomainCommand::WorkflowCanvasFocus => self.workflow_canvas_focus(args).await,
-            DomainCommand::AgentListLiveTerminals => self.agent_list_live_terminals().await,
-            DomainCommand::AgentPlanUsage => self.agent_plan_usage(args).await,
-            DomainCommand::FrontendPreferencesGet => self.frontend_preferences_get().await,
+            DomainCommand::AttentionInboxList => Box::pin(self.attention_inbox()),
+            DomainCommand::ScratchGet => Box::pin(self.scratch_get(args)),
+            DomainCommand::ScratchCreate => Box::pin(self.scratch_create(args)),
+            DomainCommand::ScratchUpdate => Box::pin(self.scratch_update(args)),
+            DomainCommand::ScratchDelete => Box::pin(self.scratch_delete(args)),
+            DomainCommand::TagList => Box::pin(self.tag_list(args)),
+            DomainCommand::TagCreate => Box::pin(self.tag_create(args)),
+            DomainCommand::TagUpdate => Box::pin(self.tag_update(args)),
+            DomainCommand::TagDelete => Box::pin(self.tag_delete(args)),
+            DomainCommand::TaskGet => Box::pin(self.task_get(args)),
+            DomainCommand::TaskCreate => Box::pin(self.task_create(args)),
+            DomainCommand::TaskCreateAndStart => Box::pin(self.create_task_and_start_host(args)),
+            DomainCommand::TaskUpdate => Box::pin(self.task_update(args)),
+            DomainCommand::TaskDelete => Box::pin(self.task_delete(args)),
+            DomainCommand::RepoUpdate => Box::pin(self.repo_update(args)),
+            DomainCommand::RepoPush => Box::pin(self.repo_push(args)),
+            DomainCommand::RepoPull => Box::pin(self.pull_repo(args)),
+            DomainCommand::RepoFetch => Box::pin(self.repo_fetch(args)),
+            DomainCommand::RepoRemotes => Box::pin(self.repo_remotes(args)),
+            DomainCommand::RepoAddRemote => Box::pin(self.repo_add_remote(args)),
+            DomainCommand::RepoRemoveRemote => Box::pin(self.repo_remove_remote(args)),
+            DomainCommand::RepoSetRemoteUrl => Box::pin(self.repo_set_remote_url(args)),
+            DomainCommand::RepoCommitDetail => Box::pin(self.commit_read(args)),
+            DomainCommand::RepoCommitDiffs => Box::pin(self.repo_commit_diffs(args)),
+            DomainCommand::RepoSearch => Box::pin(self.repo_search(args)),
+            DomainCommand::RepoIssues => Box::pin(self.repo_issues(args)),
+            DomainCommand::RepoOpenPrs => Box::pin(self.repo_open_prs(args)),
+            DomainCommand::WorkflowSourceRead => Box::pin(self.workflow_source_read(args)),
+            DomainCommand::WorkflowSourceWrite => Box::pin(self.workflow_source_write(args)),
+            DomainCommand::WorkflowCanvasFocus => Box::pin(self.workflow_canvas_focus(args)),
+            DomainCommand::AgentListLiveTerminals => Box::pin(self.agent_list_live_terminals()),
+            DomainCommand::AgentPlanUsage => Box::pin(self.agent_plan_usage(args)),
+            DomainCommand::FrontendPreferencesGet => Box::pin(self.frontend_preferences_get()),
             DomainCommand::FrontendPreferencesUpdate => {
-                self.frontend_preferences_update(args).await
+                Box::pin(self.frontend_preferences_update(args))
             }
             DomainCommand::ProjectWorktreeSettingsGet => {
-                self.project_worktree_settings_get(args).await
+                Box::pin(self.project_worktree_settings_get(args))
             }
             DomainCommand::ProjectWorktreeSettingsUpdate => {
-                self.project_worktree_settings_update(args).await
+                Box::pin(self.project_worktree_settings_update(args))
             }
-            DomainCommand::ReadBinaryAsset => self.read_binary_asset(args).await,
-            DomainCommand::AutomationUpdateWorkflow => self.automation_update(args).await,
+            DomainCommand::ReadBinaryAsset => Box::pin(self.read_binary_asset(args)),
+            DomainCommand::AutomationUpdateWorkflow => Box::pin(self.automation_update(args)),
             DomainCommand::WorkspaceContinueConflicts => {
-                self.continue_workspace_conflicts(args).await
+                Box::pin(self.continue_workspace_conflicts(args))
             }
-            DomainCommand::WorkspaceConflictFile => self.workspace_conflict_file(args).await,
+            DomainCommand::WorkspaceConflictFile => Box::pin(self.workspace_conflict_file(args)),
             DomainCommand::WorkspaceWriteConflictResolution => {
-                self.workspace_write_conflict_resolution(args).await
+                Box::pin(self.workspace_write_conflict_resolution(args))
             }
             DomainCommand::WorkspaceRunSetupScript
             | DomainCommand::WorkspaceRunCleanupScript
             | DomainCommand::WorkspaceRunArchiveScript => {
-                self.run_workspace_script(command, args).await
+                Box::pin(self.run_workspace_script(command, args))
             }
-            DomainCommand::WorkspaceCreatePr => self.create_workspace_pr_host(args).await,
-            DomainCommand::WorkspaceCreateFromPr => self.create_workspace_from_pr_host(args).await,
-            other => Err(ApplicationError::internal(format!(
-                "product command {} has no host implementation",
-                other.as_str()
-            ))),
+            DomainCommand::WorkspaceCreatePr => Box::pin(self.create_workspace_pr_host(args)),
+            DomainCommand::WorkspaceCreateFromPr => {
+                Box::pin(self.create_workspace_from_pr_host(args))
+            }
+            other => Box::pin(async move {
+                Err(ApplicationError::internal(format!(
+                    "product command {} has no host implementation",
+                    other.as_str()
+                )))
+            }),
         }
     }
 }

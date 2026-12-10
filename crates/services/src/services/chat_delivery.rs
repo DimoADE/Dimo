@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex as StdMutex, OnceLock},
+    sync::{LazyLock, Mutex as StdMutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -19,6 +19,12 @@ use serde_json::{Value, json};
 
 /// Minimum interval between pushes of the same event type per channel.
 const DEBOUNCE_SECS: u64 = 5;
+const MAX_ILINK_CONTEXTS: usize = 1024;
+const ILINK_CONTEXT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_DEBOUNCE_ENTRIES: usize = 2048;
+const DEBOUNCE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_DRAIN_BODY_BYTES: usize = 64 * 1024;
+const DRAIN_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Error type for channel delivery. Mapped back to `AppError` (variant-preserving) at
 /// the command boundary.
@@ -215,12 +221,35 @@ pub fn build_rich_localized(
     }
 }
 
-pub fn http_client() -> reqwest::Client {
+static SHARED_CHAT_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(35))
+        .pool_idle_timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(Duration::from_secs(30))
         .build()
         .unwrap_or_default()
+});
+
+pub fn http_client() -> reqwest::Client {
+    SHARED_CHAT_HTTP_CLIENT.clone()
+}
+
+pub async fn drain_response_body(mut resp: reqwest::Response) {
+    let _ = tokio::time::timeout(DRAIN_BODY_TIMEOUT, async move {
+        let mut drained: usize = 0;
+        while drained < MAX_DRAIN_BODY_BYTES {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    drained = drained.saturating_add(chunk.len());
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+    })
+    .await;
 }
 
 /// Deliver a rich message to a typed channel; returns an optional HTTP status.
@@ -518,22 +547,50 @@ pub struct IlinkReplyContext {
     pub wechat_uin: String,
 }
 
-fn ilink_contexts() -> &'static StdMutex<HashMap<String, IlinkReplyContext>> {
-    static CONTEXTS: OnceLock<StdMutex<HashMap<String, IlinkReplyContext>>> = OnceLock::new();
+fn ilink_contexts() -> &'static StdMutex<HashMap<String, (IlinkReplyContext, Instant)>> {
+    static CONTEXTS: OnceLock<StdMutex<HashMap<String, (IlinkReplyContext, Instant)>>> =
+        OnceLock::new();
     CONTEXTS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn prune_ilink_contexts(contexts: &mut HashMap<String, (IlinkReplyContext, Instant)>, now: Instant) {
+    contexts.retain(|_, (_, seen_at)| now.duration_since(*seen_at) <= ILINK_CONTEXT_TTL);
+    if contexts.len() >= MAX_ILINK_CONTEXTS {
+        let mut by_age: Vec<(String, Instant)> = contexts
+            .iter()
+            .map(|(k, (_, seen_at))| (k.clone(), *seen_at))
+            .collect();
+        by_age.sort_by_key(|(_, seen_at)| *seen_at);
+        let remove_count = contexts
+            .len()
+            .saturating_sub(MAX_ILINK_CONTEXTS.saturating_sub(1));
+        for (key, _) in by_age.into_iter().take(remove_count) {
+            contexts.remove(&key);
+        }
+    }
 }
 
 pub fn remember_ilink_context(channel_id: &str, context: IlinkReplyContext) {
     if let Ok(mut contexts) = ilink_contexts().lock() {
-        contexts.insert(channel_id.to_string(), context);
+        let now = Instant::now();
+        if !contexts.contains_key(channel_id) && contexts.len() >= MAX_ILINK_CONTEXTS {
+            prune_ilink_contexts(&mut contexts, now);
+        }
+        contexts.insert(channel_id.to_string(), (context, now));
     }
 }
 
 pub fn ilink_context(channel_id: &str) -> Option<IlinkReplyContext> {
-    ilink_contexts()
-        .lock()
-        .ok()
-        .and_then(|contexts| contexts.get(channel_id).cloned())
+    let mut contexts = ilink_contexts().lock().ok()?;
+    let now = Instant::now();
+    let expired = contexts
+        .get(channel_id)
+        .is_some_and(|(_, seen_at)| now.duration_since(*seen_at) > ILINK_CONTEXT_TTL);
+    if expired {
+        contexts.remove(channel_id);
+        return None;
+    }
+    contexts.get(channel_id).map(|(ctx, _)| ctx.clone())
 }
 
 pub async fn ilink_send_text(
@@ -721,6 +778,7 @@ async fn webhook_send_rich(
         .map_err(|e| NotificationError::Internal(format!("Webhook 发送失败：{e}")))?;
     let status = response.status();
     if status.is_success() {
+        drain_response_body(response).await;
         Ok(Some(status.as_u16()))
     } else {
         let detail = response.text().await.unwrap_or_default();
@@ -756,6 +814,20 @@ pub fn should_send(channel_id: &str, event: &str, level: MsgLevel) -> bool {
         && now.duration_since(*last) < Duration::from_secs(DEBOUNCE_SECS)
     {
         return false;
+    }
+    if table.len() >= MAX_DEBOUNCE_ENTRIES {
+        table.retain(|_, seen_at| now.duration_since(*seen_at) < DEBOUNCE_TTL);
+        if table.len() >= MAX_DEBOUNCE_ENTRIES {
+            let mut by_age: Vec<((String, String), Instant)> =
+                table.iter().map(|(k, v)| (k.clone(), *v)).collect();
+            by_age.sort_by_key(|(_, seen_at)| *seen_at);
+            let remove_count = table
+                .len()
+                .saturating_sub(MAX_DEBOUNCE_ENTRIES.saturating_sub(1));
+            for (old_key, _) in by_age.into_iter().take(remove_count) {
+                table.remove(&old_key);
+            }
+        }
     }
     table.insert(key, now);
     true
@@ -993,7 +1065,9 @@ pub async fn post_event_webhooks(hooks: &[(String, bool)], event: &str, body: &s
             "body": body,
             "source": "dimo",
         });
-        let _ = http_client().post(url).json(&payload).send().await;
+        if let Ok(response) = http_client().post(url).json(&payload).send().await {
+            drain_response_body(response).await;
+        }
     }
 }
 
@@ -1207,5 +1281,42 @@ mod im_secret_tests {
         assert_eq!(line_value_for(&lines, key).as_deref(), Some("new"));
         assert_eq!(line_value_for(&lines, "OTHER").as_deref(), Some("keepme"));
         assert!(lines.contains(&"# comment".to_string()));
+    }
+
+    #[test]
+    fn http_client_is_shared_singleton_and_maps_stay_bounded() {
+        let _c1 = http_client();
+        let _c2 = http_client();
+
+        for idx in 0..(MAX_ILINK_CONTEXTS + 32) {
+            remember_ilink_context(
+                &format!("bounded-ilink-{idx}"),
+                IlinkReplyContext {
+                    to_user_id: format!("user-{idx}"),
+                    context_token: "tok".to_string(),
+                    base_url: "https://example.invalid".to_string(),
+                    bot_token: "bot".to_string(),
+                    wechat_uin: "uin".to_string(),
+                },
+            );
+        }
+        let ilink_len = ilink_contexts().lock().expect("lock").len();
+        assert!(
+            ilink_len <= MAX_ILINK_CONTEXTS,
+            "ilink_contexts exceeded cap: {ilink_len}"
+        );
+
+        for idx in 0..(MAX_DEBOUNCE_ENTRIES + 32) {
+            assert!(should_send(
+                &format!("bounded-chan-{idx}"),
+                "prompt_finished",
+                MsgLevel::Info
+            ));
+        }
+        let debounce_len = debounce_table().lock().expect("lock").len();
+        assert!(
+            debounce_len <= MAX_DEBOUNCE_ENTRIES,
+            "debounce_table exceeded cap: {debounce_len}"
+        );
     }
 }

@@ -1554,14 +1554,21 @@ fn html_response_content_type(response: &reqwest::Response) -> Option<String> {
 }
 
 async fn download_archive(url: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
-    let response = reqwest::get(url).await?.error_for_status()?;
+    let response = crate::http_client::shared_http_client()
+        .get(url)
+        .timeout(std::time::Duration::from_secs(120))
+        .send()
+        .await?
+        .error_for_status()?;
     if let Some(content_type) = html_response_content_type(&response) {
+        crate::http_client::drain_response_body(response).await;
         anyhow::bail!("unexpected HTML response (Content-Type: {content_type})");
     }
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
+        crate::http_client::drain_response_body(response).await;
         anyhow::bail!("download exceeds the {limit} byte size limit");
     }
     let bytes = response.bytes().await?;

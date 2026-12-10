@@ -30,6 +30,7 @@ mod host_core;
 mod host_ops;
 mod host_runtime;
 mod host_token;
+pub mod http_client;
 pub mod mcp_oauth;
 mod pairing_cli;
 mod plugin_artifact;

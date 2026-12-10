@@ -41,13 +41,42 @@ fn is_local_or_lan_ip(ip: IpAddr) -> bool {
 }
 
 pub fn client_for_url(url: &url::Url, timeout: Duration) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder().timeout(timeout);
-    if is_local_or_lan_url(url) {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+
+    const MAX_CACHED_CLIENTS: usize = 16;
+    static CACHE: LazyLock<Mutex<HashMap<(bool, Duration), reqwest::Client>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let local = is_local_or_lan_url(url);
+    if timeout == crate::http_client::DEFAULT_REQUEST_TIMEOUT {
+        return Ok(if local {
+            crate::http_client::shared_loopback_http_client().clone()
+        } else {
+            crate::http_client::shared_http_client().clone()
+        });
+    }
+    if let Ok(guard) = CACHE.lock()
+        && let Some(existing) = guard.get(&(local, timeout))
+    {
+        return Ok(existing.clone());
+    }
+    let mut builder = crate::http_client::configured_client_builder().timeout(timeout);
+    if local {
         builder = builder.no_proxy();
     }
-    builder
+    let client = builder
         .build()
-        .map_err(|error| format!("初始化 HTTP 客户端失败：{error}"))
+        .map_err(|error| format!("初始化 HTTP 客户端失败：{error}"))?;
+    if let Ok(mut guard) = CACHE.lock() {
+        if guard.len() >= MAX_CACHED_CLIENTS {
+            guard.clear();
+        }
+        guard.insert((local, timeout), client.clone());
+    }
+    Ok(client)
 }
 
 #[cfg(test)]

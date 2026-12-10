@@ -469,12 +469,9 @@ pub(super) async fn check_app_release() -> Result<Value, ApplicationError> {
     let url = format!("https://api.github.com/repos/{repository}/releases/latest");
     let fallback_release_url = format!("https://github.com/{repository}/releases/latest");
     let proxy_source = resolve_effective_proxy_source().await;
-    let client = reqwest::Client::builder()
-        .timeout(RELEASE_CHECK_TIMEOUT)
-        .build()
-        .map_err(internal_error)?;
-    match client
+    match crate::http_client::shared_http_client()
         .get(&url)
+        .timeout(RELEASE_CHECK_TIMEOUT)
         .header(reqwest::header::USER_AGENT, "Dimo")
         .send()
         .await
@@ -516,6 +513,7 @@ pub(super) async fn check_app_release() -> Result<Value, ApplicationError> {
         }
         Ok(response) => {
             let status = response.status();
+            crate::http_client::drain_response_body(response).await;
             serialize(AppReleaseStatus {
                 current_version,
                 latest_version: None,
@@ -665,14 +663,12 @@ async fn latest_release_version() -> Result<String, ApplicationError> {
 
 async fn download_release_bytes(canonical: &str) -> Result<Vec<u8>, ApplicationError> {
     let urls = super::release_download::candidate_urls(canonical);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(internal_error)?;
+    let client = crate::http_client::shared_http_client();
     let mut last_error = None;
     for (_, url) in urls {
         match client
             .get(&url)
+            .timeout(Duration::from_secs(120))
             .header(reqwest::header::USER_AGENT, "Dimo")
             .send()
             .await
@@ -685,7 +681,9 @@ async fn download_release_bytes(canonical: &str) -> Result<Vec<u8>, ApplicationE
                     .map_err(internal_error);
             }
             Ok(response) => {
-                last_error = Some(format!("{url} returned {}", response.status()));
+                let status = response.status();
+                crate::http_client::drain_response_body(response).await;
+                last_error = Some(format!("{url} returned {status}"));
             }
             Err(error) => last_error = Some(error.to_string()),
         }

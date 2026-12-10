@@ -51,23 +51,22 @@ where
     }
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| format!("创建 Codex 登录客户端失败：{error}"))
+fn client() -> &'static reqwest::Client {
+    crate::http_client::shared_http_client()
 }
 
 pub async fn request_device_code() -> Result<CodexDeviceCodeView, String> {
-    let response = client()?
+    let response = client()
         .post(format!("{OAUTH_ISSUER}/api/accounts/deviceauth/usercode"))
+        .timeout(Duration::from_secs(15))
         .json(&serde_json::json!({ "client_id": OAUTH_CLIENT_ID }))
         .send()
         .await
         .map_err(|error| format!("请求 Codex 设备码失败：{error}"))?;
     if !response.status().is_success() {
-        return Err(format!("Codex 设备码服务返回 HTTP {}", response.status()));
+        let status = response.status();
+        crate::http_client::drain_response_body(response).await;
+        return Err(format!("Codex 设备码服务返回 HTTP {status}"));
     }
     let code: DeviceCodeResponse = response
         .json()
@@ -89,9 +88,10 @@ pub async fn poll_device_code(
     if device_auth_id.trim().is_empty() || user_code.trim().is_empty() {
         return Err("Codex 设备码会话无效".to_string());
     }
-    let client = client()?;
+    let client = client();
     let response = client
         .post(format!("{OAUTH_ISSUER}/api/accounts/deviceauth/token"))
+        .timeout(Duration::from_secs(15))
         .json(&serde_json::json!({
             "device_auth_id": device_auth_id,
             "user_code": user_code,
@@ -100,6 +100,7 @@ pub async fn poll_device_code(
         .await
         .map_err(|error| format!("轮询 Codex 登录失败：{error}"))?;
     if !response.status().is_success() {
+        crate::http_client::drain_response_body(response).await;
         return Ok(CodexDeviceCodePollView {
             status: "pending".to_string(),
             message: None,
@@ -112,6 +113,7 @@ pub async fn poll_device_code(
     let redirect_uri = format!("{OAUTH_ISSUER}/deviceauth/callback");
     let response = client
         .post(format!("{OAUTH_ISSUER}/oauth/token"))
+        .timeout(Duration::from_secs(15))
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", code.authorization_code.as_str()),
@@ -123,9 +125,11 @@ pub async fn poll_device_code(
         .await
         .map_err(|error| format!("交换 Codex 登录令牌失败：{error}"))?;
     if !response.status().is_success() {
+        let status = response.status();
+        crate::http_client::drain_response_body(response).await;
         return Ok(CodexDeviceCodePollView {
             status: "error".to_string(),
-            message: Some(format!("Codex 令牌服务返回 HTTP {}", response.status())),
+            message: Some(format!("Codex 令牌服务返回 HTTP {status}")),
         });
     }
     let tokens: OAuthTokenResponse = response

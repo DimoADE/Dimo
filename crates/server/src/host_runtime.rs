@@ -136,7 +136,7 @@ impl HostRuntime {
             .as_ref()
             .map(|broker| broker.secret_vault())
             .unwrap_or_else(|| Arc::new(delegation::SecretVault::new()));
-        let (core, domains) = host_application_core_with_outbox_policy(
+        let (core, domains, domain_tasks) = host_application_core_with_outbox_policy(
             parts.pool,
             parts.conversations,
             parts.plugin_control_plane,
@@ -159,12 +159,16 @@ impl HostRuntime {
             parts.bots,
             allow_loopback_outbox,
         );
+        background_tasks.extend(domain_tasks);
         let bots = domains.bots.clone();
         let core = Arc::new(core);
         if let Some(conversation_host) = parts.conversation_host {
             conversation_host.attach_core(core.clone());
         }
-        spawn_plugin_contribution_bridge(plugin_control_plane.clone(), events.clone());
+        background_tasks.extend(spawn_plugin_contribution_bridge(
+            plugin_control_plane.clone(),
+            events.clone(),
+        ));
         Self {
             commands: CommandRegistry::from_core(core.clone()),
             core,
@@ -206,9 +210,9 @@ impl HostRuntime {
 fn spawn_plugin_contribution_bridge(
     control_plane: Arc<PluginControlPlane>,
     events: Arc<HostEventBus>,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
     let internal_events = events.clone();
-    tokio::spawn(async move {
+    let t1 = tokio::spawn(async move {
         let mut rx = conversations::subscribe_internal_messages();
         loop {
             match rx.recv().await {
@@ -219,7 +223,7 @@ fn spawn_plugin_contribution_bridge(
         }
     });
     let after_turn_events = events.clone();
-    tokio::spawn(async move {
+    let t2 = tokio::spawn(async move {
         let mut rx = conversations::subscribe_after_turn_events();
         loop {
             match rx.recv().await {
@@ -230,7 +234,7 @@ fn spawn_plugin_contribution_bridge(
         }
     });
     let runtime_events = events.clone();
-    tokio::spawn(async move {
+    let t3 = tokio::spawn(async move {
         let mut rx = conversations::subscribe_runtime_events();
         loop {
             match rx.recv().await {
@@ -243,7 +247,7 @@ fn spawn_plugin_contribution_bridge(
         }
     });
     let plugin_toast_events = events.clone();
-    tokio::spawn(async move {
+    let t4 = tokio::spawn(async move {
         let mut rx = plugins::subscribe_plugin_toasts();
         loop {
             match rx.recv().await {
@@ -253,7 +257,7 @@ fn spawn_plugin_contribution_bridge(
             }
         }
     });
-    tokio::spawn(async move {
+    let t5 = tokio::spawn(async move {
         let mut changes = control_plane.subscribe_catalog_changes();
         loop {
             match changes.recv().await {
@@ -263,4 +267,5 @@ fn spawn_plugin_contribution_bridge(
             }
         }
     });
+    vec![t1, t2, t3, t4, t5]
 }

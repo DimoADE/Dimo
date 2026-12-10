@@ -221,7 +221,10 @@ pub async fn promote_due_delayed_inputs_with(
     Ok(promoted)
 }
 
-pub fn spawn_delayed_input_promoter(pool: SqlitePool, delivery: DeliveryContext) {
+pub fn spawn_delayed_input_promoter(
+    pool: SqlitePool,
+    delivery: DeliveryContext,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let notify = delayed_input_notify();
         loop {
@@ -236,7 +239,7 @@ pub fn spawn_delayed_input_promoter(pool: SqlitePool, delivery: DeliveryContext)
                 _ = tokio::time::sleep(wait) => {}
             }
         }
-    });
+    })
 }
 
 #[derive(Debug, FromRow)]

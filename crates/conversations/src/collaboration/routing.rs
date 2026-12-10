@@ -1119,10 +1119,13 @@ pub async fn sweep_expired_turns_with(
 /// ([`sweep_expired_turns`]), retries deferred deliveries
 /// ([`redeliver_deferred`]), and prunes expired space events
 /// ([`sweep_expired_space_events`]).
-pub fn spawn_idle_session_sweeper(pool: SqlitePool, delivery: DeliveryContext) {
+pub fn spawn_idle_session_sweeper(
+    pool: SqlitePool,
+    delivery: DeliveryContext,
+) -> [tokio::task::JoinHandle<()>; 2] {
     let grace_pool = pool.clone();
     let grace_delivery = delivery.clone();
-    tokio::spawn(async move {
+    let idle_handle = tokio::spawn(async move {
         loop {
             let minutes = idle_sleep_minutes();
             if let Err(error) = sleep_idle_sessions(&pool, minutes).await {
@@ -1140,7 +1143,7 @@ pub fn spawn_idle_session_sweeper(pool: SqlitePool, delivery: DeliveryContext) {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
-    tokio::spawn(async move {
+    let grace_handle = tokio::spawn(async move {
         let notify = round_sweep_notify();
         loop {
             let notified = notify.notified();
@@ -1159,6 +1162,7 @@ pub fn spawn_idle_session_sweeper(pool: SqlitePool, delivery: DeliveryContext) {
             }
         }
     });
+    [idle_handle, grace_handle]
 }
 
 /// Ledger key of the turn that produced `message_id`: the sender's active
