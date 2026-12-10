@@ -283,12 +283,19 @@ impl ServerApplicationDomains {
                         while let Some(result) = receiver.next().await {
                             match result {
                                 Ok(events) if !events.is_empty() => {
-                                    let (added_paths, added_paths_truncated) =
-                                        services::services::filesystem_watcher::collect_added_paths(
-                                            &events,
-                                            &normalized_root,
-                                            services::services::filesystem_watcher::MAX_ADDED_PATHS,
-                                        );
+                                    let root_for_collect = normalized_root.clone();
+                                    let Ok((added_paths, added_paths_truncated)) =
+                                        tokio::task::spawn_blocking(move || {
+                                            services::services::filesystem_watcher::collect_added_paths(
+                                                &events,
+                                                &root_for_collect,
+                                                services::services::filesystem_watcher::MAX_ADDED_PATHS,
+                                            )
+                                        })
+                                        .await
+                                    else {
+                                        continue;
+                                    };
                                     host_events.emit(
                                         &channel,
                                         &FileTreeChangedPayload {

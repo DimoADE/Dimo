@@ -207,10 +207,23 @@ impl WorktreeManager {
         Ok(())
     }
 
+    async fn validate_worktree_target_async(
+        repo_path: &Path,
+        worktree_path: &Path,
+    ) -> Result<(), WorktreeError> {
+        let repo_path = repo_path.to_path_buf();
+        let worktree_path = worktree_path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            Self::validate_worktree_target(&repo_path, &worktree_path)
+        })
+        .await
+        .map_err(|e| WorktreeError::TaskJoin(format!("Task join error: {e}")))?
+    }
+
     pub fn set_workspace_dir_override(path: Option<PathBuf>) {
         let mut override_path = WORKSPACE_DIR_OVERRIDE
             .write()
-            .expect("workspace dir override lock poisoned");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *override_path = path;
     }
 
@@ -222,7 +235,7 @@ impl WorktreeManager {
         base_branch: &str,
         create_branch: bool,
     ) -> Result<(), WorktreeError> {
-        Self::validate_worktree_target(repo_path, worktree_path)?;
+        Self::validate_worktree_target_async(repo_path, worktree_path).await?;
 
         if create_branch {
             let repo_path_owned = repo_path.to_path_buf();
@@ -280,7 +293,7 @@ impl WorktreeManager {
         worktree_path: &Path,
         start_point: Option<&str>,
     ) -> Result<(), WorktreeError> {
-        Self::validate_worktree_target(repo_path, worktree_path)?;
+        Self::validate_worktree_target_async(repo_path, worktree_path).await?;
         let path_str = worktree_path.to_string_lossy().to_string();
 
         // Get or create a lock for this specific worktree path
@@ -803,7 +816,7 @@ impl WorktreeManager {
         };
 
         if let Some(repo_path) = resolved_repo_path {
-            Self::validate_worktree_target(&repo_path, &worktree.worktree_path)?;
+            Self::validate_worktree_target_async(&repo_path, &worktree.worktree_path).await?;
             Self::comprehensive_worktree_cleanup_async(&repo_path, &worktree.worktree_path).await?;
         } else {
             // Can't determine repo path, just clean up the worktree directory
@@ -886,7 +899,7 @@ impl WorktreeManager {
     pub fn get_worktree_base_dir() -> std::path::PathBuf {
         if let Some(override_path) = WORKSPACE_DIR_OVERRIDE
             .read()
-            .expect("workspace dir override lock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
         {
             // Always use app-owned subdirectory within custom path for safety.
@@ -903,7 +916,10 @@ impl WorktreeManager {
 
     pub async fn cleanup_suspected_worktree(path: &Path) -> Result<bool, WorktreeError> {
         let git_marker = path.join(".git");
-        if !git_marker.exists() || !git_marker.is_file() {
+        let is_git_file = tokio::task::spawn_blocking(move || git_marker.is_file())
+            .await
+            .map_err(|e| WorktreeError::TaskJoin(format!("{e}")))?;
+        if !is_git_file {
             return Ok(false);
         }
 

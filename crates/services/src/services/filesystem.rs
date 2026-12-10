@@ -157,9 +157,14 @@ impl FilesystemService {
                 .map(PathBuf::from)
                 .map(normalize_windows_extended_path_prefix)
                 .unwrap_or_else(Self::get_home_directory);
-            Self::verify_directory(&base_path)?;
+            let verified_path = tokio::task::spawn_blocking(move || {
+                Self::verify_directory(&base_path)?;
+                Ok::<PathBuf, FilesystemError>(base_path)
+            })
+            .await
+            .map_err(|err| FilesystemError::Io(std::io::Error::other(err.to_string())))??;
             self.list_git_repos_with_timeout(
-                vec![base_path],
+                vec![verified_path],
                 timeout_ms,
                 hard_timeout_ms,
                 max_depth,
@@ -235,35 +240,40 @@ impl FilesystemService {
 
         #[cfg(not(feature = "qa-mode"))]
         {
-            let home_dir = Self::get_home_directory();
-            let search_strings = ["repos", "dev", "work", "code", "projects", "source"];
-            let current_dir = std::env::current_dir().ok();
-            let document_dir = dirs::document_dir();
-            let desktop_dir = dirs::desktop_dir();
-            let download_dir = dirs::download_dir();
-            let mut paths = Vec::new();
-            let mut seen = HashSet::new();
+            let paths = tokio::task::spawn_blocking(|| {
+                let home_dir = Self::get_home_directory();
+                let search_strings = ["repos", "dev", "work", "code", "projects", "source"];
+                let current_dir = std::env::current_dir().ok();
+                let document_dir = dirs::document_dir();
+                let desktop_dir = dirs::desktop_dir();
+                let download_dir = dirs::download_dir();
+                let mut paths = Vec::new();
+                let mut seen = HashSet::new();
 
-            for base_dir in [
-                current_dir.clone(),
-                document_dir.clone(),
-                desktop_dir.clone(),
-                download_dir.clone(),
-                Some(home_dir.clone()),
-            ] {
-                Self::push_named_child_directories(
-                    &mut paths,
-                    &mut seen,
-                    base_dir,
-                    &search_strings,
-                );
-            }
+                for base_dir in [
+                    current_dir.clone(),
+                    document_dir.clone(),
+                    desktop_dir.clone(),
+                    download_dir.clone(),
+                    Some(home_dir.clone()),
+                ] {
+                    Self::push_named_child_directories(
+                        &mut paths,
+                        &mut seen,
+                        base_dir,
+                        &search_strings,
+                    );
+                }
 
-            Self::push_unique_directory(&mut paths, &mut seen, current_dir);
-            Self::push_unique_directory(&mut paths, &mut seen, document_dir);
-            Self::push_unique_directory(&mut paths, &mut seen, desktop_dir);
-            Self::push_unique_directory(&mut paths, &mut seen, download_dir);
-            Self::push_unique_directory(&mut paths, &mut seen, Some(home_dir));
+                Self::push_unique_directory(&mut paths, &mut seen, current_dir);
+                Self::push_unique_directory(&mut paths, &mut seen, document_dir);
+                Self::push_unique_directory(&mut paths, &mut seen, desktop_dir);
+                Self::push_unique_directory(&mut paths, &mut seen, download_dir);
+                Self::push_unique_directory(&mut paths, &mut seen, Some(home_dir));
+                paths
+            })
+            .await
+            .map_err(|err| FilesystemError::Io(std::io::Error::other(err.to_string())))?;
 
             self.list_git_repos_with_timeout(paths, timeout_ms, hard_timeout_ms, max_depth)
                 .await
@@ -442,6 +452,14 @@ impl FilesystemService {
 
     pub async fn list_directory(
         &self,
+        path: Option<String>,
+    ) -> Result<DirectoryListResponse, FilesystemError> {
+        tokio::task::spawn_blocking(move || Self::list_directory_blocking(path))
+            .await
+            .map_err(|err| FilesystemError::Io(std::io::Error::other(err.to_string())))?
+    }
+
+    fn list_directory_blocking(
         path: Option<String>,
     ) -> Result<DirectoryListResponse, FilesystemError> {
         let path = path

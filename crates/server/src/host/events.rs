@@ -771,6 +771,20 @@ pub fn spawn_terminal_output_bridge(
     bridges.ensure(bus, session_id, output_rx);
 }
 
+fn canonicalize_file_tree_root_blocking(root_path: &str) -> Result<std::path::PathBuf, String> {
+    let run = || {
+        std::fs::canonicalize(root_path)
+            .map_err(|error| format!("Invalid file tree root '{root_path}': {error}"))
+    };
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(run)
+    } else {
+        run()
+    }
+}
+
 /// Map a `patch_stream` resource name to the Host Event Bus channel the
 /// matching `subscribe_*_stream` producer emits on.
 pub fn patch_stream_channel(stream: &str, args: &serde_json::Value) -> Result<String, String> {
@@ -792,8 +806,7 @@ pub fn patch_stream_channel(stream: &str, args: &serde_json::Value) -> Result<St
                 .or_else(|| args.get("root_path"))
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "rootPath is required".to_string())?;
-            let canonical = std::fs::canonicalize(root_path)
-                .map_err(|error| format!("Invalid file tree root '{root_path}': {error}"))?;
+            let canonical = canonicalize_file_tree_root_blocking(root_path)?;
             Ok(format!("file-tree-stream:{}", canonical.to_string_lossy()))
         }
         "project_workspaces" => field("projectId", "project_id")
@@ -879,8 +892,7 @@ pub fn patch_stream_task_key(stream: &str, args: &serde_json::Value) -> Result<S
             .or_else(|| args.get("root_path"))
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "rootPath is required".to_string())?;
-        let canonical = std::fs::canonicalize(root_path)
-            .map_err(|error| format!("Invalid file tree root '{root_path}': {error}"))?;
+        let canonical = canonicalize_file_tree_root_blocking(root_path)?;
         return Ok(format!("file-tree:{}", canonical.to_string_lossy()));
     }
     patch_stream_channel(stream, args)
