@@ -150,16 +150,53 @@ impl ServerApplicationDomains {
         let Ok(engine) = self.ensure_pulse_ready().await else {
             return PULSE_IDLE_FALLBACK_CAP;
         };
+        deployment::Deployment::db(self.deployment.as_ref())
+            .commit_fence()
+            .wait_for_commit()
+            .await;
         let now = Utc::now();
-        let mut earliest: Option<DateTime<Utc>> = engine.next_due_at().await.ok().flatten();
+        let mut earliest: Option<DateTime<Utc>> = match engine.next_due_at().await {
+            Ok(due) => due,
+            Err(err) => {
+                tracing::warn!(%err, "failed to compute PulseEngine::next_due_at()");
+                None
+            }
+        };
 
         let wf_store =
             WorkflowStore::with_pools(self.reader_pool().clone(), self.writer_pool().clone());
-        if let Ok(Some(wf_timeout)) = wf_store.next_waiting_step_timeout().await {
-            earliest = Some(match earliest {
-                Some(cur) => cur.min(wf_timeout),
-                None => wf_timeout,
-            });
+        match wf_store.next_waiting_step_timeout().await {
+            Ok(Some(wf_timeout)) => {
+                earliest = Some(match earliest {
+                    Some(cur) => cur.min(wf_timeout),
+                    None => wf_timeout,
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(%err, "failed to query workflow next_waiting_step_timeout()");
+            }
+        }
+
+        match sqlx::query_scalar::<_, Option<String>>(
+            "SELECT MIN(next_attempt_at) FROM pulse_outbox WHERE status = 'pending'",
+        )
+        .fetch_one(self.reader_pool())
+        .await
+        {
+            Ok(Some(raw)) => {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
+                    let dt_utc = dt.with_timezone(&Utc);
+                    earliest = Some(match earliest {
+                        Some(cur) => cur.min(dt_utc),
+                        None => dt_utc,
+                    });
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(%err, "failed to query pending pulse_outbox next_attempt_at");
+            }
         }
 
         let mut cap = PULSE_IDLE_FALLBACK_CAP;

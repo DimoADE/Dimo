@@ -529,6 +529,7 @@ async fn run_wal_owner_loop(
                             }
                         }
                         Err(error) => {
+                            writer.circuit_breaker().inspect_error(&error);
                             if writer.as_pool().is_closed() {
                                 break;
                             }
@@ -570,6 +571,7 @@ async fn run_wal_owner_loop(
                             }
                         }
                         Ok(Err(error)) => {
+                            writer.circuit_breaker().inspect_error(&error);
                             if writer.as_pool().is_closed() {
                                 break;
                             }

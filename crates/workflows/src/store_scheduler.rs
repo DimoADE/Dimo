@@ -705,6 +705,9 @@ pub(crate) async fn enqueue_newly_ready(
                     .bind(run_id)
                     .execute(&mut *conn)
                     .await?;
+                    if timeout_at.is_some() {
+                        db::models::pulse::notify_pulse_temporal();
+                    }
                 }
             }
         }
@@ -902,6 +905,9 @@ async fn upsert_workflow_pulse_interaction(
     .bind(input.resolved_at)
     .execute(&mut *conn)
     .await?;
+    if input.sla_deadline_at.is_some() && input.status == "pending" {
+        db::models::pulse::notify_pulse_temporal();
+    }
     Ok(())
 }
 

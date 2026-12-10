@@ -248,14 +248,13 @@ impl DbConversationSummary {
 
     /// Soft-delete the conversation metadata row.
     pub async fn soft_delete(pool: &SqlitePool, id: Uuid) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        let res = sqlx::query(
             r#"UPDATE sessions
                SET deleted_at = datetime('now', 'subsec'), updated_at = datetime('now', 'subsec')
                WHERE id = ? AND deleted_at IS NULL"#,
         )
-        .bind(id)
-        .execute(pool)
-        .await?;
+        .bind(id).execute(pool).await?;
+        if res.rows_affected() > 0 { crate::notify_conversation_soft_deleted(id); }
         Ok(())
     }
 

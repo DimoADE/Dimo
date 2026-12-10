@@ -4,22 +4,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{LazyLock, Mutex},
+    sync::Mutex,
 };
 
-use tokio::sync::Notify;
-
-static PULSE_TEMPORAL_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
-
-/// Shared wakeup handle notified whenever a temporal Pulse rule or SLA deadline changes.
-pub fn pulse_temporal_wake() -> &'static Notify {
-    &PULSE_TEMPORAL_WAKE
-}
-
-/// Wakes any background Pulse temporal scheduler sleeping until `next_due_at`.
-pub fn notify_pulse_temporal() {
-    PULSE_TEMPORAL_WAKE.notify_waiters();
-}
+pub use db::models::pulse::{notify_pulse_temporal, pulse_temporal_wake};
 
 use api_types::pulse::{
     BotConversationScope, BotMailboxPolicy, EventActor, EventEnvelope, EventSourceKind,
@@ -257,8 +245,8 @@ impl PulseEngine {
         }
 
         let next_interaction_expiry: Option<String> = sqlx::query_scalar(
-            "SELECT MIN(expires_at) FROM pulse_user_interactions
-             WHERE status = 'pending' AND expires_at IS NOT NULL",
+            "SELECT MIN(sla_deadline_at) FROM pulse_user_interactions
+             WHERE status = 'pending' AND sla_deadline_at IS NOT NULL",
         )
         .fetch_one(self.read_store.pool())
         .await?;
@@ -1270,6 +1258,7 @@ impl PulseEngine {
                     let sla_deadline_at = sla_timeout_seconds
                         .map(|secs| (now + Duration::seconds(i64::from(secs))).to_rfc3339());
 
+                    let has_sla_deadline = sla_deadline_at.is_some();
                     let interaction = self
                         .store
                         .create_user_interaction(PulseCreateUserInteraction {
@@ -1287,6 +1276,9 @@ impl PulseEngine {
                             created_at: now_iso.clone(),
                         })
                         .await?;
+                    if has_sla_deadline {
+                        notify_pulse_temporal();
+                    }
 
                     for channel in mirror_to_channels {
                         let dedupe_key =
@@ -1625,6 +1617,88 @@ mod subscription_guard_tests {
         assert_eq!(
             queued_count, 2,
             "rate-breaker-tripped subscription must not enqueue additional bot mailbox work"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_due_at_queries_sla_deadline_at_and_returns_earliest_deadline() {
+        let pool = test_pool().await;
+        let engine = PulseEngine::new(pool.clone());
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap();
+        let rule_fire_at = t0 + Duration::minutes(10);
+        let earlier_sla_at = t0 + Duration::minutes(3);
+
+        engine
+            .store()
+            .save_rule(PulseRuleUpsert {
+                id: "rule-next-due-1".to_string(),
+                enabled: true,
+                draft_only: false,
+                mandate_origin: MandateOrigin::ExplicitHuman,
+                spec: PulseRuleSpec {
+                    name: "Scheduled check".to_string(),
+                    description: None,
+                    project_id: None,
+                    workspace_id: None,
+                    eval_mode: PulseEvalMode::Auto,
+                    orchestrator: api_types::pulse::PresetOrchestratorKind::DirectReflex,
+                    filter: api_types::pulse::GateFilterAst::default(),
+                    temporal: Some(PulseTemporalSpec::Interval {
+                        every_seconds: 600,
+                        skip_if_busy: false,
+                    }),
+                    debounce_ms: 0,
+                    claim_exclusive: false,
+                    targets: vec![PulseTargetSpec::User {
+                        interaction_kind: api_types::pulse::UserInteractionKind::Notify,
+                        severity: api_types::pulse::UserInteractionSeverity::Info,
+                        title_template: "Check".to_string(),
+                        body_template: "Tick".to_string(),
+                        mirror_to_channels: Vec::new(),
+                        approval_options: Vec::new(),
+                        form_schema: None,
+                        sla_timeout_seconds: None,
+                    }],
+                    callback: None,
+                    task_meta: None,
+                },
+                webhook_route_id: None,
+                next_fire_at: Some(rule_fire_at.to_rfc3339()),
+                now: t0.to_rfc3339(),
+            })
+            .await
+            .expect("insert pending rule");
+
+        assert_eq!(
+            engine.next_due_at().await.expect("next_due_at with rule"),
+            Some(rule_fire_at)
+        );
+
+        engine
+            .store()
+            .create_user_interaction(PulseCreateUserInteraction {
+                id: "interaction-sla-1".to_string(),
+                rule_id: Some("rule-next-due-1".to_string()),
+                workflow_run_id: None,
+                step_id: None,
+                kind: api_types::pulse::UserInteractionKind::Approval,
+                severity: api_types::pulse::UserInteractionSeverity::Warning,
+                title: "Approve deploy".to_string(),
+                body: "Please approve".to_string(),
+                approval_options: Vec::new(),
+                form_schema: None,
+                sla_deadline_at: Some(earlier_sla_at.to_rfc3339()),
+                created_at: t0.to_rfc3339(),
+            })
+            .await
+            .expect("insert pending interaction with sla_deadline_at");
+
+        assert_eq!(
+            engine
+                .next_due_at()
+                .await
+                .expect("next_due_at with earlier interaction sla_deadline_at"),
+            Some(earlier_sla_at)
         );
     }
 }

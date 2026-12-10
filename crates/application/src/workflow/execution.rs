@@ -34,9 +34,14 @@ impl WorkflowStoreExecutionPort {
     }
 
     pub fn with_conversations(pool: db::DbPool, context: ConversationContext) -> Self {
-        let mut port = Self::new(pool);
-        port.conversation_context = Some(context);
-        port
+        let store =
+            WorkflowStore::with_pools(context.deployment.db().read_pool().clone(), pool.clone());
+        Self {
+            core: WorkflowCore::new(store.clone()),
+            store,
+            pool,
+            conversation_context: Some(context),
+        }
     }
 
     async fn submit_step_follow_up(
