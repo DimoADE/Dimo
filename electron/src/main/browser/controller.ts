@@ -24,7 +24,8 @@ import {
 } from './cdp';
 
 const PERSISTENT_PARTITION_PREFIX = 'persist:dimo-browser-';
-const EPHEMERAL_PARTITION_PREFIX = 'dimo-browser-ephemeral-';
+export const EPHEMERAL_BROWSER_PARTITION = 'dimo-browser-ephemeral';
+const LEGACY_EPHEMERAL_PARTITION_PREFIX = 'dimo-browser-ephemeral-';
 const ATTACH_WAIT_TIMEOUT_MS = 350;
 const UI_ATTACH_WAIT_TIMEOUT_MS = 3_000;
 const HEADLESS_LOAD_TIMEOUT_MS = 5_000;
@@ -162,23 +163,36 @@ export function sanitizePartitionSegment(raw: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 64) : 'default';
 }
 
-export function partitionForProfile(profileId: string, tabId?: string): string {
+export function partitionForProfile(profileId: string, _tabId?: string): string {
   const trimmed = profileId.trim();
   if (trimmed === 'ephemeral') {
-    return `${EPHEMERAL_PARTITION_PREFIX}${sanitizePartitionSegment(tabId ?? 'session')}`;
+    return EPHEMERAL_BROWSER_PARTITION;
   }
   return `${PERSISTENT_PARTITION_PREFIX}${sanitizePartitionSegment(trimmed || 'default')}`;
 }
 
-export function isAllowedWebviewPartition(partition: string): boolean {
+export function normalizeAllowedWebviewPartition(partition: string): string | null {
   const trimmed = partition.trim();
   if (trimmed.startsWith(PERSISTENT_PARTITION_PREFIX)) {
-    return trimmed.length > PERSISTENT_PARTITION_PREFIX.length;
+    return trimmed.length > PERSISTENT_PARTITION_PREFIX.length ? trimmed : null;
   }
-  if (trimmed.startsWith(EPHEMERAL_PARTITION_PREFIX)) {
-    return trimmed.length > EPHEMERAL_PARTITION_PREFIX.length;
+  if (trimmed === EPHEMERAL_BROWSER_PARTITION) {
+    return EPHEMERAL_BROWSER_PARTITION;
   }
-  return false;
+  if (
+    trimmed.startsWith(LEGACY_EPHEMERAL_PARTITION_PREFIX) &&
+    trimmed.length > LEGACY_EPHEMERAL_PARTITION_PREFIX.length
+  ) {
+    // Collapse legacy per-tab ephemeral partition names onto the single shared
+    // in-memory ephemeral session so Chromium never accumulates permanent
+    // BrowserContext/Session handles across ephemeral tabs.
+    return EPHEMERAL_BROWSER_PARTITION;
+  }
+  return null;
+}
+
+export function isAllowedWebviewPartition(partition: string): boolean {
+  return normalizeAllowedWebviewPartition(partition) !== null;
 }
 
 export function isAllowedBrowserUrl(rawUrl: string): boolean {
@@ -309,11 +323,15 @@ export class ElectronBrowserController {
         webPreferences.allowRunningInsecureContent = false;
         webPreferences.webSecurity = true;
 
-        const partition =
+        const rawPartition =
           typeof params.partition === 'string' ? params.partition.trim() : '';
-        if (!isAllowedWebviewPartition(partition)) {
+        const partition = normalizeAllowedWebviewPartition(rawPartition);
+        if (!partition) {
           event.preventDefault();
           return;
+        }
+        if (partition !== rawPartition) {
+          webPreferences.partition = partition;
         }
 
         // Hook session permissions, onBeforeRequest, and will-download BEFORE
@@ -569,7 +587,10 @@ export class ElectronBrowserController {
     if (!partition) {
       return 'default';
     }
-    if (partition.startsWith(EPHEMERAL_PARTITION_PREFIX)) {
+    if (
+      partition === EPHEMERAL_BROWSER_PARTITION ||
+      partition.startsWith(LEGACY_EPHEMERAL_PARTITION_PREFIX)
+    ) {
       return 'ephemeral';
     }
     if (partition.startsWith(PERSISTENT_PARTITION_PREFIX)) {
@@ -1039,16 +1060,17 @@ export class ElectronBrowserController {
     if (pending) {
       return pending.tabId;
     }
-    if (partition.startsWith(EPHEMERAL_PARTITION_PREFIX)) {
+    if (partition === EPHEMERAL_BROWSER_PARTITION) {
+      let matchedTabId: string | null = null;
       for (const entry of this.tabs.values()) {
-        if (
-          !entry.closed &&
-          partitionForProfile(entry.profileId, entry.tabId) === partition
-        ) {
-          return entry.tabId;
+        if (!entry.closed && entry.profileId === 'ephemeral') {
+          if (matchedTabId !== null) {
+            return '';
+          }
+          matchedTabId = entry.tabId;
         }
       }
-      return partition.slice(EPHEMERAL_PARTITION_PREFIX.length);
+      return matchedTabId ?? '';
     }
     return '';
   }
@@ -1468,9 +1490,13 @@ export class ElectronBrowserController {
     if (!entry) {
       return { ok: true };
     }
+    const wasEphemeral = entry.profileId === 'ephemeral';
     this.closeEntry(entry);
     this.clearApprovedNavigationsForTab(tabId);
     this.tabs.delete(tabId);
+    if (wasEphemeral && !this.hasOpenEphemeralTabs()) {
+      await this.clearSessionData(EPHEMERAL_BROWSER_PARTITION);
+    }
     return { ok: true };
   }
 
@@ -1675,17 +1701,32 @@ export class ElectronBrowserController {
     return { ok: true };
   }
 
+  private hasOpenEphemeralTabs(): boolean {
+    for (const entry of this.tabs.values()) {
+      if (!entry.closed && entry.profileId === 'ephemeral') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async clearSessionData(partition: string): Promise<void> {
+    const targetSession = session.fromPartition(partition);
+    if (!targetSession) {
+      return;
+    }
+    await targetSession.clearStorageData?.().catch(() => undefined);
+    await targetSession.clearCache?.().catch(() => undefined);
+  }
+
   private async rpcResetAll(): Promise<{ ok: true }> {
-    const seenProfiles = new Set<string>(['default']);
+    const seenProfiles = new Set<string>(['default', 'ephemeral']);
     for (const entry of this.tabs.values()) {
       seenProfiles.add(entry.profileId);
     }
     this.clearAllTabs();
     for (const profileId of seenProfiles) {
-      const partition = partitionForProfile(profileId);
-      const targetSession = session.fromPartition(partition);
-      await targetSession.clearStorageData().catch(() => undefined);
-      await targetSession.clearCache().catch(() => undefined);
+      await this.clearSessionData(partitionForProfile(profileId));
     }
     return { ok: true };
   }

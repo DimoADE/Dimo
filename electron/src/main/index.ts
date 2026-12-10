@@ -192,13 +192,6 @@ if (!gotLock) {
   let isQuitting = false;
   let installingUpdate = false;
   let exitPrepPromise: Promise<void> | null = null;
-  let settingsPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
-  const clearSettingsPrewarmTimer = () => {
-    if (settingsPrewarmTimer !== null) {
-      clearTimeout(settingsPrewarmTimer);
-      settingsPrewarmTimer = null;
-    }
-  };
   let activeDataDir: string | undefined = resolveEnvDataDir();
   let gpuMode: DesktopGpuMode =
     configuredAccelerationMode === 'disable_gpu' ? 'software' : 'hardware';
@@ -254,7 +247,6 @@ if (!gotLock) {
       return exitPrepPromise;
     }
     isQuitting = true;
-    clearSettingsPrewarmTimer();
     if (!allowMultiInstance) {
       app.releaseSingleInstanceLock();
     }
@@ -375,6 +367,9 @@ if (!gotLock) {
         onUnexpectedExit: (info) => {
           const summary = `dimo-server exited unexpectedly (code=${info.code ?? 'null'}, signal=${info.signal ?? 'null'}, willRestart=${info.willRestart})`;
           recordCrash('electron-sidecar:unexpected-exit', summary);
+          if (!info.willRestart) {
+            browserRpc?.stop();
+          }
           windows?.broadcastEvent(SIDECAR_EXITED_EVENT, info);
         },
         onRestarted: (connection, attempt) => {
@@ -404,6 +399,7 @@ if (!gotLock) {
             error.stack
           );
           if (exhausted) {
+            browserRpc?.stop();
             windows?.broadcastEvent(SIDECAR_EXITED_EVENT, {
               code: null,
               signal: null,
@@ -432,19 +428,8 @@ if (!gotLock) {
         },
         onMainWindowLoaded: () => {
           deeplinks.markMainWindowReady();
-          if (!smokeMode && !isQuitting) {
-            clearSettingsPrewarmTimer();
-            settingsPrewarmTimer = setTimeout(() => {
-              settingsPrewarmTimer = null;
-              if (!isQuitting) {
-                windows?.prewarmSettingsWindow();
-              }
-            }, 3_000);
-            settingsPrewarmTimer.unref?.();
-          }
         },
         onMainWindowClosed: () => {
-          clearSettingsPrewarmTimer();
           deeplinks.resetMainWindowReady();
         },
         onMainWindowClosedWithoutTray: () => {
@@ -486,6 +471,11 @@ if (!gotLock) {
         currentVersion: appVersion,
         deferInstall: true,
         beforeQuitForUpdate: prepareForUpdateInstall,
+        onInstallError: (error, phase) => {
+          installingUpdate = false;
+          const err = error instanceof Error ? error : new Error(String(error));
+          recordCrash(`electron-updater:${phase}-failed`, err.message, err.stack);
+        },
       });
 
       registerIpcHandlers({

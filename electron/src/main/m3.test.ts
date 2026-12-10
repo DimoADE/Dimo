@@ -250,6 +250,7 @@ import {
   type AutoUpdaterLike,
 } from './updater';
 import {
+  HIDDEN_SETTINGS_IDLE_DESTROY_MS,
   WindowManager,
   evaluatePermissionRequest,
   isDevToolsShortcut,
@@ -821,59 +822,72 @@ describe('WindowManager remediation behaviors (hidden settings exit, zoom sync, 
     ).toBe(false);
   });
 
-  it('prewarms local settings window silently and promotes it immediately once painted', () => {
-    createdWindows.length = 0;
-    const manager = new WindowManager({ preloadPath: '/preload.js' });
-    manager.setTrayEnabled(false);
+  it('creates local settings window lazily on demand and destroys it after short idle grace when hidden', () => {
+    vi.useFakeTimers();
+    try {
+      createdWindows.length = 0;
+      expect(HIDDEN_SETTINGS_IDLE_DESTROY_MS).toBe(15_000);
 
-    // Prewarm is a no-op before main window exists
-    expect(manager.prewarmSettingsWindow()).toBeUndefined();
-    expect(createdWindows).toHaveLength(0);
+      const manager = new WindowManager({ preloadPath: '/preload.js' });
+      manager.setTrayEnabled(false);
 
-    const mainWin = manager.createMainWindow();
-    const prewarmed = manager.prewarmSettingsWindow();
-    expect(prewarmed).toBeDefined();
-    expect(createdWindows).toHaveLength(2);
-    const settingsRecord = createdWindows[1];
+      const mainWin = manager.createMainWindow();
+      expect(createdWindows).toHaveLength(1);
 
-    // Renderer calls showWindow / focusWindow during silent boot -> suppressed
-    manager.showWindow(prewarmed!);
-    manager.focusWindow(prewarmed!);
-    expect(settingsRecord.show).not.toHaveBeenCalled();
-    expect(settingsRecord.focus).not.toHaveBeenCalled();
+      // Opening Settings creates the window lazily
+      const opened = manager.openSettingsWindow('main', {
+        path: '/settings/agents',
+      });
+      expect(createdWindows).toHaveLength(2);
+      const settingsRecord = createdWindows[1];
 
-    // User opens Settings -> reused, navigated, shown, and focused immediately without creating a new window
-    const opened = manager.openSettingsWindow('main', { path: '/settings/agents' });
-    expect(opened).toBe(prewarmed);
-    expect(createdWindows).toHaveLength(2);
-    expect(settingsRecord.show).toHaveBeenCalledTimes(1);
-    expect(settingsRecord.focus).toHaveBeenCalledTimes(1);
+      // Once renderer finishes load and triggers showWindow/focusWindow, it shows normally
+      settingsRecord.webContentsEmitter.emit('did-finish-load');
+      manager.showWindow(opened);
+      manager.focusWindow(opened);
+      expect(settingsRecord.show).toHaveBeenCalledTimes(1);
+      expect(settingsRecord.focus).toHaveBeenCalledTimes(1);
 
-    // Closing main without tray still cleans up settings window
-    mainWin.destroy();
-    expect(settingsRecord.destroy).toHaveBeenCalledTimes(1);
-  });
+      // Closing Settings hides it instead of destroying immediately
+      const closeEv1 = { preventDefault: vi.fn() };
+      settingsRecord.emitter.emit('close', closeEv1);
+      expect(closeEv1.preventDefault).toHaveBeenCalledTimes(1);
+      expect(settingsRecord.hide).toHaveBeenCalledTimes(1);
+      expect(settingsRecord.destroy).not.toHaveBeenCalled();
 
-  it('defers showing an in-flight prewarmed settings window until renderer paint signals showWindow', () => {
-    createdWindows.length = 0;
-    const manager = new WindowManager({ preloadPath: '/preload.js' });
-    manager.createMainWindow();
+      // Reopening within the 15s grace reuses the hidden window and cancels idle destroy
+      vi.advanceTimersByTime(5_000);
+      const reopened = manager.openSettingsWindow('main', {
+        path: '/settings/mcp',
+      });
+      expect(reopened).toBe(opened);
+      expect(createdWindows).toHaveLength(2);
+      expect(settingsRecord.show).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(HIDDEN_SETTINGS_IDLE_DESTROY_MS + 1_000);
+      expect(settingsRecord.destroy).not.toHaveBeenCalled();
 
-    const prewarmed = manager.prewarmSettingsWindow();
-    const settingsRecord = createdWindows[1];
-    expect(prewarmed).toBeDefined();
+      // Hiding again and letting the 15s idle timer elapse destroys the hidden window
+      const closeEv2 = { preventDefault: vi.fn() };
+      settingsRecord.emitter.emit('close', closeEv2);
+      expect(settingsRecord.hide).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(HIDDEN_SETTINGS_IDLE_DESTROY_MS - 1);
+      expect(settingsRecord.destroy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(settingsRecord.destroy).toHaveBeenCalledTimes(1);
 
-    // User opens Settings before renderer finishes initial paint
-    const opened = manager.openSettingsWindow('main', { path: '/settings/mcp' });
-    expect(opened).toBe(prewarmed);
-    expect(settingsRecord.show).not.toHaveBeenCalled();
+      // Opening Settings again creates a fresh window cleanly
+      const fresh = manager.openSettingsWindow('main', {
+        path: '/settings/general',
+      });
+      expect(fresh).not.toBe(opened);
+      expect(createdWindows).toHaveLength(3);
 
-    // Once renderer finishes load and triggers showWindow/focusWindow, it shows normally
-    settingsRecord.webContentsEmitter.emit('did-finish-load');
-    manager.showWindow(prewarmed!);
-    manager.focusWindow(prewarmed!);
-    expect(settingsRecord.show).toHaveBeenCalledTimes(1);
-    expect(settingsRecord.focus).toHaveBeenCalledTimes(1);
+      // Closing main without tray still cleans up settings window
+      mainWin.destroy();
+      expect(createdWindows[2].destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('matches reload and force-reload shortcuts without hijacking plain Ctrl+R on Windows/Linux', () => {

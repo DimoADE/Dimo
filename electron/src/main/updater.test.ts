@@ -321,4 +321,76 @@ describe('Electron M5 DesktopUpdaterManager', () => {
     await manager.relaunch();
     expect(callOrder).toEqual(['shutdown', 'relaunch', 'exit']);
   });
+
+  it('resets state, reports error, and exits cleanly when quitAndInstall throws after teardown', async () => {
+    const fake = new FakeAutoUpdater();
+    fake.checkImpl = async () => ({
+      updateInfo: { version: '0.6.0' },
+    });
+    fake.downloadImpl = async () => ['/tmp/Dimo-0.6.0-setup.exe'];
+    fake.quitAndInstall.mockImplementation(() => {
+      throw new Error('NSIS launcher failed');
+    });
+
+    const onInstallError = vi.fn();
+    const exitApp = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const manager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => fake,
+      exitApp,
+      onInstallError,
+      logger,
+      deferInstall: true,
+    });
+
+    const update = await manager.check();
+    await manager.download(update!.token, () => undefined);
+    await manager.install(update!.token);
+
+    // Flush deferred setImmediate install task
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await Promise.resolve();
+
+    expect(manager.isInstalling()).toBe(false);
+    expect(onInstallError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'NSIS launcher failed' }),
+      'install'
+    );
+    expect(exitApp).toHaveBeenCalledWith(1);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it('resets state and exits cleanly when relaunch throws after teardown', async () => {
+    const onInstallError = vi.fn();
+    const exitApp = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const manager = new DesktopUpdaterManager({
+      currentVersion: '0.5.2',
+      beforeQuitForUpdate: vi.fn().mockResolvedValue(undefined),
+      isPackaged: () => true,
+      platform: 'win32',
+      loadAutoUpdater: () => new FakeAutoUpdater(),
+      relaunchApp: () => {
+        throw new Error('relaunch failed');
+      },
+      exitApp,
+      onInstallError,
+      logger,
+      deferInstall: false,
+    });
+
+    await expect(manager.relaunch()).rejects.toThrow('relaunch failed');
+    expect(manager.isInstalling()).toBe(false);
+    expect(onInstallError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'relaunch failed' }),
+      'relaunch'
+    );
+    expect(exitApp).toHaveBeenCalledWith(1);
+  });
 });

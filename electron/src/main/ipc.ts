@@ -79,6 +79,68 @@ function normalizeOrigin(rawUrl: string | undefined | null): string | null {
   }
 }
 
+const DESKTOP_TOAST_ALLOWED_SHELL_COMMANDS = new Set<string>([
+  'desktop_toast_window_ready',
+  'activate_desktop_toast',
+  'hide_desktop_toast',
+]);
+
+const LOCAL_HOST_ONLY_SHELL_COMMANDS = new Set<string>([
+  'allow_preview_asset_scope',
+  'reveal_in_file_manager',
+  'take_pending_model_router_import',
+  'take_pending_desktop_toast_activation',
+  'take_pending_open_files',
+  'update_tray_badge',
+  'set_app_icon',
+  'electron_browser_attach',
+  'electron_browser_detach',
+  'electron_browser_capture_thumbnail',
+  'electron_browser_bridge_status',
+]);
+
+function resolveTrustedDesktopSenderLabel(
+  event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
+  windows: Pick<
+    WindowManager,
+    'getRegisteredLabelForWebContents' | 'getAllowedAppOrigin'
+  >
+): string | null {
+  const senderType =
+    typeof (event.sender as { getType?: () => string } | undefined)?.getType ===
+    'function'
+      ? (event.sender as { getType: () => string }).getType()
+      : null;
+  if (senderType === 'webview') {
+    return null;
+  }
+  const registeredLabel = windows.getRegisteredLabelForWebContents(event.sender);
+  if (!registeredLabel) {
+    return null;
+  }
+  const frame = event.senderFrame;
+  if (!frame || frame.parent !== null) {
+    return null;
+  }
+  const frameOrigin = normalizeOrigin(frame.url);
+  const allowedOrigin = normalizeOrigin(windows.getAllowedAppOrigin());
+  if (!frameOrigin || !allowedOrigin || frameOrigin !== allowedOrigin) {
+    return null;
+  }
+  return registeredLabel;
+}
+
+export function isTrustedDesktopAppSender(
+  event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
+  windows: Pick<
+    WindowManager,
+    'getRegisteredLabelForWebContents' | 'getAllowedAppOrigin'
+  >
+): boolean {
+  const label = resolveTrustedDesktopSenderLabel(event, windows);
+  return label !== null && label !== 'desktop-toast';
+}
+
 export function isTrustedLocalHostSender(
   event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
   windows: Pick<
@@ -86,28 +148,8 @@ export function isTrustedLocalHostSender(
     'getRegisteredLabelForWebContents' | 'getAllowedAppOrigin'
   >
 ): boolean {
-  const senderType =
-    typeof (event.sender as { getType?: () => string } | undefined)?.getType ===
-    'function'
-      ? (event.sender as { getType: () => string }).getType()
-      : null;
-  if (senderType === 'webview') {
-    return false;
-  }
-  const registeredLabel = windows.getRegisteredLabelForWebContents(event.sender);
-  if (!registeredLabel || !isLocalDesktopWindowLabel(registeredLabel)) {
-    return false;
-  }
-  const frame = event.senderFrame;
-  if (!frame || frame.parent !== null) {
-    return false;
-  }
-  const frameOrigin = normalizeOrigin(frame.url);
-  const allowedOrigin = normalizeOrigin(windows.getAllowedAppOrigin());
-  if (!frameOrigin || !allowedOrigin || frameOrigin !== allowedOrigin) {
-    return false;
-  }
-  return true;
+  const label = resolveTrustedDesktopSenderLabel(event, windows);
+  return label !== null && isLocalDesktopWindowLabel(label);
 }
 
 function extractHostProfile(value: unknown): HostClientProfileView | null {
@@ -188,20 +230,59 @@ export function registerIpcHandlers(context: IpcContext): void {
   >();
   const watchedHostCallSenders = new Set<number>();
 
-  const trackSenderDestroyed = (sender: IpcMainInvokeEvent['sender']): void => {
+  const abortActiveHostCallsForSender = (senderId: number): void => {
+    for (const [key, entry] of Array.from(activeHostCalls.entries())) {
+      if (entry.webContentsId === senderId) {
+        activeHostCalls.delete(key);
+        entry.controller.abort();
+      }
+    }
+  };
+
+  const trackSenderLifecycle = (sender: IpcMainInvokeEvent['sender']): void => {
     const senderId = sender.id;
     if (watchedHostCallSenders.has(senderId)) {
       return;
     }
     watchedHostCallSenders.add(senderId);
+
+    const onDidStartNavigation = (
+      event: Electron.Event & { isInPlace?: boolean; isMainFrame?: boolean },
+      _url?: string,
+      legacyIsInPlace?: boolean,
+      legacyIsMainFrame?: boolean
+    ): void => {
+      const isInPlace =
+        typeof event?.isInPlace === 'boolean'
+          ? event.isInPlace
+          : typeof legacyIsInPlace === 'boolean'
+            ? legacyIsInPlace
+            : false;
+      const isMainFrame =
+        typeof event?.isMainFrame === 'boolean'
+          ? event.isMainFrame
+          : typeof legacyIsMainFrame === 'boolean'
+            ? legacyIsMainFrame
+            : true;
+      // Full main-frame navigations/reloads discard the renderer JS runtime and
+      // orphan in-flight IPC host calls; in-place SPA history transitions keep
+      // the renderer alive and must not abort active requests.
+      if (isMainFrame && !isInPlace) {
+        abortActiveHostCallsForSender(senderId);
+      }
+    };
+
+    const onRenderProcessGone = (): void => {
+      abortActiveHostCallsForSender(senderId);
+    };
+
+    sender.on?.('did-start-navigation', onDidStartNavigation);
+    sender.on?.('render-process-gone', onRenderProcessGone);
     sender.once?.('destroyed', () => {
       watchedHostCallSenders.delete(senderId);
-      for (const [key, entry] of Array.from(activeHostCalls.entries())) {
-        if (entry.webContentsId === senderId) {
-          activeHostCalls.delete(key);
-          entry.controller.abort();
-        }
-      }
+      sender.removeListener?.('did-start-navigation', onDidStartNavigation);
+      sender.removeListener?.('render-process-gone', onRenderProcessGone);
+      abortActiveHostCallsForSender(senderId);
     });
   };
 
@@ -266,7 +347,7 @@ export function registerIpcHandlers(context: IpcContext): void {
         };
       }
 
-      trackSenderDestroyed(event.sender);
+      trackSenderLifecycle(event.sender);
       const controller = new AbortController();
       const requestId =
         typeof request.requestId === 'string' && request.requestId.length > 0
@@ -397,36 +478,49 @@ export function registerIpcHandlers(context: IpcContext): void {
     }
   });
 
-  const authorizedLocalPaths = new AuthorizedLocalPathRegistry({
-    extraReadPredicate: (filePath) => assetScope.isAllowed(filePath),
-  });
+  const authorizedLocalPaths = new AuthorizedLocalPathRegistry();
+
+  const assertTrustedDesktopAppSender = (
+    event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
+    channelLabel: string
+  ): void => {
+    if (!isTrustedDesktopAppSender(event, windows)) {
+      throw new Error(
+        `${channelLabel} is restricted to trusted desktop application windows`
+      );
+    }
+  };
 
   // Dialogs
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_OPEN,
-    (event, options?: DesktopOpenDialogOptions) =>
-      showOpenDialog(
+    (event, options?: DesktopOpenDialogOptions) => {
+      assertTrustedDesktopAppSender(event, 'Dialog open');
+      return showOpenDialog(
         windows.getWindowForWebContents(event.sender),
         options,
         authorizedLocalPaths
-      )
+      );
+    }
   );
 
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_SAVE,
-    (event, options?: DesktopSaveDialogOptions) =>
-      showSaveDialog(
+    (event, options?: DesktopSaveDialogOptions) => {
+      assertTrustedDesktopAppSender(event, 'Dialog save');
+      return showSaveDialog(
         windows.getWindowForWebContents(event.sender),
         options,
         authorizedLocalPaths
-      )
+      );
+    }
   );
 
   // Private preload-only registration for trusted OS drag-and-drop file paths.
   ipcMain.on(
     INTERNAL_FS_AUTHORIZE_DROPPED_PATHS_CHANNEL,
     (event, filePaths: unknown) => {
-      if (!windows.getWindowForWebContents(event.sender)) {
+      if (!isTrustedDesktopAppSender(event, windows)) {
         return;
       }
       if (!Array.isArray(filePaths)) {
@@ -440,35 +534,47 @@ export function registerIpcHandlers(context: IpcContext): void {
   );
 
   // Local FS & path helpers
-  ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, (_event, filePath: string) =>
-    readLocalFile(filePath, authorizedLocalPaths)
-  );
+  ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, (event, filePath: string) => {
+    assertTrustedDesktopAppSender(event, 'Filesystem read');
+    return readLocalFile(filePath, authorizedLocalPaths);
+  });
 
   ipcMain.handle(
     IPC_CHANNELS.FS_WRITE_FILE,
-    (_event, filePath: string, contents: Uint8Array) =>
-      writeLocalFile(filePath, contents, authorizedLocalPaths)
+    (event, filePath: string, contents: Uint8Array) => {
+      assertTrustedDesktopAppSender(event, 'Filesystem write');
+      return writeLocalFile(filePath, contents, authorizedLocalPaths);
+    }
   );
 
   ipcMain.handle(
     IPC_CHANNELS.FS_WRITE_TEXT_FILE,
-    (_event, filePath: string, contents: string) =>
-      writeLocalTextFile(filePath, contents, authorizedLocalPaths)
+    (event, filePath: string, contents: string) => {
+      assertTrustedDesktopAppSender(event, 'Filesystem write');
+      return writeLocalTextFile(filePath, contents, authorizedLocalPaths);
+    }
   );
 
-  ipcMain.handle(IPC_CHANNELS.PATH_JOIN, (_event, parts: string[]) =>
-    joinLocalPath(...parts)
-  );
+  ipcMain.handle(IPC_CHANNELS.PATH_JOIN, (event, parts: string[]) => {
+    assertTrustedDesktopAppSender(event, 'Path join');
+    return joinLocalPath(...parts);
+  });
 
   // External shell
-  ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, (_event, target: string) =>
-    openExternalTarget(target)
-  );
+  ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, (event, target: string) => {
+    assertTrustedDesktopAppSender(event, 'External shell open');
+    return openExternalTarget(target);
+  });
 
   // Cross-window event bus
   ipcMain.handle(
     IPC_CHANNELS.EVENTS_EMIT,
-    (_event, name: string, payload?: unknown) => {
+    (event, name: string, payload?: unknown) => {
+      if (resolveTrustedDesktopSenderLabel(event, windows) === null) {
+        throw new Error(
+          'Event emit is restricted to trusted desktop windows'
+        );
+      }
       if (typeof name !== 'string' || name.length === 0) {
         return;
       }
@@ -481,13 +587,23 @@ export function registerIpcHandlers(context: IpcContext): void {
 
   ipcMain.handle(
     IPC_CHANNELS.DESKTOP_TOAST_SET_IGNORE_MOUSE_EVENTS,
-    (_event, ignore: boolean) => {
+    (event, ignore: boolean) => {
+      if (resolveTrustedDesktopSenderLabel(event, windows) === null) {
+        throw new Error(
+          'Desktop toast control is restricted to trusted desktop windows'
+        );
+      }
       toast.setIgnoreMouseEvents(Boolean(ignore));
     }
   );
   ipcMain.handle(
     IPC_CHANNELS.DESKTOP_TOAST_SET_CONTENT_HEIGHT,
-    (_event, height: number) => {
+    (event, height: number) => {
+      if (resolveTrustedDesktopSenderLabel(event, windows) === null) {
+        throw new Error(
+          'Desktop toast control is restricted to trusted desktop windows'
+        );
+      }
       toast.setContentHeight(Number(height));
     }
   );
@@ -522,7 +638,28 @@ export function registerIpcHandlers(context: IpcContext): void {
       cmd: string,
       args?: Record<string, unknown>
     ) => {
-      const callerLabel = windows.getLabelForWebContents(event.sender);
+      const callerLabel = resolveTrustedDesktopSenderLabel(event, windows);
+      if (!callerLabel) {
+        throw new Error(
+          'Shell invoke is restricted to trusted desktop windows'
+        );
+      }
+      if (
+        callerLabel === 'desktop-toast' &&
+        !DESKTOP_TOAST_ALLOWED_SHELL_COMMANDS.has(cmd)
+      ) {
+        throw new Error(
+          `Shell command "${cmd}" is not permitted from desktop-toast`
+        );
+      }
+      if (
+        LOCAL_HOST_ONLY_SHELL_COMMANDS.has(cmd) &&
+        !isLocalDesktopWindowLabel(callerLabel)
+      ) {
+        throw new Error(
+          `Shell command "${cmd}" is restricted to trusted local windows`
+        );
+      }
 
       if (SERVER_DESKTOP_COMMANDS.has(cmd)) {
         const result = await sidecar.invokeDesktopCommand(
