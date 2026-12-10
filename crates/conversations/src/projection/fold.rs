@@ -32,15 +32,45 @@ impl ProjectionFold {
                 return self.apply_unknown_event_notice(record, &kind);
             }
         };
+        self.fold_known_event_owned(record, event)
+    }
 
+    /// Fold an already-parsed typed [`ConversationEvent`] without any JSON round-trip.
+    /// Streaming text/reasoning deltas execute purely by reference with zero clones.
+    pub(super) fn fold_typed_event(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: &ConversationEvent,
+    ) -> Vec<ConversationRowOp> {
+        self.last_sequence = self.last_sequence.max(record.sequence);
+        self.apply_runtime_status(record, event);
+        if let ConversationEvent::AssistantTextDelta { text, .. }
+        | ConversationEvent::AssistantReasoningDelta { text, .. } = event
+        {
+            return self.apply_streaming_delta(record, event, text);
+        }
+        self.fold_known_event_body(record, event.clone())
+    }
+
+    fn fold_known_event_owned(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: ConversationEvent,
+    ) -> Vec<ConversationRowOp> {
         self.apply_runtime_status(record, &event);
-
         if let ConversationEvent::AssistantTextDelta { ref text, .. }
         | ConversationEvent::AssistantReasoningDelta { ref text, .. } = event
         {
             return self.apply_streaming_delta(record, &event, text);
         }
+        self.fold_known_event_body(record, event)
+    }
 
+    fn fold_known_event_body(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: ConversationEvent,
+    ) -> Vec<ConversationRowOp> {
         let turns = &mut self.turns;
         let turn_order = &mut self.turn_order;
         let side_rows = &mut self.side_rows;

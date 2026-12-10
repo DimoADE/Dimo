@@ -1,15 +1,30 @@
 //! Row-level trigram FTS5 (`conversation_fts`) maintenance and full-text + title search.
 //!
-//! Schema: `conversation_fts(conversation_id UNINDEXED, row_id UNINDEXED, role UNINDEXED, text, tokenize = 'trigram')`.
+//! File-backed databases route all FTS5 indexing asynchronously to an independent
+//! `conversation-search.sqlite` sidecar database (see [`sidecar`]), keeping FTS writes
+//! completely outside main `db.sqlite` `BEGIN IMMEDIATE` write transactions and
+//! self-healing transparently if the search index is missing or corrupt. In-memory
+//! test databases fall back cleanly to the in-connection `conversation_fts` table.
 
-use std::collections::HashSet;
+pub mod sidecar;
 
-use agents::conversation::{ContentBlock, ConversationTimelineRow, TimelineRow, TurnRole};
+use std::collections::{HashMap, HashSet};
+
+use agents::conversation::TimelineRow;
 use serde::Serialize;
 use sqlx::{Row, SqliteConnection, SqlitePool};
 use ts_rs::TS;
 use uuid::Uuid;
 
+pub use self::sidecar::{
+    DEFAULT_SEARCH_DEBOUNCE, MAX_INDEXED_TOOL_OUTPUT_BYTES, SEARCH_SIDECAR_FILENAME, SearchSidecar,
+    close_sidecar_for_dir, is_noisy_tool_blob, is_search_sidecar_corrupt_error,
+    sidecar_for_main_db, strip_inline_base64_uris,
+};
+use self::sidecar::{
+    SidecarMatchRow, extract_searchable_row_filtered, resolve_main_db_file,
+    sidecar_indexed_conversation_ids,
+};
 use crate::projection::ConversationProjector;
 
 const INDEXED_SENTINEL_ROW_ID: &str = "__indexed__";
@@ -76,29 +91,11 @@ fn can_use_trigram_match(user_query: &str) -> bool {
 }
 
 /// Extract searchable `(role, visible_text)` for a single `TimelineRow`.
-/// Thinking blocks, tool I/O, images, and non-message rows are excluded.
+///
+/// Keeps user prompts, assistant replies, tool names, and concise tool summaries searchable
+/// while skipping thinking blocks, images, and raw base64/binary/oversized (> 4 KiB) blobs.
 pub fn extract_row_searchable_text(row: &TimelineRow) -> Option<(&'static str, String)> {
-    let ConversationTimelineRow::MessageTurn { turn, .. } = &row.row else {
-        return None;
-    };
-    let role = match turn.role {
-        TurnRole::User => "user",
-        TurnRole::Assistant => "assistant",
-        _ => return None,
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for block in &turn.blocks {
-        if let ContentBlock::Text { text } = block {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed);
-            }
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some((role, parts.join("\n")))
+    extract_searchable_row_filtered(row)
 }
 
 const FTS_ROWID_INDEX_META_CONV: &str = "__meta__";
@@ -148,6 +145,9 @@ async fn insert_fts_row_indexed(
 }
 
 /// O(1) row-level FTS upsert keyed by `(conversation_id, row_id)`.
+///
+/// For file-backed databases, enqueues asynchronously into `conversation-search.sqlite`
+/// without performing any FTS write inside the main `db.sqlite` transaction.
 pub async fn upsert_fts_row_on_conn(
     conn: &mut SqliteConnection,
     conversation_id: Uuid,
@@ -155,7 +155,24 @@ pub async fn upsert_fts_row_on_conn(
     role: &str,
     text: &str,
 ) -> Result<(), sqlx::Error> {
-    delete_fts_row_on_conn(&mut *conn, conversation_id, row_id).await?;
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            sidecar.enqueue_delete_row(conversation_id, row_id.to_string());
+        } else {
+            sidecar.enqueue_upsert_row(
+                conversation_id,
+                row_id.to_string(),
+                role.to_string(),
+                trimmed.to_string(),
+            );
+        }
+        return Ok(());
+    }
+
+    delete_fts_row_in_conn(&mut *conn, conversation_id, row_id).await?;
     let trimmed = text.trim();
     if !trimmed.is_empty() {
         let conv_id_str = conversation_id.to_string();
@@ -178,6 +195,20 @@ pub async fn upsert_fts_from_timeline_row_on_conn(
 
 /// O(1) row-level FTS delete when a timeline row is soft-deleted.
 pub async fn delete_fts_row_on_conn(
+    conn: &mut SqliteConnection,
+    conversation_id: Uuid,
+    row_id: &str,
+) -> Result<(), sqlx::Error> {
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        sidecar.enqueue_delete_row(conversation_id, row_id.to_string());
+        return Ok(());
+    }
+    delete_fts_row_in_conn(conn, conversation_id, row_id).await
+}
+
+async fn delete_fts_row_in_conn(
     conn: &mut SqliteConnection,
     conversation_id: Uuid,
     row_id: &str,
@@ -225,8 +256,16 @@ pub async fn delete_fts_rows_on_conn(
     conversation_id: Uuid,
     row_ids: &[String],
 ) -> Result<(), sqlx::Error> {
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        for row_id in row_ids {
+            sidecar.enqueue_delete_row(conversation_id, row_id.clone());
+        }
+        return Ok(());
+    }
     for row_id in row_ids {
-        delete_fts_row_on_conn(&mut *conn, conversation_id, row_id).await?;
+        delete_fts_row_in_conn(&mut *conn, conversation_id, row_id).await?;
     }
     Ok(())
 }
@@ -245,7 +284,21 @@ pub async fn reindex_timeline_rows_on_conn(
         return delete_from_index(conn, conversation_id).await;
     }
 
-    delete_from_index(&mut *conn, conversation_id).await?;
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        let extracted: Vec<(String, String, String)> = rows
+            .iter()
+            .filter_map(|row| {
+                extract_row_searchable_text(row)
+                    .map(|(role, text)| (row.row_id.clone(), role.to_string(), text))
+            })
+            .collect();
+        sidecar.enqueue_replace_conversation(conversation_id, extracted);
+        return Ok(());
+    }
+
+    delete_from_index_in_conn(&mut *conn, conversation_id).await?;
     let conv_id_str = conversation_id.to_string();
     let mut inserted = 0usize;
     for row in rows {
@@ -269,6 +322,19 @@ pub async fn reindex_timeline_rows_on_conn(
 
 /// Remove a conversation from the index (on delete).
 pub async fn delete_from_index(
+    conn: &mut SqliteConnection,
+    conversation_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        sidecar.enqueue_delete_conversation(conversation_id);
+        return Ok(());
+    }
+    delete_from_index_in_conn(conn, conversation_id).await
+}
+
+async fn delete_from_index_in_conn(
     conn: &mut SqliteConnection,
     conversation_id: Uuid,
 ) -> Result<(), sqlx::Error> {
@@ -438,10 +504,198 @@ pub async fn search_conversations_with_offset(
     let normalize_row_id = |raw: Option<String>| -> Option<String> {
         raw.filter(|r| !r.is_empty() && r != INDEXED_SENTINEL_ROW_ID && r != LEGACY_BODY_ROW_ID)
     };
+    let fetch_cap = ((total_needed as i64).saturating_mul(4)).max(16);
+    let trigram_expr = if can_use_trigram_match(query) {
+        to_fts_match_query(query)
+    } else {
+        None
+    };
 
-    if can_use_trigram_match(query)
-        && let Some(match_expr) = to_fts_match_query(query)
+    // File-backed databases query the independent `conversation-search.sqlite` sidecar first,
+    // hydrating session metadata + ordering from main `db.sqlite` (`conn`), and falling back
+    // cleanly to main `db.sqlite` while the sidecar is warming up or self-healing.
+    let mut handled_by_sidecar = false;
+    if let Some(main_db_path) = resolve_main_db_file(&mut *conn).await
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+        && let Some(sidecar_rows) = sidecar
+            .search_body(query, trigram_expr.as_deref(), &pattern, fetch_cap)
+            .await
     {
+        handled_by_sidecar = true;
+        hydrate_sidecar_hits(
+            &mut *conn,
+            query,
+            workspace_id,
+            total_needed,
+            activity_order,
+            sidecar_rows,
+            &mut hits,
+            &mut index_by_conv,
+        )
+        .await?;
+    }
+
+    if !handled_by_sidecar {
+        let fallback_res = search_main_db_body_fts(
+            &mut *conn,
+            query,
+            trigram_expr.as_deref(),
+            &pattern,
+            workspace_id,
+            total_needed,
+            fetch_cap,
+            activity_order,
+            &normalize_row_id,
+            &mut hits,
+            &mut index_by_conv,
+        )
+        .await;
+        if let Err(err) = fallback_res {
+            tracing::warn!(
+                %err,
+                "main DB conversation_fts fallback failed; scanning conversation_timeline_rows"
+            );
+        }
+        // If still below limit (e.g., sidecar warming up on fresh DB whose writes bypassed
+        // main `conversation_fts`), scan `conversation_timeline_rows` directly on `conn`.
+        if hits.len() < total_needed {
+            let _ = scan_timeline_rows_fallback(
+                &mut *conn,
+                query,
+                &pattern,
+                workspace_id,
+                total_needed,
+                activity_order,
+                &mut hits,
+                &mut index_by_conv,
+            )
+            .await;
+        }
+    }
+
+    Ok(hits
+        .into_iter()
+        .skip(bounded_offset)
+        .take(bounded_limit as usize)
+        .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn hydrate_sidecar_hits(
+    conn: &mut SqliteConnection,
+    query: &str,
+    workspace_id: Option<Uuid>,
+    total_needed: usize,
+    activity_order: &str,
+    sidecar_rows: Vec<SidecarMatchRow>,
+    hits: &mut Vec<ConversationSearchHit>,
+    index_by_conv: &mut HashMap<Uuid, usize>,
+) -> Result<(), sqlx::Error> {
+    if sidecar_rows.is_empty() {
+        return Ok(());
+    }
+    let mut best_match_by_conv: HashMap<Uuid, SidecarMatchRow> = HashMap::new();
+    for m in sidecar_rows {
+        best_match_by_conv.entry(m.conversation_id).or_insert(m);
+    }
+    let conv_ids: Vec<Uuid> = best_match_by_conv.keys().copied().collect();
+    let placeholders = (1..=conv_ids.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ws_clause = if workspace_id.is_some() {
+        format!("AND s.workspace_id = ?{}", conv_ids.len() + 1)
+    } else {
+        String::new()
+    };
+    let sql = format!(
+        "SELECT s.id AS conversation_id, s.workspace_id AS workspace_id, s.name AS title
+         FROM sessions s
+         WHERE s.id IN ({placeholders})
+           AND s.deleted_at IS NULL {ws_clause}
+         ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC"
+    );
+    let mut q = sqlx::query(&sql);
+    for id in &conv_ids {
+        q = q.bind(*id);
+    }
+    if let Some(ws_id) = workspace_id {
+        q = q.bind(ws_id);
+    }
+    let ordered_sessions = q.fetch_all(&mut *conn).await?;
+
+    for srow in ordered_sessions {
+        let conversation_id: Uuid = srow.try_get("conversation_id")?;
+        let Some(matched) = best_match_by_conv.remove(&conversation_id) else {
+            continue;
+        };
+        let matched_row_id = (!matched.row_id.is_empty()
+            && matched.row_id != INDEXED_SENTINEL_ROW_ID
+            && matched.row_id != LEGACY_BODY_ROW_ID)
+            .then_some(matched.row_id);
+        let matched_turn_ordinal: Option<i64> = if let Some(ref rid) = matched_row_id {
+            sqlx::query_scalar(
+                "SELECT CASE WHEN sort_index >= 1000000 THEN sort_index / 1000000 ELSE NULL END
+                 FROM conversation_timeline_rows
+                 WHERE conversation_id = ?1 AND row_id = ?2 AND deleted_sequence IS NULL
+                 LIMIT 1",
+            )
+            .bind(conversation_id)
+            .bind(rid)
+            .fetch_optional(&mut *conn)
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let snippet = if matched.is_highlighted {
+            matched.snippet
+        } else {
+            highlight_short_excerpt(&matched.snippet, query)
+        };
+        if let Some(&existing_idx) = index_by_conv.get(&conversation_id) {
+            let hit = &mut hits[existing_idx];
+            if hit.match_source.as_deref() == Some("title") {
+                hit.match_source = Some("both".to_string());
+                hit.snippet = snippet;
+                hit.matched_row_id = matched_row_id;
+                hit.matched_turn_ordinal = matched_turn_ordinal;
+            }
+            continue;
+        }
+        if hits.len() >= total_needed {
+            continue;
+        }
+        index_by_conv.insert(conversation_id, hits.len());
+        hits.push(ConversationSearchHit {
+            conversation_id,
+            workspace_id: srow.try_get("workspace_id")?,
+            title: srow.try_get("title")?,
+            snippet,
+            match_source: Some("body".to_string()),
+            matched_row_id,
+            matched_turn_ordinal,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn search_main_db_body_fts(
+    conn: &mut SqliteConnection,
+    query: &str,
+    trigram_expr: Option<&str>,
+    pattern: &str,
+    workspace_id: Option<Uuid>,
+    total_needed: usize,
+    fetch_cap: i64,
+    activity_order: &str,
+    normalize_row_id: &impl Fn(Option<String>) -> Option<String>,
+    hits: &mut Vec<ConversationSearchHit>,
+    index_by_conv: &mut HashMap<Uuid, usize>,
+) -> Result<(), sqlx::Error> {
+    if let Some(match_expr) = trigram_expr {
         let fts_sql = format!(
             "SELECT s.id AS conversation_id, s.workspace_id AS workspace_id, s.name AS title, \
                     conversation_fts.row_id AS row_id, \
@@ -464,7 +718,6 @@ pub async fn search_conversations_with_offset(
                 ""
             }
         );
-        let fetch_cap = ((total_needed as i64).saturating_mul(4)).max(16);
         let mut fts_q = sqlx::query(&fts_sql).bind(match_expr).bind(fetch_cap);
         if let Some(ws_id) = workspace_id {
             fts_q = fts_q.bind(ws_id);
@@ -522,8 +775,7 @@ pub async fn search_conversations_with_offset(
                 ""
             }
         );
-        let fetch_cap = ((total_needed as i64).saturating_mul(4)).max(16);
-        let mut like_q = sqlx::query(&like_sql).bind(&pattern).bind(fetch_cap);
+        let mut like_q = sqlx::query(&like_sql).bind(pattern).bind(fetch_cap);
         if let Some(ws_id) = workspace_id {
             like_q = like_q.bind(ws_id);
         }
@@ -559,12 +811,87 @@ pub async fn search_conversations_with_offset(
             });
         }
     }
+    Ok(())
+}
 
-    Ok(hits
-        .into_iter()
-        .skip(bounded_offset)
-        .take(bounded_limit as usize)
-        .collect())
+/// Fallback scan over `conversation_timeline_rows` while `conversation-search.sqlite` is
+/// warming up or recovering from corruption, ensuring search never errors or returns empty.
+#[allow(clippy::too_many_arguments)]
+async fn scan_timeline_rows_fallback(
+    conn: &mut SqliteConnection,
+    query: &str,
+    pattern: &str,
+    workspace_id: Option<Uuid>,
+    total_needed: usize,
+    activity_order: &str,
+    hits: &mut Vec<ConversationSearchHit>,
+    index_by_conv: &mut HashMap<Uuid, usize>,
+) -> Result<(), sqlx::Error> {
+    let sql = format!(
+        "SELECT s.id AS conversation_id, s.workspace_id AS workspace_id, s.name AS title,
+                ctr.row_id AS row_id,
+                CASE WHEN ctr.sort_index >= 1000000 THEN ctr.sort_index / 1000000 ELSE NULL END AS turn_ordinal,
+                ctr.row_json AS row_json
+         FROM conversation_timeline_rows ctr
+         JOIN sessions s ON s.id = ctr.conversation_id
+         WHERE ctr.deleted_sequence IS NULL
+           AND ctr.row_json LIKE ?1 ESCAPE '\\'
+           AND s.deleted_at IS NULL {}
+         ORDER BY s.pinned_at IS NULL, s.pinned_at DESC, {activity_order} DESC
+         LIMIT ?2",
+        if workspace_id.is_some() {
+            "AND s.workspace_id = ?3"
+        } else {
+            ""
+        }
+    );
+    let cap = ((total_needed as i64).saturating_mul(4)).max(16);
+    let mut q = sqlx::query(&sql).bind(pattern).bind(cap);
+    if let Some(ws_id) = workspace_id {
+        q = q.bind(ws_id);
+    }
+    let rows = q.fetch_all(&mut *conn).await?;
+    let lower_query = query.trim().to_lowercase();
+    for row in rows {
+        let raw_json: String = row.try_get("row_json")?;
+        let Ok(parsed_row) = serde_json::from_str::<TimelineRow>(&raw_json) else {
+            continue;
+        };
+        let Some((_role, text)) = extract_row_searchable_text(&parsed_row) else {
+            continue;
+        };
+        if !text.to_lowercase().contains(&lower_query) {
+            continue;
+        }
+        let conversation_id: Uuid = row.try_get("conversation_id")?;
+        let matched_row_id: Option<String> = row.try_get("row_id").ok();
+        let matched_turn_ordinal: Option<i64> = row.try_get("turn_ordinal").ok().flatten();
+        let snippet = highlight_short_excerpt(&text, query);
+        if let Some(&existing_idx) = index_by_conv.get(&conversation_id) {
+            let hit = &mut hits[existing_idx];
+            if hit.match_source.as_deref() == Some("title") {
+                hit.match_source = Some("both".to_string());
+                hit.snippet = snippet;
+                hit.matched_row_id = matched_row_id;
+                hit.matched_turn_ordinal = matched_turn_ordinal;
+            }
+            continue;
+        }
+        if hits.len() >= total_needed {
+            continue;
+        }
+        index_by_conv.insert(conversation_id, hits.len());
+        hits.push(ConversationSearchHit {
+            conversation_id,
+            workspace_id: row.try_get("workspace_id")?,
+            title: row.try_get("title")?,
+            snippet,
+            match_source: Some("body".to_string()),
+            matched_row_id,
+            matched_turn_ordinal,
+        });
+    }
+    Ok(())
 }
 
 /// Project a conversation and (re)index its row-level text. Used by backfill and
@@ -579,16 +906,44 @@ pub async fn reindex_from_projection(
     reindex_timeline_rows_on_conn(&mut conn, conversation_id, &timeline.rows).await
 }
 
-/// Index every conversation that has no FTS row yet, and populate the O(1)
-/// `conversation_fts_rowids` companion index once for pre-existing FTS rows.
-/// Returns the number of conversations indexed. Best-effort per conversation.
+/// Index every conversation that has no FTS row yet.
+///
+/// For file-backed databases, backfills directly into the independent `conversation-search.sqlite`
+/// sidecar without touching main `db.sqlite`'s FTS tables. Returns the number of conversations
+/// indexed. Best-effort per conversation.
 pub async fn backfill_missing(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
+    let main_db_file = {
+        let mut conn = pool.acquire().await?;
+        resolve_main_db_file(&mut conn).await
+    };
+    if let Some(main_db_path) = main_db_file
+        && let Some(sidecar) = sidecar_for_main_db(&main_db_path).await
+    {
+        let rows = sqlx::query("SELECT id FROM sessions WHERE deleted_at IS NULL")
+            .fetch_all(pool)
+            .await?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let indexed_ids = sidecar_indexed_conversation_ids(&sidecar).await;
+        let mut indexed = 0usize;
+        for row in rows {
+            let id: Uuid = row.try_get("id")?;
+            if indexed_ids.contains(&id.simple().to_string()) {
+                continue;
+            }
+            match reindex_from_projection(pool, id).await {
+                Ok(()) => indexed += 1,
+                Err(error) => tracing::warn!("search sidecar backfill failed for {id}: {error}"),
+            }
+        }
+        sidecar.flush().await;
+        return Ok(indexed);
+    }
+
     {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         if !fts_rowid_index_is_backfilled(&mut tx).await? {
-            // Remove any legacy duplicate (conversation_id, row_id) entries in
-            // `conversation_fts` (keeping the newest rowid) so the companion
-            // primary key `(conversation_id, row_id)` maps 1:1 to FTS rows.
             sqlx::query(
                 "DELETE FROM conversation_fts
                  WHERE rowid NOT IN (
@@ -840,5 +1195,284 @@ mod integration_tests {
 
         let turkish = highlight_short_excerpt("İstanbul test", "i");
         assert!(turkish.contains("[İ]"));
+    }
+
+    #[test]
+    fn tool_output_noise_filter_skips_oversized_base64_and_binary_while_keeping_summaries() {
+        use agents::conversation::{
+            ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole,
+        };
+
+        let oversized_stdout = "x".repeat(MAX_INDEXED_TOOL_OUTPUT_BYTES + 128);
+        let base64_blob = format!("data:image/png;base64,{}", "A".repeat(512));
+        let binary_blob = "hdr\0\x01\x02\x03\x04\x05\x06\x07binary".to_string();
+
+        assert!(is_noisy_tool_blob(&oversized_stdout));
+        assert!(is_noisy_tool_blob(&base64_blob));
+        assert!(is_noisy_tool_blob(&binary_blob));
+        assert!(!is_noisy_tool_blob("cargo test passed: 42 ok"));
+
+        let row = TimelineRow {
+            row_id: "turn-1:assistant".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-1:assistant".to_string(),
+                    role: TurnRole::Assistant,
+                    timestamp: chrono::Utc::now(),
+                    blocks: vec![
+                        ContentBlock::Text {
+                            text: format!(
+                                "Assistant summary with inline image {base64_blob} preserved."
+                            ),
+                        },
+                        ContentBlock::ToolUse {
+                            tool_use_id: Some("call-1".to_string()),
+                            tool_name: "run_shell_command".to_string(),
+                            status: Some("completed".to_string()),
+                            kind: Some("execute".to_string()),
+                            input_preview: Some("cargo test -p conversations".to_string()),
+                            meta: None,
+                            images: Vec::new(),
+                            started_at: None,
+                            ended_at: None,
+                        },
+                        ContentBlock::ToolResult {
+                            tool_use_id: Some("call-1".to_string()),
+                            output_preview: Some(oversized_stdout.clone()),
+                            is_error: false,
+                            agent_stats: None,
+                        },
+                        ContentBlock::ToolResult {
+                            tool_use_id: Some("call-2".to_string()),
+                            output_preview: Some("compact summary: 12 tests passed".to_string()),
+                            is_error: false,
+                            agent_stats: None,
+                        },
+                        ContentBlock::ToolResult {
+                            tool_use_id: Some("call-3".to_string()),
+                            output_preview: Some(binary_blob),
+                            is_error: false,
+                            agent_stats: None,
+                        },
+                    ],
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: None,
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+
+        let (role, extracted) =
+            extract_row_searchable_text(&row).expect("searchable text extracted");
+        assert_eq!(role, "assistant");
+        assert!(extracted.contains("Assistant summary"));
+        assert!(extracted.contains("run_shell_command"));
+        assert!(extracted.contains("cargo test -p conversations"));
+        assert!(extracted.contains("compact summary: 12 tests passed"));
+        assert!(!extracted.contains(";base64,"));
+        assert!(!extracted.contains(&oversized_stdout));
+        assert!(!extracted.contains("binary"));
+    }
+
+    #[tokio::test]
+    async fn conversation_search_sqlite_corruption_auto_heals_and_rebuilds_from_main_db() {
+        use agents::conversation::{
+            ContentBlock, ConversationTimelineRow, MessageTurn, TimelineRow, TurnRole,
+        };
+        use db::{
+            DBService, models::conversation_timeline_row::ConversationTimelineRowRecord,
+        };
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let db = DBService::new_at(temp.path())
+            .await
+            .expect("open disk DBService");
+
+        let project_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let ws_id = Uuid::new_v4();
+        let conv_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO projects (id, name, root_path, hidden) VALUES (?1, 'SearchProj', ?2, 0)",
+        )
+        .bind(project_id)
+        .bind(temp.path().to_string_lossy().to_string())
+        .execute(db.write_pool())
+        .await
+        .expect("insert project");
+        sqlx::query(
+            "INSERT INTO tasks (id, project_id, title, status) VALUES (?1, ?2, 'SearchTask', 'todo')",
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .execute(db.write_pool())
+        .await
+        .expect("insert task");
+        sqlx::query(
+            "INSERT INTO workspaces (id, project_id, task_id, branch, use_worktree) VALUES (?1, ?2, ?3, 'main', 0)",
+        )
+        .bind(ws_id)
+        .bind(project_id)
+        .bind(task_id)
+        .execute(db.write_pool())
+        .await
+        .expect("insert workspace");
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, name, status, created_at, updated_at)
+             VALUES (?1, ?2, 'Sidecar Recovery Session', 'todo', datetime('now'), datetime('now'))",
+        )
+        .bind(conv_id)
+        .bind(ws_id)
+        .execute(db.write_pool())
+        .await
+        .expect("insert session");
+
+        let timeline_row = TimelineRow {
+            row_id: "turn-1:assistant".to_string(),
+            revision: 1,
+            row: ConversationTimelineRow::MessageTurn {
+                turn: MessageTurn {
+                    id: "turn-1:assistant".to_string(),
+                    role: TurnRole::Assistant,
+                    timestamp: chrono::Utc::now(),
+                    blocks: vec![ContentBlock::Text {
+                        text: "Unique recovery needle: HeliosNebula99 verified".to_string(),
+                    }],
+                    usage: None,
+                    duration_ms: None,
+                    model: None,
+                    completed_at: None,
+                    agent_message_id: None,
+                },
+                phase: "completed".to_string(),
+                fork_point_status: None,
+            },
+        };
+        let row_json = serde_json::to_string(&timeline_row).expect("serialize timeline row");
+        {
+            let mut wconn = db.writer().acquire().await.expect("writer conn");
+            ConversationTimelineRowRecord::upsert_row_on_conn(
+                &mut wconn,
+                conv_id,
+                Some(1),
+                &timeline_row.row_id,
+                1,
+                &row_json,
+            )
+            .await
+            .expect("insert timeline row");
+            upsert_fts_from_timeline_row_on_conn(&mut wconn, conv_id, &timeline_row)
+                .await
+                .expect("enqueue sidecar index");
+        }
+
+        // Verify sidecar file exists beside db.sqlite and returns accurate hits.
+        let sidecar_path = temp.path().join(SEARCH_SIDECAR_FILENAME);
+        let main_db_path = temp.path().join("db.sqlite");
+        let sidecar = sidecar_for_main_db(&main_db_path)
+            .await
+            .expect("sidecar opened");
+        sidecar.flush().await;
+        assert!(
+            sidecar_path.exists(),
+            "conversation-search.sqlite must be created beside db.sqlite"
+        );
+
+        // Confirm main db.sqlite's `conversation_fts` was NOT written during the transaction.
+        let main_fts_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts")
+                .fetch_one(db.read_pool())
+                .await
+                .expect("count main fts");
+        assert_eq!(
+            main_fts_count, 0,
+            "file-backed FTS writes must bypass main db.sqlite write transaction"
+        );
+
+        {
+            let mut rconn = db.reader().acquire().await.expect("reader conn");
+            let initial_hits = search_conversations(&mut rconn, "HeliosNebula99", None, 10)
+                .await
+                .expect("initial sidecar search");
+            assert_eq!(initial_hits.len(), 1);
+            assert_eq!(initial_hits[0].conversation_id, conv_id);
+            assert!(
+                initial_hits[0].snippet.contains("[HeliosNebula99]"),
+                "expected highlighted snippet, got: {}",
+                initial_hits[0].snippet
+            );
+        }
+
+        // Wait briefly if initial startup rebuild is in flight, then record its count.
+        let init_wait = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while sidecar.is_rebuilding() && tokio::time::Instant::now() < init_wait {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let rebuilds_before_corrupt = sidecar.rebuild_count();
+
+        // Release Windows handles on the sidecar pool, then corrupt conversation-search.sqlite header bytes!
+        sidecar.close_pool().await;
+        std::fs::write(
+            &sidecar_path,
+            b"CORRUPT_HEADER_BYTES_NOT_A_SQLITE_DATABASE_FILE_0123456789",
+        )
+        .expect("corrupt conversation-search.sqlite header");
+
+        // Main conversation writes must continue succeeding without error even while sidecar is corrupt.
+        let extra_conv = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO sessions (id, workspace_id, name, status, created_at, updated_at)
+             VALUES (?1, ?2, 'Post-Corrupt Write Session', 'todo', datetime('now'), datetime('now'))",
+        )
+        .bind(extra_conv)
+        .bind(ws_id)
+        .execute(db.write_pool())
+        .await
+        .expect("main DB writes must never fail when search sidecar is corrupt");
+
+        // Searching triggers automatic corruption detection + self-healing rebuild from main db.sqlite
+        // AND still returns the accurate hit immediately via main DB fallback.
+        {
+            let mut rconn = db.reader().acquire().await.expect("reader conn");
+            let immediate_hits = search_conversations(&mut rconn, "HeliosNebula99", None, 10)
+                .await
+                .expect("search must succeed while recovering corrupt sidecar");
+            assert_eq!(immediate_hits.len(), 1);
+            assert_eq!(immediate_hits[0].conversation_id, conv_id);
+        }
+
+        // Wait for background rebuild from main db.sqlite to complete.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sidecar.rebuild_count() <= rebuilds_before_corrupt {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected background rebuild of conversation-search.sqlite to finish"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Subsequent search hits come straight from the healed, rebuilt conversation-search.sqlite!
+        {
+            let mut rconn = db.reader().acquire().await.expect("reader conn");
+            let healed_hits = search_conversations(&mut rconn, "HeliosNebula99", None, 10)
+                .await
+                .expect("search on healed sidecar");
+            assert_eq!(healed_hits.len(), 1);
+            assert_eq!(healed_hits[0].conversation_id, conv_id);
+            assert!(
+                healed_hits[0].snippet.contains("[HeliosNebula99]"),
+                "healed sidecar must serve FTS5 highlighted snippet, got: {}",
+                healed_hits[0].snippet
+            );
+        }
+
+        close_sidecar_for_dir(temp.path()).await;
+        db.close_reader().await;
+        db.write_pool().close().await;
     }
 }

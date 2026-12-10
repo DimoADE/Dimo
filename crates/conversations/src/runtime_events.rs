@@ -89,6 +89,7 @@ pub struct RecordedConversationCompletion {
 
 enum PendingBatchEntry {
     CheckpointFileChange {
+        event: Arc<ConversationEvent>,
         batch_event: BatchConversationEvent,
     },
     Mapped {
@@ -100,7 +101,7 @@ enum PendingBatchEntry {
 impl PendingBatchEntry {
     fn batch_event(&self) -> &BatchConversationEvent {
         match self {
-            Self::CheckpointFileChange { batch_event } | Self::Mapped { batch_event, .. } => {
+            Self::CheckpointFileChange { batch_event, .. } | Self::Mapped { batch_event, .. } => {
                 batch_event
             }
         }
@@ -110,6 +111,13 @@ impl PendingBatchEntry {
         match self {
             Self::CheckpointFileChange { .. } => "file_change",
             Self::Mapped { mapped, .. } => &mapped.event_kind,
+        }
+    }
+
+    fn typed_event(&self) -> &ConversationEvent {
+        match self {
+            Self::CheckpointFileChange { event, .. } => event.as_ref(),
+            Self::Mapped { mapped, .. } => &mapped.event,
         }
     }
 }
@@ -615,8 +623,9 @@ impl ConversationAgentEventRecorder {
                         .await?
             {
                 match prepared.event {
-                    Some((_file_ev, file_batch_ev)) => {
+                    Some((file_ev, file_batch_ev)) => {
                         entries.push(PendingBatchEntry::CheckpointFileChange {
+                            event: Arc::new(file_ev),
                             batch_event: file_batch_ev,
                         });
                     }
@@ -706,16 +715,17 @@ impl ConversationAgentEventRecorder {
             let mut committed_records: Vec<ConversationEventRecord> =
                 Vec::with_capacity(committed_pairs.len());
             for (entry_idx, record) in &committed_pairs {
+                let entry = &entries[*entry_idx];
                 let durable = ConversationEventEnvelope {
                     id: record.id,
                     conversation_id: record.conversation_id,
                     turn_id: record.turn_id,
                     sequence: record.sequence,
                     source: record.source.clone(),
-                    event: serde_json::from_str(&record.normalized_json)?,
+                    event: entry.typed_event().clone(),
                     created_at: record.created_at,
                 };
-                crate::service::emit_runtime_event(&durable, entries[*entry_idx].emit_kind());
+                crate::service::emit_runtime_event(&durable, entry.emit_kind());
                 batch.events.push(durable);
                 committed_records.push(record.clone());
             }

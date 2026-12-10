@@ -570,6 +570,20 @@ impl IncrementalRowProjector {
         self.fold.apply(record)
     }
 
+    /// Fold one already-parsed typed [`ConversationEvent`] without re-parsing JSON.
+    pub fn apply_typed(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: &ConversationEvent,
+    ) -> Result<Vec<ConversationRowOp>, sqlx::Error> {
+        if self.partial_turns
+            && let Some(turn_id) = target_turn_id_for_fold(&self.fold, None, record)
+        {
+            self.loaded_turns.insert(turn_id);
+        }
+        Ok(self.fold.fold_typed_event(record, event))
+    }
+
     pub fn last_sequence(&self) -> i64 {
         self.fold.last_sequence
     }
@@ -799,9 +813,31 @@ impl CachedRowProjector {
             self.unpersisted_row_ids.clear();
         }
         self.projector.fold.last_sequence = record.sequence;
-        let mut folded = record.clone();
-        folded.sequence = record.sequence;
-        Ok(Some(self.projector.apply(&folded)?))
+        Ok(Some(self.projector.apply(record)?))
+    }
+
+    /// Typed zero-parse variant of [`Self::apply_persisted`].
+    pub fn apply_persisted_typed(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: &ConversationEvent,
+    ) -> Result<Option<Vec<ConversationRowOp>>, sqlx::Error> {
+        self.sync_if_rebuilt(record.conversation_id);
+        if record.sequence <= self.db_cursor {
+            if matches!(event, ConversationEvent::UserTurnCreated { .. }) {
+                self.db_cursor = record.sequence.saturating_sub(1);
+                self.last_emitted_sequence = self.db_cursor;
+            } else {
+                return Ok(None);
+            }
+        }
+        self.db_cursor = record.sequence;
+        if is_turn_terminal_event_record(record) {
+            self.has_unpersisted = false;
+            self.unpersisted_row_ids.clear();
+        }
+        self.projector.fold.last_sequence = record.sequence;
+        Ok(Some(self.projector.apply_typed(record, event)?))
     }
 
     /// Fold one transcript delta without advancing `db_cursor` or inflating live row
@@ -814,18 +850,36 @@ impl CachedRowProjector {
         let mut folded = record.clone();
         folded.sequence = self.projector.last_sequence().max(self.db_cursor).max(1);
         let ops = self.projector.apply(&folded)?;
+        self.record_unpersisted_ops(&ops);
+        Ok(ops)
+    }
+
+    /// Typed zero-parse variant of [`Self::apply_unpersisted`].
+    pub fn apply_unpersisted_typed(
+        &mut self,
+        record: &ConversationEventRecord,
+        event: &ConversationEvent,
+    ) -> Result<Vec<ConversationRowOp>, sqlx::Error> {
+        self.sync_if_rebuilt(record.conversation_id);
+        let mut folded = record.clone();
+        folded.sequence = self.projector.last_sequence().max(self.db_cursor).max(1);
+        let ops = self.projector.apply_typed(&folded, event)?;
+        self.record_unpersisted_ops(&ops);
+        Ok(ops)
+    }
+
+    fn record_unpersisted_ops(&mut self, ops: &[ConversationRowOp]) {
         if !ops.is_empty() {
             self.has_unpersisted = true;
             self.live_sequence =
                 NEXT_LIVE_OP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            for op in &ops {
+            for op in ops {
                 self.unpersisted_row_ids
                     .insert(row_op_target_id(op).to_owned());
             }
         } else {
             self.has_unpersisted = true;
         }
-        Ok(ops)
     }
 }
 

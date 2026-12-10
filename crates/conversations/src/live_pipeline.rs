@@ -1,21 +1,6 @@
-//! Unified conversation live-event pipeline.
-//!
-//! This module consolidates the row-op publishing logic that both the Tauri desktop
-//! (`src-tauri/src/events.rs`) and the headless/web server (`crates/server/src/host/row_ops.rs`)
-//! used to duplicate. The two transports (desktop Tauri events vs. server WebSocket)
-//! share the same projector fold, per-conversation lock management, and batch assembly —
-//! only the final broadcast differs, and that lives behind [`ConversationEventSink`].
-//!
-//! # Design
-//!
-//! The pipeline owns:
-//! - A per-conversation async mutex map (serialises cursor read → tail read → fold)
-//! - The [`ConversationRowProjectors`] LRU cache
-//! - The session-control state extraction (modes / config / goal / async tasks / suggestions)
-//! - The workbench-changed detection and `workspace-sessions-changed` emission
-//!
-//! The sink only sees the finished [`ConversationRowOpBatch`] and the optional
-//! [`WorkspaceSessionsChanged`] notification.
+//! Unified conversation live-event pipeline shared across desktop and headless transports.
+//! Owns per-conversation serialization locks, [`ConversationRowProjectors`] LRU cache,
+//! typed `Arc<ConversationEvent>` folding, session-control extraction, and workbench notifications.
 
 use std::{
     collections::HashMap,
@@ -57,6 +42,30 @@ pub struct SessionWorkspaceSwitched {
     pub branch: Option<String>,
     pub use_worktree: bool,
     pub working_dir: Option<String>,
+}
+
+/// A persisted or unpersisted conversation event paired with its pre-parsed typed
+/// [`ConversationEvent`] so the in-process live pipeline folds and extracts control state
+/// without redundant `serde_json` round-trips.
+#[derive(Debug, Clone)]
+pub struct TypedLiveEvent {
+    pub record: ConversationEventRecord,
+    pub event: Arc<ConversationEvent>,
+}
+
+impl TypedLiveEvent {
+    pub fn new(record: ConversationEventRecord, event: Arc<ConversationEvent>) -> Self {
+        Self { record, event }
+    }
+
+    /// Parse `record.normalized_json` once into a typed carrier.
+    pub fn from_record(record: ConversationEventRecord) -> Option<Self> {
+        let event = serde_json::from_str::<ConversationEvent>(&record.normalized_json).ok()?;
+        Some(Self {
+            record,
+            event: Arc::new(event),
+        })
+    }
 }
 
 /// Transport adapter. The pipeline computes the batch; the sink broadcasts it.
@@ -298,159 +307,72 @@ impl ConversationLivePipeline {
             return;
         }
 
-        // Extract session-control state carried in the batch (not timeline rows).
-        let control = extract_session_control_state(&new_records);
+        // Fold and emit records using typed `Arc<ConversationEvent>` where available.
+        self.fold_and_emit_locked(
+            conversation_id,
+            publish_after,
+            has_projector,
+            pin_guard,
+            &new_records,
+            None,
+        )
+        .await;
+    }
 
-        let queue_changed = new_records
-            .iter()
-            .any(|item| item.event_kind == "conversation_input");
+    /// Publish one already-parsed [`TypedLiveEvent`] without re-deserializing JSON.
+    pub async fn publish_typed(&self, item: &TypedLiveEvent) {
+        self.publish_typed_batch(std::slice::from_ref(item)).await;
+    }
 
-        // Load a fresh projector if we don't have one yet.
-        let loaded_projector = if !has_projector {
-            match IncrementalRowProjector::load(&self.pool, conversation_id, publish_after).await {
-                Ok(projector) => Some(CachedRowProjector::new(projector)),
-                Err(error) => {
-                    tracing::warn!(%conversation_id, %error, "row-op emit: projector load failed");
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        if let Some(projector) = loaded_projector {
-            let mut map = self.projectors.lock().await;
-            let entry = map.entry(conversation_id).or_insert(projector);
-            pin_guard = Some(entry.pin());
+    /// Publish pre-parsed [`TypedLiveEvent`]s grouped by conversation with zero JSON round-trips.
+    pub async fn publish_typed_batch(&self, items: &[TypedLiveEvent]) {
+        if items.is_empty() {
+            return;
         }
-        self.ensure_projector_turns_hydrated(conversation_id, &new_records)
-            .await;
-
-        let mut fallback_projector = None;
-        if !self.projectors.lock().await.contains_key(&conversation_id) {
-            match IncrementalRowProjector::load(&self.pool, conversation_id, publish_after).await {
-                Ok(projector) => {
-                    fallback_projector = Some(CachedRowProjector::new(projector));
-                }
-                Err(error) => {
-                    tracing::warn!(%conversation_id, %error, "row-op emit: projector reload failed");
-                    return;
-                }
-            }
+        let mut order: Vec<Uuid> = Vec::new();
+        let mut by_conv: HashMap<Uuid, Vec<&TypedLiveEvent>> = HashMap::new();
+        for item in items {
+            let cid = item.record.conversation_id;
+            by_conv.entry(cid).or_insert_with(|| { order.push(cid); Vec::new() }).push(item);
         }
-
-        // Fold the new records into row ops.
-        let mut ops = Vec::new();
-        let should_emit = {
-            let mut map = self.projectors.lock().await;
-            let entry = match map.entry(conversation_id) {
-                std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-                std::collections::hash_map::Entry::Vacant(vacant) => {
-                    let Some(projector) = fallback_projector else {
-                        return;
-                    };
-                    vacant.insert(projector)
-                }
-            };
-            entry.touch();
-            let previous_sequence = entry.last_emitted_sequence;
-            for item in &new_records {
-                match entry.apply_persisted(item) {
-                    Ok(Some(record_ops)) => extend_coalesced_row_ops(&mut ops, record_ops),
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(sequence = item.sequence, %error, "row-op emit: fold failed");
-                    }
-                }
+        for cid in order {
+            if let Some(mut conv_items) = by_conv.remove(&cid) {
+                conv_items.sort_by_key(|item| item.record.sequence);
+                let records: Vec<&ConversationEventRecord> =
+                    conv_items.iter().map(|item| &item.record).collect();
+                let typed: HashMap<i64, Arc<ConversationEvent>> = conv_items
+                    .iter()
+                    .map(|item| (item.record.sequence, Arc::clone(&item.event)))
+                    .collect();
+                self.publish_conversation_batch_inner(cid, &records, Some(&typed)).await;
             }
-            let last_sequence = entry.db_cursor;
-            let will_emit = !ops.is_empty() || !control.is_empty() || queue_changed;
-            let result = if will_emit {
-                entry.last_emitted_sequence = last_sequence;
-                Some((previous_sequence, last_sequence))
-            } else {
-                None
-            };
-            drop(pin_guard);
-            evict_least_recently_used_projectors(&mut map, conversation_id);
-            self.prune_conversation_locks(&map);
-            result
-        };
-
-        // Emit the batch if we have anything worth sending.
-        if let Some((previous_sequence, last_sequence)) = should_emit {
-            let emit_global = should_emit_global(&ops, &control, queue_changed);
-            let immediate_barrier =
-                is_immediate_barrier(&new_records, &ops, &control, queue_changed);
-            let is_streaming = !immediate_barrier && is_streaming_batch(&new_records, &ops);
-            let batch = ConversationRowOpBatch {
-                conversation_id,
-                last_sequence,
-                previous_sequence: Some(previous_sequence),
-                live_sequence: None,
-                reset: false,
-                ops,
-                session_modes: control.session_modes,
-                session_config_options: control.session_config_options,
-                available_commands: control.available_commands,
-                session_goal: control.session_goal,
-                async_tasks: control.async_tasks,
-                prompt_suggestion: control.prompt_suggestion,
-            };
-            self.coalescer.submit(
-                conversation_id,
-                batch,
-                emit_global,
-                immediate_barrier,
-                is_streaming,
-            );
-        }
-
-        // Check for workbench-affecting events and notify if needed.
-        if is_workbench_changed(&new_records)
-            && let Ok(Some(session)) = Session::find_by_id(&self.pool, conversation_id).await
-        {
-            self.coalescer
-                .emit_workspaces_sessions_changed(WorkspaceSessionsChanged {
-                    workspace_id: session.workspace_id,
-                    conversation_id,
-                });
         }
     }
 
-    /// Publish a slice of newly committed events directly in memory, grouped by conversation.
-    ///
-    /// When the cached projector's `db_cursor` matches `first_seq - 1`, zero `events_since`
-    /// SQLite queries are executed — the committed records are folded in memory and coalesced
-    /// into one [`ConversationRowOpBatch`] per conversation. Only when `db_cursor < first_seq - 1`
-    /// does it query the missing gap (`< first_seq`) before folding `conv_records`.
+    /// Publish newly committed events directly in memory, grouped by conversation.
     pub async fn publish_batch(&self, records: &[ConversationEventRecord]) {
         if records.is_empty() {
             return;
         }
         let mut order: Vec<Uuid> = Vec::new();
-        let mut by_conversation: HashMap<Uuid, Vec<&ConversationEventRecord>> = HashMap::new();
+        let mut by_conv: HashMap<Uuid, Vec<&ConversationEventRecord>> = HashMap::new();
         for record in records {
-            by_conversation
-                .entry(record.conversation_id)
-                .or_insert_with(|| {
-                    order.push(record.conversation_id);
-                    Vec::new()
-                })
-                .push(record);
+            let cid = record.conversation_id;
+            by_conv.entry(cid).or_insert_with(|| { order.push(cid); Vec::new() }).push(record);
         }
-        for conversation_id in order {
-            if let Some(mut conv_records) = by_conversation.remove(&conversation_id) {
+        for cid in order {
+            if let Some(mut conv_records) = by_conv.remove(&cid) {
                 conv_records.sort_by_key(|r| r.sequence);
-                self.publish_conversation_batch(conversation_id, &conv_records)
-                    .await;
+                self.publish_conversation_batch_inner(cid, &conv_records, None).await;
             }
         }
     }
 
-    async fn publish_conversation_batch(
+    async fn publish_conversation_batch_inner(
         &self,
         conversation_id: Uuid,
         conv_records: &[&ConversationEventRecord],
+        typed_events: Option<&HashMap<i64, Arc<ConversationEvent>>>,
     ) {
         if conv_records.is_empty() {
             return;
@@ -545,7 +467,27 @@ impl ConversationLivePipeline {
             return;
         }
 
-        let control = extract_session_control_state(&new_records);
+        self.fold_and_emit_locked(
+            conversation_id,
+            publish_after,
+            has_projector,
+            pin_guard,
+            &new_records,
+            typed_events,
+        )
+        .await;
+    }
+
+    async fn fold_and_emit_locked(
+        &self,
+        conversation_id: Uuid,
+        publish_after: i64,
+        has_projector: bool,
+        mut pin_guard: Option<Arc<()>>,
+        new_records: &[ConversationEventRecord],
+        typed_events: Option<&HashMap<i64, Arc<ConversationEvent>>>,
+    ) {
+        let control = extract_session_control_state(new_records, typed_events);
         let queue_changed = new_records
             .iter()
             .any(|item| item.event_kind == "conversation_input");
@@ -554,7 +496,7 @@ impl ConversationLivePipeline {
             match IncrementalRowProjector::load(&self.pool, conversation_id, publish_after).await {
                 Ok(projector) => Some(CachedRowProjector::new(projector)),
                 Err(error) => {
-                    tracing::warn!(%conversation_id, %error, "row-op batch emit: projector load failed");
+                    tracing::warn!(%conversation_id, %error, "row-op emit: projector load failed");
                     return;
                 }
             }
@@ -566,7 +508,7 @@ impl ConversationLivePipeline {
             let entry = map.entry(conversation_id).or_insert(projector);
             pin_guard = Some(entry.pin());
         }
-        self.ensure_projector_turns_hydrated(conversation_id, &new_records)
+        self.ensure_projector_turns_hydrated(conversation_id, new_records)
             .await;
 
         let mut fallback_projector = None;
@@ -576,7 +518,7 @@ impl ConversationLivePipeline {
                     fallback_projector = Some(CachedRowProjector::new(projector));
                 }
                 Err(error) => {
-                    tracing::warn!(%conversation_id, %error, "row-op batch emit: projector reload failed");
+                    tracing::warn!(%conversation_id, %error, "row-op emit: projector reload failed");
                     return;
                 }
             }
@@ -596,12 +538,19 @@ impl ConversationLivePipeline {
             };
             entry.touch();
             let previous_sequence = entry.last_emitted_sequence;
-            for item in &new_records {
-                match entry.apply_persisted(item) {
+            for item in new_records {
+                let fold_res = if let Some(typed) =
+                    typed_events.and_then(|map| map.get(&item.sequence))
+                {
+                    entry.apply_persisted_typed(item, typed)
+                } else {
+                    entry.apply_persisted(item)
+                };
+                match fold_res {
                     Ok(Some(record_ops)) => extend_coalesced_row_ops(&mut ops, record_ops),
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::warn!(sequence = item.sequence, %error, "row-op batch emit: fold failed");
+                        tracing::warn!(sequence = item.sequence, %error, "row-op emit: fold failed");
                     }
                 }
             }
@@ -622,8 +571,8 @@ impl ConversationLivePipeline {
         if let Some((previous_sequence, last_sequence)) = should_emit {
             let emit_global = should_emit_global(&ops, &control, queue_changed);
             let immediate_barrier =
-                is_immediate_barrier(&new_records, &ops, &control, queue_changed);
-            let is_streaming = !immediate_barrier && is_streaming_batch(&new_records, &ops);
+                is_immediate_barrier(new_records, &ops, &control, queue_changed);
+            let is_streaming = !immediate_barrier && is_streaming_batch(new_records, &ops);
             let batch = ConversationRowOpBatch {
                 conversation_id,
                 last_sequence,
@@ -647,7 +596,7 @@ impl ConversationLivePipeline {
             );
         }
 
-        if is_workbench_changed(&new_records)
+        if is_workbench_changed(new_records)
             && let Ok(Some(session)) = Session::find_by_id(&self.pool, conversation_id).await
         {
             self.coalescer
@@ -658,12 +607,26 @@ impl ConversationLivePipeline {
         }
     }
 
+    /// Fold one unpersisted typed delta without any JSON deserialization round-trip.
+    pub async fn publish_unpersisted_typed(&self, item: &TypedLiveEvent) {
+        self.publish_unpersisted_inner(&item.record, Some(item.event.as_ref()))
+            .await;
+    }
+
     /// Fold one transcript delta that was not inserted into `conversation_events`.
     ///
     /// The database cursor stays put, and the batch reports `last_emitted_sequence`
     /// for both `previous_sequence` and `last_sequence` so empty persisted records
     /// never cause a sequence gap.
     pub async fn publish_unpersisted(&self, record: &ConversationEventRecord) {
+        self.publish_unpersisted_inner(record, None).await;
+    }
+
+    async fn publish_unpersisted_inner(
+        &self,
+        record: &ConversationEventRecord,
+        typed_event: Option<&ConversationEvent>,
+    ) {
         let conversation_id = record.conversation_id;
         let conv_lock = self.conversation_lock(conversation_id);
         let _conv_guard = conv_lock.lock().await;
@@ -720,7 +683,12 @@ impl ConversationLivePipeline {
             };
             entry.touch();
             let cursor = entry.last_emitted_sequence;
-            let record_ops = match entry.apply_unpersisted(record) {
+            let fold_res = if let Some(event) = typed_event {
+                entry.apply_unpersisted_typed(record, event)
+            } else {
+                entry.apply_unpersisted(record)
+            };
+            let record_ops = match fold_res {
                 Ok(ops) => ops,
                 Err(error) => {
                     tracing::warn!(%error, "row-op emit: unpersisted fold failed");
@@ -736,12 +704,25 @@ impl ConversationLivePipeline {
             (cursor, live_sequence, ops)
         };
 
-        let mut prompt_suggestion = None;
-        if let Ok(ConversationEvent::PromptSuggestionUpdated { suggestion }) =
-            serde_json::from_str::<ConversationEvent>(&record.normalized_json)
-        {
-            prompt_suggestion = Some(ConversationPromptSuggestion { suggestion });
-        }
+        let prompt_suggestion = if let Some(event) = typed_event {
+            match event {
+                ConversationEvent::PromptSuggestionUpdated { suggestion } => Some(
+                    ConversationPromptSuggestion {
+                        suggestion: suggestion.clone(),
+                    },
+                ),
+                _ => None,
+            }
+        } else if record.event_kind == "prompt_suggestion_updated" {
+            match serde_json::from_str::<ConversationEvent>(&record.normalized_json) {
+                Ok(ConversationEvent::PromptSuggestionUpdated { suggestion }) => {
+                    Some(ConversationPromptSuggestion { suggestion })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
 
         if ops.is_empty() && prompt_suggestion.is_none() {
             return;
@@ -827,39 +808,66 @@ fn is_streaming_batch(records: &[ConversationEventRecord], ops: &[ConversationRo
         })
 }
 
-/// Extract session-control state from a batch of event records.
-///
-/// These are not timeline rows — they ride along in the batch so the frontend
-/// can update session metadata without a separate channel.
-fn extract_session_control_state(records: &[ConversationEventRecord]) -> SessionControlState {
-    let mut state = SessionControlState::default();
+fn is_session_control_event_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "session_mode_updated"
+            | "session_config_options_updated"
+            | "available_commands_updated"
+            | "session_goal_updated"
+            | "async_tasks_updated"
+            | "prompt_suggestion_updated"
+    )
+}
 
+fn apply_control_event(state: &mut SessionControlState, event: &ConversationEvent) {
+    match event {
+        ConversationEvent::SessionModeUpdated { current, modes } => {
+            state.session_modes = Some(ConversationSessionModes {
+                current: current.clone(),
+                modes: modes.clone(),
+            });
+        }
+        ConversationEvent::SessionConfigOptionsUpdated { options } => {
+            state.session_config_options = Some(options.clone());
+        }
+        ConversationEvent::AvailableCommandsUpdated { commands } => {
+            state.available_commands = Some(commands.clone());
+        }
+        ConversationEvent::SessionGoalUpdated { goal, actions } => {
+            state.session_goal = Some(ConversationSessionGoal {
+                goal: goal.clone(),
+                actions: actions.clone(),
+            });
+        }
+        ConversationEvent::AsyncTasksUpdated { tasks } => state.async_tasks = Some(tasks.clone()),
+        ConversationEvent::PromptSuggestionUpdated { suggestion } => {
+            state.prompt_suggestion = Some(ConversationPromptSuggestion {
+                suggestion: suggestion.clone(),
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Extract session-control state using pre-parsed typed `Arc<ConversationEvent>` entries
+/// when available and skipping JSON deserialization for non-control event kinds.
+fn extract_session_control_state(
+    records: &[ConversationEventRecord],
+    typed_events: Option<&HashMap<i64, Arc<ConversationEvent>>>,
+) -> SessionControlState {
+    let mut state = SessionControlState::default();
     for record in records {
-        if let Ok(event) = serde_json::from_str::<ConversationEvent>(&record.normalized_json) {
-            match event {
-                ConversationEvent::SessionModeUpdated { current, modes } => {
-                    state.session_modes = Some(ConversationSessionModes { current, modes });
-                }
-                ConversationEvent::SessionConfigOptionsUpdated { options } => {
-                    state.session_config_options = Some(options);
-                }
-                ConversationEvent::AvailableCommandsUpdated { commands } => {
-                    state.available_commands = Some(commands);
-                }
-                ConversationEvent::SessionGoalUpdated { goal, actions } => {
-                    state.session_goal = Some(ConversationSessionGoal { goal, actions });
-                }
-                ConversationEvent::AsyncTasksUpdated { tasks } => {
-                    state.async_tasks = Some(tasks);
-                }
-                ConversationEvent::PromptSuggestionUpdated { suggestion } => {
-                    state.prompt_suggestion = Some(ConversationPromptSuggestion { suggestion });
-                }
-                _ => {}
-            }
+        if !is_session_control_event_kind(&record.event_kind) {
+            continue;
+        }
+        if let Some(event) = typed_events.and_then(|map| map.get(&record.sequence)) {
+            apply_control_event(&mut state, event);
+        } else if let Ok(event) = serde_json::from_str::<ConversationEvent>(&record.normalized_json)
+        {
+            apply_control_event(&mut state, &event);
         }
     }
-
     state
 }
 
@@ -1436,5 +1444,22 @@ mod tests {
             .live_sequence
             .expect("second live_sequence");
         assert!(seq1 > seq0, "expected {seq1} > {seq0}");
+
+        // Verify typed live pipeline bypasses JSON deserialization completely.
+        let mut typed_rec = make_delta("");
+        typed_rec.normalized_json.clear();
+        let typed_item = super::TypedLiveEvent::new(
+            typed_rec,
+            Arc::new(ConversationEvent::AssistantTextDelta {
+                text: "typed-zero-json".to_string(),
+                message_id: None,
+            }),
+        );
+        pipeline.publish_unpersisted_typed(&typed_item).await;
+        pipeline.flush_conversation(conversation_id);
+        assert!(batches.lock().unwrap().iter().any(|(_, b)| b.ops.iter().any(|op| matches!(
+            op,
+            agents::conversation::ConversationRowOp::AppendText { delta, .. } if delta.contains("typed-zero-json")
+        ))));
     }
 }

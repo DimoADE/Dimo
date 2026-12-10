@@ -451,7 +451,10 @@ pub async fn optimize_wal_on_pool(
     })
 }
 
-async fn resolve_db_file_path(pool: &SqlitePool, db_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) async fn resolve_db_file_path(
+    pool: &SqlitePool,
+    db_dir: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(dir) = db_dir {
         let candidate = if dir.is_file() {
             dir.to_path_buf()
@@ -477,13 +480,18 @@ async fn resolve_db_file_path(pool: &SqlitePool, db_dir: Option<&Path>) -> Optio
         .filter(|p| p.exists())
 }
 
-fn wal_file_size_bytes(db_file: &Path) -> i64 {
+pub(crate) fn wal_file_size_bytes(db_file: &Path) -> i64 {
     let mut os = db_file.as_os_str().to_os_string();
     os.push("-wal");
     let wal_path = PathBuf::from(os);
     std::fs::metadata(wal_path)
         .map(|m| m.len() as i64)
         .unwrap_or(0)
+}
+
+/// Trigger non-blocking `PRAGMA shrink_memory` across idle connections of [`DBService`].
+pub async fn shrink_db_service_memory(db: &DBService) -> usize {
+    crate::wal_owner::shrink_pools_memory(db.writer(), db.reader()).await
 }
 
 async fn table_exists(pool: &SqlitePool, table_name: &str) -> Result<bool, sqlx::Error> {
