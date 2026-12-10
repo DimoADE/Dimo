@@ -64,7 +64,46 @@ pub enum FilesystemWatcherError {
 }
 
 fn canonicalize_lossy(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    utils::path::normalize_windows_extended_path_prefix(resolved)
+}
+
+/// Strips `root` from `path`, normalizing Windows `\\?\` extended-length prefixes
+/// and performing case-insensitive component matching on Windows so deleted paths
+/// (where `canonicalize` fails) never fail to match `canonical_root`.
+pub(crate) fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    let norm_path = utils::path::normalize_windows_extended_path_prefix(path);
+    let norm_root = utils::path::normalize_windows_extended_path_prefix(root);
+    if let Ok(rel) = norm_path.strip_prefix(&norm_root) {
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let path_parts: Vec<std::path::Component<'_>> = norm_path
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect();
+        let root_parts: Vec<std::path::Component<'_>> = norm_root
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect();
+        if path_parts.len() < root_parts.len() {
+            return None;
+        }
+        let matches = root_parts.iter().zip(path_parts.iter()).all(|(r, p)| {
+            r.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&p.as_os_str().to_string_lossy())
+        });
+        if matches {
+            let mut rel = PathBuf::new();
+            for comp in &path_parts[root_parts.len()..] {
+                rel.push(comp.as_os_str());
+            }
+            return Some(rel);
+        }
+    }
+    None
 }
 
 /// System, profile-junction, and package-cache directories that must never be
@@ -244,13 +283,37 @@ fn path_allowed(
 ) -> bool {
     let canonical_path = canonicalize_lossy(path);
 
-    // Convert absolute path to relative path from the gitignore root
-    let relative_path = match canonical_path.strip_prefix(canonical_root) {
-        Ok(rel_path) => rel_path,
-        Err(_) => {
-            // Path is outside the watched root, don't ignore it
-            return true;
+    // Convert absolute path to relative path from the gitignore root (normalizing
+    // Windows `\\?\` prefixes and case-insensitive paths so deleted paths match cleanly).
+    let Some(relative_path) = strip_root_prefix(&canonical_path, canonical_root) else {
+        // Even if `strip_prefix` misses, inspect components past any shared prefix
+        // with `canonical_root` so deleted `.git/` or `node_modules/` paths never fail open.
+        let norm_root = utils::path::normalize_windows_extended_path_prefix(canonical_root);
+        let shared_len = norm_root
+            .components()
+            .zip(canonical_path.components())
+            .take_while(|(r, p)| {
+                #[cfg(windows)]
+                {
+                    r.as_os_str()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&p.as_os_str().to_string_lossy())
+                }
+                #[cfg(not(windows))]
+                {
+                    r == p
+                }
+            })
+            .count();
+        for component in canonical_path.components().skip(shared_len) {
+            if let std::path::Component::Normal(name) = component
+                && let Some(name_str) = name.to_str()
+                && should_skip_dir(name_str)
+            {
+                return false;
+            }
         }
+        return true;
     };
 
     // Check if path or any of its ancestors is an always-skip directory
@@ -270,7 +333,7 @@ fn path_allowed(
             .map(PathKindHint::is_dir)
             .unwrap_or_else(|| relative_path.extension().is_none())
     };
-    let matched = gi.matched_path_or_any_parents(relative_path, is_dir);
+    let matched = gi.matched_path_or_any_parents(&relative_path, is_dir);
 
     !matched.is_ignore()
 }
@@ -319,7 +382,7 @@ pub fn collect_added_paths(
         }
 
         let canonical_path = canonicalize_lossy(path);
-        let Ok(relative) = canonical_path.strip_prefix(canonical_root) else {
+        let Some(relative) = strip_root_prefix(&canonical_path, canonical_root) else {
             continue;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
@@ -1219,6 +1282,56 @@ mod tests {
         assert!(
             !batch.is_empty(),
             "burst writes must emit non-empty coalesced events or rescan signal"
+        );
+    }
+
+    #[test]
+    fn path_allowed_rejects_deleted_git_and_node_modules_even_with_extended_prefix_or_case_drift() {
+        let temp = TempDir::new().expect("tempdir");
+        let canonical_root = canonicalize_lossy(temp.path());
+        let gi = build_gitignore_set(&canonical_root).expect("gitignore");
+
+        // Deleted file inside `.git/` with Windows extended-length prefix (does not exist on disk).
+        let extended_git_lock = PathBuf::from(format!(
+            r"\\?\{}\.git\index.lock",
+            canonical_root.display()
+        ));
+        assert!(
+            !path_allowed(
+                &extended_git_lock,
+                &gi,
+                &canonical_root,
+                Some(PathKindHint::File)
+            ),
+            "deleted .git/index.lock with \\\\?\\ prefix must never fail open"
+        );
+
+        // Deleted file inside `node_modules/` with different casing on Windows.
+        #[cfg(windows)]
+        {
+            let lower_root = canonical_root.to_string_lossy().to_ascii_lowercase();
+            let cased_nm = PathBuf::from(format!(r"{lower_root}\node_modules\pkg\index.js"));
+            assert!(
+                !path_allowed(&cased_nm, &gi, &canonical_root, Some(PathKindHint::File)),
+                "deleted node_modules file with case mismatch must never fail open"
+            );
+            let cased_src = PathBuf::from(format!(r"{lower_root}\src\deleted_app.rs"));
+            assert!(
+                path_allowed(&cased_src, &gi, &canonical_root, Some(PathKindHint::File)),
+                "deleted normal source file with case mismatch must still be allowed"
+            );
+        }
+
+        // Even an unstripped external path containing `.git/` must not fail open.
+        let external_git = PathBuf::from("/some/unrelated/repo/.git/HEAD.lock");
+        assert!(
+            !path_allowed(
+                &external_git,
+                &gi,
+                &canonical_root,
+                Some(PathKindHint::File)
+            ),
+            "unstripped .git/ path must never fail open"
         );
     }
 }

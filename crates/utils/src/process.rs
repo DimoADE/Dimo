@@ -513,26 +513,68 @@ fn guardian_job_object() -> Option<windows_sys::Win32::Foundation::HANDLE> {
 }
 
 #[cfg(windows)]
+const WIN32_ERROR_BAD_LENGTH: i32 = 24;
+
+#[cfg(windows)]
+fn retry_on_bad_length<T, F>(max_attempts: usize, mut op: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_err = None;
+    for attempt in 0..attempts {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if err.raw_os_error() == Some(WIN32_ERROR_BAD_LENGTH) => {
+                last_err = Some(err);
+                if attempt + 1 < attempts {
+                    std::thread::yield_now();
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::from_raw_os_error(WIN32_ERROR_BAD_LENGTH)
+    }))
+}
+
+#[cfg(windows)]
+fn take_thread_snapshot_with_retry() -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD},
+    };
+
+    const TOOLHELP_SNAPSHOT_MAX_ATTEMPTS: usize = 16;
+    retry_on_bad_length(TOOLHELP_SNAPSHOT_MAX_ATTEMPTS, || {
+        // SAFETY: Read-only Win32 ToolHelp thread snapshot; retries on ERROR_BAD_LENGTH (24)
+        // per MSDN when OS thread count changes concurrently during capture.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(snapshot)
+        }
+    })
+}
+
+#[cfg(windows)]
 fn resume_suspended_process_threads(pid: u32) -> std::io::Result<()> {
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        Foundation::CloseHandle,
         System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
-            },
+            Diagnostics::ToolHelp::{THREADENTRY32, Thread32First, Thread32Next},
             Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
     };
+
+    let snapshot = take_thread_snapshot_with_retry()?;
 
     // SAFETY: Enumerating threads of a freshly spawned CREATE_SUSPENDED child process
     // owned by us, opening its suspended primary thread with THREAD_SUSPEND_RESUME,
     // and calling ResumeThread.
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error());
-        }
         let mut entry: THREADENTRY32 = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
         let mut resumed = 0usize;
@@ -662,37 +704,6 @@ pub fn spawn_tokio_in_managed_job(
             Some(pid) => ProcessTreeJob::create_and_assign(pid),
             None => ProcessTreeJob::noop(),
         };
-        Ok((child, job))
-    }
-}
-
-/// Atomically spawn a managed `std::process::Command` inside a breakaway-free
-/// Win32 Job Object (`CREATE_SUSPENDED` -> `AssignProcessToJobObject` -> `ResumeThread`).
-pub fn spawn_std_in_managed_job(
-    command: &mut std::process::Command,
-) -> std::io::Result<(std::process::Child, ProcessTreeJob)> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle as _;
-
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut child = command.spawn()?;
-        let pid = child.id();
-        let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
-        match assign_suspended_handle_and_resume(proc_handle, pid) {
-            Ok(job) => Ok((child, job)),
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(err)
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        isolate_std_process_group(command);
-        let child = command.spawn()?;
-        let job = ProcessTreeJob::create_and_assign(child.id());
         Ok((child, job))
     }
 }
@@ -2107,5 +2118,44 @@ Start-Sleep -Seconds 60
         // Clean up external test process explicitly.
         let _ = external_child.kill();
         let _ = external_child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn toolhelp_snapshot_retries_on_error_bad_length_and_stops_on_other_errors() {
+        let mut calls = 0usize;
+        let ok = super::retry_on_bad_length(8, || {
+            calls += 1;
+            if calls < 4 {
+                Err(std::io::Error::from_raw_os_error(
+                    super::WIN32_ERROR_BAD_LENGTH,
+                ))
+            } else {
+                Ok(42usize)
+            }
+        })
+        .expect("transient ERROR_BAD_LENGTH must retry and succeed");
+        assert_eq!(ok, 42);
+        assert_eq!(calls, 4);
+
+        let mut fatal_calls = 0usize;
+        let err = super::retry_on_bad_length::<(), _>(8, || {
+            fatal_calls += 1;
+            Err(std::io::Error::from_raw_os_error(5)) // ERROR_ACCESS_DENIED
+        })
+        .expect_err("non-ERROR_BAD_LENGTH must fail immediately");
+        assert_eq!(err.raw_os_error(), Some(5));
+        assert_eq!(fatal_calls, 1);
+
+        let mut exhausted_calls = 0usize;
+        let exhausted = super::retry_on_bad_length::<(), _>(3, || {
+            exhausted_calls += 1;
+            Err(std::io::Error::from_raw_os_error(
+                super::WIN32_ERROR_BAD_LENGTH,
+            ))
+        })
+        .expect_err("exhausted ERROR_BAD_LENGTH must terminate with error");
+        assert_eq!(exhausted.raw_os_error(), Some(super::WIN32_ERROR_BAD_LENGTH));
+        assert_eq!(exhausted_calls, 3);
     }
 }

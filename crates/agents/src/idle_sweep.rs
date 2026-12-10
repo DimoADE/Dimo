@@ -366,24 +366,6 @@ pub async fn run_dynamic_idle_sweep_once(
     (session_evicted, standby_evicted, decision)
 }
 
-pub async fn idle_sweep_task(
-    manager: std::sync::Arc<AgentConnectionManager>,
-    idle_timeout: Duration,
-    interval: Duration,
-    extension: IdleExtension,
-    compaction: Option<IdleCompactionTrigger>,
-) {
-    idle_sweep_task_with_policy(
-        manager,
-        DynamicIdlePolicy::from_base_ttl(idle_timeout),
-        interval,
-        extension,
-        compaction,
-        None,
-    )
-    .await;
-}
-
 pub async fn idle_sweep_task_with_policy(
     manager: std::sync::Arc<AgentConnectionManager>,
     policy: DynamicIdlePolicy,

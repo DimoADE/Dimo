@@ -507,6 +507,9 @@ struct ManagedAgentConnection {
 #[derive(Debug)]
 pub struct AgentConnectionManager {
     connections: Mutex<HashMap<AgentConnectionId, ManagedAgentConnection>>,
+    /// Shared live `workspace_id` slot per connection, shared with each
+    /// `AgentConnectionRunner` so `rebind_workspace_id` updates both atomically.
+    workspace_ids: std::sync::Mutex<HashMap<AgentConnectionId, Arc<std::sync::Mutex<uuid::Uuid>>>>,
     event_tx: ManagerEventSender,
     driver_enabled: bool,
     /// Installed once at startup. Lets the app splice a companion MCP server
@@ -532,6 +535,7 @@ impl AgentConnectionManager {
     pub fn new_with_driver(event_tx: ManagerEventSender, driver_enabled: bool) -> Self {
         Self {
             connections: Mutex::new(HashMap::new()),
+            workspace_ids: std::sync::Mutex::new(HashMap::new()),
             event_tx,
             driver_enabled,
             delegation_injector: OnceLock::new(),
@@ -580,6 +584,7 @@ impl AgentConnectionManager {
             self.delegation_injector.get().cloned(),
         )
         .with_idle_compaction(Arc::clone(&self.idle_compaction));
+        let workspace_id = Arc::clone(&runner.workspace_id);
         let capabilities = Arc::clone(&runner.capabilities);
         let session_map = Arc::clone(&runner.session_map);
         let session_controls = Arc::clone(&runner.session_controls);
@@ -607,6 +612,11 @@ impl AgentConnectionManager {
                 runner.run_in_memory(cmd_rx).await;
             })
         };
+
+        self.workspace_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(snapshot.connection_id, workspace_id);
 
         self.connections.lock().await.insert(
             snapshot.connection_id,
@@ -1199,6 +1209,10 @@ impl AgentConnectionManager {
         connection_id: AgentConnectionId,
         connection: ManagedAgentConnection,
     ) -> AgentResult<()> {
+        self.workspace_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&connection_id);
         let is_connecting = *connection.status.lock().unwrap_or_else(|e| e.into_inner())
             == AgentConnectionStatus::Connecting;
         // A closed command channel means the process task is already exiting;
@@ -1313,6 +1327,10 @@ impl AgentConnectionManager {
     /// process trees on application exit.
     pub fn kill_all_processes_on_exit(&self) {
         let mut jobs = Vec::new();
+        self.workspace_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         if let Ok(mut connections) = self.connections.try_lock() {
             for (_, connection) in connections.drain() {
                 let _ = connection
@@ -1496,8 +1514,8 @@ impl AgentConnectionManager {
         }
     }
 
-    /// Updates `workspace_id` on a live connection when a prewarmed standby
-    /// connection is handed off to a concrete workspace session.
+    /// Updates `workspace_id` on a live connection (and its runner task) when
+    /// a prewarmed standby connection is handed off to a concrete workspace session.
     pub async fn rebind_workspace_id(
         &self,
         connection_id: AgentConnectionId,
@@ -1506,6 +1524,15 @@ impl AgentConnectionManager {
         let mut connections = self.connections.lock().await;
         if let Some(connection) = connections.get_mut(&connection_id) {
             connection.snapshot.workspace_id = workspace_id;
+        }
+        if let Some(shared_ws) = self
+            .workspace_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&connection_id)
+            .cloned()
+        {
+            *shared_ws.lock().unwrap_or_else(|e| e.into_inner()) = workspace_id;
         }
     }
 

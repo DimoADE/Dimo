@@ -1856,7 +1856,11 @@ impl GitCli {
                 if p.trim().is_empty() {
                     continue;
                 }
-                filters.push(OsString::from(p));
+                if p.starts_with(":(") {
+                    filters.push(OsString::from(p));
+                } else {
+                    filters.push(OsString::from(format!(":(literal){p}")));
+                }
             }
         }
         filters
@@ -2285,6 +2289,35 @@ mod tests {
             err.to_string().contains("exceeded 1024 byte limit"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn build_pathspec_filter_prefixes_literal_for_nextjs_bracket_routes() {
+        let repo = init_temp_repo();
+        let cli = GitCli::new();
+        let route_dir = repo.path().join("app").join("users").join("[id]");
+        fs::create_dir_all(&route_dir).expect("mkdir route dir");
+        fs::write(
+            route_dir.join("page.tsx"),
+            "export default function Page() { return null; }\n",
+        )
+        .expect("write page.tsx");
+
+        let rel = "app/users/[id]/page.tsx".to_string();
+        let filters = GitCli::build_pathspec_filter(Some(&vec![rel.clone()]));
+        assert!(
+            filters
+                .iter()
+                .any(|f| f == &OsString::from(":(literal)app/users/[id]/page.tsx")),
+            "expected :(literal) prefix for bracket route pathspec: {filters:?}"
+        );
+
+        let args = GitCli::apply_pathspec_filter(
+            ["ls-files", "--others", "--exclude-standard"],
+            Some(&vec![rel]),
+        );
+        let out = cli.git(repo.path(), args).expect("git ls-files");
+        assert_eq!(out.trim(), "app/users/[id]/page.tsx");
     }
 }
 

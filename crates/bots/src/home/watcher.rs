@@ -44,6 +44,7 @@ static SHARED_PARENT_WATCHERS: LazyLock<Mutex<HashMap<PathBuf, Arc<SharedParentW
 
 struct BotDirtyState {
     paths: BTreeSet<String>,
+    needs_rescan: bool,
     closed: bool,
 }
 
@@ -57,6 +58,7 @@ impl BotDirtyQueue {
         Self {
             state: Mutex::new(BotDirtyState {
                 paths: BTreeSet::new(),
+                needs_rescan: false,
                 closed: false,
             }),
             notify: Notify::new(),
@@ -78,6 +80,19 @@ impl BotDirtyQueue {
         self.notify.notify_one();
     }
 
+    fn mark_needs_rescan(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return;
+        }
+        state.needs_rescan = true;
+        drop(state);
+        self.notify.notify_one();
+    }
+
     fn close(&self) {
         let mut state = self
             .state
@@ -88,13 +103,14 @@ impl BotDirtyQueue {
         self.notify.notify_waiters();
     }
 
-    fn drain_into(&self, target: &mut BTreeSet<String>) -> bool {
+    fn drain_into(&self, target: &mut BTreeSet<String>) -> (bool, bool) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         target.append(&mut state.paths);
-        state.closed
+        let needs_rescan = std::mem::take(&mut state.needs_rescan);
+        (needs_rescan, state.closed)
     }
 }
 
@@ -138,13 +154,14 @@ impl SharedParentWatcher {
             let is_modify = matches!(event.kind, EventKind::Modify(_));
 
             if event.need_rescan() {
-                // Wake all active bots under this parent so any pending batch flushes cleanly.
+                // Mark `needs_rescan` and wake all active bots under this parent so
+                // `ERROR_NOTIFY_ENUM_DIR` overflows always emit a change notification.
                 let guard = routes_for_cb
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 for list in guard.values() {
                     for route in list {
-                        route.queue.notify.notify_one();
+                        route.queue.mark_needs_rescan();
                     }
                 }
                 return;
@@ -409,21 +426,39 @@ fn normalize_subdir_key(name: &str) -> String {
     }
 }
 
-fn strip_parent_prefix<'a>(parent: &Path, event_path: &'a Path) -> Option<&'a Path> {
+fn strip_parent_prefix_owned(parent: &Path, event_path: &Path) -> Option<PathBuf> {
     if let Ok(rel) = event_path.strip_prefix(parent) {
-        return Some(rel);
+        return Some(rel.to_path_buf());
     }
     // On Windows, `fs::canonicalize` returns `\\?\C:\...` while `notify` may emit `C:\...`
-    // (or vice versa). Normalize extended prefixes cleanly when stripping.
+    // (or vice versa, or different drive/directory casing).
     let norm_parent = utils::path::normalize_windows_extended_path_prefix(parent);
     let norm_event = utils::path::normalize_windows_extended_path_prefix(event_path);
     if let Ok(rel) = norm_event.strip_prefix(&norm_parent) {
-        // Re-map length from tail of `event_path` if possible.
-        let count = rel.components().count();
-        let total = event_path.components().count();
-        if count <= total {
-            // Return None here and let caller use owned helper below.
-            return None;
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let parent_parts: Vec<Component<'_>> = norm_parent
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect();
+        let event_parts: Vec<Component<'_>> = norm_event
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect();
+        if event_parts.len() >= parent_parts.len()
+            && parent_parts.iter().zip(event_parts.iter()).all(|(p, e)| {
+                p.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&e.as_os_str().to_string_lossy())
+            })
+        {
+            let mut rel = PathBuf::new();
+            for comp in &event_parts[parent_parts.len()..] {
+                rel.push(comp.as_os_str());
+            }
+            return Some(rel);
         }
     }
     None
@@ -434,24 +469,8 @@ fn extract_bot_subdir_and_rel(
     raw_parent: Option<&Path>,
     event_path: &Path,
 ) -> Option<(String, String)> {
-    let rel_owned: PathBuf = if let Some(rel) = strip_parent_prefix(canonical_parent, event_path) {
-        rel.to_path_buf()
-    } else if let Some(raw) = raw_parent
-        && let Some(rel) = strip_parent_prefix(raw, event_path)
-    {
-        rel.to_path_buf()
-    } else {
-        let norm_event = utils::path::normalize_windows_extended_path_prefix(event_path);
-        let norm_canon = utils::path::normalize_windows_extended_path_prefix(canonical_parent);
-        if let Ok(rel) = norm_event.strip_prefix(&norm_canon) {
-            rel.to_path_buf()
-        } else if let Some(raw) = raw_parent {
-            let norm_raw = utils::path::normalize_windows_extended_path_prefix(raw);
-            norm_event.strip_prefix(&norm_raw).ok()?.to_path_buf()
-        } else {
-            return None;
-        }
-    };
+    let rel_owned = strip_parent_prefix_owned(canonical_parent, event_path)
+        .or_else(|| raw_parent.and_then(|raw| strip_parent_prefix_owned(raw, event_path)))?;
 
     let mut components = rel_owned.components();
     let first = match components.next()? {
@@ -491,10 +510,12 @@ async fn run_debounce_loop(
 ) {
     let max_batch_wait = debounce.saturating_mul(4).max(Duration::from_millis(50));
     let mut pending = BTreeSet::new();
+    let mut pending_rescan = false;
 
     loop {
-        let closed = queue.drain_into(&mut pending);
-        if pending.is_empty() {
+        let (rescan, closed) = queue.drain_into(&mut pending);
+        pending_rescan |= rescan;
+        if pending.is_empty() && !pending_rescan {
             if closed {
                 break;
             }
@@ -512,18 +533,21 @@ async fn run_debounce_loop(
             tokio::select! {
                 () = queue.notify.notified() => {
                     let prev_len = pending.len();
-                    let closed = queue.drain_into(&mut pending);
+                    let prev_rescan = pending_rescan;
+                    let (rescan, closed) = queue.drain_into(&mut pending);
+                    pending_rescan |= rescan;
                     if closed {
-                        flush_pending(&bot_id, &mut pending, &event_tx);
+                        flush_pending(&bot_id, &mut pending, &mut pending_rescan, &event_tx);
                         return;
                     }
-                    if pending.len() > prev_len {
+                    if pending.len() > prev_len || (pending_rescan && !prev_rescan) {
                         deadline = Instant::now() + debounce;
                     }
                 }
                 () = sleep_until(effective_deadline) => {
-                    let _ = queue.drain_into(&mut pending);
-                    flush_pending(&bot_id, &mut pending, &event_tx);
+                    let (rescan, _) = queue.drain_into(&mut pending);
+                    pending_rescan |= rescan;
+                    flush_pending(&bot_id, &mut pending, &mut pending_rescan, &event_tx);
                     break;
                 }
             }
@@ -534,12 +558,20 @@ async fn run_debounce_loop(
 fn flush_pending(
     bot_id: &str,
     pending: &mut BTreeSet<String>,
+    pending_rescan: &mut bool,
     event_tx: &broadcast::Sender<BotHostEvent>,
 ) {
+    let had_rescan = std::mem::take(pending_rescan);
     for relative_path in std::mem::take(pending) {
         let _ = event_tx.send(BotHostEvent::BotHomeFileChanged {
             bot_id: bot_id.to_string(),
             relative_path,
+        });
+    }
+    if had_rescan {
+        let _ = event_tx.send(BotHostEvent::BotHomeFileChanged {
+            bot_id: bot_id.to_string(),
+            relative_path: ".".to_string(),
         });
     }
 }
@@ -648,5 +680,36 @@ mod tests {
             !has_shared_watcher_for(&bots_dir),
             "shared watcher must be removed once last bot watcher is dropped"
         );
+    }
+
+    #[tokio::test]
+    async fn rescan_overflow_signal_emits_bot_home_change_notification_even_with_empty_path_queue()
+    {
+        let (tx, mut rx) = broadcast::channel(16);
+        let queue = Arc::new(BotDirtyQueue::new());
+        let handle = tokio::spawn(run_debounce_loop(
+            "bot-overflow".to_string(),
+            Duration::from_millis(25),
+            Arc::clone(&queue),
+            tx,
+        ));
+
+        // Simulate `event.need_rescan()` (`ERROR_NOTIFY_ENUM_DIR`) with zero specific paths queued.
+        queue.mark_needs_rescan();
+
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("rescan overflow must emit a change notification promptly")
+            .expect("broadcast recv");
+        assert_eq!(
+            event,
+            BotHostEvent::BotHomeFileChanged {
+                bot_id: "bot-overflow".to_string(),
+                relative_path: ".".to_string(),
+            }
+        );
+
+        queue.close();
+        let _ = handle.await;
     }
 }

@@ -202,10 +202,12 @@ impl ServerApplicationDomains {
             skill_result = Err(error);
         }
         for id in plugin_mcp_server_ids(previous) {
-            if !plugin_mcp_server_ids(current).contains(&id)
-                && let Err(error) = services::services::mcp::uninstall_server(id).await
-            {
-                tracing::warn!(?error, "could not remove retired plugin MCP projection");
+            if !plugin_mcp_server_ids(current).contains(&id) {
+                crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                    .unregister_stateless_server(&id);
+                if let Err(error) = services::services::mcp::uninstall_server(id).await {
+                    tracing::warn!(?error, "could not remove retired plugin MCP projection");
+                }
             }
         }
         let bindings = store
@@ -245,6 +247,8 @@ impl ServerApplicationDomains {
                 .map_err(|error| ApplicationError::internal(error.to_string()))?;
         }
         for server_id in plugin_mcp_server_ids(plugin) {
+            crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .unregister_stateless_server(&server_id);
             if let Err(error) = services::services::mcp::uninstall_server(server_id).await {
                 tracing::warn!(
                     plugin_id = plugin.id(),
@@ -758,6 +762,8 @@ pub async fn reconcile_disabled_and_uninstalled_plugin_projections(
     }
 
     for server_id in stale_mcp_server_ids {
+        crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+            .unregister_stateless_server(&server_id);
         if local_server_ids.contains(&server_id)
             && let Err(error) = services::services::mcp::uninstall_server(server_id.clone()).await
         {
@@ -948,6 +954,8 @@ async fn configure_plugin_mcp(
         let projected_id = plugins::projected_mcp_server_id(plugin.id(), &server_id, &spec);
         let legacy_id = plugins::legacy_projected_mcp_server_id(plugin.id(), &server_id, &spec);
         if legacy_id != projected_id {
+            crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .unregister_stateless_server(&legacy_id);
             let _ = services::services::mcp::uninstall_server(legacy_id).await;
         }
         let materialized = materialize_plugin_mcp_spec(
@@ -956,12 +964,15 @@ async fn configure_plugin_mcp(
             host_call,
             plugin,
             &server_id,
+            &projected_id,
             spec,
         )
         .await;
         let mut applied = false;
         let error_message = match materialized {
             Err(error) => {
+                crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                    .unregister_stateless_server(&projected_id);
                 if let Err(uninstall_error) =
                     services::services::mcp::uninstall_server(projected_id.clone()).await
                 {
@@ -970,6 +981,8 @@ async fn configure_plugin_mcp(
                 Some(error.to_string())
             }
             Ok(None) => {
+                crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                    .unregister_stateless_server(&projected_id);
                 if let Err(error) =
                     services::services::mcp::uninstall_server(projected_id.clone()).await
                 {
@@ -981,6 +994,8 @@ async fn configure_plugin_mcp(
             }
             Ok(Some(spec)) => {
                 if !all_agents && apps.is_empty() {
+                    crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                        .unregister_stateless_server(&projected_id);
                     if let Err(error) =
                         services::services::mcp::uninstall_server(projected_id.clone()).await
                     {
@@ -1098,8 +1113,19 @@ async fn materialize_plugin_mcp_spec(
     host_call: &plugins::PluginHostCall,
     plugin: &InstalledPlugin,
     server_id: &str,
+    projected_id: &str,
     spec: Value,
 ) -> Result<Option<Value>, ApplicationError> {
+    let raw_cwd = spec
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let raw_stateless = spec
+        .get("stateless")
+        .or_else(|| spec.get("managedRuntime").and_then(|m| m.get("stateless")))
+        .and_then(Value::as_bool);
     let host_family = spec
         .get("managedRuntime")
         .and_then(|value| value.get("kind"))
@@ -1117,7 +1143,20 @@ async fn materialize_plugin_mcp_spec(
                 );
             }
         }
-        return inject_plugin_host_call(control_plane, host_call, plugin, spec).await;
+        let Some(injected) = inject_plugin_host_call(control_plane, host_call, plugin, spec).await?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(
+            try_converge_stateless_plugin_mcp(
+                projected_id,
+                injected,
+                raw_cwd,
+                raw_stateless,
+                plugin.package.content_root(),
+            )
+            .await,
+        ));
     };
     if host_family {
         return materialize_host_family_binary_mcp(control_plane, server_id, &spec);
@@ -1186,7 +1225,99 @@ async fn materialize_plugin_mcp_spec(
             "DIMO_MCP_PROTOCOL_REVISION": protocol_revision
         }
     });
-    inject_plugin_host_call(control_plane, host_call, plugin, materialized).await
+    let Some(injected) =
+        inject_plugin_host_call(control_plane, host_call, plugin, materialized).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        try_converge_stateless_plugin_mcp(
+            projected_id,
+            injected,
+            raw_cwd,
+            raw_stateless,
+            plugin.package.content_root(),
+        )
+        .await,
+    ))
+}
+
+/// Converges stateless plugin stdio MCP specs onto the process-wide shared
+/// loopback HTTP MCP relay (`POST /mcp/plugin/{projected_id}`) so multiple
+/// concurrent agent sessions reuse 1 backend subprocess instead of spawning N
+/// Node.js processes. Stateful / workspace-bound specs remain untouched stdio.
+async fn try_converge_stateless_plugin_mcp(
+    projected_id: &str,
+    materialized_spec: Value,
+    raw_cwd: Option<String>,
+    raw_stateless: Option<bool>,
+    plugin_root: &Path,
+) -> Value {
+    let Some(command) = materialized_spec
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+    else {
+        return materialized_spec;
+    };
+    let args: Vec<String> = materialized_spec
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut env: BTreeMap<String, String> = materialized_spec
+        .get("env")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    env.entry("DIMO_PLUGIN_ROOT".to_owned())
+        .or_insert_with(|| plugins::spawnable_fs_path(plugin_root));
+
+    let candidate = crate::bot_mcp_relay::SharedPluginMcpSpec {
+        command,
+        args,
+        cwd: raw_cwd,
+        env,
+        stateless: raw_stateless,
+    };
+    if !crate::bot_mcp_relay::is_stateless_plugin_mcp_spec(&candidate) {
+        return materialized_spec;
+    }
+
+    let relay = crate::bot_mcp_relay::global_shared_plugin_mcp_relay();
+    if let Err(reason) = relay.register_stateless_server(projected_id, candidate) {
+        tracing::debug!(
+            projected_id,
+            reason,
+            "skipping shared plugin MCP relay convergence; falling back to stdio"
+        );
+        return materialized_spec;
+    }
+
+    match crate::bot_mcp_relay::ensure_global_shared_plugin_mcp_relay_url().await {
+        Ok(base_url) => relay.http_mcp_client_config(&base_url, projected_id),
+        Err(error) => {
+            relay.unregister_stateless_server(projected_id);
+            tracing::warn!(
+                projected_id,
+                %error,
+                "failed to start shared stateless plugin HTTP MCP relay; falling back to stdio"
+            );
+            materialized_spec
+        }
+    }
 }
 
 async fn inject_plugin_host_call(
@@ -1508,5 +1639,74 @@ mod tests {
             "args": ["some-user-mcp"]
         });
         assert_eq!(spec_plugin_id(&external), None);
+    }
+
+    #[tokio::test]
+    async fn stateless_plugin_mcp_converges_to_shared_http_relay_while_stateful_stays_stdio() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let projected_stateless = format!("test-stateless-{}", uuid::Uuid::new_v4());
+        let stateless_spec = json!({
+            "type": "stdio",
+            "command": "node",
+            "args": ["/plugins/demo/dist/mcp/computer-use.mjs"],
+            "env": {
+                "DIMO_PLUGIN_MCP_TOKEN": r#"{"typ":"dimo.plugin-mcp"}"#
+            }
+        });
+
+        let converged = try_converge_stateless_plugin_mcp(
+            &projected_stateless,
+            stateless_spec,
+            None,
+            None,
+            root.path(),
+        )
+        .await;
+        assert_eq!(converged["type"], "http");
+        let url = converged["url"].as_str().expect("relay url");
+        assert!(
+            url.starts_with("http://127.0.0.1:")
+                && url.ends_with(&format!("/mcp/plugin/{projected_stateless}")),
+            "expected shared loopback HTTP MCP relay URL, got {url}"
+        );
+        assert!(
+            converged["headers"]["Authorization"]
+                .as_str()
+                .is_some_and(|auth| auth.starts_with("Bearer dimo_pmcp_"))
+        );
+        assert!(
+            crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .is_registered(&projected_stateless)
+        );
+        assert!(
+            crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .unregister_stateless_server(&projected_stateless)
+        );
+        assert!(
+            !crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .is_registered(&projected_stateless)
+        );
+
+        // Stateful / workspace-bound MCP MUST remain isolated stdio.
+        let projected_stateful = format!("test-stateful-{}", uuid::Uuid::new_v4());
+        let stateful_spec = json!({
+            "type": "stdio",
+            "command": "node",
+            "args": ["/plugins/demo/dist/mcp/computer-use.mjs"],
+            "env": { "WORKSPACE_ROOT": "/repo/a" }
+        });
+        let kept_stdio = try_converge_stateless_plugin_mcp(
+            &projected_stateful,
+            stateful_spec,
+            Some("/repo/a".to_string()),
+            None,
+            root.path(),
+        )
+        .await;
+        assert_eq!(kept_stdio["type"], "stdio");
+        assert!(
+            !crate::bot_mcp_relay::global_shared_plugin_mcp_relay()
+                .is_registered(&projected_stateful)
+        );
     }
 }

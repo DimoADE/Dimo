@@ -6,7 +6,7 @@
 //! `TodoWrite` plan updates, token usage, and official-session-only `promptCacheExpiresAt`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
@@ -138,6 +138,7 @@ pub struct ClaudeSidecarClient {
     process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     stderr_tail: Arc<StderrTail>,
     server_requests: Arc<Mutex<HashMap<String, PendingSidecarServerRequest>>>,
+    active_turns: Arc<Mutex<HashSet<String>>>,
     turn_router: TurnEventRouter,
     event_tx: broadcast::Sender<EngineEvent>,
     latest_rate_limits: Arc<RwLock<Option<EngineRateLimits>>>,
@@ -319,6 +320,7 @@ impl ClaudeSidecarClient {
         let child = Arc::new(AsyncMutex::new(child));
         let process_job = Arc::new(Mutex::new(process_job));
         let server_requests = Arc::new(Mutex::new(HashMap::new()));
+        let active_turns = Arc::new(Mutex::new(HashSet::new()));
         let turn_router = TurnEventRouter::new();
         let latest_rate_limits = Arc::new(RwLock::new(None));
         let latest_cache_status = Arc::new(RwLock::new(None));
@@ -333,6 +335,7 @@ impl ClaudeSidecarClient {
             process_job: Arc::clone(&process_job),
             stderr_tail: Arc::clone(&stderr_tail),
             server_requests: Arc::clone(&server_requests),
+            active_turns: Arc::clone(&active_turns),
             turn_router: turn_router.clone(),
             event_tx: event_tx.clone(),
             latest_rate_limits: Arc::clone(&latest_rate_limits),
@@ -350,6 +353,7 @@ impl ClaudeSidecarClient {
             child,
             process_job,
             server_requests,
+            active_turns,
             turn_router,
             event_tx,
             stderr_tail,
@@ -447,17 +451,70 @@ impl ClaudeSidecarClient {
         self.poisoned.store(true, Ordering::Release);
     }
 
-    /// Returns `true` only when this sidecar is alive, unpoisoned, and has zero
-    /// pending in-flight RPCs or unresolved server requests so it can safely be
-    /// parked in the warm [`ClaudeSidecarPool`].
+    pub(crate) fn note_turn_started(&self, prompt_id: impl Into<String>) {
+        if let Ok(mut turns) = self.active_turns.lock() {
+            turns.insert(prompt_id.into());
+        }
+    }
+
+    pub(crate) fn note_turn_finished(&self, prompt_id: &str) {
+        if let Ok(mut turns) = self.active_turns.lock() {
+            turns.remove(prompt_id);
+        }
+    }
+
+    pub fn has_active_turns(&self) -> bool {
+        self.active_turns
+            .lock()
+            .map(|turns| !turns.is_empty())
+            .unwrap_or(true)
+    }
+
+    /// Returns `true` only when this sidecar is alive, unpoisoned, has zero
+    /// active turns, zero pending in-flight RPCs, and zero unresolved server
+    /// requests so it can safely be parked in the warm [`ClaudeSidecarPool`].
     pub fn is_reusable_for_pool(&self) -> bool {
-        if !self.is_alive() || self.is_poisoned() || self.transport.inflight_count() > 0 {
+        if !self.is_alive()
+            || self.is_poisoned()
+            || self.transport.inflight_count() > 0
+            || self.has_active_turns()
+        {
             return false;
         }
         self.server_requests
             .lock()
             .map(|map| map.is_empty())
             .unwrap_or(false)
+    }
+
+    /// Sends `session/reset` to clear all per-session driver state (including
+    /// `permissionMode`, `establishedSessions`, `pendingSessionState`, and
+    /// `cacheTracker`) and clears Rust-side session caches before returning this
+    /// sidecar to [`ClaudeSidecarPool`].
+    pub async fn reset_for_pool(&self) -> Result<(), EngineError> {
+        if !self.is_reusable_for_pool() {
+            return Err(EngineError::Transport(
+                "Claude native sidecar is busy or unhealthy and cannot be returned to pool".into(),
+            ));
+        }
+        let _ = self
+            .request_with_timeout("session/reset", json!({}), Duration::from_secs(3))
+            .await?;
+        if let Ok(mut guard) = self.latest_cache_status.write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.latest_rate_limits.write() {
+            *guard = None;
+        }
+        if let Ok(mut map) = self.server_requests.lock() {
+            map.clear();
+        }
+        if !self.is_reusable_for_pool() {
+            return Err(EngineError::Transport(
+                "Claude native sidecar became non-reusable during pool reset".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn kill_process_immediately(&self, reason: &str) {
@@ -722,6 +779,7 @@ async fn run_sidecar_incoming_loop(
     child: Arc<AsyncMutex<Option<AsyncGroupChild>>>,
     process_job: Arc<Mutex<Option<ProcessTreeJob>>>,
     server_requests: Arc<Mutex<HashMap<String, PendingSidecarServerRequest>>>,
+    active_turns: Arc<Mutex<HashSet<String>>>,
     turn_router: TurnEventRouter,
     event_tx: broadcast::Sender<EngineEvent>,
     stderr_tail: Arc<StderrTail>,
@@ -844,6 +902,28 @@ async fn run_sidecar_incoming_loop(
                         official_session.load(Ordering::Acquire),
                     )
                 {
+                    match &normalized {
+                        EngineEvent::TurnStarted {
+                            prompt_id: Some(pid),
+                            ..
+                        } => {
+                            if let Ok(mut turns) = active_turns.lock() {
+                                turns.insert(pid.clone());
+                            }
+                        }
+                        EngineEvent::TurnCompleted { prompt_id, .. }
+                        | EngineEvent::TurnError { prompt_id, .. }
+                        | EngineEvent::TurnInterrupted { prompt_id, .. } => {
+                            if let Ok(mut turns) = active_turns.lock() {
+                                if let Some(pid) = prompt_id {
+                                    turns.remove(pid);
+                                } else {
+                                    turns.clear();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     turn_router.publish(&normalized);
                     let _ = event_tx.send(normalized);
                 }
@@ -874,6 +954,9 @@ async fn run_sidecar_incoming_loop(
     }
     if let Ok(mut map) = server_requests.lock() {
         map.clear();
+    }
+    if let Ok(mut turns) = active_turns.lock() {
+        turns.clear();
     }
     turn_router.fail_active_turns(&close_reason, &stderr_tail);
 }
@@ -1002,6 +1085,30 @@ impl ClaudeNativeDriver {
         }
     }
 
+    async fn acquire_or_spawn_sidecar(
+        &self,
+        spec: &EngineStartSpec,
+        pool_key: &ClaudePoolKey,
+    ) -> Result<Arc<ClaudeSidecarClient>, EngineError> {
+        if let Some(pooled) = self.pool.acquire(pool_key).await {
+            let mut merged_spec = spec.clone();
+            if let Ok(isolation_env) = prepare_instance_isolation_env_for_keys(
+                spec,
+                Some(("CLAUDE_CONFIG_DIR", "claude-config")),
+            ) {
+                for (k, v) in isolation_env {
+                    merged_spec.env.entry(k).or_insert(v);
+                }
+            }
+            if pooled.initialize(&merged_spec).await.is_ok() {
+                return Ok(pooled);
+            }
+            pooled.mark_poisoned();
+            let _ = pooled.shutdown().await;
+        }
+        ClaudeSidecarClient::spawn(spec).await
+    }
+
     async fn ensure_sidecar(
         &self,
         handle: &EngineHandle,
@@ -1018,10 +1125,7 @@ impl ClaudeNativeDriver {
         }
 
         let pool_key = ClaudePoolKey::from_spec(&entry.spec);
-        let respawned = match self.pool.acquire(&pool_key).await {
-            Some(pooled) => pooled,
-            None => ClaudeSidecarClient::spawn(&entry.spec).await?,
-        };
+        let respawned = self.acquire_or_spawn_sidecar(&entry.spec, &pool_key).await?;
         let replaced = Arc::new(ClaudeHandleEntry {
             spec: entry.spec.clone(),
             spawn_pool_key: pool_key,
@@ -1143,10 +1247,7 @@ impl NativeEngineDriver for ClaudeNativeDriver {
 
     async fn start(&self, spec: EngineStartSpec) -> Result<EngineHandle, EngineError> {
         let pool_key = ClaudePoolKey::from_spec(&spec);
-        let sidecar = match self.pool.acquire(&pool_key).await {
-            Some(pooled) => pooled,
-            None => ClaudeSidecarClient::spawn(&spec).await?,
-        };
+        let sidecar = self.acquire_or_spawn_sidecar(&spec, &pool_key).await?;
         Ok(self.bind_existing_sidecar(spec, sidecar, None))
     }
 
@@ -1197,7 +1298,14 @@ impl NativeEngineDriver for ClaudeNativeDriver {
         // linked directories on a live session overrides the initial config.
         params["additionalDirectories"] = json!(additional_dirs);
 
-        let send_result = sidecar.request("prompt/send", params).await?;
+        sidecar.note_turn_started(&prompt_id_str);
+        let send_result = match sidecar.request("prompt/send", params).await {
+            Ok(result) => result,
+            Err(err) => {
+                sidecar.note_turn_finished(&prompt_id_str);
+                return Err(err);
+            }
+        };
         if let Some(returned_sid) =
             str_opt(&send_result, "sessionId").filter(|s| !is_placeholder_engine_session_id(s))
         {
@@ -1400,8 +1508,16 @@ impl NativeEngineDriver for ClaudeNativeDriver {
             .and_then(|mut map| map.remove(&handle.connection_id));
         if let Some(entry) = removed {
             let current_key = ClaudePoolKey::from_spec(&entry.spec);
-            if current_key == entry.spawn_pool_key && entry.sidecar.is_reusable_for_pool() {
-                self.pool.release(current_key, Arc::clone(&entry.sidecar)).await;
+            if current_key == entry.spawn_pool_key
+                && self.pool.max_idle() > 0
+                && entry.sidecar.is_reusable_for_pool()
+            {
+                if entry.sidecar.reset_for_pool().await.is_ok() {
+                    self.pool.release(current_key, Arc::clone(&entry.sidecar)).await;
+                } else {
+                    entry.sidecar.mark_poisoned();
+                    entry.sidecar.shutdown().await?;
+                }
             } else {
                 entry.sidecar.shutdown().await?;
             }

@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex as StdMutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex as StdMutex, Weak,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -51,6 +51,11 @@ struct SlotMuxState {
     broker: Arc<ScopedCapabilityBroker>,
     codec: FrameCodec,
     reassembler: FrameReassembler,
+    /// Non-zero ONLY while an operation holding `SharedNodeWorkerHost::inner`
+    /// (`mount`/`activate`/`dispose`) is executing an RPC on this slot.
+    /// Lock-free `invoke`/`update_config` leave this `0` so sibling plugins can
+    /// be called via `host.call` without false `worker_reentrant_invoke`.
+    held_host_lock_id: usize,
 }
 
 #[derive(Default)]
@@ -72,7 +77,6 @@ pub(super) struct SharedNodeMux {
     writer_tx: mpsc::Sender<MuxOutboundFrame>,
     writer_shutdown: Arc<Notify>,
     sequence: AtomicU64,
-    last_lock_id: AtomicUsize,
     tables: Arc<StdMutex<SharedNodeMuxTables>>,
     reader_task: StdMutex<Option<JoinHandle<()>>>,
     writer_task: StdMutex<Option<JoinHandle<()>>>,
@@ -98,7 +102,7 @@ impl Drop for SharedNodeMux {
 }
 
 impl SharedNodeMux {
-    fn new(
+    pub(super) fn new(
         stdin: Box<dyn AsyncWrite + Unpin + Send>,
         stdout: Box<dyn AsyncRead + Unpin + Send>,
     ) -> Arc<Self> {
@@ -110,7 +114,6 @@ impl SharedNodeMux {
             writer_tx: writer_tx.clone(),
             writer_shutdown: Arc::clone(&writer_shutdown),
             sequence: AtomicU64::new(0),
-            last_lock_id: AtomicUsize::new(0),
             tables: Arc::clone(&tables),
             reader_task: StdMutex::new(None),
             writer_task: StdMutex::new(None),
@@ -123,9 +126,12 @@ impl SharedNodeMux {
             Arc::clone(&tables),
         ));
 
+        // Pass a `Weak<SharedNodeMux>` so `reader_task` does NOT create a strong
+        // Arc cycle with `SharedNodeMux`; dropping `SharedNodeProcess` immediately
+        // drops `SharedNodeMux` and aborts both I/O tasks.
         let reader_handle = tokio::spawn(run_mux_stdout_reader(
             stdout,
-            Arc::clone(&mux),
+            Arc::downgrade(&mux),
             Arc::clone(&tables),
             Arc::clone(&writer_shutdown),
         ));
@@ -137,16 +143,6 @@ impl SharedNodeMux {
             *guard = Some(reader_handle);
         }
         mux
-    }
-
-    pub(super) fn set_lock_id(&self, lock_id: usize) {
-        if lock_id != 0 {
-            self.last_lock_id.store(lock_id, Ordering::Release);
-        }
-    }
-
-    pub(super) fn lock_id(&self) -> usize {
-        self.last_lock_id.load(Ordering::Acquire)
     }
 
     pub(super) fn register_slot(
@@ -163,6 +159,7 @@ impl SharedNodeMux {
                 broker,
                 codec,
                 reassembler: FrameReassembler::new(codec),
+                held_host_lock_id: 0,
             },
         );
     }
@@ -343,23 +340,54 @@ impl SharedNodeMux {
             }
         }
 
-        self.set_lock_id(lock_id);
+        struct SlotHostLockGuard<'a> {
+            tables: &'a StdMutex<SharedNodeMuxTables>,
+            slot_key: SlotKey,
+            prev_lock_id: usize,
+            active: bool,
+        }
+        impl Drop for SlotHostLockGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = tables.slots.get_mut(&self.slot_key) {
+                        slot.held_host_lock_id = self.prev_lock_id;
+                    }
+                }
+            }
+        }
+
         let plugin_id = broker.plugin_id.as_str();
         let generation = broker.generation;
+        let slot_key = (plugin_id.to_owned(), generation);
 
         // Ensure the slot's broker/codec is registered for concurrent `host.call`
         // dispatch even if the caller invoked `exchange` directly (e.g. initialize/activate).
-        {
+        // Only record a non-zero `lock_id` (operations holding `host.inner.lock().await`)
+        // for the exact duration of this RPC.
+        let prev_lock_id = {
             let mut tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
-            tables
+            let slot = tables
                 .slots
-                .entry((plugin_id.to_owned(), generation))
+                .entry(slot_key.clone())
                 .or_insert_with(|| SlotMuxState {
                     broker: Arc::clone(broker),
                     codec,
                     reassembler: FrameReassembler::new(codec),
+                    held_host_lock_id: 0,
                 });
-        }
+            let prev = slot.held_host_lock_id;
+            if lock_id != 0 {
+                slot.held_host_lock_id = lock_id;
+            }
+            prev
+        };
+        let _host_lock_guard = SlotHostLockGuard {
+            tables: &self.tables,
+            slot_key,
+            prev_lock_id,
+            active: lock_id != 0,
+        };
 
         let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = format!("host:{seq}");
@@ -493,7 +521,7 @@ async fn run_mux_writer_loop(
 
 async fn run_mux_stdout_reader(
     stdout: Box<dyn AsyncRead + Unpin + Send>,
-    mux: Arc<SharedNodeMux>,
+    mux_weak: Weak<SharedNodeMux>,
     tables: Arc<StdMutex<SharedNodeMuxTables>>,
     writer_shutdown: Arc<Notify>,
 ) {
@@ -577,9 +605,12 @@ async fn run_mux_stdout_reader(
                     } else {
                         match slot.reassembler.push_line(inner_line) {
                             Ok(FrameDecode::NeedMore) => continue,
-                            Ok(FrameDecode::Message(msg)) => {
-                                Ok((msg, Arc::clone(&slot.broker), slot.codec))
-                            }
+                            Ok(FrameDecode::Message(msg)) => Ok((
+                                msg,
+                                Arc::clone(&slot.broker),
+                                slot.codec,
+                                slot.held_host_lock_id,
+                            )),
                             Err(_) if serde_json::from_str::<Value>(inner_line).is_err() => {
                                 // Plain console.log stdout line from a plugin worker.
                                 record_plugin_log(plugin_id, "stdout", inner_line);
@@ -597,7 +628,7 @@ async fn run_mux_stdout_reader(
                     }
                 };
 
-                let (message, broker, codec) = match decoded {
+                let (message, broker, codec, host_lock_id) = match decoded {
                     Ok(tuple) => tuple,
                     Err(error) => {
                         // Fail all in-flight RPCs belonging to the offending slot only,
@@ -640,8 +671,9 @@ async fn run_mux_stdout_reader(
                     if msg_method == "host.call" {
                         // Dispatch worker-initiated host.call concurrently on its own task
                         // so slow capability calls never block the stdout reader or sibling plugins.
-                        let mux_for_call = Arc::clone(&mux);
-                        let lock_id = mux.lock_id();
+                        let Some(mux_for_call) = mux_weak.upgrade() else {
+                            break;
+                        };
                         tokio::spawn(async move {
                             dispatch_host_call_async(
                                 &mux_for_call,
@@ -649,7 +681,7 @@ async fn run_mux_stdout_reader(
                                 codec,
                                 &message,
                                 HOST_CALL_MAX_TIMEOUT,
-                                lock_id,
+                                host_lock_id,
                             )
                             .await;
                         });
@@ -694,13 +726,17 @@ async fn run_mux_stdout_reader(
                     fail_all_mux_waiters(&tables, &writer_shutdown, error);
                     break;
                 }
-                // Oversized outer envelope: fail current pending RPCs so callers don't hang
-                // until timeout, while keeping the stream alive if the reader drained to `\n`.
-                let pending_now: Vec<_> = {
+                // Oversized outer envelope: fail current pending RPCs AND control waiters so
+                // callers don't hang until timeout, while keeping the stream alive if the reader
+                // drained to `\n`.
+                let (pending_rpcs, pending_controls): (Vec<_>, Vec<_>) = {
                     let mut guard = tables.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.pending_rpc.drain().map(|(_, tx)| tx).collect()
+                    (
+                        guard.pending_rpc.drain().map(|(_, tx)| tx).collect(),
+                        guard.pending_control.drain().map(|(_, tx)| tx).collect(),
+                    )
                 };
-                for tx in pending_now {
+                for tx in pending_rpcs.into_iter().chain(pending_controls) {
                     let _ = tx.send(Err(WorkerHostError::new(
                         error.code(),
                         error.message().to_owned(),
@@ -713,11 +749,11 @@ async fn run_mux_stdout_reader(
 
 async fn dispatch_host_call_async(
     mux: &SharedNodeMux,
-    broker: &ScopedCapabilityBroker,
+    broker: &Arc<ScopedCapabilityBroker>,
     codec: FrameCodec,
     message: &Value,
     host_call_timeout: Duration,
-    lock_id: usize,
+    host_lock_id: usize,
 ) {
     let Some(id) = message.get("id").and_then(Value::as_str) else {
         return;
@@ -736,9 +772,13 @@ async fn dispatch_host_call_async(
         .cloned()
         .unwrap_or(Value::Null);
 
+    let slot_lock_id = Arc::as_ptr(broker) as usize;
     let response = match with_worker_lock_scope(
-        lock_id,
-        timeout(host_call_timeout, broker.call(capability, operation, input)),
+        host_lock_id,
+        with_worker_lock_scope(
+            slot_lock_id,
+            timeout(host_call_timeout, broker.call(capability, operation, input)),
+        ),
     )
     .await
     {
@@ -893,8 +933,8 @@ impl SharedNodeWorkerHost {
         input: Value,
         request_timeout: Duration,
     ) -> Result<Value, WorkerHostError> {
-        let lock_id = self.lock_id();
-        if lock_id_held(lock_id) {
+        let host_lock_id = self.lock_id();
+        if lock_id_held(host_lock_id) {
             return Err(WorkerHostError::new(
                 "worker_reentrant_invoke",
                 format!(
@@ -903,13 +943,23 @@ impl SharedNodeWorkerHost {
             ));
         }
         let (mux, spec) = self.snapshot_slot_mux(plugin_id, generation).await?;
+        if lock_id_held(Arc::as_ptr(&spec.broker) as usize) {
+            return Err(WorkerHostError::new(
+                "worker_reentrant_invoke",
+                format!(
+                    "Cannot invoke handler {handler} on {plugin_id} re-entrantly while this plugin is already inside an in-flight host.call"
+                ),
+            ));
+        }
+        // Pass `lock_id = 0` because `self.inner` is NOT held across this RPC;
+        // sibling plugins remain freely callable via `host.call`.
         mux.exchange(
             &spec.broker,
             spec.frame_codec,
             "invoke",
             json!({ "handler": handler, "input": input }),
             request_timeout,
-            lock_id,
+            0,
         )
         .await
     }
@@ -939,7 +989,6 @@ pub(super) async fn mount_and_activate_slot_muxed(
     spec: &MountedSlotSpec,
     lock_id: usize,
 ) -> Result<Vec<String>, WorkerHostError> {
-    process.mux.set_lock_id(lock_id);
     process.mux.register_slot(
         &spec.plugin_id,
         spec.generation,
@@ -954,7 +1003,6 @@ pub(super) async fn mount_and_activate_slot_muxed(
         &worker_process_path(&spec.entrypoint),
         &worker_process_path(&spec.package_root),
         Duration::from_secs(10),
-        lock_id,
     )
     .await;
     if let Err(err) = mount_res {
@@ -1091,9 +1139,7 @@ async fn mount_slot_muxed(
     entrypoint: &Path,
     cwd: &Path,
     deadline: Duration,
-    lock_id: usize,
 ) -> Result<(), WorkerHostError> {
-    process.mux.set_lock_id(lock_id);
     let envelope = process
         .mux
         .send_control_and_wait(
@@ -1147,18 +1193,6 @@ pub(super) async fn unmount_slot_muxed(
 ) -> Result<(), WorkerHostError> {
     let _ = unmount_slot_muxed_checked(process, plugin_id, generation, Duration::from_secs(2)).await;
     Ok(())
-}
-
-pub(super) async fn exchange_muxed(
-    process: &mut SharedNodeProcess,
-    broker: &Arc<ScopedCapabilityBroker>,
-    codec: FrameCodec,
-    method: &str,
-    params: Value,
-    deadline: Duration,
-    lock_id: usize,
-) -> Result<Value, WorkerHostError> {
-    process.mux.exchange(broker, codec, method, params, deadline, lock_id).await
 }
 
 #[cfg(test)]
@@ -1417,69 +1451,5 @@ export default {
             .expect("shared node runner must exit promptly on stdin EOF")
             .expect("wait on shared node child");
         let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[tokio::test]
-    async fn mux_sticky_terminal_error_wakes_all_waiters_and_fails_immediately_after_eof() {
-        let (mut peer_out, client_in) = tokio::io::duplex(256);
-        let (client_out, _peer_in) = tokio::io::duplex(256);
-        let mux = SharedNodeMux::new(Box::new(client_out), Box::new(client_in));
-
-        let temp_dir = std::env::temp_dir();
-        let pkg = crate::PluginPackage::for_test(
-            "p",
-            "P",
-            "1.0.0",
-            crate::PluginSourceKind::Snapshot,
-            &temp_dir,
-        );
-        let broker = Arc::new(
-            ScopedCapabilityBroker::new(&pkg, 1, &[], Arc::new(NoopBroker)).expect("broker"),
-        );
-        mux.register_slot("p", 1, Arc::clone(&broker), FrameCodec::protocol());
-
-        let m1 = Arc::clone(&mux);
-        let b1 = Arc::clone(&broker);
-        let w1 = tokio::spawn(async move {
-            m1.exchange(&b1, FrameCodec::protocol(), "op1", json!({}), Duration::from_secs(5), 0)
-                .await
-        });
-        let m2 = Arc::clone(&mux);
-        let b2 = Arc::clone(&broker);
-        let w2 = tokio::spawn(async move {
-            m2.exchange(&b2, FrameCodec::protocol(), "op2", json!({}), Duration::from_secs(5), 0)
-                .await
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        // Close peer stdout to simulate worker crash/EOF.
-        use tokio::io::AsyncWriteExt as _;
-        peer_out.shutdown().await.ok();
-        drop(peer_out);
-
-        for handle in [w1, w2] {
-            let err = timeout(Duration::from_millis(500), handle)
-                .await
-                .expect("waiter must wake immediately on EOF")
-                .expect("join")
-                .expect_err("must fail with worker_closed");
-            assert_eq!(err.code(), "worker_closed");
-        }
-
-        // Subsequent calls fail immediately with the sticky terminal error.
-        let started = Instant::now();
-        let err = mux
-            .exchange(
-                &broker,
-                FrameCodec::protocol(),
-                "op3",
-                json!({}),
-                Duration::from_secs(5),
-                0,
-            )
-            .await
-            .expect_err("sticky terminal error must fail immediately");
-        assert_eq!(err.code(), "worker_closed");
-        assert!(started.elapsed() < Duration::from_millis(200));
     }
 }

@@ -526,8 +526,12 @@ impl AgentRuntime {
             AgentEvent::ConnectionStatusChanged { snapshot } => {
                 if let Some(connection) = state.connections.get_mut(&snapshot.id) {
                     let created_at = connection.snapshot.created_at;
+                    let existing_workspace_id = connection.snapshot.workspace_id;
                     let mut updated = snapshot.clone();
                     updated.created_at = created_at;
+                    if updated.workspace_id.is_nil() && !existing_workspace_id.is_nil() {
+                        updated.workspace_id = existing_workspace_id;
+                    }
                     connection.snapshot = updated;
                 }
                 if matches!(
@@ -703,5 +707,88 @@ impl AgentRuntime {
         ) {
             let _ = prune_settled_history_locked(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        path::PathBuf,
+        sync::Arc,
+    };
+
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use crate::{
+        AgentAutoApproveMode, AgentConnectionManagerEvent, AgentEvent, AgentId, AgentRuntime,
+        ConnectAgentInput, NoopEventSink, SessionLaunchLock,
+        state::{AgentConnectionSnapshot, AgentConnectionStatus},
+    };
+
+    #[tokio::test]
+    async fn rebind_workspace_id_updates_runner_and_event_pump_preserves_non_nil_workspace() {
+        let runtime = AgentRuntime::new_with_driver(Arc::new(NoopEventSink), false);
+        let workspace_id = Uuid::new_v4();
+        let working_dir = std::env::temp_dir();
+        let agent_id = AgentId::parse("codex").unwrap();
+        let connect = ConnectAgentInput {
+            agent_id: agent_id.clone(),
+            launch_lock: SessionLaunchLock {
+                agent_id,
+                absolute_acp_program: PathBuf::from("/managed/test-acp"),
+                args: vec!["--acp".into()],
+                env: BTreeMap::new(),
+                runtime_version: "1.0.0".into(),
+                acp_version: "1.0.0".into(),
+            },
+            workspace_id,
+            working_dir,
+            additional_directories: Vec::new(),
+            auto_approve_mode: AgentAutoApproveMode::Off,
+            env: HashMap::new(),
+        };
+
+        assert!(runtime.prewarm_standby(connect.clone()).await.unwrap());
+        let claimed = runtime
+            .connect(connect)
+            .await
+            .expect("claim prewarmed standby");
+        assert_eq!(claimed.workspace_id, workspace_id);
+
+        // Even if a stale status snapshot arrives carrying `Uuid::nil()`, the event pump
+        // must preserve the rebound non-nil `workspace_id`.
+        let stale_event = AgentConnectionManagerEvent {
+            connection_id: claimed.id,
+            session_id: None,
+            prompt_id: None,
+            event: AgentEvent::ConnectionStatusChanged {
+                snapshot: AgentConnectionSnapshot {
+                    id: claimed.id,
+                    agent_id: claimed.agent_id.clone(),
+                    workspace_id: Uuid::nil(),
+                    status: AgentConnectionStatus::Ready,
+                    working_dir: claimed.working_dir.clone(),
+                    status_message: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                },
+            },
+        };
+        {
+            let mut state = runtime.state.write().await;
+            AgentRuntime::apply_manager_event_locked(&mut state, &stale_event);
+        }
+        let snap = runtime.snapshot().await;
+        let conn = snap
+            .connections
+            .iter()
+            .find(|c| c.id == claimed.id)
+            .expect("connection in runtime snapshot");
+        assert_eq!(
+            conn.workspace_id, workspace_id,
+            "event_pump must preserve rebound non-nil workspace_id"
+        );
     }
 }
