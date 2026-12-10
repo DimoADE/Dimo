@@ -39,6 +39,7 @@ import {
 } from './sidecar';
 import { DesktopUpdaterManager } from './updater';
 import {
+  installAppSessionCertificatePinning,
   installSessionPermissionHandlers,
   resolveDefaultIconPath,
   WindowManager,
@@ -288,7 +289,7 @@ if (!gotLock) {
   });
   browser.installWebviewSecurity(app);
   browserRpc = new NativeTabsRpcClient({
-    getConnection: () => sidecar.getConnection(),
+    getConnection: () => sidecar.getInternalHttpConnection(),
     controller: browser,
     getDownloadsDir,
   });
@@ -550,6 +551,7 @@ if (!gotLock) {
             assetScope,
           });
         },
+        getPinnedSidecarTlsTarget: () => sidecar.getPinnedTlsTarget(),
         onMainWindowLoaded: () => {
           deeplinks.markMainWindowReady();
         },
@@ -574,6 +576,9 @@ if (!gotLock) {
       installSessionPermissionHandlers(
         session.defaultSession,
         windows.getAllowedAppOrigin()
+      );
+      installAppSessionCertificatePinning(session.defaultSession, () =>
+        sidecar.getPinnedTlsTarget()
       );
 
       toast = new DesktopToastManager({
@@ -619,7 +624,7 @@ if (!gotLock) {
 
       powerBridge = new PowerResumeBridge({
         powerMonitor,
-        getConnection: () => sidecar.getConnectionOrNull(),
+        getConnection: () => sidecar.getInternalHttpConnectionOrNull(),
         isQuitting: () => isQuitting,
         onPowerResumed: (payload) => {
           void sidecar
@@ -766,14 +771,10 @@ if (!gotLock) {
                     devToolsBlocked = String(err).includes('Developer mode is off');
                   }
                 }
-                const res = await fetch(bridge.backend.baseUrl + '/api/v1/capabilities', {
-                  headers: {
-                    Authorization: 'Bearer ' + bridge.backend.token,
-                    'X-Dimo-Protocol-Version': '1.0',
-                  },
-                });
-                if (!res.ok) throw new Error('capabilities HTTP ' + res.status);
-                const caps = await res.json();
+                if (bridge.backend && 'token' in bridge.backend) {
+                  throw new Error('raw bearer token must never be exposed on window.dimoDesktop.backend');
+                }
+                const caps = await bridge.hostRpc.capabilities({ forceRefresh: true });
                 return {
                   origin: window.location.origin,
                   label,

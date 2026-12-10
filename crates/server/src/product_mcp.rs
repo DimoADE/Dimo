@@ -45,6 +45,82 @@ use crate::{
 static GLOBAL_BOT_TOOLS_HOST: OnceLock<BotMcpToolsHost> = OnceLock::new();
 static GLOBAL_BOT_SESSION_TOKENS: OnceLock<Arc<BotSessionTokenRegistry>> = OnceLock::new();
 static GLOBAL_BROWSER_TOOLS_HOST: OnceLock<BrowserMcpToolsHost> = OnceLock::new();
+static ACTIVE_PRODUCT_MCP_STATE: OnceLock<std::sync::RwLock<Option<GatewayState>>> =
+    OnceLock::new();
+
+fn active_product_mcp_state_slot() -> &'static std::sync::RwLock<Option<GatewayState>> {
+    ACTIVE_PRODUCT_MCP_STATE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn current_product_mcp_state() -> Option<GatewayState> {
+    active_product_mcp_state_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Points the active product MCP runtime at the single main server port (`/api/v1/product-mcp`)
+/// once the main dual-mode TCP listener is bound, without breaking external MCP clients.
+pub(crate) fn bind_main_port_base(base: String) {
+    if let Some(state) = current_product_mcp_state() {
+        state.gate.set_http_base(Some(base));
+    }
+}
+
+/// Router mounted under `/api/v1/product-mcp` on the single main dual-mode server port.
+pub(crate) fn product_mcp_router() -> Router {
+    Router::new()
+        .route("/mcp", post(main_port_mcp_jsonrpc))
+        .route("/internal/companion", post(main_port_companion))
+        .route(
+            "/internal/secrets/{secret_ref}",
+            get(main_port_resolve_internal_secret),
+        )
+        .route(
+            "/api/v1/call/{command}",
+            post(main_port_v1_call).layer(DefaultBodyLimit::max(
+                crate::runtime::MAX_COMMAND_BODY_BYTES,
+            )),
+        )
+}
+
+async fn main_port_mcp_jsonrpc(headers: HeaderMap, payload: Json<Value>) -> Response {
+    let Some(state) = current_product_mcp_state() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    mcp_jsonrpc(State(state), headers, payload).await
+}
+
+async fn main_port_companion(headers: HeaderMap, message: Json<BrokerMessage>) -> Response {
+    let Some(state) = current_product_mcp_state() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match companion(State(state), headers, message).await {
+        Ok(resp) => resp.into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+async fn main_port_resolve_internal_secret(
+    headers: HeaderMap,
+    secret_ref: Path<String>,
+) -> Response {
+    let Some(state) = current_product_mcp_state() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    resolve_internal_secret(State(state), headers, secret_ref).await
+}
+
+async fn main_port_v1_call(
+    headers: HeaderMap,
+    command: Path<String>,
+    request: Json<CommandRequest<serde_json::Value>>,
+) -> Response {
+    let Some(state) = current_product_mcp_state() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    v1_call(State(state), headers, command, request).await
+}
 
 /// Returns the process-wide late-bound [`BrowserMcpToolsHost`] shared with the product MCP gateway.
 pub fn global_browser_mcp_tools_host() -> BrowserMcpToolsHost {
@@ -233,6 +309,9 @@ async fn start_product_mcp_gateway_full(
         browser_tools: global_browser_mcp_tools_host(),
         secret_vault,
     };
+    *active_product_mcp_state_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(state.clone());
     spawn_product_mcp_router(listener_tcp, state, base)
 }
 

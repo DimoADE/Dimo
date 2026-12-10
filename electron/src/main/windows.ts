@@ -28,6 +28,10 @@ import {
   type HostClientProfileView,
 } from "../shared/ipcContract";
 import { registerHostFrameNavigationGuard } from "./hostFrameNavigationGuard";
+import {
+  verifySidecarCertificate,
+  type PinnedSidecarTlsTarget,
+} from "./sidecarHelpers";
 
 const MAIN_WINDOW_LABEL = "main";
 const DESKTOP_TOAST_WINDOW_LABEL = "desktop-toast";
@@ -43,6 +47,42 @@ const SAFE_APP_PERMISSIONS = new Set([
   "window-management",
 ]);
 const PERMISSION_HOOKED_SESSIONS = new WeakSet<Session>();
+const CERT_PINNED_APP_SESSIONS = new WeakSet<Session>();
+
+export function isAllowedAppCertPinPartition(partition?: string): boolean {
+  if (!partition) {
+    return true;
+  }
+  if (partition.startsWith("persist:browser-")) {
+    return false;
+  }
+  return /^persist:host-[A-Za-z0-9_-]+$/.test(partition);
+}
+
+/**
+ * Installs loopback-only ephemeral TLS certificate pinning on an Electron App window
+ * `Session` (`defaultSession` or `persist:host-*`).
+ *
+ * Strictly refuses to install on `<webview>` browser partitions (`persist:browser-*`)
+ * or any non-app partition so webview browsing uses unmodified Chromium TLS verification.
+ */
+export function installAppSessionCertificatePinning(
+  targetSession: Session,
+  getPinnedTarget: () => PinnedSidecarTlsTarget | null,
+  options?: { partition?: string },
+): boolean {
+  if (!isAllowedAppCertPinPartition(options?.partition)) {
+    return false;
+  }
+  if (CERT_PINNED_APP_SESSIONS.has(targetSession)) {
+    return true;
+  }
+  CERT_PINNED_APP_SESSIONS.add(targetSession);
+  targetSession.setCertificateVerifyProc?.((request, callback) => {
+    callback(verifySidecarCertificate(request, getPinnedTarget()));
+  });
+  return true;
+}
 
 export interface WindowManagerOptions {
   preloadPath: string;
@@ -56,6 +96,7 @@ export interface WindowManagerOptions {
   onMainWindowClosed?: () => void;
   onMainWindowClosedWithoutTray?: () => void;
   registerSessionProtocols?: (targetSession: Session) => void;
+  getPinnedSidecarTlsTarget?: () => PinnedSidecarTlsTarget | null;
 }
 
 export interface OpenSettingsWindowOptions {
@@ -882,6 +923,13 @@ export class WindowManager {
       const targetSession = session.fromPartition(config.partition);
       this.options.registerSessionProtocols?.(targetSession);
       installSessionPermissionHandlers(targetSession, allowedOrigin);
+      if (this.options.getPinnedSidecarTlsTarget) {
+        installAppSessionCertificatePinning(
+          targetSession,
+          this.options.getPinnedSidecarTlsTarget,
+          { partition: config.partition },
+        );
+      }
     }
 
     const win = new BrowserWindow({

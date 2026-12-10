@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 use tokio::task::JoinHandle;
 
-use super::PluginDevConnection;
+use super::{PluginDevConnection, SharedPluginDevConnection};
 
 pub const PROTOCOL_VERSION: &str = "1.0";
 pub const TOKEN_HEADER: &str = "x-dimo-plugin-dev-token";
@@ -43,13 +43,41 @@ pub struct PluginDevServerConfig {
 /// Live handle owning the loopback Plugin Dev control server task and its persisted connection file.
 pub struct PluginDevServerHandle {
     connection: PluginDevConnection,
+    shared_connection: SharedPluginDevConnection,
     task: Option<JoinHandle<()>>,
     connection_path: Option<PathBuf>,
+    pending_connection_path: Option<PathBuf>,
 }
 
 impl PluginDevServerHandle {
     pub fn connection(&self) -> &PluginDevConnection {
         &self.connection
+    }
+
+    pub fn shared_connection(&self) -> SharedPluginDevConnection {
+        self.shared_connection.clone()
+    }
+
+    /// Updates the advertised endpoint once the main dual-mode server binds its port and
+    /// persists `plugin-dev.json` with that URL.
+    pub fn bind_endpoint(&mut self, endpoint: impl Into<String>) {
+        let endpoint = endpoint.into();
+        self.connection.endpoint = endpoint.clone();
+        self.shared_connection.set_endpoint(endpoint);
+        if let Some(path) = self.pending_connection_path.take() {
+            match persist_connection(&path, &self.connection) {
+                Ok(()) => {
+                    self.connection_path = Some(path);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "Plugin Dev connection file could not be written"
+                    );
+                }
+            }
+        }
     }
 
     pub fn take_task(&mut self) -> Option<JoinHandle<()>> {
@@ -148,24 +176,8 @@ pub fn persist_connection(path: &Path, connection: &PluginDevConnection) -> std:
     Ok(())
 }
 
-/// Bind a dedicated loopback HTTP server implementing Dimo Plugin Dev Control Protocol 1.0.
-pub async fn start(config: PluginDevServerConfig) -> anyhow::Result<PluginDevServerHandle> {
-    let mut token_bytes = [0_u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut token_bytes);
-    let token = URL_SAFE_NO_PAD.encode(token_bytes);
-
-    let state = DevState {
-        token: Arc::from(token.clone()),
-        plugins: config.plugins,
-        pool: config.pool,
-        broker: config.broker,
-        worker_runtime: config.worker_runtime,
-        runtime_root: config.runtime_root,
-        candidate_root: config.candidate_root,
-        events: config.events,
-    };
-
-    let router = Router::new()
+fn build_dev_router(state: DevState) -> Router {
+    Router::new()
         .route(
             "/api/plugin-dev/v1/linked-installations",
             post(install_linked),
@@ -184,7 +196,64 @@ pub async fn start(config: PluginDevServerConfig) -> anyhow::Result<PluginDevSer
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
-        .with_state(state);
+        .with_state(state)
+}
+
+/// Prepare the Plugin Dev Control Protocol 1.0 router to be mounted directly onto the single
+/// main server port (zero extra TCP listener). Call [`PluginDevServerHandle::bind_endpoint`]
+/// once the main port is bound so `plugin-dev.json` and `/plugin-dev-connection` report it.
+pub fn prepare_on_main_port(config: PluginDevServerConfig) -> (Router, PluginDevServerHandle) {
+    let mut token_bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut token_bytes);
+    let token = URL_SAFE_NO_PAD.encode(token_bytes);
+
+    let state = DevState {
+        token: Arc::from(token.clone()),
+        plugins: config.plugins,
+        pool: config.pool,
+        broker: config.broker,
+        worker_runtime: config.worker_runtime,
+        runtime_root: config.runtime_root,
+        candidate_root: config.candidate_root,
+        events: config.events,
+    };
+
+    let router = build_dev_router(state);
+    let connection = PluginDevConnection {
+        endpoint: String::new(),
+        token,
+        protocol_version: PROTOCOL_VERSION,
+    };
+    let shared_connection = SharedPluginDevConnection::new(connection.clone());
+
+    let handle = PluginDevServerHandle {
+        connection,
+        shared_connection,
+        task: None,
+        connection_path: None,
+        pending_connection_path: config.connection_path,
+    };
+    (router, handle)
+}
+
+/// Bind a dedicated loopback HTTP server implementing Dimo Plugin Dev Control Protocol 1.0.
+pub async fn start(config: PluginDevServerConfig) -> anyhow::Result<PluginDevServerHandle> {
+    let mut token_bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut token_bytes);
+    let token = URL_SAFE_NO_PAD.encode(token_bytes);
+
+    let state = DevState {
+        token: Arc::from(token.clone()),
+        plugins: config.plugins,
+        pool: config.pool,
+        broker: config.broker,
+        worker_runtime: config.worker_runtime,
+        runtime_root: config.runtime_root,
+        candidate_root: config.candidate_root,
+        events: config.events,
+    };
+
+    let router = build_dev_router(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -199,6 +268,7 @@ pub async fn start(config: PluginDevServerConfig) -> anyhow::Result<PluginDevSer
         token,
         protocol_version: PROTOCOL_VERSION,
     };
+    let shared_connection = SharedPluginDevConnection::new(connection.clone());
 
     let persisted_path = match config.connection_path {
         Some(path) => match persist_connection(&path, &connection) {
@@ -217,8 +287,10 @@ pub async fn start(config: PluginDevServerConfig) -> anyhow::Result<PluginDevSer
 
     Ok(PluginDevServerHandle {
         connection,
+        shared_connection,
         task: Some(task),
         connection_path: persisted_path,
+        pending_connection_path: None,
     })
 }
 

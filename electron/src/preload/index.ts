@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
+import { HOST_COMMANDS } from '../../../shared/hostCommands';
 import {
   DEVELOPER_MODE_CHANGED_EVENT,
   GPU_MODE_CHANGED_EVENT,
@@ -9,16 +10,32 @@ import {
   SIDECAR_RESTARTED_EVENT,
   convertFileSrcToAssetUrl,
   isLocalDesktopWindowLabel,
+  isSafeHostApiPath,
+  isValidHostCommandName,
+  resolveHostCallTimeoutMs,
+  toPublicBackendInfo,
   type BootstrapPayload,
   type CachedServerCapabilities,
   type DesktopGpuMode,
   type DesktopUpdateCheckResult,
   type DesktopUpdateDownloadEventPayload,
   type ElectronBackendConnectionInfo,
+  type ElectronPublicBackendInfo,
+  type HostJsonRequest,
+  type HostJsonResponse,
   type HostRpcProxyRequest,
   type HostRpcProxyResponse,
+  type HostWsTicketResult,
+  type SidecarEffectiveScheme,
+  type SidecarProtocolMode,
   type SidecarRuntimeStatus,
+  type SidecarStallReport,
 } from '../shared/ipcContract';
+
+const ALLOWED_HOST_COMMANDS = new Set<string>(HOST_COMMANDS);
+const HOST_PROTOCOL_VERSION = '1.0';
+const DEFAULT_HEALTH_PING_TIMEOUT_MS = 5_000;
+const DEFAULT_JSON_TIMEOUT_MS = 30_000;
 
 interface DragDropPosition {
   x: number;
@@ -35,7 +52,7 @@ interface DragDropEvent {
   payload: DragDropPayload;
 }
 
-function extractBackendConnectionInfo(
+function extractPrivateBackendConnectionInfo(
   payload: unknown
 ): ElectronBackendConnectionInfo | undefined {
   if (!payload || typeof payload !== 'object') {
@@ -50,7 +67,11 @@ function extractBackendConnectionInfo(
   }
   const record = candidate as {
     baseUrl?: unknown;
+    wsUrl?: unknown;
     token?: unknown;
+    incarnation?: unknown;
+    protocolMode?: unknown;
+    effectiveScheme?: unknown;
     dataDir?: unknown;
   };
   if (
@@ -61,11 +82,79 @@ function extractBackendConnectionInfo(
   ) {
     return undefined;
   }
+  const effectiveScheme: SidecarEffectiveScheme =
+    record.effectiveScheme === 'https' || record.effectiveScheme === 'http'
+      ? record.effectiveScheme
+      : record.baseUrl.startsWith('https://')
+        ? 'https'
+        : 'http';
+  const protocolMode: SidecarProtocolMode =
+    record.protocolMode === 'h2-tls' ||
+    record.protocolMode === 'http1-fallback' ||
+    record.protocolMode === 'http1-legacy'
+      ? record.protocolMode
+      : effectiveScheme === 'https'
+        ? 'h2-tls'
+        : 'http1-legacy';
+  const wsUrl =
+    typeof record.wsUrl === 'string' && record.wsUrl.length > 0
+      ? record.wsUrl
+      : `${record.baseUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}/api/v1/ws`;
+  const incarnation =
+    typeof record.incarnation === 'string' ? record.incarnation : '';
   return Object.freeze({
-    baseUrl: record.baseUrl,
+    baseUrl: record.baseUrl.replace(/\/+$/, ''),
+    wsUrl,
     token: record.token,
+    incarnation,
+    protocolMode,
+    effectiveScheme,
     ...(typeof record.dataDir === 'string' ? { dataDir: record.dataDir } : {}),
   });
+}
+
+function freezePublicBackend(
+  backend: ElectronBackendConnectionInfo | undefined
+): ElectronPublicBackendInfo | undefined {
+  if (!backend) {
+    return undefined;
+  }
+  return Object.freeze(toPublicBackendInfo(backend));
+}
+
+function sanitizeEventPayloadForMainWorld(
+  eventName: string,
+  payload: unknown,
+  sanitizedBackend: ElectronPublicBackendInfo | undefined
+): unknown {
+  if (
+    eventName !== SIDECAR_READY_EVENT &&
+    eventName !== SIDECAR_RESTARTED_EVENT
+  ) {
+    return payload;
+  }
+  if (!payload || typeof payload !== 'object') {
+    return payload;
+  }
+  const record = payload as Record<string, unknown>;
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'token') {
+      continue;
+    }
+    if (key === 'backend') {
+      next.backend = sanitizedBackend ?? null;
+    } else {
+      next[key] = value;
+    }
+  }
+  if (!('backend' in record) && sanitizedBackend) {
+    return {
+      ...next,
+      ...sanitizedBackend,
+    };
+  }
+  return next;
 }
 
 function extractCachedCapabilities(
@@ -109,17 +198,56 @@ const bootstrap = ipcRenderer.sendSync(
 
 const isLocalDesktopWindow = isLocalDesktopWindowLabel(bootstrap.windowLabel);
 
-let currentBackend: ElectronBackendConnectionInfo | undefined = isLocalDesktopWindow
-  ? extractBackendConnectionInfo(bootstrap.backend)
-  : undefined;
+// Private scoped closure state: `privateBackend` holds the bearer token ONLY
+// inside the isolated preload closure and is NEVER exposed on `window.dimoDesktop`.
+let privateBackend: ElectronBackendConnectionInfo | undefined =
+  isLocalDesktopWindow
+    ? extractPrivateBackendConnectionInfo(bootstrap.backend)
+    : undefined;
+let publicBackend: ElectronPublicBackendInfo | undefined =
+  freezePublicBackend(privateBackend);
 let currentCapabilities: CachedServerCapabilities | null = isLocalDesktopWindow
   ? extractCachedCapabilities(bootstrap.capabilities)
   : null;
 let currentSidecarStatus: SidecarRuntimeStatus =
-  bootstrap.sidecarStatus ?? (currentBackend ? 'running' : 'stopped');
+  bootstrap.sidecarStatus ?? (privateBackend ? 'running' : 'stopped');
 
-const getBackend = (): ElectronBackendConnectionInfo | undefined =>
-  currentBackend;
+const activeDirectCalls = new Map<
+  string,
+  { controller: AbortController; incarnation: string }
+>();
+
+function abortDirectCallsForStaleIncarnation(nextIncarnation?: string): void {
+  for (const [id, entry] of Array.from(activeDirectCalls.entries())) {
+    if (!nextIncarnation || entry.incarnation !== nextIncarnation) {
+      activeDirectCalls.delete(id);
+      entry.controller.abort();
+    }
+  }
+}
+
+function updatePrivateBackend(
+  next: ElectronBackendConnectionInfo | undefined
+): void {
+  const prevIncarnation = privateBackend?.incarnation;
+  privateBackend = next;
+  publicBackend = freezePublicBackend(next);
+  if (!next || (prevIncarnation && next.incarnation !== prevIncarnation)) {
+    abortDirectCallsForStaleIncarnation(next?.incarnation);
+  }
+}
+
+function randomOperationId(): string {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.randomUUID === 'function'
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `op-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+const getBackend = (): ElectronPublicBackendInfo | undefined => publicBackend;
 const getCachedCapabilities = (): CachedServerCapabilities | null =>
   currentCapabilities;
 const getSidecarStatus = (): SidecarRuntimeStatus => currentSidecarStatus;
@@ -161,14 +289,17 @@ ipcRenderer.on(
     if (!message || typeof message.event !== 'string') {
       return;
     }
+    let dispatchPayload: unknown = message.payload;
     if (
       message.event === SIDECAR_READY_EVENT ||
       message.event === SIDECAR_RESTARTED_EVENT
     ) {
       if (isLocalDesktopWindow) {
-        const nextBackend = extractBackendConnectionInfo(message.payload);
+        const nextBackend = extractPrivateBackendConnectionInfo(
+          message.payload
+        );
         if (nextBackend) {
-          currentBackend = nextBackend;
+          updatePrivateBackend(nextBackend);
           currentSidecarStatus = 'running';
         }
         const nextCapabilities = extractCachedCapabilities(message.payload);
@@ -178,6 +309,11 @@ ipcRenderer.on(
           currentCapabilities = null;
         }
       }
+      dispatchPayload = sanitizeEventPayloadForMainWorld(
+        message.event,
+        message.payload,
+        isLocalDesktopWindow ? publicBackend : undefined
+      );
     }
     if (message.event === SIDECAR_EXITED_EVENT) {
       const willRestart = Boolean(
@@ -186,7 +322,7 @@ ipcRenderer.on(
       currentSidecarStatus = willRestart ? 'restarting' : 'stopped';
       currentCapabilities = null;
       if (!willRestart) {
-        currentBackend = undefined;
+        updatePrivateBackend(undefined);
       }
     }
     if (message.event === GPU_MODE_CHANGED_EVENT) {
@@ -208,7 +344,7 @@ ipcRenderer.on(
     }
     for (const handler of Array.from(handlers)) {
       try {
-        handler(message.payload);
+        handler(dispatchPayload);
       } catch (error) {
         console.error(
           `[dimoDesktop] event listener error for "${message.event}":`,
@@ -411,8 +547,8 @@ const dimoDesktopBridge = {
   hostname: bootstrap.hostname,
   isDev: Boolean(bootstrap.isDev),
   isDeveloperMode: (): boolean => currentDeveloperMode,
-  get backend(): ElectronBackendConnectionInfo | undefined {
-    return currentBackend;
+  get backend(): ElectronPublicBackendInfo | undefined {
+    return publicBackend;
   },
   getBackend,
   getCachedCapabilities,
@@ -420,24 +556,34 @@ const dimoDesktopBridge = {
     return currentSidecarStatus;
   },
   getSidecarStatus,
-  restartSidecar: async (): Promise<ElectronBackendConnectionInfo> => {
+  restartSidecar: async (): Promise<ElectronPublicBackendInfo> => {
     currentSidecarStatus = 'restarting';
     try {
       const restarted = (await ipcRenderer.invoke(
         IPC_CHANNELS.SIDECAR_MANUAL_RESTART
       )) as ElectronBackendConnectionInfo;
-      const normalized = extractBackendConnectionInfo(restarted);
+      const normalized = extractPrivateBackendConnectionInfo(restarted);
       if (isLocalDesktopWindow && normalized) {
-        currentBackend = normalized;
+        updatePrivateBackend(normalized);
         currentCapabilities = null;
         currentSidecarStatus = 'running';
       }
-      return restarted;
+      if (publicBackend) {
+        return publicBackend;
+      }
+      return Object.freeze(toPublicBackendInfo(restarted));
     } catch (error) {
-      currentSidecarStatus = currentBackend ? 'running' : 'stopped';
+      currentSidecarStatus = privateBackend ? 'running' : 'stopped';
       throw error;
     }
   },
+  reportSidecarStall: (
+    report?: SidecarStallReport
+  ): Promise<{ triggeredRestart: boolean; incarnation?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SIDECAR_REPORT_STALL, {
+      ...(report ?? {}),
+      incarnation: report?.incarnation ?? privateBackend?.incarnation,
+    }),
 
   getAppVersion: (): Promise<string> =>
     ipcRenderer.invoke(IPC_CHANNELS.APP_VERSION),
@@ -635,14 +781,441 @@ const dimoDesktopBridge = {
   },
 
   hostRpc: {
-    call: (request: HostRpcProxyRequest): Promise<HostRpcProxyResponse> =>
-      ipcRenderer.invoke(IPC_CHANNELS.HOST_CALL, request),
-    cancel: (requestId: string): void => {
-      ipcRenderer.send(IPC_CHANNELS.HOST_CALL_CANCEL, requestId);
+    call: async (request: HostRpcProxyRequest): Promise<HostRpcProxyResponse> => {
+      if (!isLocalDesktopWindow) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'forbidden',
+          message: 'Direct host RPC is restricted to trusted local windows',
+          retryable: false,
+        };
+      }
+      const command = request?.command;
+      if (
+        !isValidHostCommandName(command) ||
+        !ALLOWED_HOST_COMMANDS.has(command)
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'forbidden',
+          message: `Disallowed host command: ${typeof command === 'string' ? command : '<invalid>'}`,
+          retryable: false,
+        };
+      }
+      const conn = privateBackend;
+      if (!conn) {
+        return {
+          ok: false,
+          code: 'sidecar_unavailable',
+          message: 'dimo-server sidecar is unavailable',
+          retryable: true,
+        };
+      }
+      const incarnation = conn.incarnation ?? '';
+      if (
+        request.incarnation &&
+        incarnation &&
+        request.incarnation !== incarnation
+      ) {
+        return {
+          ok: false,
+          code: 'stale_incarnation',
+          message: 'Host RPC targeted a stale sidecar incarnation',
+          retryable: true,
+          incarnation,
+        };
+      }
+
+      const controller = new AbortController();
+      const trackingId =
+        typeof request.requestId === 'string' && request.requestId.length > 0
+          ? request.requestId
+          : randomOperationId();
+      activeDirectCalls.set(trackingId, { controller, incarnation });
+
+      const effectiveTimeoutMs = resolveHostCallTimeoutMs(
+        command,
+        request.timeoutMs
+      );
+      let timedOut = false;
+      const timer =
+        effectiveTimeoutMs !== null
+          ? setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, effectiveTimeoutMs)
+          : undefined;
+
+      try {
+        const response = await fetch(
+          `${conn.baseUrl}/api/v1/call/${encodeURIComponent(command)}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${conn.token}`,
+              'Content-Type': 'application/json',
+              'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
+              ...(incarnation ? { 'X-Dimo-Incarnation': incarnation } : {}),
+            },
+            body: JSON.stringify({
+              operation_id: request.operationId || randomOperationId(),
+              args:
+                request.args && typeof request.args === 'object'
+                  ? request.args
+                  : {},
+            }),
+            signal: controller.signal,
+          }
+        );
+
+        const responseIncarnation =
+          response.headers?.get?.('x-dimo-incarnation') || incarnation;
+        const bodyText = await response.text();
+        if (response.ok) {
+          return {
+            ok: true,
+            status: response.status,
+            bodyText,
+            incarnation: responseIncarnation,
+          };
+        }
+
+        let envelope: {
+          code?: string;
+          message?: string;
+          retryable?: boolean;
+          operation_id?: string;
+          details?: unknown;
+        } = {};
+        if (bodyText.length > 0) {
+          try {
+            envelope = JSON.parse(bodyText) as typeof envelope;
+          } catch {
+            // Preserve stable error envelope if non-JSON body is returned.
+          }
+        }
+        return {
+          ok: false,
+          status: response.status,
+          code: envelope.code ?? 'remote_http_error',
+          message:
+            envelope.message ?? `Dimo Server returned HTTP ${response.status}`,
+          retryable: Boolean(envelope.retryable ?? false),
+          operationId: envelope.operation_id,
+          details: envelope.details,
+          incarnation: responseIncarnation,
+        };
+      } catch (error) {
+        if (timedOut) {
+          return {
+            ok: false,
+            code: 'request_timeout',
+            message: `Dimo Server request timed out after ${effectiveTimeoutMs}ms`,
+            retryable: true,
+            incarnation,
+          };
+        }
+        if (controller.signal.aborted) {
+          const stale =
+            Boolean(incarnation) &&
+            privateBackend?.incarnation !== incarnation;
+          return {
+            ok: false,
+            code: stale ? 'stale_incarnation' : 'request_aborted',
+            message: stale
+              ? 'Dimo Server sidecar restarted during request'
+              : 'Dimo Server request was cancelled',
+            retryable: true,
+            incarnation,
+          };
+        }
+        return {
+          ok: false,
+          code: 'network_error',
+          message:
+            error instanceof Error
+              ? error.message
+              : String(error ?? 'Network error'),
+          retryable: true,
+          incarnation,
+        };
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        activeDirectCalls.delete(trackingId);
+      }
     },
+
+    cancel: (requestId: string): void => {
+      if (typeof requestId !== 'string' || requestId.length === 0) {
+        return;
+      }
+      const entry = activeDirectCalls.get(requestId);
+      if (entry) {
+        activeDirectCalls.delete(requestId);
+        entry.controller.abort();
+      }
+    },
+
+    requestJson: async (request: HostJsonRequest): Promise<HostJsonResponse> => {
+      if (!isLocalDesktopWindow) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'forbidden',
+          message: 'Direct host JSON fetch is restricted to trusted local windows',
+          retryable: false,
+        };
+      }
+      if (!isSafeHostApiPath(request?.path)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'bad_request',
+          message: 'Host JSON path must be a relative /api/ or /health route',
+          retryable: false,
+        };
+      }
+      const conn = privateBackend;
+      if (!conn) {
+        return {
+          ok: false,
+          code: 'sidecar_unavailable',
+          message: 'dimo-server sidecar is unavailable',
+          retryable: true,
+        };
+      }
+      const incarnation = conn.incarnation ?? '';
+      if (
+        request.incarnation &&
+        incarnation &&
+        request.incarnation !== incarnation
+      ) {
+        return {
+          ok: false,
+          code: 'stale_incarnation',
+          message: 'Request targeted a stale sidecar incarnation',
+          retryable: true,
+          incarnation,
+        };
+      }
+      const controller = new AbortController();
+      const timeoutMs =
+        typeof request.timeoutMs === 'number' &&
+        Number.isFinite(request.timeoutMs) &&
+        request.timeoutMs > 0
+          ? request.timeoutMs
+          : DEFAULT_JSON_TIMEOUT_MS;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+      try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${conn.token}`,
+          'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
+          ...(incarnation ? { 'X-Dimo-Incarnation': incarnation } : {}),
+        };
+        const hasBody = request.body !== undefined;
+        if (hasBody) {
+          headers['Content-Type'] = 'application/json';
+        }
+        const response = await fetch(`${conn.baseUrl}${request.path}`, {
+          method: request.method ?? 'GET',
+          headers,
+          body: hasBody ? JSON.stringify(request.body) : undefined,
+          signal: controller.signal,
+        });
+        const bodyText = await response.text();
+        if (response.ok) {
+          return {
+            ok: true,
+            status: response.status,
+            bodyText,
+            incarnation,
+          };
+        }
+        let envelope: {
+          code?: string;
+          message?: string;
+          retryable?: boolean;
+          details?: unknown;
+        } = {};
+        if (bodyText.length > 0) {
+          try {
+            envelope = JSON.parse(bodyText) as typeof envelope;
+          } catch {
+            // Keep default HTTP error envelope.
+          }
+        }
+        return {
+          ok: false,
+          status: response.status,
+          code: envelope.code ?? 'remote_http_error',
+          message:
+            envelope.message ?? `Dimo Server returned HTTP ${response.status}`,
+          retryable: Boolean(envelope.retryable ?? false),
+          details: envelope.details,
+          incarnation,
+        };
+      } catch (error) {
+        if (timedOut) {
+          return {
+            ok: false,
+            code: 'request_timeout',
+            message: `Dimo Server request timed out after ${timeoutMs}ms`,
+            retryable: true,
+            incarnation,
+          };
+        }
+        return {
+          ok: false,
+          code: 'network_error',
+          message:
+            error instanceof Error
+              ? error.message
+              : String(error ?? 'Network error'),
+          retryable: true,
+          incarnation,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    issueWsTicket: async (options?: {
+      e2eeSessionId?: string;
+    }): Promise<HostWsTicketResult> => {
+      if (!isLocalDesktopWindow) {
+        throw new Error(
+          'WebSocket ticket issuance is restricted to trusted local windows'
+        );
+      }
+      const conn = privateBackend;
+      if (!conn) {
+        throw new Error('dimo-server sidecar is unavailable');
+      }
+      const incarnation = conn.incarnation ?? '';
+      const response = await fetch(`${conn.baseUrl}/api/v1/auth/ws-ticket`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${conn.token}`,
+          'Content-Type': 'application/json',
+          'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
+          ...(incarnation ? { 'X-Dimo-Incarnation': incarnation } : {}),
+        },
+        body: JSON.stringify(
+          options?.e2eeSessionId
+            ? { e2ee_session_id: options.e2eeSessionId }
+            : {}
+        ),
+      });
+      if (!response.ok) {
+        throw new Error(`WebSocket ticket request failed with HTTP ${response.status}`);
+      }
+      const payload = (await response.json()) as {
+        ticket?: unknown;
+        expires_at_ms?: unknown;
+        data?: { ticket?: unknown; expires_at_ms?: unknown };
+      };
+      const ticket =
+        typeof payload?.ticket === 'string' && payload.ticket.trim()
+          ? payload.ticket.trim()
+          : typeof payload?.data?.ticket === 'string' &&
+              payload.data.ticket.trim()
+            ? payload.data.ticket.trim()
+            : '';
+      if (!ticket) {
+        throw new Error('Host returned an invalid WebSocket ticket payload');
+      }
+      const expiresAtMs =
+        typeof payload?.expires_at_ms === 'number'
+          ? payload.expires_at_ms
+          : typeof payload?.data?.expires_at_ms === 'number'
+            ? payload.data.expires_at_ms
+            : undefined;
+      return {
+        ticket,
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        incarnation,
+      };
+    },
+
+    healthPing: async (options?: {
+      timeoutMs?: number;
+    }): Promise<{ ok: boolean; status?: number; incarnation?: string }> => {
+      const conn = privateBackend;
+      if (!conn) {
+        return { ok: false };
+      }
+      const timeoutMs =
+        typeof options?.timeoutMs === 'number' &&
+        Number.isFinite(options.timeoutMs) &&
+        options.timeoutMs > 0
+          ? options.timeoutMs
+          : DEFAULT_HEALTH_PING_TIMEOUT_MS;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(`${conn.baseUrl}/api/v1/health`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        let incarnation = conn.incarnation;
+        if (response.ok) {
+          try {
+            const body = (await response.json()) as { incarnation?: unknown };
+            if (typeof body?.incarnation === 'string' && body.incarnation) {
+              incarnation = body.incarnation;
+            }
+          } catch {
+            // Keep known incarnation if health body is empty/non-JSON.
+          }
+        }
+        return {
+          ok: response.ok,
+          status: response.status,
+          incarnation,
+        };
+      } catch {
+        return { ok: false, incarnation: conn.incarnation };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
     capabilities: async (options?: {
       forceRefresh?: boolean;
     }): Promise<CachedServerCapabilities> => {
+      if (!options?.forceRefresh && currentCapabilities) {
+        return currentCapabilities;
+      }
+      const conn = privateBackend;
+      if (isLocalDesktopWindow && conn) {
+        const response = await fetch(`${conn.baseUrl}/api/v1/capabilities`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${conn.token}`,
+            'Content-Type': 'application/json',
+            'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
+          },
+        });
+        if (!response.ok) {
+          throw new Error(
+            `Dimo Server capabilities request failed with HTTP ${response.status}`
+          );
+        }
+        const caps = (await response.json()) as CachedServerCapabilities;
+        const normalized = extractCachedCapabilities(caps);
+        if (normalized) {
+          currentCapabilities = normalized;
+        }
+        return caps;
+      }
       const caps = (await ipcRenderer.invoke(
         IPC_CHANNELS.HOST_CAPABILITIES,
         options
@@ -673,7 +1246,7 @@ if (typeof contextBridge.executeInMainWorld === 'function') {
   contextBridge.executeInMainWorld({
     func: (
       bridgeObj: Record<string, unknown>,
-      getBackendFn: () => ElectronBackendConnectionInfo | undefined,
+      getBackendFn: () => ElectronPublicBackendInfo | undefined,
       getSidecarStatusFn: () => SidecarRuntimeStatus
     ) => {
       const target: Record<string, unknown> = {};

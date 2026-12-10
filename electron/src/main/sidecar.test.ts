@@ -12,6 +12,7 @@ import {
   SidecarManager,
   generateDesktopToken,
   isInsideMacosAppBundle,
+  normalizeSha256Fingerprint,
   parseReadyLine,
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
@@ -19,8 +20,13 @@ import {
   resolveSidecarStdio,
   sanitizeSidecarEnv,
   serverBinaryFilename,
+  verifySidecarCertificate,
   type SidecarUnexpectedExitInfo,
 } from './sidecar';
+import {
+  installAppSessionCertificatePinning,
+  isAllowedAppCertPinPartition,
+} from './windows';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const DEBUG_SERVER_BIN = path.join(
@@ -54,12 +60,12 @@ describe('sidecar helpers', () => {
     expect(token).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('parses dimo-server-ready handshake lines and ignores diagnostic output', () => {
+  it('parses dimo-server-ready handshake lines including dualMode, tlsFingerprint, and incarnation', () => {
     expect(parseReadyLine('INFO starting server...')).toBeNull();
     expect(parseReadyLine('{"type":"other"}')).toBeNull();
     expect(
       parseReadyLine(
-        '{"type":"dimo-server-ready","listen_addr":"127.0.0.1:41234","port":41234,"pid":9999,"protocol_version":"1.0"}'
+        '{"type":"dimo-server-ready","listen_addr":"127.0.0.1:41234","port":41234,"pid":9999,"protocol_version":"1.0","tlsFingerprint":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","incarnation":"inc-uuid-1","dualMode":true}'
       )
     ).toEqual({
       type: 'dimo-server-ready',
@@ -67,7 +73,80 @@ describe('sidecar helpers', () => {
       port: 41234,
       pid: 9999,
       protocol_version: '1.0',
+      tlsFingerprint:
+        'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      incarnation: 'inc-uuid-1',
+      dualMode: true,
     });
+  });
+
+  it('pins ONLY loopback sidecar certs on App sessions and refuses webview browser partitions', () => {
+    const rawDigest = Buffer.alloc(32, 0xab);
+    const hexFp = `sha256:${rawDigest.toString('hex')}`;
+    const b64Fp = `sha256/${rawDigest.toString('base64')}`;
+    expect(normalizeSha256Fingerprint(b64Fp)).toBe(hexFp);
+
+    const pinTarget = { port: 41234, tlsFingerprint: hexFp };
+    // Exact fingerprint on loopback -> accept (0)
+    expect(
+      verifySidecarCertificate(
+        { hostname: '127.0.0.1', certificate: { fingerprint: b64Fp } },
+        pinTarget
+      )
+    ).toBe(0);
+    expect(
+      verifySidecarCertificate(
+        { hostname: 'localhost', certificate: { fingerprint: b64Fp } },
+        pinTarget
+      )
+    ).toBe(0);
+    // Mismatched cert on loopback -> fall back to Chromium default (-3), never accept
+    expect(
+      verifySidecarCertificate(
+        {
+          hostname: '127.0.0.1',
+          certificate: { fingerprint: `sha256:${'00'.repeat(32)}` },
+        },
+        pinTarget
+      )
+    ).toBe(-3);
+    // External hostname -> never pinned (-3)
+    expect(
+      verifySidecarCertificate(
+        { hostname: 'example.com', certificate: { fingerprint: b64Fp } },
+        pinTarget
+      )
+    ).toBe(-3);
+
+    // Partition isolation: default & persist:host-* allowed; persist:browser-* strictly refused!
+    expect(isAllowedAppCertPinPartition(undefined)).toBe(true);
+    expect(isAllowedAppCertPinPartition('persist:host-remote-1')).toBe(true);
+    expect(isAllowedAppCertPinPartition('persist:browser-profile-1')).toBe(
+      false
+    );
+    expect(isAllowedAppCertPinPartition('persist:other')).toBe(false);
+
+    const browserSetProc = vi.fn();
+    const browserSession = {
+      setCertificateVerifyProc: browserSetProc,
+    } as unknown as Electron.Session;
+    expect(
+      installAppSessionCertificatePinning(browserSession, () => pinTarget, {
+        partition: 'persist:browser-default',
+      })
+    ).toBe(false);
+    expect(browserSetProc).not.toHaveBeenCalled();
+
+    const hostSetProc = vi.fn();
+    const hostSession = {
+      setCertificateVerifyProc: hostSetProc,
+    } as unknown as Electron.Session;
+    expect(
+      installAppSessionCertificatePinning(hostSession, () => pinTarget, {
+        partition: 'persist:host-abc',
+      })
+    ).toBe(true);
+    expect(hostSetProc).toHaveBeenCalledTimes(1);
   });
 
   it('throws a clear error when sidecar binary cannot be located', () => {
@@ -707,105 +786,147 @@ describe('SidecarManager Host RPC proxy & capabilities cache', () => {
     return { manager, fakeChild, connection };
   }
 
-  it('passes through raw JSON bodyText without parsing in Main and honors AbortSignal cancellation', async () => {
-    const receivedRequests: Array<{
-      url?: string;
-      auth?: string;
-      protocol?: string;
-      body: string;
-    }> = [];
-    let abortObserved = false;
-
-    const { manager, connection } = await startFakeSidecarWithHttpServer(
-      (req, res) => {
-        const chunks: Buffer[] = [];
-        req.on('data', (chunk: Buffer) => chunks.push(chunk));
-        req.on('end', () => {
-          const body = Buffer.concat(chunks).toString('utf8');
-          receivedRequests.push({
-            url: req.url,
-            auth: req.headers.authorization,
-            protocol: String(req.headers['x-dimo-protocol-version'] ?? ''),
-            body,
-          });
-          if (req.url === '/api/v1/call/get_projects') {
-            // Deliberately non-normalized whitespace to prove zero-parse pass-through
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end('{  "operation_id":"op-1",  "data": [ 1 , 2 ] }');
-            return;
-          }
-          if (req.url === '/api/v1/call/conversation_list') {
-            res.writeHead(409, { 'Content-Type': 'application/json' });
-            res.end('{"code":"conflict","message":"busy","retryable":true}');
-            return;
-          }
-          if (req.url === '/api/v1/call/slow_op') {
-            req.on('close', () => {
-              abortObserved = true;
-            });
-            return;
-          }
-          res.writeHead(404).end();
-        });
+  it('pins TLS before notifying renderers on dualMode startup and falls back silently to http:// on cert pin mismatch (WFP SSL-MITM)', async () => {
+    const http = await import('node:http');
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/v1/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', incarnation: 'inc-mitm-1' }));
+        return;
       }
+      if (req.url === '/api/v1/capabilities') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            protocol_version: '1.0',
+            server_version: '0.5.5',
+            minimum_client_version: '0.5.0',
+            capabilities: ['application.call', 'desktop.electron'],
+          })
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve())
+    );
+    const port = (server.address() as { port: number }).port;
+
+    const createChild = () => {
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const child = Object.assign(new EventEmitter(), {
+        stdout,
+        stderr,
+        stdin: new PassThrough(),
+        pid: 77777,
+        exitCode: null as number | null,
+        killed: false,
+        kill: vi.fn(() => {
+          if (!child.killed) {
+            child.exitCode = 0;
+            child.killed = true;
+            child.emit('exit', 0, null);
+          }
+          return true;
+        }),
+      });
+      return { child, stdout };
+    };
+
+    const validFp = `sha256:${'ab'.repeat(32)}`;
+    const pinUpdates: Array<{ port: number; tlsFingerprint: string } | null> = [];
+
+    // 1. Successful pinned HTTPS probe -> effectiveScheme='https', protocolMode='h2-tls'
+    const okManager = new SidecarManager();
+    const okChild = createChild();
+    running.push({ manager: okManager, kill: () => okChild.child.kill() });
+    const okStart = okManager.start({
+      binaryPath: process.execPath,
+      appVersion: '0.5.5',
+      readyTimeoutMs: 5_000,
+      logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      onTlsPinUpdated: (target) => pinUpdates.push(target),
+      probeHttpsWithPin: async () => {
+        // Pin MUST already be installed before probe/renderer notification!
+        expect(okManager.getPinnedTlsTarget()).toEqual({
+          port,
+          tlsFingerprint: validFp,
+        });
+        return { ok: true };
+      },
+      spawnProcess: (() => okChild.child) as unknown as typeof spawn,
+    });
+    okChild.stdout.write(
+      `${JSON.stringify({
+        type: 'dimo-server-ready',
+        listen_addr: `127.0.0.1:${port}`,
+        port,
+        pid: 77777,
+        protocol_version: '1.0',
+        tlsFingerprint: validFp,
+        incarnation: 'inc-h2-1',
+        dualMode: true,
+      })}\n`
+    );
+    const httpsConn = await okStart;
+    expect(httpsConn.baseUrl).toBe(`https://127.0.0.1:${port}`);
+    expect(httpsConn.wsUrl).toBe(`wss://127.0.0.1:${port}/api/v1/ws`);
+    expect(httpsConn.effectiveScheme).toBe('https');
+    expect(httpsConn.protocolMode).toBe('h2-tls');
+    expect(httpsConn.incarnation).toBe('inc-h2-1');
+    expect(pinUpdates[0]).toEqual({ port, tlsFingerprint: validFp });
+    // Main-process internal HTTP connection still uses plain http:// on the same dual-mode port!
+    expect(okManager.getInternalHttpConnection().baseUrl).toBe(
+      `http://127.0.0.1:${port}`
     );
 
-    const okRes = await manager.proxyHostCommand({
-      command: 'get_projects',
-      args: { limit: 10 },
-      operationId: 'op-1',
+    // 2. Simulated WFP SSL-MITM cert pin mismatch -> silent fallback within 3s to plain http:// on SAME port
+    const fallbackManager = new SidecarManager();
+    const fallbackChild = createChild();
+    running.push({
+      manager: fallbackManager,
+      kill: () => fallbackChild.child.kill(),
     });
-    expect(okRes).toEqual({
-      ok: true,
-      status: 200,
-      bodyText: '{  "operation_id":"op-1",  "data": [ 1 , 2 ] }',
+    const startedAt = Date.now();
+    const fallbackStart = fallbackManager.start({
+      binaryPath: process.execPath,
+      appVersion: '0.5.5',
+      readyTimeoutMs: 5_000,
+      tlsProbeTimeoutMs: 2_500,
+      logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      probeHttpsWithPin: async () => ({
+        ok: false,
+        reason: 'cert_pin_mismatch',
+        detail: 'WFP AV MITM certificate mismatch',
+      }),
+      spawnProcess: (() => fallbackChild.child) as unknown as typeof spawn,
     });
-    expect(receivedRequests[0]).toMatchObject({
-      url: '/api/v1/call/get_projects',
-      auth: `Bearer ${connection.token}`,
-      protocol: '1.0',
-    });
-    expect(JSON.parse(receivedRequests[0]!.body)).toEqual({
-      operation_id: 'op-1',
-      args: { limit: 10 },
-    });
+    fallbackChild.stdout.write(
+      `${JSON.stringify({
+        type: 'dimo-server-ready',
+        listen_addr: `127.0.0.1:${port}`,
+        port,
+        pid: 77778,
+        protocol_version: '1.0',
+        tlsFingerprint: validFp,
+        incarnation: 'inc-mitm-1',
+        dualMode: true,
+      })}\n`
+    );
+    const fallbackConn = await fallbackStart;
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(fallbackConn.baseUrl).toBe(`http://127.0.0.1:${port}`);
+    expect(fallbackConn.wsUrl).toBe(`ws://127.0.0.1:${port}/api/v1/ws`);
+    expect(fallbackConn.effectiveScheme).toBe('http');
+    expect(fallbackConn.protocolMode).toBe('http1-fallback');
+    expect(fallbackManager.getPinnedTlsTarget()).toBeNull();
 
-    const errRes = await manager.proxyHostCommand({
-      command: 'conversation_list',
-    });
-    expect(errRes).toMatchObject({
-      ok: false,
-      status: 409,
-      code: 'conflict',
-      message: 'busy',
-      retryable: true,
-    });
-
-    // Reject invalid command format before hitting network
-    const invalidRes = await manager.proxyHostCommand({
-      command: '../etc/passwd',
-    });
-    expect(invalidRes).toMatchObject({
-      ok: false,
-      status: 400,
-      code: 'bad_request',
-    });
-
-    // AbortSignal cancels in-flight fetch cleanly
-    const controller = new AbortController();
-    const slowPromise = manager.proxyHostCommand({
-      command: 'slow_op',
-      signal: controller.signal,
-    });
-    setTimeout(() => controller.abort(), 30);
-    const abortedRes = await slowPromise;
-    expect(abortedRes).toMatchObject({
-      ok: false,
-      code: 'request_aborted',
-      retryable: true,
-    });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(abortObserved).toBe(true);
+    // Capabilities fetch succeeds immediately over plain HTTP fallback with 0 errors
+    const caps = await fallbackManager.fetchCapabilities();
+    expect(caps.protocol_version).toBe('1.0');
   });
 
   it('caches and deduplicates fetchCapabilities() and clears cache on shutdown', async () => {
@@ -858,53 +979,97 @@ describe('SidecarManager Host RPC proxy & capabilities cache', () => {
     expect(manager.getCachedCapabilities()).toBeNull();
   });
 
-  it('aborts proxyHostCommand immediately when AbortSignal fires before sidecar becomes ready', async () => {
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    const fakeChild = Object.assign(new EventEmitter(), {
-      stdout,
-      stderr,
-      stdin: new PassThrough(),
-      pid: 77778,
-      exitCode: null as number | null,
-      killed: false,
-      kill: vi.fn(() => {
-        if (!fakeChild.killed) {
-          fakeChild.exitCode = 0;
-          fakeChild.killed = true;
-          fakeChild.emit('exit', 0, null);
-        }
-        return true;
-      }),
-    });
-
+  it('reportStall triggers self-healing restart and ignores stale incarnations or cooldown storms', async () => {
+    let spawnCount = 0;
     const manager = new SidecarManager();
-    running.push({ manager, kill: () => fakeChild.kill() });
-    const startPromise = manager
-      .start({
-        binaryPath: process.execPath,
-        appVersion: '0.5.4',
-        readyTimeoutMs: 5_000,
-        spawnProcess: (() => fakeChild) as unknown as typeof spawn,
-      })
-      .catch(() => undefined);
-
-    const controller = new AbortController();
-    const pendingRpc = manager.proxyHostCommand({
-      command: 'get_projects',
-      signal: controller.signal,
+    const children: Array<{ kill: () => boolean }> = [];
+    running.push({
+      manager,
+      kill: () => {
+        for (const c of children) {
+          c.kill();
+        }
+      },
     });
 
-    setTimeout(() => controller.abort(), 20);
-    const res = await pendingRpc;
-    expect(res).toMatchObject({
-      ok: false,
-      code: 'request_aborted',
-      retryable: true,
+    await manager.start({
+      binaryPath: process.execPath,
+      appVersion: '0.5.5',
+      stallRestartCooldownMs: 60_000,
+      logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      spawnProcess: (() => {
+        spawnCount += 1;
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const stdin = new PassThrough();
+        const child = Object.assign(new EventEmitter(), {
+          stdout,
+          stderr,
+          stdin,
+          pid: 78000 + spawnCount,
+          exitCode: null as number | null,
+          killed: false,
+          kill: vi.fn(() => {
+            if (!child.killed) {
+              child.exitCode = 0;
+              child.killed = true;
+              child.emit('exit', 0, null);
+            }
+            return true;
+          }),
+        });
+        stdin.once('finish', () => {
+          child.kill();
+        });
+        children.push(child);
+        const inc = `inc-stall-${spawnCount}`;
+        const port = 45000 + spawnCount;
+        queueMicrotask(() => {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'dimo-server-ready',
+              listen_addr: `127.0.0.1:${port}`,
+              port,
+              pid: child.pid,
+              protocol_version: '1.0',
+              incarnation: inc,
+            })}\n`
+          );
+        });
+        return child as unknown as ChildProcess;
+      }) as unknown as typeof spawn,
     });
 
-    fakeChild.kill();
-    await startPromise;
+    expect(manager.getConnection().incarnation).toBe('inc-stall-1');
+
+    // Stale incarnation report is ignored
+    const staleRes = await manager.reportStall({
+      reason: 'health_ping_failed',
+      incarnation: 'inc-old-0',
+    });
+    expect(staleRes.triggeredRestart).toBe(false);
+    expect(spawnCount).toBe(1);
+
+    // Matching incarnation report triggers self-healing restart
+    const restartRes = await manager.reportStall({
+      reason: 'health_ping_failed',
+      inFlightCount: 1,
+      silentMs: 30_000,
+      incarnation: 'inc-stall-1',
+    });
+    expect(restartRes).toEqual({
+      triggeredRestart: true,
+      incarnation: 'inc-stall-2',
+    });
+    expect(spawnCount).toBe(2);
+
+    // Immediate duplicate stall report within cooldown window is suppressed
+    const cooledRes = await manager.reportStall({
+      reason: 'health_ping_failed',
+      incarnation: 'inc-stall-2',
+    });
+    expect(cooledRes.triggeredRestart).toBe(false);
+    expect(spawnCount).toBe(2);
   });
 });
 

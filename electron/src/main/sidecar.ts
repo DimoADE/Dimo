@@ -3,20 +3,26 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 
 import {
-  isValidHostCommandName,
   type CachedServerCapabilities,
   type ElectronBackendConnectionInfo,
-  type HostRpcProxyResponse,
+  type SidecarEffectiveScheme,
+  type SidecarProtocolMode,
   type SidecarRuntimeStatus,
+  type SidecarStallReport,
 } from '../shared/ipcContract';
 import {
   DEFAULT_HOST_CALL_TIMEOUT_MS,
+  DEFAULT_TLS_PROBE_TIMEOUT_MS,
   HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
   WINDOWS_OS_SHUTDOWN_EXIT_CODES,
+  buildWsUrlFromBaseUrl,
+  computePemCertSha256Fingerprint,
   generateDesktopToken,
   isInsideMacosAppBundle,
   isWindowsOsShutdownExitCode,
+  normalizeSha256Fingerprint,
   parseReadyLine,
+  probeSidecarHttpsWithPin,
   resolveBootstrapConfigPath,
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
@@ -27,16 +33,24 @@ import {
   resolveSidecarStdio,
   sanitizeSidecarEnv,
   serverBinaryFilename,
+  verifySidecarCertificate,
+  type PinnedSidecarTlsTarget,
+  type SidecarHttpsProbeResult,
 } from './sidecarHelpers';
 
 export {
   DEFAULT_HOST_CALL_TIMEOUT_MS,
+  DEFAULT_TLS_PROBE_TIMEOUT_MS,
   HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
   WINDOWS_OS_SHUTDOWN_EXIT_CODES,
+  buildWsUrlFromBaseUrl,
+  computePemCertSha256Fingerprint,
   generateDesktopToken,
   isInsideMacosAppBundle,
   isWindowsOsShutdownExitCode,
+  normalizeSha256Fingerprint,
   parseReadyLine,
+  probeSidecarHttpsWithPin,
   resolveBootstrapConfigPath,
   resolveClaudeDriverScript,
   resolveDefaultDataDir,
@@ -47,6 +61,9 @@ export {
   resolveSidecarStdio,
   sanitizeSidecarEnv,
   serverBinaryFilename,
+  verifySidecarCertificate,
+  type PinnedSidecarTlsTarget,
+  type SidecarHttpsProbeResult,
 };
 
 export interface ServerReadyMessage {
@@ -56,6 +73,9 @@ export interface ServerReadyMessage {
   pid: number;
   protocol_version: string;
   data_dir?: string;
+  tlsFingerprint?: string;
+  incarnation?: string;
+  dualMode?: boolean;
 }
 
 export interface SidecarUnexpectedExitInfo {
@@ -76,7 +96,8 @@ export interface SidecarStartOptions {
   appVersion: string;
   port?: number;
   readyTimeoutMs?: number;
-  defaultHostCallTimeoutMs?: number;
+  tlsProbeTimeoutMs?: number;
+  stallRestartCooldownMs?: number;
   platform?: NodeJS.Platform;
   isAppQuitting?: () => boolean;
   env?: NodeJS.ProcessEnv;
@@ -84,6 +105,8 @@ export interface SidecarStartOptions {
   maxRestartAttempts?: number;
   restartWindowMs?: number;
   restartBaseDelayMs?: number;
+  onTlsPinUpdated?: (target: PinnedSidecarTlsTarget | null) => void;
+  probeHttpsWithPin?: typeof probeSidecarHttpsWithPin;
   onUnexpectedExit?: (info: SidecarUnexpectedExitInfo) => void;
   onRestarted?: (
     connection: ElectronBackendConnectionInfo,
@@ -113,6 +136,7 @@ const STDERR_RING_LIMIT = 40;
 const DEFAULT_MAX_RESTART_ATTEMPTS = 3;
 const DEFAULT_RESTART_WINDOW_MS = 60_000;
 const DEFAULT_RESTART_BASE_DELAY_MS = 1_000;
+const DEFAULT_STALL_RESTART_COOLDOWN_MS = 15_000;
 const HOST_PROTOCOL_VERSION = '1.0';
 const HOST_CAPABILITIES_TIMEOUT_MS = 30_000;
 
@@ -163,6 +187,8 @@ async function killProcessTreeWindows(
 export class SidecarManager {
   private child: ChildProcess | null = null;
   private connection: ElectronBackendConnectionInfo | null = null;
+  private internalHttpBaseUrl: string | null = null;
+  private pinnedTlsTarget: PinnedSidecarTlsTarget | null = null;
   private readyInfo: ServerReadyMessage | null = null;
   private shuttingDown = false;
   private restarting = false;
@@ -177,6 +203,7 @@ export class SidecarManager {
     reject: (error: Error) => void;
   } | null = null;
   private restartTimestamps: number[] = [];
+  private lastStallRestartAt = 0;
   private lastStartOptions: SidecarStartOptions | null = null;
   private logger: Pick<Console, 'info' | 'warn' | 'error'> = console;
   private cachedCapabilities: CachedServerCapabilities | null = null;
@@ -191,6 +218,46 @@ export class SidecarManager {
 
   getConnectionOrNull(): ElectronBackendConnectionInfo | null {
     return this.isRunning() ? this.connection : null;
+  }
+
+  /**
+   * Returns a loopback plain-HTTP connection object pointing at the same dual-mode port
+   * for Electron Main Node.js callers (`fetch` / `WebSocket`) that do not use Chromium's
+   * `session.setCertificateVerifyProc`.
+   */
+  getInternalHttpConnection(): ElectronBackendConnectionInfo {
+    const conn = this.getConnection();
+    return {
+      ...conn,
+      baseUrl: this.internalHttpBaseUrl ?? conn.baseUrl,
+    };
+  }
+
+  getInternalHttpConnectionOrNull(): ElectronBackendConnectionInfo | null {
+    const conn = this.getConnectionOrNull();
+    if (!conn) {
+      return null;
+    }
+    return {
+      ...conn,
+      baseUrl: this.internalHttpBaseUrl ?? conn.baseUrl,
+    };
+  }
+
+  getPinnedTlsTarget(): PinnedSidecarTlsTarget | null {
+    return this.pinnedTlsTarget;
+  }
+
+  private setPinnedTlsTarget(target: PinnedSidecarTlsTarget | null): void {
+    this.pinnedTlsTarget = target;
+    this.lastStartOptions?.onTlsPinUpdated?.(target);
+  }
+
+  private resolveInternalBaseUrl(conn: ElectronBackendConnectionInfo): string {
+    if (this.connection === conn && this.internalHttpBaseUrl) {
+      return this.internalHttpBaseUrl;
+    }
+    return conn.baseUrl.replace(/^https:\/\//i, 'http://');
   }
 
   getCachedCapabilities(): CachedServerCapabilities | null {
@@ -291,6 +358,8 @@ export class SidecarManager {
       const previousConnection = this.connection;
       this.child = null;
       this.connection = null;
+      this.internalHttpBaseUrl = null;
+      this.setPinnedTlsTarget(null);
       this.readyInfo = null;
       if (previousChild && !hasChildExited(previousChild)) {
         await this.stopChildProcess(previousChild, previousConnection);
@@ -327,6 +396,42 @@ export class SidecarManager {
     this.manualRestartPromise = promise;
     this.startPromise = promise;
     return promise;
+  }
+
+  /**
+   * Handles a renderer StallWatch report (30s silence + failed 5s health ping) and
+   * triggers a guarded self-healing sidecar restart with anti-storm cooldown.
+   */
+  async reportStall(
+    report?: SidecarStallReport
+  ): Promise<{ triggeredRestart: boolean; incarnation?: string }> {
+    if (this.shuttingDown || !this.lastStartOptions) {
+      return { triggeredRestart: false };
+    }
+    const currentIncarnation = this.connection?.incarnation;
+    if (
+      report?.incarnation &&
+      currentIncarnation &&
+      report.incarnation !== currentIncarnation
+    ) {
+      return { triggeredRestart: false, incarnation: currentIncarnation };
+    }
+    const now = Date.now();
+    const cooldownMs =
+      this.lastStartOptions.stallRestartCooldownMs ??
+      DEFAULT_STALL_RESTART_COOLDOWN_MS;
+    if (now - this.lastStallRestartAt < cooldownMs) {
+      return { triggeredRestart: false, incarnation: currentIncarnation };
+    }
+    this.lastStallRestartAt = now;
+    this.logger.warn(
+      `[electron:sidecar] StallWatch reported unresponsive sidecar (reason=${report?.reason ?? 'health_ping_failed'}, inFlight=${report?.inFlightCount ?? 0}, silentMs=${report?.silentMs ?? 0}); triggering self-healing restart`
+    );
+    const restarted = await this.manualRestart();
+    return {
+      triggeredRestart: true,
+      incarnation: restarted.incarnation,
+    };
   }
 
   private async spawnAndAwaitReady(
@@ -452,6 +557,8 @@ export class SidecarManager {
       }
       this.child = null;
       this.connection = null;
+      this.internalHttpBaseUrl = null;
+      this.setPinnedTlsTarget(null);
       this.readyInfo = null;
 
       if (this.shuttingDown || options.isAppQuitting?.()) {
@@ -607,17 +714,87 @@ export class SidecarManager {
       );
     }
 
+    const incarnation = ready.incarnation ?? crypto.randomUUID();
+    const plainBaseUrl = `http://127.0.0.1:${ready.port}`;
+    const httpsBaseUrl = `https://127.0.0.1:${ready.port}`;
+    let effectiveScheme: SidecarEffectiveScheme = 'http';
+    let protocolMode: SidecarProtocolMode = 'http1-legacy';
+    let rendererBaseUrl = plainBaseUrl;
+
+    const normalizedFingerprint =
+      ready.dualMode && ready.tlsFingerprint
+        ? normalizeSha256Fingerprint(ready.tlsFingerprint)
+        : null;
+
+    if (normalizedFingerprint) {
+      // Pin the new ephemeral certificate BEFORE probing or notifying any renderer
+      // so every App session trusts the new sidecar immediately on restart.
+      this.setPinnedTlsTarget({
+        port: ready.port,
+        tlsFingerprint: normalizedFingerprint,
+      });
+
+      const probeFn = options.probeHttpsWithPin ?? probeSidecarHttpsWithPin;
+      const probe = await probeFn({
+        port: ready.port,
+        expectedFingerprint: normalizedFingerprint,
+        timeoutMs: options.tlsProbeTimeoutMs ?? DEFAULT_TLS_PROBE_TIMEOUT_MS,
+      });
+
+      if (
+        this.child !== child ||
+        handoffState.exit !== null ||
+        hasChildExited(child) ||
+        this.shuttingDown
+      ) {
+        this.setPinnedTlsTarget(null);
+        stderrReader?.close();
+        if (!hasChildExited(child) && handoffState.exit === null) {
+          await this.forceKillChild(child);
+        }
+        if (this.child === child) {
+          this.child = null;
+        }
+        throw new Error(
+          this.shuttingDown
+            ? 'dimo-server sidecar is shutting down'
+            : 'dimo-server exited during TLS startup health probe'
+        );
+      }
+
+      if (probe.ok) {
+        effectiveScheme = 'https';
+        protocolMode = 'h2-tls';
+        rendererBaseUrl = httpsBaseUrl;
+      } else {
+        this.logger.warn(
+          `[electron:sidecar] HTTPS startup probe failed (${probe.reason}: ${probe.detail}); silently falling back to plain ${plainBaseUrl} on the same dual-mode port`
+        );
+        this.setPinnedTlsTarget(null);
+        effectiveScheme = 'http';
+        protocolMode = 'http1-fallback';
+        rendererBaseUrl = plainBaseUrl;
+      }
+    } else {
+      this.setPinnedTlsTarget(null);
+    }
+
     this.clearCapabilitiesCache();
     this.readyInfo = ready;
+    this.internalHttpBaseUrl = plainBaseUrl;
     this.connection = {
-      baseUrl: `http://127.0.0.1:${ready.port}`,
+      baseUrl: rendererBaseUrl,
+      wsUrl: buildWsUrlFromBaseUrl(rendererBaseUrl),
       token,
+      incarnation,
+      protocolMode,
+      effectiveScheme,
       dataDir: options.dataDir ?? ready.data_dir,
     };
     handoffState.postReadyArmed = true;
 
     this.logger.info(
-      `[electron:sidecar] ready at ${this.connection.baseUrl} (pid=${ready.pid})`
+      `[electron:sidecar] ready at ${this.connection.baseUrl} (mode=${protocolMode}, incarnation=${incarnation}, pid=${ready.pid})`
     );
     return this.connection;
   }
@@ -822,8 +999,9 @@ export class SidecarManager {
     version: string;
   }> {
     const conn = await this.waitForReady();
+    const internalBaseUrl = this.resolveInternalBaseUrl(conn);
     return this.withAbortTimeout(HEALTH_CHECK_TIMEOUT_MS, async (signal) => {
-      const response = await fetch(`${conn.baseUrl}/api/v1/desktop/health`, {
+      const response = await fetch(`${internalBaseUrl}/api/v1/desktop/health`, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${conn.token}`,
@@ -851,9 +1029,10 @@ export class SidecarManager {
     options?: { timeoutMs?: number }
   ): Promise<unknown> {
     const conn = await this.waitForReady();
+    const internalBaseUrl = this.resolveInternalBaseUrl(conn);
     const run = async (signal?: AbortSignal): Promise<unknown> => {
       const response = await fetch(
-        `${conn.baseUrl}/api/v1/desktop/invoke/${encodeURIComponent(command)}`,
+        `${internalBaseUrl}/api/v1/desktop/invoke/${encodeURIComponent(command)}`,
         {
           method: 'POST',
           headers: {
@@ -945,7 +1124,8 @@ export class SidecarManager {
       timer.unref?.();
 
       try {
-        const response = await fetch(`${conn.baseUrl}/api/v1/capabilities`, {
+        const internalBaseUrl = this.resolveInternalBaseUrl(conn);
+        const response = await fetch(`${internalBaseUrl}/api/v1/capabilities`, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${conn.token}`,
@@ -992,195 +1172,6 @@ export class SidecarManager {
     return pending;
   }
 
-  async proxyHostCommand(request: {
-    command: string;
-    args?: Record<string, unknown>;
-    operationId?: string;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  }): Promise<HostRpcProxyResponse> {
-    if (!isValidHostCommandName(request.command)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'bad_request',
-        message: 'Invalid host command name',
-        retryable: false,
-      };
-    }
-
-    const externalSignal = request.signal;
-    if (externalSignal?.aborted) {
-      return {
-        ok: false,
-        code: 'request_aborted',
-        message: 'Dimo Server request was cancelled',
-        retryable: true,
-      };
-    }
-
-    let conn: ElectronBackendConnectionInfo;
-    try {
-      if (externalSignal) {
-        let onReadyAbort: (() => void) | undefined;
-        const abortWhileStarting = new Promise<never>((_resolve, reject) => {
-          onReadyAbort = () => reject(new Error('__host_rpc_aborted__'));
-          externalSignal.addEventListener('abort', onReadyAbort, {
-            once: true,
-          });
-        });
-        try {
-          conn = await Promise.race([this.waitForReady(), abortWhileStarting]);
-        } finally {
-          if (onReadyAbort) {
-            externalSignal.removeEventListener('abort', onReadyAbort);
-          }
-        }
-      } else {
-        conn = await this.waitForReady();
-      }
-    } catch (error) {
-      if (externalSignal?.aborted) {
-        return {
-          ok: false,
-          code: 'request_aborted',
-          message: 'Dimo Server request was cancelled',
-          retryable: true,
-        };
-      }
-      return {
-        ok: false,
-        code: 'sidecar_unavailable',
-        message:
-          error instanceof Error
-            ? error.message
-            : 'dimo-server sidecar is unavailable',
-        retryable: true,
-      };
-    }
-
-    const controller = new AbortController();
-    let timedOut = false;
-    let abortedExternally = false;
-    let onExternalAbort: (() => void) | undefined;
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        abortedExternally = true;
-        controller.abort(externalSignal.reason);
-      } else {
-        onExternalAbort = () => {
-          abortedExternally = true;
-          controller.abort(externalSignal.reason);
-        };
-        externalSignal.addEventListener('abort', onExternalAbort, {
-          once: true,
-        });
-      }
-    }
-
-    const effectiveTimeoutMs = resolveHostCallTimeoutMs(
-      request.command,
-      request.timeoutMs,
-      this.lastStartOptions?.defaultHostCallTimeoutMs
-    );
-    const timer =
-      effectiveTimeoutMs !== null
-        ? setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, effectiveTimeoutMs)
-        : undefined;
-    timer?.unref?.();
-
-    const operationId = request.operationId || crypto.randomUUID();
-    try {
-      const response = await fetch(
-        `${conn.baseUrl}/api/v1/call/${request.command}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${conn.token}`,
-            'Content-Type': 'application/json',
-            'X-Dimo-Protocol-Version': HOST_PROTOCOL_VERSION,
-          },
-          body: JSON.stringify({
-            operation_id: operationId,
-            args: request.args ?? {},
-          }),
-          signal: controller.signal,
-        }
-      );
-
-      // Zero-parse pass-through on success so Electron Main never spends CPU
-      // JSON-parsing large conversation/file responses.
-      const bodyText = await response.text();
-      if (response.ok) {
-        return {
-          ok: true,
-          status: response.status,
-          bodyText,
-        };
-      }
-
-      let envelope: {
-        code?: string;
-        message?: string;
-        retryable?: boolean;
-        operation_id?: string;
-        details?: unknown;
-      } = {};
-      if (bodyText.length > 0) {
-        try {
-          envelope = JSON.parse(bodyText) as typeof envelope;
-        } catch {
-          // Preserve a stable error envelope if an intermediary returned HTML/text.
-        }
-      }
-
-      return {
-        ok: false,
-        status: response.status,
-        code: envelope.code ?? 'remote_http_error',
-        message:
-          envelope.message ?? `Dimo Server returned HTTP ${response.status}`,
-        retryable: Boolean(envelope.retryable ?? false),
-        operationId: envelope.operation_id,
-        details: envelope.details,
-      };
-    } catch (error) {
-      if (timedOut) {
-        return {
-          ok: false,
-          code: 'request_timeout',
-          message: `Dimo Server request timed out after ${effectiveTimeoutMs}ms`,
-          retryable: true,
-        };
-      }
-      if (abortedExternally) {
-        return {
-          ok: false,
-          code: 'request_aborted',
-          message: 'Dimo Server request was cancelled',
-          retryable: true,
-        };
-      }
-      return {
-        ok: false,
-        code: 'network_error',
-        message:
-          error instanceof Error ? error.message : String(error ?? 'Network error'),
-        retryable: true,
-      };
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      if (externalSignal && onExternalAbort) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
-    }
-  }
-
   async notifyWindowDestroyed(
     label: string,
     windowStillOpen = false
@@ -1189,9 +1180,10 @@ export class SidecarManager {
       return;
     }
     const conn = this.connection;
+    const internalBaseUrl = this.resolveInternalBaseUrl(conn);
     try {
       await this.withAbortTimeout(WINDOW_DESTROYED_TIMEOUT_MS, (signal) =>
-        fetch(`${conn.baseUrl}/api/v1/desktop/window-destroyed`, {
+        fetch(`${internalBaseUrl}/api/v1/desktop/window-destroyed`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${conn.token}`,
@@ -1224,6 +1216,8 @@ export class SidecarManager {
     if (!child || hasChildExited(child)) {
       this.child = null;
       this.connection = null;
+      this.internalHttpBaseUrl = null;
+      this.setPinnedTlsTarget(null);
       this.readyInfo = null;
       return;
     }
@@ -1234,6 +1228,8 @@ export class SidecarManager {
       this.child = null;
     }
     this.connection = null;
+    this.internalHttpBaseUrl = null;
+    this.setPinnedTlsTarget(null);
     this.readyInfo = null;
   }
 
@@ -1259,9 +1255,10 @@ export class SidecarManager {
     });
 
     if (conn) {
+      const internalBaseUrl = this.resolveInternalBaseUrl(conn);
       try {
         await this.withAbortTimeout(SHUTDOWN_HTTP_TIMEOUT_MS, (signal) =>
-          fetch(`${conn.baseUrl}/api/v1/desktop/shutdown`, {
+          fetch(`${internalBaseUrl}/api/v1/desktop/shutdown`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${conn.token}`,

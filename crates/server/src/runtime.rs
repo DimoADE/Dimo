@@ -69,6 +69,8 @@ pub(crate) struct ServerState<R> {
     pub(crate) ws_tickets: crate::ws_ticket::WsTicketStore,
     pub(crate) secret_vault: Arc<delegation::SecretVault>,
     pub(crate) mcp_oauth: Arc<crate::mcp_oauth::McpOAuthStore>,
+    pub(crate) incarnation: Arc<str>,
+    pub(crate) plugin_dev_router: Option<Router>,
 }
 
 impl<R> ServerState<R> {
@@ -241,8 +243,28 @@ where
                 ws_tickets: crate::ws_ticket::WsTicketStore::new(),
                 secret_vault: Arc::new(delegation::SecretVault::new()),
                 mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory()),
+                incarnation: Arc::from(uuid::Uuid::new_v4().to_string()),
+                plugin_dev_router: None,
             }),
         }
+    }
+
+    pub fn with_incarnation(mut self, incarnation: impl Into<String>) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.incarnation = Arc::from(incarnation.into());
+        }
+        self
+    }
+
+    pub fn with_plugin_dev_router(mut self, router: Router) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.plugin_dev_router = Some(router);
+        }
+        self
+    }
+
+    pub fn incarnation(&self) -> &str {
+        &self.state.incarnation
     }
 
     pub fn with_secret_vault(mut self, secret_vault: Arc<delegation::SecretVault>) -> Self {
@@ -318,6 +340,8 @@ impl ServerRuntime<application::SqliteConversationRepository> {
                 ws_tickets: crate::ws_ticket::WsTicketStore::new(),
                 secret_vault: host.secret_vault.clone(),
                 mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthStore::new_in_memory()),
+                incarnation: Arc::from(uuid::Uuid::new_v4().to_string()),
+                plugin_dev_router: None,
             }),
         }
     }
@@ -405,6 +429,7 @@ where
             ));
         let app = Router::new()
             .route("/health", get(health::<R>))
+            .route("/api/v1/health", get(health::<R>))
             .route("/mcp", post(crate::secret_routes::dual_auth_mcp_handler::<R>))
             .route(
                 "/api/v1/mcp",
@@ -450,12 +475,19 @@ where
             .merge(crate::mcp_oauth::mcp_oauth_public_router(Arc::clone(
                 &self.state.mcp_oauth,
             )))
-            .nest("/api/v1/mcp-oauth", mcp_oauth_admin);
+            .nest("/api/v1/mcp-oauth", mcp_oauth_admin)
+            .nest(
+                "/api/v1/product-mcp",
+                crate::product_mcp::product_mcp_router(),
+            );
         if let Some(desktop) = self.state.desktop.clone() {
             app = app.nest(
                 "/api/v1/desktop",
                 crate::desktop::routes::desktop_router(desktop),
             );
+        }
+        if let Some(plugin_dev_router) = self.state.plugin_dev_router.clone() {
+            app = app.merge(plugin_dev_router);
         }
         if let Some(relay_state) = self.state.bot_mcp_relay.clone() {
             app = app.merge(crate::bot_mcp_relay::bot_mcp_relay_router(relay_state));
@@ -812,16 +844,54 @@ fn apply_cors_headers(headers: &mut HeaderMap, origin: &str) {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(
-            "authorization, content-type, x-dimo-protocol-version, x-dimo-window-label, x-dimo-e2ee, x-dimo-e2ee-version, x-dimo-e2ee-client-pub, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-auth",
+            "authorization, content-type, x-dimo-protocol-version, x-dimo-window-label, x-dimo-incarnation, x-dimo-e2ee, x-dimo-e2ee-version, x-dimo-e2ee-client-pub, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-auth",
         ),
     );
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static(
-            "x-dimo-e2ee, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-version, x-dimo-e2ee-host-id, x-dimo-e2ee-host-pub, x-dimo-e2ee-ts, x-dimo-e2ee-server-sig",
+            "x-dimo-incarnation, x-dimo-e2ee, x-dimo-e2ee-server-pub, x-dimo-e2ee-session, x-dimo-e2ee-version, x-dimo-e2ee-host-id, x-dimo-e2ee-host-pub, x-dimo-e2ee-ts, x-dimo-e2ee-server-sig",
         ),
     );
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+}
+
+/// Unified command dispatch handling principal authorization and write-command idempotency
+/// across all authenticated callers with zero drift.
+pub(crate) async fn execute_authenticated_command<R>(
+    state: &ServerState<R>,
+    credential: &AuthenticatedCredential,
+    command: &str,
+    operation_id: OperationId,
+    args: serde_json::Value,
+) -> Result<remote_protocol::CommandResponse<serde_json::Value>, ErrorEnvelope>
+where
+    R: ConversationRepository + Send + Sync + 'static,
+{
+    if crate::SqliteIdempotencyLedger::is_write_command(command)
+        && let Some(ledger) = state.idempotency_ledger.as_ref()
+        && let Ok(Some(cached)) = ledger
+            .lookup(&credential.credential_id, operation_id, command)
+            .await
+    {
+        return Ok(cached);
+    }
+
+    let principal = credential.principal();
+    let response = state
+        .commands
+        .execute_name(&principal, command, operation_id, args)
+        .await?;
+
+    if crate::SqliteIdempotencyLedger::is_write_command(command)
+        && let Some(ledger) = state.idempotency_ledger.as_ref()
+    {
+        let _ = ledger
+            .record(&credential.credential_id, operation_id, command, &response)
+            .await;
+    }
+
+    Ok(response)
 }
 
 async fn application_call<R>(
@@ -833,35 +903,23 @@ async fn application_call<R>(
 where
     R: ConversationRepository + Send + Sync + 'static,
 {
-    if crate::SqliteIdempotencyLedger::is_write_command(&command)
-        && let Some(ledger) = state.idempotency_ledger.as_ref()
-        && let Ok(Some(cached)) = ledger
-            .lookup(&credential.credential_id, request.operation_id, &command)
-            .await
-    {
-        return Json(cached).into_response();
-    }
-
-    let principal = credential.principal();
-    match state
-        .commands
-        .execute_name(&principal, &command, request.operation_id, request.args)
-        .await
+    match execute_authenticated_command(
+        &state,
+        &credential,
+        &command,
+        request.operation_id,
+        request.args,
+    )
+    .await
     {
         Ok(response) => {
-            if crate::SqliteIdempotencyLedger::is_write_command(&command)
-                && let Some(ledger) = state.idempotency_ledger.as_ref()
-            {
-                let _ = ledger
-                    .record(
-                        &credential.credential_id,
-                        request.operation_id,
-                        &command,
-                        &response,
-                    )
-                    .await;
+            let mut http_response = Json(response).into_response();
+            if let Ok(value) = HeaderValue::from_str(&state.incarnation) {
+                http_response
+                    .headers_mut()
+                    .insert("x-dimo-incarnation", value);
             }
-            Json(response).into_response()
+            http_response
         }
         Err(error) => application_error_response(error),
     }
@@ -876,6 +934,8 @@ where
         "version": state.config.server_version,
         "release": !cfg!(debug_assertions),
         "e2ee": true,
+        "dual_mode": true,
+        "incarnation": state.incarnation.as_ref(),
         "host_identity_pubkey": crate::host::connectivity::host_identity::global_host_identity().public_key_b64url(),
     });
     if !state.config.host_id.is_empty() {

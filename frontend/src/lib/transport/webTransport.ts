@@ -31,6 +31,13 @@ import type {
   ServerCapabilities,
   SubscriptionRequest,
 } from './backendTransport';
+import {
+  ChannelBudget,
+  IncarnationGuard,
+  ReconnectConvergence,
+  StaleIncarnationError,
+  classifyCommandChannel,
+} from './orcaTransportPrimitives';
 
 const PROTOCOL_VERSION = '1.0';
 export const WEB_SOCKET_KEEPALIVE_MS = 15_000;
@@ -38,13 +45,6 @@ export const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_CALL_REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_CONCURRENT_PLUGIN_CALLS = 2;
 export const STREAM_RECONNECT_EVENT_KIND = 'reconnect';
-
-const SLOW_ISOLATED_COMMANDS = new Set([
-  'plugin_invoke_contribution',
-  'plugin_command_invoke',
-  'conversation_ensure_session_controls',
-  'conversation_rebind_session',
-]);
 
 const LONG_RUNNING_COMMANDS = new Set([
   'conversation_ensure_session_controls',
@@ -76,6 +76,16 @@ export interface RouteChangeInfo {
 export interface WebTransportOptions {
   baseUrl: string;
   token: string;
+  /** Optional sidecar incarnation identifier for generation isolation. */
+  incarnation?: string;
+  /**
+   * Optional scoped WebSocket ticket issuer (used by Electron Preload closure so
+   * the Renderer Main World never holds the raw bearer token).
+   */
+  issueWsTicket?: (options?: {
+    e2eeSessionId?: string;
+  }) => Promise<{ ticket: string; incarnation?: string }>;
+  onActivity?: () => void;
   onAuthError?: (error: WebTransportError) => void;
   /** Default timeout in ms for `call()` requests (`30_000` when omitted; pass `null` or `0` to disable). */
   requestTimeoutMs?: number | null;
@@ -270,6 +280,10 @@ export class WebTransport implements BackendTransport {
   readonly environment = 'web' as const;
   private baseUrl: string;
   private token: string;
+  private issueWsTicketFn?: (options?: {
+    e2eeSessionId?: string;
+  }) => Promise<{ ticket: string; incarnation?: string }>;
+  private readonly onActivity?: () => void;
   private endpoints: ReachabilityEndpoint[];
   private hostId: string | undefined;
   private hostIdentityPubkey: string | undefined;
@@ -281,10 +295,13 @@ export class WebTransport implements BackendTransport {
   private readonly hasExplicitRequestTimeout: boolean;
   private socket: WebSocket | undefined;
   private socketE2eeSession: WebE2eeSession | undefined;
-  private socketGeneration = 0;
-  private socketOpening = false;
+  private readonly reconnectConvergence = new ReconnectConvergence();
+  private readonly incarnationGuard: IncarnationGuard;
+  private readonly channelBudget = new ChannelBudget({
+    bulk: MAX_CONCURRENT_PLUGIN_CALLS,
+  });
   private hasOpenedSocketOnce = false;
-  private readonly reconnectListeners = new Set<() => void>();
+  private readonly reconnectListeners = new Set<(generation: number) => void>();
   private wsSendChain: Promise<void> = Promise.resolve();
   private wsRecvChain: Promise<void> = Promise.resolve();
   private e2eeSession: WebE2eeSession | undefined;
@@ -304,15 +321,15 @@ export class WebTransport implements BackendTransport {
   private readonly readyResolvers = new Map<string, () => void>();
   private capabilitiesCache: ServerCapabilities | undefined;
   private capabilitiesPromise: Promise<ServerCapabilities> | undefined;
-  private activePluginCalls = 0;
-  private readonly pluginCallWaiters: Array<{
-    resolve: () => void;
-    reject: (error: unknown) => void;
-  }> = [];
 
   constructor(options: WebTransportOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.token = options.token;
+    this.issueWsTicketFn = options.issueWsTicket;
+    this.onActivity = options.onActivity;
+    this.incarnationGuard = new IncarnationGuard({
+      initialIncarnation: options.incarnation,
+    });
     this.hostId = options.hostId?.trim() || undefined;
     this.hostIdentityPubkey = options.hostIdentityPubkey?.trim() || undefined;
     this.securityFloor =
@@ -334,17 +351,25 @@ export class WebTransport implements BackendTransport {
         : options.requestTimeoutMs;
   }
 
-  onReconnected(listener: () => void): () => void {
+  getConnectionGeneration(): number {
+    return this.reconnectConvergence.getGeneration();
+  }
+
+  getIncarnation(): string | null {
+    return this.incarnationGuard.getIncarnation();
+  }
+
+  onReconnected(listener: (generation: number) => void): () => void {
     this.reconnectListeners.add(listener);
     return () => {
       this.reconnectListeners.delete(listener);
     };
   }
 
-  private notifyReconnected(): void {
+  private notifyReconnected(generation: number): void {
     for (const listener of this.reconnectListeners) {
       try {
-        listener();
+        listener(generation);
       } catch (err) {
         console.error('[WebTransport] Reconnect listener failed:', err);
       }
@@ -376,7 +401,11 @@ export class WebTransport implements BackendTransport {
 
   reconfigure(options: {
     baseUrl: string;
-    token: string;
+    token?: string;
+    incarnation?: string;
+    issueWsTicket?: (options?: {
+      e2eeSessionId?: string;
+    }) => Promise<{ ticket: string; incarnation?: string }>;
     endpoints?: ReadonlyArray<EndpointCandidate>;
     hostId?: string;
     hostIdentityPubkey?: string;
@@ -386,12 +415,16 @@ export class WebTransport implements BackendTransport {
       return;
     }
     const nextBaseUrl = options.baseUrl.replace(/\/+$/, '');
-    const nextToken = options.token;
-    if (!nextBaseUrl || !nextToken) {
+    const nextToken = options.token ?? this.token;
+    if (options.issueWsTicket !== undefined) {
+      this.issueWsTicketFn = options.issueWsTicket;
+    }
+    if (!nextBaseUrl || (!nextToken && !this.issueWsTicketFn)) {
       return;
     }
     this.baseUrl = nextBaseUrl;
     this.token = nextToken;
+    this.incarnationGuard.bumpEpoch(options.incarnation ?? null);
     if (options.hostId !== undefined) {
       this.hostId = options.hostId.trim() || undefined;
     }
@@ -417,8 +450,7 @@ export class WebTransport implements BackendTransport {
     this.e2eeUnsupported = false;
     this.wsTicketUnsupported = false;
     this.socketE2eeSession = undefined;
-    this.socketGeneration += 1;
-    this.socketOpening = false;
+    this.reconnectConvergence.invalidate();
     this.capabilitiesCache = undefined;
     this.capabilitiesPromise = undefined;
     this.reconnectAttempts = 0;
@@ -444,39 +476,17 @@ export class WebTransport implements BackendTransport {
     }
   }
 
-  private acquirePluginCallSlot(): Promise<void> {
-    if (this.destroyed) {
-      return Promise.reject(
-        new WebTransportError('transport destroyed', 'transport_closed', true)
-      );
-    }
-    if (this.activePluginCalls < MAX_CONCURRENT_PLUGIN_CALLS) {
-      this.activePluginCalls += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve, reject) => {
-      this.pluginCallWaiters.push({ resolve, reject });
-    });
-  }
-
-  private releasePluginCallSlot(): void {
-    const next = this.pluginCallWaiters.shift();
-    if (next) {
-      next.resolve();
-      return;
-    }
-    this.activePluginCalls = Math.max(0, this.activePluginCalls - 1);
-  }
-
   async call(
     command: string,
     args?: Record<string, unknown>,
     options?: WebTransportCallOptions
   ): Promise<unknown> {
-    const isolated = SLOW_ISOLATED_COMMANDS.has(command);
-    if (isolated) {
-      await this.acquirePluginCallSlot();
+    if (this.destroyed) {
+      throw new WebTransportError('transport destroyed', 'transport_closed', true);
     }
+    const channel = classifyCommandChannel(command);
+    const releaseSlot = await this.channelBudget.acquire(channel);
+    const stamp = this.incarnationGuard.capture();
     const callTimeoutMs =
       options?.timeoutMs !== undefined
         ? options.timeoutMs
@@ -497,15 +507,23 @@ export class WebTransport implements BackendTransport {
         },
         callTimeoutMs
       );
+      const responseIncarnation = response.headers?.get?.('x-dimo-incarnation');
+      try {
+        this.incarnationGuard.assertCurrent(stamp, responseIncarnation);
+      } catch (err) {
+        if (err instanceof StaleIncarnationError) {
+          throw new WebTransportError(err.message, err.code, true);
+        }
+        throw err;
+      }
+      this.onActivity?.();
       const envelope = await parseJsonResponse<CommandResponse>(
         response,
         `command "${command}"`
       );
       return envelope.data;
     } finally {
-      if (isolated) {
-        this.releasePluginCallSlot();
-      }
+      releaseSlot();
     }
   }
 
@@ -649,8 +667,7 @@ export class WebTransport implements BackendTransport {
 
   destroy(): void {
     this.destroyed = true;
-    this.socketGeneration += 1;
-    this.socketOpening = false;
+    this.reconnectConvergence.invalidate();
     this.e2eeSession = undefined;
     this.e2eeHandshakePromise = undefined;
     this.socketE2eeSession = undefined;
@@ -671,11 +688,10 @@ export class WebTransport implements BackendTransport {
         // Ignore errors closing an already dead socket.
       }
     }
-    for (const waiter of this.pluginCallWaiters.splice(0)) {
-      waiter.reject(
-        new WebTransportError('transport destroyed', 'transport_closed', true)
-      );
-    }
+    this.channelBudget.rejectAllWaiters(
+      new WebTransportError('transport destroyed', 'transport_closed', true),
+      true
+    );
     for (const resolve of this.readyResolvers.values()) {
       resolve();
     }
@@ -987,6 +1003,24 @@ export class WebTransport implements BackendTransport {
   private async acquireWsAuthSubprotocol(
     initialSession: WebE2eeSession | null
   ): Promise<{ session: WebE2eeSession | null; authSubprotocol: string }> {
+    if (this.issueWsTicketFn) {
+      const issued = await this.issueWsTicketFn(
+        initialSession ? { e2eeSessionId: initialSession.sessionId } : undefined
+      );
+      const ticket =
+        typeof issued?.ticket === 'string' ? issued.ticket.trim() : '';
+      if (!ticket) {
+        throw new WebTransportError(
+          'Preload WebSocket ticket issuer returned an invalid ticket',
+          'ws_ticket_invalid',
+          true
+        );
+      }
+      return {
+        session: initialSession,
+        authSubprotocol: `dimo.ticket.${ticket}`,
+      };
+    }
     if (this.wsTicketUnsupported) {
       return {
         session: initialSession,
@@ -1076,16 +1110,13 @@ export class WebTransport implements BackendTransport {
         return;
       }
     }
-    if (this.socketOpening) {
-      return;
-    }
     if (this.isE2eeMandatoryFor(this.baseUrl) && !hasSubtleCrypto()) {
       return;
     }
     this.attachLifecycleListeners();
-    const generation = ++this.socketGeneration;
-    this.socketOpening = true;
-    void this.establishSocket(generation);
+    void this.reconnectConvergence.converge((generation) =>
+      this.establishSocket(generation)
+    );
   }
 
   private async establishSocket(generation: number): Promise<void> {
@@ -1103,7 +1134,7 @@ export class WebTransport implements BackendTransport {
       }
       if (
         this.destroyed ||
-        this.socketGeneration !== generation ||
+        !this.reconnectConvergence.isCurrent(generation) ||
         this.subscriptions.size === 0
       ) {
         return;
@@ -1114,7 +1145,7 @@ export class WebTransport implements BackendTransport {
 
       if (
         this.destroyed ||
-        this.socketGeneration !== generation ||
+        !this.reconnectConvergence.isCurrent(generation) ||
         this.subscriptions.size === 0
       ) {
         return;
@@ -1127,13 +1158,11 @@ export class WebTransport implements BackendTransport {
         );
       }
 
-      this.socketOpening = false;
-      this.openSocketWithSession(activeSession, authSubprotocol);
+      this.openSocketWithSession(activeSession, authSubprotocol, generation);
     } catch (err) {
-      if (this.socketGeneration !== generation) {
+      if (!this.reconnectConvergence.isCurrent(generation)) {
         return;
       }
-      this.socketOpening = false;
       if (this.destroyed || this.subscriptions.size === 0) {
         return;
       }
@@ -1146,9 +1175,15 @@ export class WebTransport implements BackendTransport {
 
   private openSocketWithSession(
     session: WebE2eeSession | null,
-    authSubprotocol: string
+    authSubprotocol: string,
+    generation: number
   ): void {
-    if (this.destroyed || this.socket || this.subscriptions.size === 0) {
+    if (
+      this.destroyed ||
+      this.socket ||
+      this.subscriptions.size === 0 ||
+      !this.reconnectConvergence.isCurrent(generation)
+    ) {
       return;
     }
     const protocols = ['dimo.v1', authSubprotocol];
@@ -1163,7 +1198,11 @@ export class WebTransport implements BackendTransport {
     let opened = false;
     this.attachLifecycleListeners();
     socket.onopen = () => {
-      if (this.socket !== socket || this.destroyed) {
+      if (
+        this.socket !== socket ||
+        this.destroyed ||
+        !this.reconnectConvergence.isCurrent(generation)
+      ) {
         return;
       }
       const isReconnect = this.hasOpenedSocketOnce;
@@ -1172,6 +1211,7 @@ export class WebTransport implements BackendTransport {
       this.reconnectAttempts = 0;
       this.consecutiveWsFailures = 0;
       this.awaitingPong = false;
+      this.onActivity?.();
       this.startKeepalive();
       for (const [subscriptionId, subscription] of Array.from(
         this.subscriptions.entries()
@@ -1197,21 +1237,38 @@ export class WebTransport implements BackendTransport {
         this.sendAttach(subscription);
       }
       if (isReconnect) {
-        this.notifyReconnected();
+        this.notifyReconnected(generation);
       }
     };
     socket.onmessage = (message) => {
-      if (this.socket !== socket || this.destroyed) {
+      if (
+        this.socket !== socket ||
+        this.destroyed ||
+        !this.reconnectConvergence.isCurrent(generation)
+      ) {
         return;
       }
+      this.onActivity?.();
       const raw = typeof message.data === 'string' ? message.data : '';
       if (!raw) return;
       if (session) {
         this.wsRecvChain = this.wsRecvChain
           .then(async () => {
-            if (this.socket !== socket || this.destroyed) return;
+            if (
+              this.socket !== socket ||
+              this.destroyed ||
+              !this.reconnectConvergence.isCurrent(generation)
+            ) {
+              return;
+            }
             const plain = await decryptWsFrame(session, raw);
-            if (this.socket !== socket || this.destroyed) return;
+            if (
+              this.socket !== socket ||
+              this.destroyed ||
+              !this.reconnectConvergence.isCurrent(generation)
+            ) {
+              return;
+            }
             this.handleServerMessage(JSON.parse(plain) as WireServerMessage);
           })
           .catch(() => {
@@ -1226,6 +1283,9 @@ export class WebTransport implements BackendTransport {
       }
     };
     socket.onerror = () => {
+      if (!this.reconnectConvergence.isCurrent(generation)) {
+        return;
+      }
       this.handleBrokenSocket(socket, !opened);
     };
     socket.onclose = () => {
@@ -1241,7 +1301,11 @@ export class WebTransport implements BackendTransport {
       if (failedSession && (!opened || this.e2eeSession === failedSession)) {
         this.e2eeSession = undefined;
       }
-      if (!this.destroyed && this.subscriptions.size > 0) {
+      if (
+        !this.destroyed &&
+        this.subscriptions.size > 0 &&
+        this.reconnectConvergence.isCurrent(generation)
+      ) {
         this.handleWsFailure();
       }
     };
@@ -1604,8 +1668,7 @@ export class WebTransport implements BackendTransport {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
-    const generation = ++this.socketGeneration;
-    this.socketOpening = false;
+    const generation = this.reconnectConvergence.invalidate();
     const candidates = this.endpoints.slice();
 
     const run = (async () => {
@@ -1615,7 +1678,7 @@ export class WebTransport implements BackendTransport {
           expectedHostPubkey: this.hostIdentityPubkey,
           securityFloor: this.securityFloor,
         });
-        if (this.destroyed || this.socketGeneration !== generation) {
+        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
           return;
         }
         if (!winner) {
@@ -1647,7 +1710,7 @@ export class WebTransport implements BackendTransport {
             throw e2eeErr;
           }
         }
-        if (this.destroyed || this.socketGeneration !== generation) {
+        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
           return;
         }
 
@@ -1662,7 +1725,7 @@ export class WebTransport implements BackendTransport {
           this.connectSocket();
         }
       } catch (err) {
-        if (this.destroyed || this.socketGeneration !== generation) {
+        if (this.destroyed || !this.reconnectConvergence.isCurrent(generation)) {
           return;
         }
         if (this.isNonRetryableWsSetupError(err)) {
