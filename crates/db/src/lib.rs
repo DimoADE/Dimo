@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -1187,15 +1188,126 @@ mod tests {
     }
 }
 
+type ConversationSoftDeleteHook = Arc<dyn Fn(uuid::Uuid) + Send + Sync>;
+
+static CONVERSATION_SOFT_DELETE_HOOKS: OnceLock<Mutex<Vec<ConversationSoftDeleteHook>>> =
+    OnceLock::new();
+
+/// Register a process-wide listener invoked after [`models::conversation::DbConversationSummary::soft_delete`]
+/// marks a conversation deleted (for example, to prune `conversation-search.sqlite`).
+pub fn register_conversation_soft_delete_hook(hook: ConversationSoftDeleteHook) {
+    let mut guard = CONVERSATION_SOFT_DELETE_HOOKS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.push(hook);
+}
+
+pub(crate) fn notify_conversation_soft_deleted(conversation_id: uuid::Uuid) {
+    let hooks: Vec<ConversationSoftDeleteHook> = CONVERSATION_SOFT_DELETE_HOOKS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    for hook in hooks {
+        hook(conversation_id);
+    }
+}
+
+static POOL_CIRCUIT_BREAKERS: OnceLock<Mutex<HashMap<usize, Weak<WriteCircuitBreaker>>>> =
+    OnceLock::new();
+
+fn pool_identity(pool: &Pool<Sqlite>) -> usize {
+    Arc::as_ptr(&pool.connect_options()) as usize
+}
+
+fn register_pool_circuit_breaker(pool: &Pool<Sqlite>, breaker: &Arc<WriteCircuitBreaker>) {
+    let mut guard = POOL_CIRCUIT_BREAKERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    guard.insert(pool_identity(pool), Arc::downgrade(breaker));
+}
+
+/// Look up the [`WriteCircuitBreaker`] bound to `pool`, if `pool` belongs to a [`WritePool`].
+pub fn circuit_breaker_for_pool(pool: &Pool<Sqlite>) -> Option<Arc<WriteCircuitBreaker>> {
+    let guard = POOL_CIRCUIT_BREAKERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&pool_identity(pool)).and_then(Weak::upgrade)
+}
+
+/// Inspect a SQLite write error against the pool's registered [`WriteCircuitBreaker`],
+/// tripping disk-full protection if `err` represents `SQLITE_FULL`.
+pub fn inspect_pool_write_error(pool: &Pool<Sqlite>, err: &Error) -> bool {
+    if let Some(breaker) = circuit_breaker_for_pool(pool) {
+        return breaker.inspect_error(err);
+    }
+    is_sqlite_full_error(err)
+}
+
 /// Start a cancel-safe `BEGIN IMMEDIATE` transaction on `pool`.
 ///
 /// Uses SQLx's [`Pool::begin_with`] so SQLx tracks `transaction_depth` internally
 /// and automatically emits `ROLLBACK` on drop (including async Future cancellation),
-/// preventing poisoned connections on `WritePool(1)`.
+/// preventing poisoned connections on `WritePool(1)`. Checks and trips the pool's
+/// [`WriteCircuitBreaker`] on `SQLITE_FULL`.
 pub async fn begin_immediate_tx(
     pool: &Pool<Sqlite>,
 ) -> Result<sqlx::Transaction<'_, Sqlite>, Error> {
-    pool.begin_with("BEGIN IMMEDIATE").await
+    let breaker = circuit_breaker_for_pool(pool);
+    if let Some(ref breaker) = breaker
+        && breaker.is_open()
+    {
+        return Err(Error::Protocol(
+            "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
+        ));
+    }
+    let result = pool.begin_with("BEGIN IMMEDIATE").await;
+    match result {
+        Ok(tx) => {
+            if let Some(ref breaker) = breaker
+                && breaker.is_open()
+            {
+                drop(tx);
+                return Err(Error::Protocol(
+                    "SQLITE_FULL: database write circuit-breaker is open (disk full)".to_string(),
+                ));
+            }
+            Ok(tx)
+        }
+        Err(err) => {
+            if let Some(ref breaker) = breaker {
+                breaker.inspect_error(&err);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Run a `BEGIN IMMEDIATE` write transaction on `pool`, automatically inspecting any
+/// error from `BEGIN`, body execution, or `COMMIT` against the pool's [`WriteCircuitBreaker`]
+/// so runtime `SQLITE_FULL` immediately opens disk-full write protection.
+pub async fn run_immediate_tx<T, F>(pool: &Pool<Sqlite>, op: F) -> Result<T, Error>
+where
+    F: for<'c> FnOnce(
+        &'c mut sqlx::Transaction<'_, Sqlite>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, Error>> + Send + 'c>>,
+{
+    let mut tx = begin_immediate_tx(pool).await?;
+    let outcome = match op(&mut tx).await {
+        Ok(value) => match tx.commit().await {
+            Ok(()) => Ok(value),
+            Err(err) => Err(err),
+        },
+        Err(err) => Err(err),
+    };
+    if let Err(ref err) = outcome {
+        inspect_pool_write_error(pool, err);
+    }
+    outcome
 }
 
 /// Process-wide single-connection write pool (`max_connections(1)`).
@@ -1211,6 +1323,7 @@ pub struct WritePool {
 
 impl WritePool {
     fn new(pool: Pool<Sqlite>, circuit_breaker: Arc<WriteCircuitBreaker>) -> Self {
+        register_pool_circuit_breaker(&pool, &circuit_breaker);
         Self {
             pool,
             circuit_breaker,
@@ -1568,6 +1681,7 @@ impl DBService {
         );
         let commit_fence = CommitVisibilityFence::default();
         let fence_for_release = commit_fence.clone();
+        let circuit_breaker = Arc::new(WriteCircuitBreaker::new());
         let write_options = SqliteConnectOptions::from_str(&uri)?
             .create_if_missing(true)
             .foreign_keys(true)
@@ -1603,7 +1717,7 @@ impl DBService {
             .connect_with(read_options)
             .await?;
 
-        let writer = WritePool::new(writer_pool.clone(), Arc::new(WriteCircuitBreaker::new()));
+        let writer = WritePool::new(writer_pool.clone(), circuit_breaker);
         commit_fence.bind(writer.clone());
 
         Ok(DBService {

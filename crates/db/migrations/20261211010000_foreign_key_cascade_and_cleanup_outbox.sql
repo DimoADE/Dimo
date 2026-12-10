@@ -28,9 +28,19 @@ WHERE parent_workspace_id IS NOT NULL
   AND parent_workspace_id NOT IN (SELECT id FROM workspaces);
 
 UPDATE workspaces
-SET project_id = (SELECT t.project_id FROM tasks t WHERE t.id = workspaces.task_id)
+SET project_id = (
+    SELECT t.project_id
+    FROM tasks t
+    WHERE t.id = workspaces.task_id
+      AND t.project_id IN (SELECT id FROM projects)
+)
 WHERE project_id IS NOT NULL
   AND project_id NOT IN (SELECT id FROM projects);
+
+UPDATE sessions
+SET task_id = NULL
+WHERE task_id IS NOT NULL
+  AND task_id NOT IN (SELECT id FROM tasks);
 
 UPDATE sessions
 SET parent_session_id = NULL

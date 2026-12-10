@@ -2524,33 +2524,41 @@ impl BotRuntime {
     ) -> anyhow::Result<Self> {
         let (event_tx, _) = broadcast::channel::<BotHostEvent>(BOT_EVENT_CHANNEL_CAPACITY);
 
+        let read_pool = conversations.deployment.db().read_pool().clone();
         let homes = Arc::new(
             FsBotHomeService::new(pool.clone(), bots_root.clone())
+                .with_read_pool(read_pool.clone())
                 .with_event_sender(event_tx.clone()),
         );
-        let items = Arc::new(SqliteBotItemService::with_event_sender(
-            pool.clone(),
-            event_tx.clone(),
-        ));
+        let items = Arc::new(
+            SqliteBotItemService::with_event_sender(pool.clone(), event_tx.clone())
+                .with_read_pool(read_pool.clone()),
+        );
         let workers = Arc::new(DefaultBotWorkerOrchestrator::new(items.clone(), adapter));
-        let memory = Arc::new(DefaultBotMemoryService::with_rule_based_model(pool.clone()));
-        let connectors = Arc::new(DefaultBotConnectorService::with_event_sender(
-            pool.clone(),
-            vault.clone(),
-            event_tx.clone(),
-        ));
+        let memory = Arc::new(
+            DefaultBotMemoryService::with_rule_based_model(pool.clone())
+                .with_read_pool(read_pool.clone()),
+        );
+        let connectors = Arc::new(
+            DefaultBotConnectorService::with_event_sender(
+                pool.clone(),
+                vault.clone(),
+                event_tx.clone(),
+            )
+            .with_read_pool(read_pool.clone()),
+        );
         let connector_oauth = Arc::new(ConnectorOAuthManager::new(connectors.clone()));
         let groups = Arc::new(
             DefaultGroupSpaceV2Service::with_groups_root(pool.clone(), groups_root.clone())
+                .with_read_pool(read_pool.clone())
                 .with_event_broadcaster(event_tx.clone()),
         );
         let migration_config =
             BotV2MigrationConfig::new(legacy_spaces_root, bots_root.clone(), groups_root.clone());
-        let migrator = Arc::new(DefaultBotV2Migrator::new(
-            pool.clone(),
-            vault.clone(),
-            migration_config,
-        ));
+        let migrator = Arc::new(
+            DefaultBotV2Migrator::new(pool.clone(), vault.clone(), migration_config)
+                .with_read_pool(read_pool),
+        );
         let relay_state = BotMcpRelayState::new(
             connectors.clone() as Arc<dyn BotConnectorService>,
             pool.clone(),
@@ -9049,16 +9057,21 @@ async fn handle_worker_rate_limit_event(
         .unwrap_or("agent");
     let reason = format!("usage limit reached on `{engine_id}`");
 
-    if let Err(error) = workers
+    match workers
         .handle_usage_limit_pause(&worker.id, &reset_at, Some(&reason))
         .await
     {
-        tracing::warn!(
-            worker_run_id = %worker.id,
-            conversation_id = %conv_id,
-            %error,
-            "failed to pause bot worker on usage limit event"
-        );
+        Ok(_) => {
+            pulse::notify_pulse_temporal();
+        }
+        Err(error) => {
+            tracing::warn!(
+                worker_run_id = %worker.id,
+                conversation_id = %conv_id,
+                %error,
+                "failed to pause bot worker on usage limit event"
+            );
+        }
     }
 }
 

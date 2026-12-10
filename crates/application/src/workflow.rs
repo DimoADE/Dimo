@@ -314,7 +314,10 @@ pub struct WorkflowAgentDispatcher {
 
 impl WorkflowAgentDispatcher {
     pub fn new(context: ConversationContext) -> Self {
-        let store = WorkflowStore::new(context.deployment.db().pool.clone());
+        let store = WorkflowStore::with_pools(
+            context.deployment.db().read_pool().clone(),
+            context.deployment.db().write_pool().clone(),
+        );
         Self {
             core: WorkflowCore::new(store.clone()),
             store,
@@ -536,7 +539,7 @@ impl WorkflowAgentDispatcher {
 
     async fn has_active_runs(&self) -> Result<bool, ApplicationError> {
         let active =
-            db::workflow_queries::workflow_has_active_runs(&self.context.deployment.db().pool)
+            db::workflow_queries::workflow_has_active_runs(self.context.deployment.db().read_pool())
                 .await
                 .map_err(|error| ApplicationError::internal(error.to_string()))?;
         Ok(active)

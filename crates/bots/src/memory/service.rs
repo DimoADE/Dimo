@@ -42,14 +42,26 @@ pub const DEFAULT_LOOK_AROUND_SCHEDULE: &str = "0 */6 * * *";
 /// Default SQLite + Bot Home implementation of `BotMemoryService`.
 #[derive(Clone)]
 pub struct DefaultBotMemoryService {
+    #[allow(dead_code)]
     pool: SqlitePool,
+    read_pool: SqlitePool,
     runner: MemoryTidyUpRunner,
 }
 
 impl DefaultBotMemoryService {
     pub fn new(pool: SqlitePool, model: Arc<dyn ToolFreeMemoryTidyModel>) -> Self {
         let runner = MemoryTidyUpRunner::new(pool.clone(), model);
-        Self { pool, runner }
+        Self {
+            read_pool: pool.clone(),
+            pool,
+            runner,
+        }
+    }
+
+    pub fn with_read_pool(mut self, read_pool: SqlitePool) -> Self {
+        self.runner = self.runner.with_read_pool(read_pool.clone());
+        self.read_pool = read_pool;
+        self
     }
 
     pub fn with_default_model(pool: SqlitePool) -> Self {
@@ -104,7 +116,7 @@ impl DefaultBotMemoryService {
     }
 
     async fn resolve_bot_home(&self, bot_id: &str) -> BotResult<PathBuf> {
-        let bot = BotDb::get_by_id(&self.pool, bot_id)
+        let bot = BotDb::get_by_id(&self.read_pool, bot_id)
             .await?
             .ok_or_else(|| BotError::NotFound(format!("bot `{bot_id}`")))?;
         Ok(PathBuf::from(bot.home_path))
@@ -115,7 +127,8 @@ impl DefaultBotMemoryService {
         bot_id: &str,
         max_turns: usize,
     ) -> Vec<ConversationTurnSnippet> {
-        let Some(conv_uuid) = resolve_active_coordinator_conversation_id(&self.pool, bot_id).await
+        let Some(conv_uuid) =
+            resolve_active_coordinator_conversation_id(&self.read_pool, bot_id).await
         else {
             return Vec::new();
         };
@@ -130,7 +143,7 @@ impl DefaultBotMemoryService {
         )
         .bind(conv_uuid)
         .bind(fetch_limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await
         {
             Ok(rows) => rows,
@@ -292,7 +305,7 @@ impl BotMemoryService for DefaultBotMemoryService {
     ) -> BotResult<Vec<MemoryTidyRunRecord>> {
         let _ = self.resolve_bot_home(bot_id).await?;
         let limit_i64 = i64::try_from(limit.max(1)).unwrap_or(200);
-        let rows = MemoryTidyRunDb::list_by_bot(&self.pool, bot_id, limit_i64).await?;
+        let rows = MemoryTidyRunDb::list_by_bot(&self.read_pool, bot_id, limit_i64).await?;
         Ok(rows)
     }
 

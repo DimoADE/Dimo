@@ -153,28 +153,29 @@ pub fn is_sqlite_full_error(err: &sqlx::Error) -> bool {
     text.contains("database or disk is full") || text.contains("sqlite_full")
 }
 
-/// Returns `true` if `err` represents SQLite corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB`).
+/// Returns `true` if `err` represents whole-database SQLite corruption
+/// (`SQLITE_CORRUPT` 11, `SQLITE_NOTADB` 26, or `SQLITE_CORRUPT_SEQUENCE`/`SQLITE_CORRUPT_INDEX`
+/// 523/779).
+///
+/// Generic `SQLITE_ERROR` (1) (such as `"malformed database schema"` from a missing/broken
+/// virtual table or syntax/DDL error) and rebuildable `SQLITE_CORRUPT_VTAB` (267) return `false`
+/// so whole-database quarantine is never triggered on recoverable schema or FTS5 errors.
 pub fn is_sqlite_corrupt_error(err: &sqlx::Error) -> bool {
     if let Some(db_err) = err.as_database_error() {
-        if let Some(code) = db_err.code()
-            && matches!(code.as_ref(), "11" | "26" | "267" | "523" | "779")
-        {
-            return true;
+        if let Some(code) = db_err.code() {
+            return matches!(code.as_ref(), "11" | "26" | "523" | "779");
         }
         let msg = db_err.message().to_ascii_lowercase();
-        if msg.contains("database disk image is malformed")
+        return msg.contains("database disk image is malformed")
             || msg.contains("file is not a database")
-            || msg.contains("malformed database schema")
             || msg.contains("sqlite_corrupt")
-            || msg.contains("sqlite_notadb")
-        {
-            return true;
-        }
+            || msg.contains("sqlite_notadb");
     }
     let text = err.to_string().to_ascii_lowercase();
     text.contains("database disk image is malformed")
         || text.contains("file is not a database")
-        || text.contains("malformed database schema")
+        || text.contains("sqlite_corrupt")
+        || text.contains("sqlite_notadb")
 }
 
 fn move_file_safely(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -985,12 +986,29 @@ mod tests {
         sqlx::query("INSERT INTO sessions (id, workspace_id, task_id, parent_session_id, active_agent_binding_id, name, status) VALUES (?, ?, ?, ?, ?, 'KeepSession', 'todo')")
             .bind(session_id)
             .bind(ws_id)
-            .bind(task_id)
+            .bind(orphan_id)
             .bind(orphan_id)
             .bind(orphan_id)
             .execute(&pool)
             .await
             .expect("insert session with orphan refs");
+
+        // Also seed a workspace whose project_id is orphaned AND whose task points to a missing project.
+        let orphan_task_id = uuid::Uuid::new_v4();
+        let orphan_ws_id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO tasks (id, project_id, title) VALUES (?, ?, 'OrphanProjectTask')")
+            .bind(orphan_task_id)
+            .bind(orphan_id)
+            .execute(&pool)
+            .await
+            .expect("insert task with orphan project");
+        sqlx::query("INSERT INTO workspaces (id, project_id, task_id, branch, use_worktree) VALUES (?, ?, ?, 'main', 0)")
+            .bind(orphan_ws_id)
+            .bind(orphan_id)
+            .bind(orphan_task_id)
+            .execute(&pool)
+            .await
+            .expect("insert workspace with orphan project via orphan task");
 
         crate::run_migrations(&pool)
             .await
@@ -1007,15 +1025,43 @@ mod tests {
             "existing session row must be preserved"
         );
 
-        let (parent_s, active_b): (Option<uuid::Uuid>, Option<uuid::Uuid>) = sqlx::query_as(
-            "SELECT parent_session_id, active_agent_binding_id FROM sessions WHERE id = ?",
+        let (healed_task_id, parent_s, active_b): (
+            Option<uuid::Uuid>,
+            Option<uuid::Uuid>,
+            Option<uuid::Uuid>,
+        ) = sqlx::query_as(
+            "SELECT task_id, parent_session_id, active_agent_binding_id FROM sessions WHERE id = ?",
         )
         .bind(session_id)
         .fetch_one(&pool)
         .await
         .expect("read healed session");
+        assert_eq!(healed_task_id, None);
         assert_eq!(parent_s, None);
         assert_eq!(active_b, None);
+
+        let healed_ws_project: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM workspaces WHERE id = ?")
+                .bind(orphan_ws_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read healed workspace project_id");
+        assert_eq!(
+            healed_ws_project, None,
+            "workspace project_id must be NULL when task.project_id is also orphaned"
+        );
+
+        // Remove the synthetic orphan-project task + workspace before checking whole-DB FK integrity.
+        sqlx::query("DELETE FROM workspaces WHERE id = ?")
+            .bind(orphan_ws_id)
+            .execute(&pool)
+            .await
+            .expect("cleanup orphan ws");
+        sqlx::query("DELETE FROM tasks WHERE id = ?")
+            .bind(orphan_task_id)
+            .execute(&pool)
+            .await
+            .expect("cleanup orphan task");
 
         let violations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_foreign_key_check")
             .fetch_one(&pool)
@@ -1288,5 +1334,149 @@ mod tests {
 
         fresh.close_reader().await;
         fresh.write_pool().close().await;
+    }
+
+    #[derive(Debug)]
+    struct MockDbErr {
+        code: Option<&'static str>,
+        message: &'static str,
+    }
+
+    impl std::fmt::Display for MockDbErr {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.message)
+        }
+    }
+
+    impl std::error::Error for MockDbErr {}
+
+    impl sqlx::error::DatabaseError for MockDbErr {
+        fn message(&self) -> &str {
+            self.message
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            self.code.map(std::borrow::Cow::Borrowed)
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn is_sqlite_corrupt_error_requires_real_corrupt_codes_and_rejects_schema_or_vtab_errors() {
+        let schema_err = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("1"),
+            message: "malformed database schema (conversation_fts)",
+        }));
+        assert!(
+            !is_sqlite_corrupt_error(&schema_err),
+            "SQLITE_ERROR (1) malformed database schema must NOT trigger whole-DB quarantine"
+        );
+
+        let vtab_err = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("267"),
+            message: "database disk image is malformed (SQLITE_CORRUPT_VTAB)",
+        }));
+        assert!(
+            !is_sqlite_corrupt_error(&vtab_err),
+            "rebuildable SQLITE_CORRUPT_VTAB (267) must NOT trigger whole-DB quarantine"
+        );
+
+        let corrupt = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("11"),
+            message: "database disk image is malformed",
+        }));
+        assert!(is_sqlite_corrupt_error(&corrupt));
+
+        let notadb = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("26"),
+            message: "file is not a database",
+        }));
+        assert!(is_sqlite_corrupt_error(&notadb));
+
+        let corrupt_seq = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("523"),
+            message: "SQLITE_CORRUPT_SEQUENCE",
+        }));
+        assert!(is_sqlite_corrupt_error(&corrupt_seq));
+
+        let corrupt_idx = sqlx::Error::Database(Box::new(MockDbErr {
+            code: Some("779"),
+            message: "SQLITE_CORRUPT_INDEX",
+        }));
+        assert!(is_sqlite_corrupt_error(&corrupt_idx));
+    }
+
+    #[tokio::test]
+    async fn runtime_sqlite_full_trips_circuit_breaker_and_blocks_begin_immediate_tx() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DBService::new_at(dir.path())
+            .await
+            .expect("open disk DBService");
+        assert!(!db.writer().is_disk_full());
+
+        sqlx::query("CREATE TABLE IF NOT EXISTS _disk_full_test (payload BLOB NOT NULL)")
+            .execute(db.write_pool())
+            .await
+            .expect("create scratch table");
+        let current_pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .fetch_one(db.write_pool())
+            .await
+            .expect("page_count");
+        // Cap max_page_count tightly above current_pages so a large insert hits real SQLITE_FULL (13).
+        let cap_sql = format!("PRAGMA max_page_count = {}", current_pages + 2);
+        sqlx::query(&cap_sql)
+            .execute(db.write_pool())
+            .await
+            .expect("set max_page_count");
+
+        let err = crate::run_immediate_tx(db.write_pool(), |tx| {
+            Box::pin(async move {
+                sqlx::query("INSERT INTO _disk_full_test(payload) VALUES (zeroblob(1048576))")
+                    .execute(&mut **tx)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .await
+        .expect_err("oversized insert inside run_immediate_tx must fail with SQLITE_FULL");
+        assert!(is_sqlite_full_error(&err), "got {err}");
+
+        assert!(
+            db.writer().is_disk_full(),
+            "runtime SQLITE_FULL must trip WriteCircuitBreaker"
+        );
+
+        let blocked = crate::begin_immediate_tx(db.write_pool())
+            .await
+            .expect_err("begin_immediate_tx must reject writes while circuit-breaker is open");
+        assert!(is_sqlite_full_error(&blocked));
+
+        // WritePool::acquire must also reject while circuit-breaker is open.
+        let writer_blocked = db
+            .writer()
+            .acquire()
+            .await
+            .expect_err("WritePool::acquire must reject while circuit-breaker is open");
+        assert!(is_sqlite_full_error(&writer_blocked));
+
+        // ReadPool must stay operational while write circuit-breaker is open.
+        let ok: i64 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(db.read_pool())
+            .await
+            .expect("ReadPool must stay operational when disk full");
+        assert_eq!(ok, 1);
+
+        db.close_reader().await;
+        db.write_pool().close().await;
     }
 }

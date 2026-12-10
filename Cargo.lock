@@ -5585,6 +5585,7 @@ version = "0.5.5"
 dependencies = [
  "api-types",
  "chrono",
+ "db",
  "regex",
  "serde",
  "serde_json",

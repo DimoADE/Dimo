@@ -22,6 +22,9 @@ static PULSE_SCHEMA_DDL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
 
 static PULSE_OUTBOX_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
+static PULSE_TEMPORAL_WAKE: LazyLock<tokio::sync::Notify> =
+    LazyLock::new(tokio::sync::Notify::new);
+
 /// Shared wakeup handle notified whenever a new row is inserted into `pulse_outbox`.
 pub fn pulse_outbox_wake() -> &'static tokio::sync::Notify {
     &PULSE_OUTBOX_WAKE
@@ -30,6 +33,17 @@ pub fn pulse_outbox_wake() -> &'static tokio::sync::Notify {
 /// Wakes any background outbox delivery worker waiting on `pulse_outbox_wake()`.
 pub fn notify_pulse_outbox() {
     PULSE_OUTBOX_WAKE.notify_waiters();
+}
+
+/// Shared wakeup handle notified whenever a temporal Pulse rule, workflow wait timeout,
+/// user-interaction SLA deadline, or usage-limit pause changes.
+pub fn pulse_temporal_wake() -> &'static tokio::sync::Notify {
+    &PULSE_TEMPORAL_WAKE
+}
+
+/// Wakes any background Pulse temporal scheduler sleeping until the next due deadline.
+pub fn notify_pulse_temporal() {
+    PULSE_TEMPORAL_WAKE.notify_waiters();
 }
 
 /// Applies the Pulse SQLite schema once per database, avoiding repeated multi-statement DDL locks.

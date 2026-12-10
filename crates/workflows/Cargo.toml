@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 api-types = { path = "../api-types" }
+db = { path = "../db" }
 chrono = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

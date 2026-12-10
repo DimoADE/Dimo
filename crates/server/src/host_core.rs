@@ -339,7 +339,7 @@ pub(crate) fn host_application_core_with_outbox_policy(
         automation,
         automation_ownership: automation_ownership.clone(),
         pulse_engine: Arc::new(
-            pulse::PulseEngine::new(pool.clone())
+            pulse::PulseEngine::with_pools(deployment.db().read_pool().clone(), pool.clone())
                 .with_engine_active(automation_ownership.current()),
         ),
         conversations: conversations.clone(),

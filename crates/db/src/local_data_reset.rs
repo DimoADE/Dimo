@@ -168,6 +168,8 @@ fn is_corrupt_fts5_error(error: &sqlx::Error) -> bool {
         || message.contains("no such table:")
 }
 
+const FTS5_SHADOW_SUFFIXES: [&str; 5] = ["_data", "_idx", "_content", "_docsize", "_config"];
+
 async fn excise_virtual_tables(
     connection: &mut SqliteConnection,
     virtual_tables: &[(String, String)],
@@ -183,12 +185,22 @@ async fn excise_virtual_tables(
         if removed.is_err() {
             break;
         }
+        let shadow_data = format!("{table_name}_data");
+        let shadow_idx = format!("{table_name}_idx");
+        let shadow_content = format!("{table_name}_content");
+        let shadow_docsize = format!("{table_name}_docsize");
+        let shadow_config = format!("{table_name}_config");
         removed = sqlx::query(
             "DELETE FROM sqlite_master \
-             WHERE name = ?1 OR tbl_name = ?1 OR name GLOB ?2 OR tbl_name GLOB ?2",
+             WHERE name IN (?1, ?2, ?3, ?4, ?5, ?6) \
+                OR tbl_name IN (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .bind(table_name)
-        .bind(shadow_glob(table_name))
+        .bind(&shadow_data)
+        .bind(&shadow_idx)
+        .bind(&shadow_content)
+        .bind(&shadow_docsize)
+        .bind(&shadow_config)
         .execute(&mut *connection)
         .await
         .map(|_| ());
@@ -202,30 +214,12 @@ async fn excise_virtual_tables(
 }
 
 fn is_virtual_or_shadow(name: &str, virtual_tables: &[(String, String)]) -> bool {
-    const SUFFIXES: [&str; 5] = ["_data", "_idx", "_content", "_docsize", "_config"];
     virtual_tables.iter().any(|(virtual_name, _)| {
         name == virtual_name
-            || SUFFIXES
+            || FTS5_SHADOW_SUFFIXES
                 .iter()
                 .any(|suffix| name == format!("{virtual_name}{suffix}"))
     })
-}
-
-/// `LIKE` treats `_` as a wildcard. Shadow tables are `{name}_data` and the
-/// other FTS5 suffixes, so match them with a `GLOB` instead.
-fn shadow_glob(table_name: &str) -> String {
-    let mut pattern = String::new();
-    for character in table_name.chars() {
-        if matches!(character, '*' | '?' | '[' | ']') {
-            pattern.push('[');
-            pattern.push(character);
-            pattern.push(']');
-        } else {
-            pattern.push(character);
-        }
-    }
-    pattern.push_str("_*");
-    pattern
 }
 
 async fn reload_idle_schemas(pool: &SqlitePool) {
@@ -249,7 +243,9 @@ mod tests {
         sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     };
 
-    use super::{clear_local_database_rows, reset_local_database};
+    use super::{
+        clear_local_database_rows, repair_corrupt_fts_virtual_tables, reset_local_database,
+    };
 
     async fn reopen(temp: &tempfile::TempDir) -> SqlitePool {
         SqlitePoolOptions::new()
@@ -395,5 +391,78 @@ mod tests {
             .map(|kind| kind.as_str().to_string())
             .collect();
         assert_eq!(agent_ids, expected);
+    }
+
+    #[tokio::test]
+    async fn repair_and_clear_preserve_conversation_fts_rowids_table() {
+        let (temp, pool) = seeded_pool().await;
+        sqlx::query(
+            "CREATE TABLE conversation_fts_rowids (
+                conversation_id TEXT NOT NULL,
+                row_id TEXT NOT NULL,
+                fts_rowid INTEGER NOT NULL,
+                PRIMARY KEY (conversation_id, row_id)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO conversation_fts_rowids(conversation_id, row_id, fts_rowid)
+             VALUES ('conv-1', 'row-1', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Corrupt FTS5 shadow tables so both repair_corrupt_fts_virtual_tables and
+        // clear_local_database_rows must execute `excise_virtual_tables`.
+        for suffix in ["_data", "_idx", "_content", "_docsize", "_config"] {
+            let stmt = format!("DELETE FROM \"conversation_fts{suffix}\"");
+            sqlx::query(&stmt).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+        let pool = reopen(&temp).await;
+
+        let repaired = repair_corrupt_fts_virtual_tables(&pool).await.unwrap();
+        assert_eq!(repaired, vec!["conversation_fts".to_string()]);
+
+        let rowids_table_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name = 'conversation_fts_rowids'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rowids_table_exists, 1,
+            "repair_corrupt_fts_virtual_tables must NOT drop conversation_fts_rowids"
+        );
+        let surviving_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts_rowids")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(surviving_rows, 1);
+
+        // Local data clear must also preserve the conversation_fts_rowids schema (emptying rows only).
+        clear_local_database_rows(&pool).await.unwrap();
+        assert_database_was_cleared(&pool).await;
+        let rowids_after_clear: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name = 'conversation_fts_rowids'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rowids_after_clear, 1,
+            "clear_local_database_rows must preserve conversation_fts_rowids table schema"
+        );
+        let cleared_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_fts_rowids")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cleared_rows, 0);
     }
 }
