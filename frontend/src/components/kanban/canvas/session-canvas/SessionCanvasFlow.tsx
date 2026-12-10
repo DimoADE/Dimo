@@ -1,10 +1,18 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ConnectionMode,
   Panel,
   ReactFlow,
   SelectionMode,
   useReactFlow,
+  type Node,
+  type Viewport,
 } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 import { ProductContextMenu } from '@/components/context-menu/ProductContextMenu';
@@ -25,12 +33,15 @@ import {
   canGroupSelection,
   groupSelection,
   isGroupNode,
+  worldRect,
 } from '../canvasGrouping';
 import {
   BOARD_DOT_GAP,
-  canvasHasLiveSurfaces,
   CANVAS_MAX_ZOOM,
   CANVAS_MIN_ZOOM,
+  isPanelCanvasNode,
+  parseCanvasNodeId,
+  type SessionCanvasNode,
 } from '../canvasModel';
 import {
   SessionCanvasViewProvider,
@@ -67,6 +78,131 @@ import { useCanvasNodeActions } from './useCanvasNodeActions';
 import { useCanvasSessionSync } from './useCanvasSessionSync';
 import { useCanvasViewportPan } from './useCanvasViewportPan';
 import { useCanvasWorkspaceState } from './useCanvasWorkspaceState';
+
+export const CANVAS_OFFSCREEN_CULL_MARGIN_PX = 320;
+const VIEWPORT_UPDATE_QUANTUM_PX = 48;
+
+export function isLiveCanvasNode(
+  node: SessionCanvasNode,
+  runningSessionIds: ReadonlySet<string>
+): boolean {
+  if (node.kind === 'group') {
+    return false;
+  }
+  if (node.sessionId && runningSessionIds.has(node.sessionId)) {
+    return true;
+  }
+  if (node.expanded && isPanelCanvasNode(node)) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldUseReactFlowOnlyVisible(
+  nodes: readonly SessionCanvasNode[],
+  runningSessionIds: ReadonlySet<string>
+): boolean {
+  if (nodes.length <= CANVAS_VIRTUALIZATION_NODE_THRESHOLD) {
+    return false;
+  }
+  return !nodes.some((node) => isLiveCanvasNode(node, runningSessionIds));
+}
+
+export interface CullOffscreenNodesInput {
+  flowNodes: Node[];
+  layoutNodes: readonly SessionCanvasNode[];
+  runningSessionIds: ReadonlySet<string>;
+  selectedIds: ReadonlySet<string>;
+  viewport: Viewport | null;
+  surfaceSize: { width: number; height: number };
+  marginPx?: number;
+  dragActive?: boolean;
+}
+
+/**
+ * Virtualizes off-screen non-live (idle/completed) canvas cards while keeping
+ * every live/running/streaming session card and expanded interactive panel
+ * mounted so streaming output and PTY/WebView state are never interrupted.
+ */
+export function cullOffscreenNonLiveFlowNodes({
+  flowNodes,
+  layoutNodes,
+  runningSessionIds,
+  selectedIds,
+  viewport,
+  surfaceSize,
+  marginPx = CANVAS_OFFSCREEN_CULL_MARGIN_PX,
+  dragActive = false,
+}: CullOffscreenNodesInput): Node[] {
+  if (
+    dragActive ||
+    !viewport ||
+    !(viewport.zoom > 0) ||
+    !(surfaceSize.width > 0) ||
+    !(surfaceSize.height > 0) ||
+    flowNodes.length === 0
+  ) {
+    return flowNodes;
+  }
+
+  const minX = (-viewport.x - marginPx) / viewport.zoom;
+  const minY = (-viewport.y - marginPx) / viewport.zoom;
+  const maxX = (surfaceSize.width - viewport.x + marginPx) / viewport.zoom;
+  const maxY = (surfaceSize.height - viewport.y + marginPx) / viewport.zoom;
+
+  const intersects = (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) =>
+    rect.x + rect.width >= minX &&
+    rect.x <= maxX &&
+    rect.y + rect.height >= minY &&
+    rect.y <= maxY;
+
+  const keptIds = new Set<string>();
+  const keptParentGroupIds = new Set<string>();
+
+  for (const model of layoutNodes) {
+    if (isGroupNode(model)) {
+      continue;
+    }
+    const keep =
+      isLiveCanvasNode(model, runningSessionIds) ||
+      selectedIds.has(model.id) ||
+      intersects(worldRect(layoutNodes, model));
+    if (keep) {
+      keptIds.add(model.id);
+      if (model.parentId && !model.expanded) {
+        keptParentGroupIds.add(model.parentId);
+      }
+    }
+  }
+
+  for (const model of layoutNodes) {
+    if (!isGroupNode(model)) {
+      continue;
+    }
+    if (
+      selectedIds.has(model.id) ||
+      keptParentGroupIds.has(model.id) ||
+      intersects(worldRect(layoutNodes, model))
+    ) {
+      keptIds.add(model.id);
+    }
+  }
+
+  const filtered = flowNodes.filter((node) => {
+    const instanceId = parseCanvasNodeId(node.id);
+    if (!instanceId) {
+      return true;
+    }
+    return keptIds.has(instanceId);
+  });
+
+  return filtered.length === flowNodes.length ? flowNodes : filtered;
+}
 
 export function SessionCanvasFlow({
   projectId,
@@ -300,11 +436,115 @@ export function SessionCanvasFlow({
     ]
   );
 
+  const [surfaceSize, setSurfaceSize] = useState<{
+    width: number;
+    height: number;
+  }>({ width: 0, height: 0 });
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) {
+      return undefined;
+    }
+    const measure = () => {
+      const rect = surface.getBoundingClientRect();
+      const width = Math.max(0, Math.round(rect.width));
+      const height = Math.max(0, Math.round(rect.height));
+      setSurfaceSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(surface);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const [viewportState, setViewportState] = useState<Viewport | null>(
+    () => workspace.documentState.viewport ?? null
+  );
+  const lastAppliedViewportRef = useRef<Viewport | null>(viewportState);
+  lastAppliedViewportRef.current = viewportState;
+
+  useLayoutEffect(() => {
+    if (workspace.documentState.viewport) {
+      setViewportState(workspace.documentState.viewport);
+    }
+  }, [workspace.documentState.viewport]);
+
+  const handleFlowInit = useCallback(
+    (instance: { getZoom: () => number; getViewport?: () => Viewport }) => {
+      viewportPan.handleFlowInit(instance);
+      const next =
+        typeof instance.getViewport === 'function'
+          ? instance.getViewport()
+          : getViewport();
+      setViewportState(next);
+    },
+    [getViewport, viewportPan]
+  );
+
+  const handleFlowMove = useCallback(
+    (event: unknown, viewport: Viewport) => {
+      viewportPan.handleMove(event, viewport);
+      const prev = lastAppliedViewportRef.current;
+      if (
+        !prev ||
+        Math.abs(prev.x - viewport.x) >= VIEWPORT_UPDATE_QUANTUM_PX ||
+        Math.abs(prev.y - viewport.y) >= VIEWPORT_UPDATE_QUANTUM_PX ||
+        Math.abs(prev.zoom - viewport.zoom) >= 0.05
+      ) {
+        setViewportState(viewport);
+      }
+    },
+    [viewportPan]
+  );
+
+  const handleFlowMoveEnd = useCallback(
+    (event: unknown, viewport: Viewport) => {
+      viewportPan.handleMoveEnd(event, viewport);
+      setViewportState(viewport);
+    },
+    [viewportPan]
+  );
+
   const empty = sessionSync.nodes.length === 0;
-  const onlyRenderVisibleElements =
-    !canvasHasLiveSurfaces(sessionSync.nodes) &&
-    sessionSync.nodes.length > CANVAS_VIRTUALIZATION_NODE_THRESHOLD;
-  onlyRenderVisibleRef.current = onlyRenderVisibleElements;
+  const onlyRenderVisibleElements = shouldUseReactFlowOnlyVisible(
+    sessionSync.nodes,
+    sessionSync.runningSessionIds
+  );
+  const effectiveViewport =
+    viewportState ??
+    (surfaceSize.width > 0 && surfaceSize.height > 0 ? getViewport() : null);
+  const renderedFlowNodes = useMemo(
+    () =>
+      cullOffscreenNonLiveFlowNodes({
+        flowNodes: drag.flowNodes,
+        layoutNodes: drag.layoutNodes,
+        runningSessionIds: sessionSync.runningSessionIds,
+        selectedIds,
+        viewport: effectiveViewport,
+        surfaceSize,
+        dragActive: drag.isDragActive(),
+      }),
+    [
+      drag,
+      effectiveViewport,
+      selectedIds,
+      sessionSync.runningSessionIds,
+      surfaceSize,
+    ]
+  );
+  onlyRenderVisibleRef.current =
+    onlyRenderVisibleElements ||
+    renderedFlowNodes.length < drag.flowNodes.length;
 
   const selectedNodes = sessionSync.nodes.filter((node) =>
     selectedIds.has(node.id)
@@ -379,7 +619,7 @@ export function SessionCanvasFlow({
       >
         <div className="h-full w-full" data-context-menu-zone="forbidden">
           <ReactFlow
-            nodes={drag.flowNodes}
+            nodes={renderedFlowNodes}
             edges={EMPTY_FLOW_EDGES}
             nodeTypes={NODE_TYPES}
             nodesConnectable={false}
@@ -396,9 +636,9 @@ export function SessionCanvasFlow({
             onPaneContextMenu={drag.preventFlowContextMenu}
             onNodeContextMenu={drag.preventFlowContextMenu}
             onSelectionContextMenu={drag.preventFlowContextMenu}
-            onMove={viewportPan.handleMove}
-            onMoveEnd={viewportPan.handleMoveEnd}
-            onInit={viewportPan.handleFlowInit}
+            onMove={handleFlowMove}
+            onMoveEnd={handleFlowMoveEnd}
+            onInit={handleFlowInit}
             fitView={workspace.documentState.viewport == null}
             fitViewOptions={CANVAS_FIT_VIEW_OPTIONS}
             defaultViewport={workspace.documentState.viewport ?? undefined}

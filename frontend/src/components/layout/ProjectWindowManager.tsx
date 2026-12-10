@@ -31,6 +31,7 @@ import { useWindowProjectsStore } from '@/stores/useWindowProjectsStore';
 import { useStopToastSuppression } from '@/stores/useTaskDetailsUiStore';
 import { useOpenProjectSession } from '@/hooks/useOpenProjectSession';
 import { deliverDesktopNotification } from './sessionCompletionNotification';
+import { useProjectSummariesStream } from './useProjectSummariesStream';
 
 function getSessionStatusLabel(
   session: KanbanProjectSessionRecord,
@@ -628,16 +629,85 @@ export function ProjectWindowManager() {
     trackedProjectIds,
   ]);
 
+  const setProjectSnapshot = useWindowProjectsStore(
+    (state) => state.setProjectSnapshot
+  );
+  const markProjectAlertRead = useWindowProjectsStore(
+    (state) => state.markProjectAlertRead
+  );
+  const activeProjectAlert = useWindowProjectsStore((state) =>
+    projectId ? state.projectAlerts[projectId] : undefined
+  );
+
+  const shouldSubscribeAggregated =
+    shouldManageProjectWindows && effectiveTrackedProjectIds.length > 0;
+  const {
+    summariesByProjectId,
+    isLoading: isSummariesLoading,
+    isSupported: isAggregatedSummariesSupported,
+  } = useProjectSummariesStream(shouldSubscribeAggregated);
+
+  useEffect(() => {
+    if (
+      !shouldSubscribeAggregated ||
+      !isAggregatedSummariesSupported ||
+      isSummariesLoading
+    ) {
+      return;
+    }
+
+    const currentSnapshots = useWindowProjectsStore.getState().projectSnapshots;
+    for (const trackedProjectId of effectiveTrackedProjectIds) {
+      const summary = summariesByProjectId[trackedProjectId];
+      const previous = currentSnapshots[trackedProjectId];
+      setProjectSnapshot(trackedProjectId, {
+        isLoading: false,
+        hasRunning: (summary?.runningCount ?? 0) > 0,
+        runningCount: summary?.runningCount ?? 0,
+        hasError: (summary?.errorCount ?? 0) > 0,
+        hasSessions: summary?.hasSessions ?? false,
+        recentSessions: previous?.recentSessions ?? [],
+      });
+    }
+  }, [
+    effectiveTrackedProjectIds,
+    isAggregatedSummariesSupported,
+    isSummariesLoading,
+    setProjectSnapshot,
+    shouldSubscribeAggregated,
+    summariesByProjectId,
+  ]);
+
+  useEffect(() => {
+    if (
+      isAggregatedSummariesSupported &&
+      projectId &&
+      activeProjectAlert?.unread
+    ) {
+      markProjectAlertRead(projectId);
+      void attemptsApi.markSeen(activeProjectAlert.workspaceId).catch(() => {
+        // Ignore passive sync failures.
+      });
+    }
+  }, [
+    activeProjectAlert,
+    isAggregatedSummariesSupported,
+    markProjectAlertRead,
+    projectId,
+  ]);
+
   return (
     <>
       <ProjectNotificationBridge />
-      {effectiveTrackedProjectIds.map((trackedProjectId) => (
-        <ProjectActivityTracker
-          key={trackedProjectId}
-          projectId={trackedProjectId}
-          isActive={trackedProjectId === projectId}
-        />
-      ))}
+      {!isAggregatedSummariesSupported
+        ? effectiveTrackedProjectIds.map((trackedProjectId) => (
+            <ProjectActivityTracker
+              key={trackedProjectId}
+              projectId={trackedProjectId}
+              isActive={trackedProjectId === projectId}
+            />
+          ))
+        : null}
     </>
   );
 }

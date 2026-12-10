@@ -1,11 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Moon, Pin, PinOff } from 'lucide-react';
 import { getDesktopShell } from '@/lib/desktopShell';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
+import {
+  AUDIBLE_RECHECK_INTERVAL_MS,
+  CANVAS_HIBERNATE_DELAY_MS,
+  computeNextHibernateDelayMs,
+  DOCKVIEW_HIBERNATE_IDLE_MS,
+  HIBERNATE_INTERACTION_GRACE_MS,
+  isWebviewRuntimeAudible,
+} from './browserTabHibernation';
 import {
   acquireElectronBrowserSurface,
   registerElectronBrowserCallbacks,
   registerElectronBrowserTab,
+  setElectronBrowserTabAudible,
+  setElectronBrowserTabKeepAwake,
   subscribeCanvasBrowserViewportChange,
+  touchElectronBrowserTabActive,
   updateElectronBrowserTab,
   useElectronBrowserSurfaceStore,
   type ElectronBrowserSurfaceLease,
@@ -21,9 +33,13 @@ import {
   electronPartitionForProfile,
 } from './HostedElectronBrowserWebview';
 
-export { electronPartitionForProfile };
+export {
+  CANVAS_HIBERNATE_DELAY_MS,
+  DOCKVIEW_HIBERNATE_IDLE_MS,
+  HIBERNATE_INTERACTION_GRACE_MS,
+  electronPartitionForProfile,
+};
 
-export const CANVAS_HIBERNATE_DELAY_MS = 60_000;
 const CANVAS_HIBERNATE_VIEWPORT_MARGIN_PX = 120;
 const DOCKVIEW_CLIP_SELECTOR =
   '.dv-content-container, .dv-groupview, .workspace-stage-host';
@@ -41,12 +57,17 @@ export interface ElectronBrowserWebviewProps {
   profileId: string;
   surfaceHost: BrowserSurfaceHost;
   panelVisible: boolean;
+  title?: string;
+  favicon?: string;
   canHibernate?: boolean;
+  keepAwake?: boolean;
   hibernateDelayMs?: number;
+  interactionGraceMs?: number;
   surfaceZIndex?: number | null;
   backgroundColor?: string;
   onHistoryAvailabilityChange?: (canGoBack: boolean) => void;
   onSurfacePointerDown?: () => void;
+  onKeepAwakeChange?: (keepAwake: boolean) => void;
 }
 
 function resolveStageClipRect(
@@ -114,16 +135,31 @@ export function ElectronBrowserWebview({
   profileId,
   surfaceHost,
   panelVisible,
+  title,
+  favicon,
   canHibernate = true,
-  hibernateDelayMs = CANVAS_HIBERNATE_DELAY_MS,
+  keepAwake,
+  hibernateDelayMs,
+  interactionGraceMs = HIBERNATE_INTERACTION_GRACE_MS,
   surfaceZIndex,
   backgroundColor,
   onHistoryAvailabilityChange,
   onSurfacePointerDown,
+  onKeepAwakeChange,
 }: ElectronBrowserWebviewProps) {
   const hostMounted = useElectronBrowserSurfaceStore(
     (state) => state.hostMounted
   );
+  const tabMeta = useElectronBrowserSurfaceStore((state) => state.tabs[tabId]);
+
+  const effectiveHibernateDelayMs =
+    hibernateDelayMs ??
+    (surfaceHost === 'canvas'
+      ? CANVAS_HIBERNATE_DELAY_MS
+      : DOCKVIEW_HIBERNATE_IDLE_MS);
+  const effectiveKeepAwake = Boolean(keepAwake ?? tabMeta?.keepAwake);
+  const isTabAudible = Boolean(tabMeta?.audible);
+  const lastInteractionAt = tabMeta?.lastInteractionAt ?? 0;
 
   const renderInline = surfaceHost === 'canvas' || !hostMounted;
 
@@ -133,6 +169,7 @@ export function ElectronBrowserWebview({
   const lastUrlRef = useRef<string>(url || 'about:blank');
   const latestUrlPropRef = useRef<string>(url);
   latestUrlPropRef.current = url;
+  const hiddenSinceRef = useRef<number | null>(null);
 
   const [hibernated, setHibernated] = useState(false);
   const [hibernatedSnapshot, setHibernatedSnapshot] = useState<string | null>(
@@ -166,11 +203,24 @@ export function ElectronBrowserWebview({
       tabId,
       url: url || lastUrlRef.current || 'about:blank',
       profileId,
+      title,
+      favicon,
       backgroundColor,
       hibernated,
       inline: surfaceHost === 'canvas',
+      ...(keepAwake !== undefined ? { keepAwake } : {}),
     });
-  }, [backgroundColor, hibernated, profileId, surfaceHost, tabId, url]);
+  }, [
+    backgroundColor,
+    favicon,
+    hibernated,
+    keepAwake,
+    profileId,
+    surfaceHost,
+    tabId,
+    title,
+    url,
+  ]);
 
   // Register callbacks for history and guest pointerdown notifications.
   useEffect(() => {
@@ -187,6 +237,7 @@ export function ElectronBrowserWebview({
     setHibernated(false);
     setHibernatedSnapshot(null);
     setInCanvasViewport(true);
+    hiddenSinceRef.current = null;
     lastUrlRef.current = nextUrl;
   }, [tabId]);
 
@@ -254,12 +305,15 @@ export function ElectronBrowserWebview({
     };
   }, [hibernated, surfaceHost, tabId]);
 
-  // Infinite-canvas hibernation: release guest Chromium process only after offscreen idle.
+  // Smart idle hibernation for both Infinite Canvas (offscreen) and Dockview
+  // (background tab): release the guest Chromium process after the idle window
+  // while respecting audible playback, keep-awake pins, and recent interaction.
   const effectivelyVisibleForHibernate =
     surfaceHost === 'canvas' ? panelVisible && inCanvasViewport : panelVisible;
 
   useEffect(() => {
-    if (surfaceHost !== 'canvas' || !canHibernate) {
+    if (!canHibernate || effectiveKeepAwake) {
+      hiddenSinceRef.current = null;
       if (hibernated) {
         updateElectronBrowserTab(tabId, { hibernated: false });
         setHibernated(false);
@@ -268,6 +322,8 @@ export function ElectronBrowserWebview({
     }
 
     if (effectivelyVisibleForHibernate) {
+      hiddenSinceRef.current = null;
+      touchElectronBrowserTabActive(tabId);
       if (hibernated) {
         updateElectronBrowserTab(tabId, { hibernated: false });
         setHibernated(false);
@@ -279,8 +335,61 @@ export function ElectronBrowserWebview({
       return undefined;
     }
 
+    const now = Date.now();
+    if (hiddenSinceRef.current === null) {
+      hiddenSinceRef.current = now;
+    }
+
     let cancelled = false;
-    const timer = window.setTimeout(() => {
+    let timer: number | null = null;
+
+    const scheduleCheck = () => {
+      if (cancelled) return;
+      const checkNow = Date.now();
+      const latestTab = useElectronBrowserSurfaceStore.getState().tabs[tabId];
+      const runtimeAudible = isWebviewRuntimeAudible(tabId);
+      if (runtimeAudible && !latestTab?.audible) {
+        setElectronBrowserTabAudible(tabId, true);
+      }
+      const currentlyAudible =
+        Boolean(latestTab?.audible) || isTabAudible || runtimeAudible;
+      const currentlyKeepAwake = Boolean(keepAwake ?? latestTab?.keepAwake);
+      const currentLastInteractionAt =
+        latestTab?.lastInteractionAt ?? lastInteractionAt;
+
+      if (currentlyKeepAwake) {
+        return;
+      }
+
+      if (currentlyAudible) {
+        const recheckMs = Math.max(
+          50,
+          Math.min(effectiveHibernateDelayMs, AUDIBLE_RECHECK_INTERVAL_MS)
+        );
+        timer = window.setTimeout(scheduleCheck, recheckMs);
+        return;
+      }
+
+      const remainingMs = computeNextHibernateDelayMs({
+        now: checkNow,
+        hiddenSince: hiddenSinceRef.current ?? checkNow,
+        lastInteractionAt: currentLastInteractionAt,
+        idleDelayMs: effectiveHibernateDelayMs,
+        interactionGraceMs,
+        canHibernate,
+        keepAwake: currentlyKeepAwake,
+        audible: currentlyAudible,
+      });
+
+      if (remainingMs === null) {
+        return;
+      }
+
+      if (remainingMs > 0) {
+        timer = window.setTimeout(scheduleCheck, remainingMs);
+        return;
+      }
+
       void (async () => {
         let dataUrl: string | null = null;
         try {
@@ -297,21 +406,40 @@ export function ElectronBrowserWebview({
           // Hibernation proceeds even if thumbnail capture is unavailable.
         }
         if (cancelled) return;
+        const postCaptureTab =
+          useElectronBrowserSurfaceStore.getState().tabs[tabId];
+        if (
+          Boolean(keepAwake ?? postCaptureTab?.keepAwake) ||
+          Boolean(postCaptureTab?.audible) ||
+          isWebviewRuntimeAudible(tabId)
+        ) {
+          scheduleCheck();
+          return;
+        }
         setHibernatedSnapshot(dataUrl);
         updateElectronBrowserTab(tabId, { hibernated: true });
         setHibernated(true);
       })();
-    }, hibernateDelayMs);
+    };
+
+    scheduleCheck();
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
     };
   }, [
     canHibernate,
+    effectiveHibernateDelayMs,
+    effectiveKeepAwake,
     effectivelyVisibleForHibernate,
-    hibernateDelayMs,
     hibernated,
+    interactionGraceMs,
+    isTabAudible,
+    keepAwake,
+    lastInteractionAt,
     surfaceHost,
     tabId,
     url,
@@ -418,30 +546,82 @@ export function ElectronBrowserWebview({
     tabId,
   ]);
 
+  const handleToggleKeepAwake = () => {
+    const next = !effectiveKeepAwake;
+    setElectronBrowserTabKeepAwake(tabId, next);
+    onKeepAwakeChange?.(next);
+    if (next && hibernated) {
+      setHibernated(false);
+    }
+  };
+
   if (hibernated) {
+    const preservedUrl = tabMeta?.url || lastUrlRef.current || 'about:blank';
+    const preservedTitle = title || tabMeta?.title || preservedUrl;
+    const preservedFavicon = favicon || tabMeta?.favicon;
+
     return (
-      <button
-        type="button"
-        data-testid="electron-browser-hibernated"
-        onClick={() => {
-          updateElectronBrowserTab(tabId, { hibernated: false });
-          setHibernated(false);
-        }}
-        className="relative block h-full w-full cursor-pointer overflow-hidden border-0 bg-background p-0 text-left"
-      >
-        {hibernatedSnapshot ? (
-          <img
-            src={hibernatedSnapshot}
-            alt=""
-            draggable={false}
-            className="h-full w-full select-none object-cover opacity-90"
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
-            {lastUrlRef.current}
-          </div>
-        )}
-      </button>
+      <div className="relative h-full w-full overflow-hidden bg-background">
+        <button
+          type="button"
+          data-testid="electron-browser-hibernated"
+          data-hibernated-url={preservedUrl}
+          onClick={() => {
+            updateElectronBrowserTab(tabId, { hibernated: false });
+            setHibernated(false);
+          }}
+          className="relative block h-full w-full cursor-pointer overflow-hidden border-0 bg-background p-0 text-left"
+        >
+          {hibernatedSnapshot ? (
+            <img
+              src={hibernatedSnapshot}
+              alt=""
+              draggable={false}
+              className="h-full w-full select-none object-cover opacity-90"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center">
+              <div className="flex items-center gap-2 text-muted-foreground">
+                {preservedFavicon ? (
+                  <img
+                    src={preservedFavicon}
+                    alt=""
+                    draggable={false}
+                    className="h-4 w-4 rounded-sm object-contain"
+                  />
+                ) : (
+                  <Moon className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span className="max-w-md truncate text-sm font-medium text-foreground">
+                  {preservedTitle}
+                </span>
+              </div>
+              <span className="max-w-md truncate text-xs text-muted-foreground">
+                {preservedUrl}
+              </span>
+            </div>
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid="electron-browser-keep-awake-toggle"
+          aria-pressed={effectiveKeepAwake}
+          title={
+            effectiveKeepAwake
+              ? 'Allow idle hibernation'
+              : 'Keep awake (prevent tab hibernation)'
+          }
+          onClick={handleToggleKeepAwake}
+          className="absolute right-2 top-2 inline-flex h-7 items-center gap-1 rounded-md border border-border/70 bg-background/85 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-background hover:text-foreground"
+        >
+          {effectiveKeepAwake ? (
+            <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>Keep awake</span>
+        </button>
+      </div>
     );
   }
 

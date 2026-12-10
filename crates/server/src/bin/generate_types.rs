@@ -169,7 +169,8 @@ use remote_protocol::{
     SubscriptionRequest, SubscriptionResource, SubscriptionSnapshot,
 };
 use server::{
-    ProjectLinksChanged, SessionExtraDirectoriesChanged, WorkspaceReposChanged,
+    ProjectLinksChanged, ProjectSummariesEvent, ProjectSummariesSnapshot, ProjectSummaryEntry,
+    SessionExtraDirectoriesChanged, WorkspaceReposChanged,
     dto::{
         AttentionInbox, AttentionItem, AttentionItemKind, ConversationActiveBinding,
         ConversationCurrentTurn, CrashReportMeta, CrashReportsInfo, DbConversationDetail,
@@ -1200,6 +1201,9 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<GroupChatSessionEnsureResult>(&mut decls);
     insert_declaration::<GroupChatMessageRecord>(&mut decls);
     insert_declaration::<GroupCharterContent>(&mut decls);
+    insert_declaration::<ProjectSummaryEntry>(&mut decls);
+    insert_declaration::<ProjectSummariesSnapshot>(&mut decls);
+    insert_declaration::<ProjectSummariesEvent>(&mut decls);
     decls
 }
 

@@ -2884,3 +2884,9 @@ export type ConnectorQuickConnectResponse = { provider: string,
  * `"completed"` | `"pending_browser"` | `"pending_device"` | `"error"`.
  */
 status: string, sessionId: string | null, authorizeUrl: string | null, userCode: string | null, accountLabel: string | null, binding: BotConnectorBindingRecord | null, errorCode: string | null, error: string | null, };
+
+export type ProjectSummariesEvent = { "kind": "snapshot", summaries: Array<ProjectSummaryEntry>, } | { "kind": "delta", updated: Array<ProjectSummaryEntry>, removedProjectIds: Array<string>, };
+
+export type ProjectSummariesSnapshot = { summaries: Array<ProjectSummaryEntry>, };
+
+export type ProjectSummaryEntry = { projectId: string, runningCount: number, inReviewCount: number, unreadCount: number, errorCount: number, activeWorkspaceCount: number, hasSessions: boolean, };

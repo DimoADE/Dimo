@@ -8,9 +8,13 @@ import {
 } from 'react';
 import { getDesktopShell } from '@/lib/desktopShell';
 import type { BrowserSurfaceHost } from './browserPanelLifetime';
+import { registerWebviewAudibleProbe } from './browserTabHibernation';
 import {
   getElectronBrowserCallbacks,
+  setElectronBrowserTabAudible,
   subscribeLiveSurfaceGeometry,
+  touchElectronBrowserTabInteraction,
+  updateElectronBrowserTab,
   useElectronBrowserSurfaceStore,
   type LiveSurfaceGeometry,
 } from './electronBrowserSurfaceStore';
@@ -26,6 +30,8 @@ interface ElectronWebviewElement extends HTMLElement {
   getWebContentsId?: () => number;
   canGoBack?: () => boolean;
   getURL?: () => string;
+  getTitle?: () => string;
+  isCurrentlyAudible?: () => boolean;
   src?: string;
 }
 
@@ -36,6 +42,14 @@ interface IpcMessageEvent extends Event {
 
 interface RenderProcessGoneEvent extends Event {
   reason?: string;
+}
+
+interface PageTitleUpdatedEvent extends Event {
+  title?: string;
+}
+
+interface PageFaviconUpdatedEvent extends Event {
+  favicons?: string[];
 }
 
 export function electronPartitionForProfile(
@@ -271,6 +285,17 @@ export const HostedElectronBrowserWebview = memo(
 
       let disposed = false;
 
+      const unregisterAudibleProbe = registerWebviewAudibleProbe(tabId, () => {
+        if (disposed || typeof el.isCurrentlyAudible !== 'function') {
+          return false;
+        }
+        try {
+          return Boolean(el.isCurrentlyAudible());
+        } catch {
+          return false;
+        }
+      });
+
       const attach = () => {
         if (disposed || typeof el.getWebContentsId !== 'function') {
           return;
@@ -309,9 +334,26 @@ export const HostedElectronBrowserWebview = memo(
 
       const syncHistory = () => {
         if (disposed) return;
+        const metadataPatch: { url?: string; title?: string } = {};
         if (typeof el.getURL === 'function') {
           const nextUrl = el.getURL();
-          if (nextUrl) lastUrlRef.current = nextUrl;
+          if (nextUrl) {
+            lastUrlRef.current = nextUrl;
+            metadataPatch.url = nextUrl;
+          }
+        }
+        if (typeof el.getTitle === 'function') {
+          try {
+            const nextTitle = el.getTitle()?.trim();
+            if (nextTitle) {
+              metadataPatch.title = nextTitle;
+            }
+          } catch {
+            // Ignore before dom-ready
+          }
+        }
+        if (metadataPatch.url || metadataPatch.title) {
+          updateElectronBrowserTab(tabId, metadataPatch);
         }
         if (typeof el.canGoBack === 'function') {
           try {
@@ -322,6 +364,48 @@ export const HostedElectronBrowserWebview = memo(
             // Ignore before dom-ready
           }
         }
+      };
+
+      const onDidNavigate = () => {
+        syncHistory();
+        touchElectronBrowserTabInteraction(tabId);
+      };
+
+      const onPageTitleUpdated = (event: Event) => {
+        if (disposed) return;
+        const title = (event as PageTitleUpdatedEvent).title?.trim();
+        if (title) {
+          updateElectronBrowserTab(tabId, { title });
+        }
+      };
+
+      const onPageFaviconUpdated = (event: Event) => {
+        if (disposed) return;
+        const favicons = (event as PageFaviconUpdatedEvent).favicons;
+        const nextFavicon = favicons?.find(
+          (entry) => typeof entry === 'string' && entry.trim().length > 0
+        );
+        if (nextFavicon) {
+          updateElectronBrowserTab(tabId, { favicon: nextFavicon });
+        }
+      };
+
+      const onMediaStartedPlaying = () => {
+        if (disposed) return;
+        setElectronBrowserTabAudible(tabId, true);
+      };
+
+      const onMediaPaused = () => {
+        if (disposed) return;
+        let stillAudible = false;
+        if (typeof el.isCurrentlyAudible === 'function') {
+          try {
+            stillAudible = Boolean(el.isCurrentlyAudible());
+          } catch {
+            stillAudible = false;
+          }
+        }
+        setElectronBrowserTabAudible(tabId, stillAudible);
       };
 
       const onDidAttach = () => {
@@ -342,6 +426,7 @@ export const HostedElectronBrowserWebview = memo(
 
       const notifyHostPointerInteraction = () => {
         if (disposed) return;
+        touchElectronBrowserTabInteraction(tabId);
         const slotElement = inlineFallback
           ? (webviewRef.current?.parentElement ?? null)
           : (useElectronBrowserSurfaceStore.getState().presentations[tabId]
@@ -380,9 +465,13 @@ export const HostedElectronBrowserWebview = memo(
 
       el.addEventListener('did-attach', onDidAttach);
       el.addEventListener('dom-ready', onDomReady);
-      el.addEventListener('did-navigate', syncHistory);
-      el.addEventListener('did-navigate-in-page', syncHistory);
+      el.addEventListener('did-navigate', onDidNavigate);
+      el.addEventListener('did-navigate-in-page', onDidNavigate);
       el.addEventListener('did-stop-loading', onDidStopLoading);
+      el.addEventListener('page-title-updated', onPageTitleUpdated);
+      el.addEventListener('page-favicon-updated', onPageFaviconUpdated);
+      el.addEventListener('media-started-playing', onMediaStartedPlaying);
+      el.addEventListener('media-paused', onMediaPaused);
       el.addEventListener('ipc-message', onIpcMessage);
       el.addEventListener('focus', onFocus);
       el.addEventListener('render-process-gone', onRenderProcessGone);
@@ -391,14 +480,20 @@ export const HostedElectronBrowserWebview = memo(
 
       return () => {
         disposed = true;
+        unregisterAudibleProbe();
         el.removeEventListener('did-attach', onDidAttach);
         el.removeEventListener('dom-ready', onDomReady);
-        el.removeEventListener('did-navigate', syncHistory);
-        el.removeEventListener('did-navigate-in-page', syncHistory);
+        el.removeEventListener('did-navigate', onDidNavigate);
+        el.removeEventListener('did-navigate-in-page', onDidNavigate);
         el.removeEventListener('did-stop-loading', onDidStopLoading);
+        el.removeEventListener('page-title-updated', onPageTitleUpdated);
+        el.removeEventListener('page-favicon-updated', onPageFaviconUpdated);
+        el.removeEventListener('media-started-playing', onMediaStartedPlaying);
+        el.removeEventListener('media-paused', onMediaPaused);
         el.removeEventListener('ipc-message', onIpcMessage);
         el.removeEventListener('focus', onFocus);
         el.removeEventListener('render-process-gone', onRenderProcessGone);
+        setElectronBrowserTabAudible(tabId, false);
         const wcId = attachedWcIdRef.current;
         attachedWcIdRef.current = null;
         hasAttachedRef.current = false;
