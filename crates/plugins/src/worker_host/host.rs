@@ -1,10 +1,11 @@
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dimo_plugin_sdk::protocol::{FrameCodec, MAX_LOGICAL_MESSAGE_BYTES};
@@ -31,6 +32,133 @@ use super::{
     },
 };
 use crate::PluginPackage;
+
+pub(crate) const PLUGIN_CRASH_BREAKER_THRESHOLD: usize = 3;
+pub(crate) const PLUGIN_CRASH_BREAKER_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default)]
+struct PluginCrashRecord {
+    failures: Vec<Instant>,
+    quarantined_since: Option<Instant>,
+    last_reason: Option<String>,
+}
+
+/// Per-plugin crash-loop circuit breaker.
+///
+/// Tracks fatal crash / timeout timestamps per `plugin_id`. Once a single
+/// plugin hits `threshold` crashes or timeouts within `window` (default: 3
+/// within 5 minutes), the plugin is quarantined so repeated invocations return
+/// a structured `plugin_quarantined` error without repeatedly killing and
+/// respawning the shared Node worker process or evicting healthy siblings.
+/// Explicit reload / re-enable clears the quarantine via [`reset_plugin_quarantine`].
+pub(crate) struct PluginCrashCircuitBreaker {
+    records: std::sync::Mutex<HashMap<String, PluginCrashRecord>>,
+    threshold: usize,
+    window: Duration,
+}
+
+impl PluginCrashCircuitBreaker {
+    pub(crate) fn new(threshold: usize, window: Duration) -> Self {
+        Self {
+            records: std::sync::Mutex::new(HashMap::new()),
+            threshold: threshold.max(1),
+            window,
+        }
+    }
+
+    pub(crate) fn check_quarantined(&self, plugin_id: &str) -> Result<(), WorkerHostError> {
+        let records = self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(record) = records.get(plugin_id) else {
+            return Ok(());
+        };
+        if record.quarantined_since.is_some() {
+            let detail = record
+                .last_reason
+                .as_deref()
+                .unwrap_or("repeated worker crashes or timeouts");
+            return Err(WorkerHostError::new(
+                "plugin_quarantined",
+                format!(
+                    "Plugin `{plugin_id}` is quarantined after {} crashes or timeouts within {}s; reload or re-enable the plugin to reset ({detail})",
+                    self.threshold,
+                    self.window.as_secs(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_failure_at(&self, plugin_id: &str, reason: &str, now: Instant) -> bool {
+        let mut records = self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let record = records.entry(plugin_id.to_owned()).or_default();
+        record
+            .failures
+            .retain(|ts| now.saturating_duration_since(*ts) <= self.window);
+        record.failures.push(now);
+        record.last_reason = Some(reason.to_owned());
+        if record.failures.len() >= self.threshold {
+            if record.quarantined_since.is_none() {
+                record.quarantined_since = Some(now);
+                tracing::warn!(
+                    plugin_id = %plugin_id,
+                    failures = record.failures.len(),
+                    window_secs = self.window.as_secs(),
+                    reason = %reason,
+                    "plugin tripped crash-loop circuit breaker and is now quarantined"
+                );
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn is_quarantined(&self, plugin_id: &str) -> bool {
+        let records = self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        records
+            .get(plugin_id)
+            .is_some_and(|record| record.quarantined_since.is_some())
+    }
+
+    pub(crate) fn reset(&self, plugin_id: &str) {
+        let mut records = self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        records.remove(plugin_id);
+    }
+}
+
+fn plugin_crash_circuit_breaker() -> &'static PluginCrashCircuitBreaker {
+    static BREAKER: OnceLock<PluginCrashCircuitBreaker> = OnceLock::new();
+    BREAKER.get_or_init(|| {
+        PluginCrashCircuitBreaker::new(PLUGIN_CRASH_BREAKER_THRESHOLD, PLUGIN_CRASH_BREAKER_WINDOW)
+    })
+}
+
+pub fn is_plugin_quarantined(plugin_id: &str) -> bool {
+    plugin_crash_circuit_breaker().is_quarantined(plugin_id)
+}
+
+pub fn reset_plugin_quarantine(plugin_id: &str) {
+    plugin_crash_circuit_breaker().reset(plugin_id);
+}
+
+pub(crate) fn check_plugin_quarantined(plugin_id: &str) -> Result<(), WorkerHostError> {
+    plugin_crash_circuit_breaker().check_quarantined(plugin_id)
+}
+
+pub(crate) fn record_plugin_crash_failure(plugin_id: &str, reason: &str) -> bool {
+    plugin_crash_circuit_breaker().record_failure_at(plugin_id, reason, Instant::now())
+}
 
 #[derive(Default)]
 struct DeferredConfigState {
@@ -131,6 +259,8 @@ impl WorkerHost {
         broker: Arc<dyn CapabilityBroker>,
         request_timeout: Duration,
     ) -> Result<Self, WorkerHostError> {
+        let plugin_id = package.id.as_str().to_owned();
+        check_plugin_quarantined(&plugin_id)?;
         let node_executable = resolve_executable(node_executable)?;
         let package_root = package.content_root().canonicalize().map_err(|error| {
             WorkerHostError::new(
@@ -145,7 +275,6 @@ impl WorkerHost {
             )
         })?;
         let entrypoint = confined_path(&package_root, entrypoint)?;
-        let plugin_id = package.id.as_str().to_owned();
         let scoped_broker = Arc::new(ScopedCapabilityBroker::new(
             package, generation, grants, broker,
         )?);
@@ -245,6 +374,10 @@ impl WorkerHost {
                 })
             }
             Err(error) => {
+                if is_fatal_exchange_error(&error) {
+                    record_plugin_crash(&plugin_id, error.to_string());
+                    record_plugin_crash_failure(&plugin_id, &error.to_string());
+                }
                 process.brokers.remove(&slot_key);
                 process.mounted_slots.remove(&slot_key);
                 process.slot_specs.remove(&slot_key);
@@ -308,6 +441,8 @@ impl WorkerHost {
         broker: Arc<dyn CapabilityBroker>,
         request_timeout: Duration,
     ) -> Result<Self, WorkerHostError> {
+        let plugin_id = package.id.as_str().to_owned();
+        check_plugin_quarantined(&plugin_id)?;
         let node_executable = resolve_executable(node_executable)?;
         let package_root = package.content_root().canonicalize().map_err(|error| {
             WorkerHostError::new(
@@ -332,7 +467,6 @@ impl WorkerHost {
             "python" => resolve_python_executable(&node_executable).await?,
             _ => node_executable.clone(),
         };
-        let plugin_id = package.id.as_str().to_owned();
         let (child, stdin, stdout, stderr) =
             spawn_hosted_worker(&program, &package_root, &entrypoint, runtime)?;
         let pid = child.id();
@@ -357,7 +491,7 @@ impl WorkerHost {
         let package_digest = crate::digest::package_content_digest_async(package_root.clone())
             .await
             .map_err(|error| WorkerHostError::new("worker_package_invalid", error.to_string()))?;
-        let initialized = exchange(
+        let initialized = match exchange(
             &mut process,
             &scoped_broker,
             frame_codec,
@@ -390,14 +524,26 @@ impl WorkerHost {
             Duration::from_secs(10),
             0,
         )
-        .await?;
+        .await
+        {
+            Ok(val) => val,
+            Err(error) => {
+                if is_fatal_exchange_error(&error) {
+                    record_plugin_crash(&plugin_id, error.to_string());
+                    record_plugin_crash_failure(&plugin_id, &error.to_string());
+                }
+                let _ = process.child.kill().await;
+                let _ = process.child.wait().await;
+                return Err(error);
+            }
+        };
         if initialized.get("protocolVersion").and_then(Value::as_str) != Some("1.1") {
             return Err(WorkerHostError::new(
                 "worker_protocol_unsupported",
                 "Worker did not negotiate protocol 1.1",
             ));
         }
-        let response = exchange(
+        let response = match exchange(
             &mut process,
             &scoped_broker,
             frame_codec,
@@ -413,7 +559,19 @@ impl WorkerHost {
             Duration::from_secs(10),
             0,
         )
-        .await?;
+        .await
+        {
+            Ok(val) => val,
+            Err(error) => {
+                if is_fatal_exchange_error(&error) {
+                    record_plugin_crash(&plugin_id, error.to_string());
+                    record_plugin_crash_failure(&plugin_id, &error.to_string());
+                }
+                let _ = process.child.kill().await;
+                let _ = process.child.wait().await;
+                return Err(error);
+            }
+        };
         let handlers = response
             .get("handlers")
             .and_then(Value::as_array)
@@ -654,6 +812,7 @@ impl WorkerHost {
         request_timeout: Duration,
     ) -> Result<Value, WorkerHostError> {
         self.touch_activity();
+        check_plugin_quarantined(&self.activation.plugin_id)?;
         if !self.activation.handlers.iter().any(|item| item == handler) {
             return Err(WorkerHostError::new(
                 "handler_not_found",
@@ -708,6 +867,7 @@ impl WorkerHost {
                     && is_fatal_exchange_error(error)
                 {
                     record_plugin_crash(&self.activation.plugin_id, error.to_string());
+                    record_plugin_crash_failure(&self.activation.plugin_id, &error.to_string());
                     let reason = error.to_string();
                     let _ = process.child.kill().await;
                     let _ = process.child.wait().await;
@@ -771,6 +931,7 @@ impl WorkerHost {
                     && is_fatal_exchange_error(error)
                 {
                     record_plugin_crash(&self.activation.plugin_id, error.to_string());
+                    record_plugin_crash_failure(&self.activation.plugin_id, &error.to_string());
                     let reason = error.to_string();
                     *terminal_error.lock().await = Some(reason);
                     terminal.store(true, Ordering::Release);

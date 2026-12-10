@@ -177,8 +177,9 @@ pub use runtime::{
 pub use worker_host::{
     CapabilityBroker, CapabilityGrant, DenyCapabilityBroker, GrantLimits, HostCapabilityGrant,
     PluginCrash, PluginLogLine, ScopedCapabilityBroker, SharedNodeWorkerHost, WorkerActivation,
-    WorkerHost, WorkerHostError, clear_plugin_crashes, recent_plugin_crashes, recent_plugin_logs,
-    record_plugin_crash, record_plugin_log, subscribe_worker_crashes,
+    WorkerHost, WorkerHostError, clear_plugin_crashes, is_plugin_quarantined,
+    recent_plugin_crashes, recent_plugin_logs, record_plugin_crash, record_plugin_log,
+    reset_plugin_quarantine, subscribe_worker_crashes,
 };
 pub use worker_http::{
     validate_loopback_mcp_url, worker_http_handler, worker_http_mcp_spec_from_endpoint,

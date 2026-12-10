@@ -212,6 +212,7 @@ export interface ElectronDesktopBridge {
   readonly hostRpc?: ElectronHostRpcBridge;
   readonly sidecarStatus?: ElectronSidecarStatus;
   getSidecarStatus?: () => ElectronSidecarStatus;
+  restartSidecar?: () => Promise<ElectronBackendConnectionInfo>;
   getAppVersion(): Promise<string>;
   getWindowLabel(): string;
   readonly window: Omit<DesktopShellWindowApi, 'getLabel'> & {

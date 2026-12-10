@@ -31,13 +31,16 @@ use crate::HostEventBus;
 pub const BROWSER_HOST_EVENT: &str = "plugin:browser";
 pub const BROWSER_BRIDGE_SUBPROTOCOL: &str = "dimo-browser-bridge";
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const OUTBOUND_CHANNEL_CAPACITY: usize = 256;
+const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+const WS_PONG_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Bridges `browser_host::BrowserService` in `dimo-server --desktop` to the
 /// Electron Main process over an authenticated loopback WebSocket.
 pub struct ElectronBrowserBridge {
     events: Arc<HostEventBus>,
     service: OnceLock<Weak<BrowserService>>,
-    active_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    active_tx: Mutex<Option<mpsc::Sender<String>>>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserHostError>>>>,
     next_id: AtomicU64,
     downloads_dir: Mutex<Option<String>>,
@@ -74,12 +77,17 @@ impl ElectronBrowserBridge {
         self.service.get().and_then(Weak::upgrade)
     }
 
-    fn install_connection(&self, tx: mpsc::UnboundedSender<String>) {
-        let mut slot = self.active_tx.lock().unwrap_or_else(|p| p.into_inner());
-        *slot = Some(tx);
+    fn install_connection(&self, tx: mpsc::Sender<String>) {
+        let replaced = {
+            let mut slot = self.active_tx.lock().unwrap_or_else(|p| p.into_inner());
+            slot.replace(tx)
+        };
+        if replaced.is_some() {
+            self.fail_all_pending("Electron browser bridge connection superseded");
+        }
     }
 
-    fn clear_connection_if_matches(&self, tx: &mpsc::UnboundedSender<String>) {
+    fn clear_connection_if_matches(&self, tx: &mpsc::Sender<String>) {
         let mut slot = self.active_tx.lock().unwrap_or_else(|p| p.into_inner());
         let matches = slot
             .as_ref()
@@ -124,24 +132,38 @@ impl ElectronBrowserBridge {
                 .insert(id, resp_tx);
         }
 
+        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
         let payload = json!({
             "type": "rpc_request",
             "id": id,
             "method": method,
             "params": params,
         });
-        if tx.send(payload.to_string()).is_err() {
-            self.pending
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&id);
-            return Err(BrowserHostError::new(
-                "browser_unavailable",
-                "Electron browser bridge channel closed",
-            ));
+        match tokio::time::timeout_at(deadline, tx.send(payload.to_string())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&id);
+                return Err(BrowserHostError::new(
+                    "browser_unavailable",
+                    "Electron browser bridge channel closed",
+                ));
+            }
+            Err(_) => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&id);
+                return Err(BrowserHostError::new(
+                    "browser_timeout",
+                    format!("Electron browser RPC '{method}' timed out waiting for channel"),
+                ));
+            }
         }
 
-        match tokio::time::timeout(RPC_TIMEOUT, resp_rx).await {
+        match tokio::time::timeout_at(deadline, resp_rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(BrowserHostError::new(
                 "browser_unavailable",
@@ -160,7 +182,7 @@ impl ElectronBrowserBridge {
         }
     }
 
-    pub fn handle_client_message(&self, raw: &str, outbound_tx: &mpsc::UnboundedSender<String>) {
+    pub fn handle_client_message(&self, raw: &str, outbound_tx: &mpsc::Sender<String>) {
         let Ok(msg) = serde_json::from_str::<ClientBridgeMessage>(raw) else {
             tracing::warn!("ignoring malformed Electron browser bridge message");
             return;
@@ -222,7 +244,9 @@ impl ElectronBrowserBridge {
                     "allowed": allowed,
                     "preferSystem": prefer_system,
                 });
-                let _ = outbound_tx.send(reply.to_string());
+                if let Err(error) = outbound_tx.try_send(reply.to_string()) {
+                    tracing::warn!(%error, "failed to enqueue Electron browser policy response");
+                }
             }
         }
     }
@@ -544,29 +568,65 @@ pub async fn ws_browser_bridge(
 
 async fn serve_browser_bridge_socket(socket: WebSocket, bridge: Arc<ElectronBrowserBridge>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
+    let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(OUTBOUND_CHANNEL_CAPACITY);
+    let started = tokio::time::Instant::now();
+    let last_rx_activity_ms = Arc::new(AtomicU64::new(0));
+    let last_rx_for_writer = Arc::clone(&last_rx_activity_ms);
 
     bridge.install_connection(outbound_tx.clone());
     tracing::info!("Electron browser bridge WebSocket connected");
 
-    let write_task = tokio::spawn(async move {
-        while let Some(text) = outbound_rx.recv().await {
-            if ws_sender.send(Message::Text(text.into())).await.is_err() {
-                break;
+    let mut write_task = tokio::spawn(async move {
+        let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
+        ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ping_interval.tick().await;
+        loop {
+            tokio::select! {
+                maybe_text = outbound_rx.recv() => {
+                    let Some(text) = maybe_text else {
+                        break;
+                    };
+                    if ws_sender.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                _ = ping_interval.tick() => {
+                    let now_ms = started.elapsed().as_millis() as u64;
+                    let last_ms = last_rx_for_writer.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(last_ms) >= WS_PONG_TIMEOUT.as_millis() as u64 {
+                        tracing::warn!("Electron browser bridge WebSocket pong timeout; closing stale socket");
+                        let _ = ws_sender.send(Message::Close(None)).await;
+                        break;
+                    }
+                    if ws_sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
 
-    while let Some(incoming) = ws_receiver.next().await {
-        match incoming {
-            Ok(Message::Text(text)) => {
-                bridge.handle_client_message(&text, &outbound_tx);
-            }
-            Ok(Message::Close(_)) => break,
-            Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_)) => {}
-            Err(error) => {
-                tracing::debug!(%error, "Electron browser bridge socket receive error");
+    loop {
+        tokio::select! {
+            _ = &mut write_task => {
                 break;
+            }
+            incoming = ws_receiver.next() => {
+                let Some(incoming) = incoming else {
+                    break;
+                };
+                last_rx_activity_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                match incoming {
+                    Ok(Message::Text(text)) => {
+                        bridge.handle_client_message(&text, &outbound_tx);
+                    }
+                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_)) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "Electron browser bridge socket receive error");
+                        break;
+                    }
+                }
             }
         }
     }
@@ -600,7 +660,7 @@ mod tests {
     async fn rpc_round_trip_and_capture_png_decoding() {
         let events = Arc::new(HostEventBus::new());
         let bridge = ElectronBrowserBridge::new(events);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
         bridge.install_connection(tx.clone());
 
         let bridge_for_responder = Arc::clone(&bridge);
@@ -633,7 +693,7 @@ mod tests {
     async fn disconnect_fails_inflight_rpc_immediately() {
         let events = Arc::new(HostEventBus::new());
         let bridge = ElectronBrowserBridge::new(events);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
         bridge.install_connection(tx.clone());
 
         let bridge_clone = Arc::clone(&bridge);
@@ -657,7 +717,7 @@ mod tests {
         let service = Arc::new(BrowserService::new(bridge.clone(), true));
         bridge.attach_service(&service);
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
         bridge.install_connection(tx.clone());
 
         // Adopt a tab via inbound `tab.open`
@@ -751,5 +811,83 @@ mod tests {
         let first_event = sub.recv().await.expect("event emitted");
         assert_eq!(first_event.channel, BROWSER_HOST_EVENT);
         assert_eq!(first_event.payload["kind"], "tab.open");
+    }
+
+    #[tokio::test]
+    async fn install_connection_fails_superseded_pending_requests_cleanly() {
+        let events = Arc::new(HostEventBus::new());
+        let bridge = ElectronBrowserBridge::new(events);
+        let (tx1, mut rx1) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+        bridge.install_connection(tx1.clone());
+
+        let bridge_for_call1 = Arc::clone(&bridge);
+        let call1 = tokio::spawn(async move { bridge_for_call1.eval("tab-1", "1+1").await });
+
+        // Wait until call1 has been enqueued on tx1.
+        let _ = rx1.recv().await.expect("rpc request sent on tx1");
+
+        // A new socket connects before the old socket finishes disconnecting.
+        let (tx2, mut rx2) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+        bridge.install_connection(tx2.clone());
+
+        // Pending request from superseded connection fails immediately.
+        let err = call1
+            .await
+            .expect("join call1")
+            .expect_err("superseded rpc must fail immediately");
+        assert_eq!(err.code(), "browser_unavailable");
+        assert!(err.to_string().contains("superseded"));
+
+        // Old connection cleanup must NOT clear the active replacement connection.
+        bridge.clear_connection_if_matches(&tx1);
+        assert!(bridge.is_connected());
+
+        // New requests succeed on the replacement connection.
+        let bridge_for_responder = Arc::clone(&bridge);
+        let tx2_for_responder = tx2.clone();
+        let responder = tokio::spawn(async move {
+            let raw = rx2.recv().await.expect("rpc request on tx2");
+            let parsed: Value = serde_json::from_str(&raw).expect("valid json");
+            let id = parsed["id"].as_u64().expect("id");
+            let reply = json!({
+                "type": "rpc_response",
+                "id": id,
+                "ok": true,
+                "result": "42",
+            });
+            bridge_for_responder.handle_client_message(&reply.to_string(), &tx2_for_responder);
+        });
+
+        let value = bridge
+            .eval("tab-1", "21*2")
+            .await
+            .expect("eval on tx2 succeeds");
+        assert_eq!(value, "42");
+        responder.await.expect("responder finishes");
+    }
+
+    #[tokio::test]
+    async fn outbound_channel_is_bounded_to_256_messages() {
+        assert_eq!(OUTBOUND_CHANNEL_CAPACITY, 256);
+        let events = Arc::new(HostEventBus::new());
+        let bridge = ElectronBrowserBridge::new(events);
+        let (tx, _rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+        bridge.install_connection(tx.clone());
+
+        // Fill all 256 bounded slots via CheckNavigation policy replies.
+        for i in 0..OUTBOUND_CHANNEL_CAPACITY {
+            let check_msg = json!({
+                "type": "check_navigation",
+                "id": i,
+                "url": "https://example.com"
+            });
+            bridge.handle_client_message(&check_msg.to_string(), &tx);
+        }
+
+        // Channel is now completely full; try_send must report Full (proving boundedness).
+        assert!(matches!(
+            tx.try_send("overflow".to_owned()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ));
     }
 }

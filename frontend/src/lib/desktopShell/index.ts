@@ -37,6 +37,7 @@ export type {
   ElectronHostRpcBridge,
   ElectronHostRpcRequest,
   ElectronHostRpcResponse,
+  ElectronSidecarStatus,
 } from './types';
 
 export { hasElectronDesktopRuntime };

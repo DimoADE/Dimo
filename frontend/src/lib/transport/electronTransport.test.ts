@@ -1169,4 +1169,181 @@ describe('getLocalDesktopTransport & electronRemoteDesktopBridge', () => {
 
     transport.destroy();
   });
+
+  it('caps concurrent SLOW_ISOLATED_COMMANDS at MAX_CONCURRENT_PLUGIN_CALLS (2) on the IPC hostRpc path', async () => {
+    const shell = createMockShell();
+    const pendingResolvers: Array<() => void> = [];
+    const startedCommands: string[] = [];
+
+    const hostRpcCall = vi.fn(
+      (req: { command: string }) =>
+        new Promise<{ ok: true; status: number; bodyText: string }>(
+          (resolve) => {
+            startedCommands.push(req.command);
+            if (req.command === 'get_projects') {
+              resolve({
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify({ data: ['fast'] }),
+              });
+              return;
+            }
+            pendingResolvers.push(() =>
+              resolve({
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify({ data: { ok: true } }),
+              })
+            );
+          }
+        )
+    );
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'main',
+      getAppVersion: async () => '0.5.5',
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      getBackend: () => ({
+        baseUrl: 'http://127.0.0.1:41234',
+        token: 'a'.repeat(64),
+      }),
+      getCachedCapabilities: () => null,
+      hostRpc: {
+        call: hostRpcCall,
+        cancel: vi.fn(),
+        capabilities: vi.fn(),
+      },
+      invoke: shell.shell.invoke,
+      events: shell.shell.events,
+      window: {},
+      dialog: {},
+      fs: {},
+      path: {},
+      shell: {},
+      assets: { convertFileSrc: (p: string) => p },
+      updater: {},
+    };
+
+    const transport = new ElectronTransport({
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      shell: shell.shell,
+    });
+
+    const p1 = transport.call('plugin_invoke_contribution', { id: 1 });
+    const p2 = transport.call('plugin_command_invoke', { id: 2 });
+    const p3 = transport.call('conversation_ensure_session_controls', { id: 3 });
+
+    // Only 2 slow isolated commands may run concurrently; the 3rd waits.
+    await Promise.resolve();
+    expect(startedCommands).toEqual([
+      'plugin_invoke_contribution',
+      'plugin_command_invoke',
+    ]);
+
+    // Non-isolated fast commands bypass the plugin concurrency queue.
+    const fast = await transport.call('get_projects', {});
+    expect(fast).toEqual(['fast']);
+
+    // Completing one slow call releases the queued 3rd call.
+    pendingResolvers.shift()!();
+    await p1;
+    await Promise.resolve();
+    expect(startedCommands).toContain('conversation_ensure_session_controls');
+
+    pendingResolvers.shift()!();
+    pendingResolvers.shift()!();
+    await Promise.all([p2, p3]);
+    transport.destroy();
+  });
+
+  it('times out ensureWebTransport readyWaiters instead of hanging forever', async () => {
+    vi.useFakeTimers();
+    try {
+      const shell = createMockShell();
+      (window as unknown as Record<string, unknown>).dimoDesktop = {
+        platform: 'win32',
+        getWindowLabel: () => 'main',
+        getAppVersion: async () => '0.5.5',
+        backend: undefined,
+        getBackend: () => undefined,
+        sidecarStatus: 'starting',
+        getSidecarStatus: () => 'starting',
+        invoke: shell.shell.invoke,
+        events: shell.shell.events,
+      };
+
+      const transport = new ElectronTransport({
+        shell: shell.shell,
+        readyTimeoutMs: 120,
+      });
+
+      const pendingCall = transport.requestJson('/api/v1/health');
+      const expectation = expect(pendingCall).rejects.toMatchObject({
+        name: 'WebTransportError',
+        code: 'sidecar_timeout',
+        retryable: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(120);
+      await expectation;
+      transport.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('exposes restartSidecar() and notifies onSidecarStatusChange listeners across lifecycle transitions', async () => {
+    const shell = createMockShell();
+    const restartSidecar = vi.fn(async () => ({
+      baseUrl: 'http://127.0.0.1:41999',
+      token: 'z'.repeat(64),
+    }));
+
+    (window as unknown as Record<string, unknown>).dimoDesktop = {
+      platform: 'win32',
+      getWindowLabel: () => 'main',
+      getAppVersion: async () => '0.5.5',
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      getBackend: () => ({
+        baseUrl: 'http://127.0.0.1:41234',
+        token: 'a'.repeat(64),
+      }),
+      sidecarStatus: 'running',
+      getSidecarStatus: () => 'running',
+      restartSidecar,
+      invoke: shell.shell.invoke,
+      events: shell.shell.events,
+    };
+
+    const transport = new ElectronTransport({
+      backend: { baseUrl: 'http://127.0.0.1:41234', token: 'a'.repeat(64) },
+      shell: shell.shell,
+    });
+
+    const statuses: string[] = [];
+    const unsubscribe = transport.onSidecarStatusChange((snapshot) => {
+      statuses.push(snapshot.status);
+    });
+
+    // Wait for async shell event listeners to attach.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    shell.emitIpcEvent('sidecar-exited', { willRestart: true, attempt: 1 });
+    shell.emitIpcEvent('sidecar-exited', {
+      willRestart: false,
+      code: 1,
+      exhausted: true,
+    });
+
+    const restarted = await transport.restartSidecar();
+    expect(restartSidecar).toHaveBeenCalledTimes(1);
+    expect(restarted.baseUrl).toBe('http://127.0.0.1:41999');
+    expect(transport.origin).toBe('http://127.0.0.1:41999');
+    expect(statuses).toEqual(['restarting', 'stopped', 'restarting', 'running']);
+
+    unsubscribe();
+    transport.destroy();
+  });
 });

@@ -420,6 +420,24 @@ const dimoDesktopBridge = {
     return currentSidecarStatus;
   },
   getSidecarStatus,
+  restartSidecar: async (): Promise<ElectronBackendConnectionInfo> => {
+    currentSidecarStatus = 'restarting';
+    try {
+      const restarted = (await ipcRenderer.invoke(
+        IPC_CHANNELS.SIDECAR_MANUAL_RESTART
+      )) as ElectronBackendConnectionInfo;
+      const normalized = extractBackendConnectionInfo(restarted);
+      if (isLocalDesktopWindow && normalized) {
+        currentBackend = normalized;
+        currentCapabilities = null;
+        currentSidecarStatus = 'running';
+      }
+      return restarted;
+    } catch (error) {
+      currentSidecarStatus = currentBackend ? 'running' : 'stopped';
+      throw error;
+    }
+  },
 
   getAppVersion: (): Promise<string> =>
     ipcRenderer.invoke(IPC_CHANNELS.APP_VERSION),

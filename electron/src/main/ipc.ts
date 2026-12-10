@@ -416,6 +416,18 @@ export function registerIpcHandlers(context: IpcContext): void {
     }
   );
 
+  ipcMain.handle(
+    IPC_CHANNELS.SIDECAR_MANUAL_RESTART,
+    async (event: IpcMainInvokeEvent) => {
+      if (!isTrustedLocalHostSender(event, windows)) {
+        throw new Error(
+          'Sidecar manual restart is restricted to trusted local windows'
+        );
+      }
+      return sidecar.manualRestart();
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.APP_VERSION, () => appVersion);
 
   // Window controls

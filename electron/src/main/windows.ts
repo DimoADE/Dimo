@@ -247,6 +247,7 @@ export class WindowManager {
     ReturnType<typeof setTimeout>
   >();
   private readonly labelsByWebContents = new WeakMap<WebContents, string>();
+  private readonly routePathsByWebContents = new WeakMap<WebContents, string>();
   private readonly auxiliaryWebContents = new Set<WebContents>();
   private readonly pendingFullscreenHide = new WeakMap<
     BrowserWindow,
@@ -465,6 +466,27 @@ export class WindowManager {
 
   getRegisteredLabelForWebContents(webContents: WebContents): string | null {
     return this.labelsByWebContents.get(webContents) ?? null;
+  }
+
+  getRecoveryUrlForWebContents(webContents: WebContents): string | null {
+    if (
+      !webContents ||
+      webContents.isDestroyed() ||
+      (typeof webContents.getType === "function" &&
+        webContents.getType() === "webview")
+    ) {
+      return null;
+    }
+    const label = this.labelsByWebContents.get(webContents);
+    if (!label || label === DESKTOP_TOAST_WINDOW_LABEL) {
+      return null;
+    }
+    const routePath =
+      this.routePathsByWebContents.get(webContents) ??
+      (label === "settings" || label.startsWith("settings-")
+        ? "/settings"
+        : "/");
+    return this.resolveAppUrl(routePath);
   }
 
   getLabelForWebContents(webContents: WebContents): string {
@@ -885,6 +907,7 @@ export class WindowManager {
 
     this.windows.set(label, win);
     this.labelsByWebContents.set(win.webContents, label);
+    this.routePathsByWebContents.set(win.webContents, config.routePath);
     this.applyWindowsAppDetails(win);
     if (this.zoomFactor !== 1.0) {
       win.webContents.setZoomFactor(this.zoomFactor);

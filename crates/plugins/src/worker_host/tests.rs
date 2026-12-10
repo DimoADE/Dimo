@@ -1,21 +1,30 @@
-use std::{ffi::OsStr, path::Path};
+use std::{
+    ffi::OsStr,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use dimo_plugin_sdk::protocol::{FrameCodec, MAX_FRAME_BYTES, MAX_LOGICAL_MESSAGE_BYTES};
 use serde_json::json;
 use tokio::io::BufReader;
 
 use super::{
-    capability::WorkerHostError,
+    capability::{DenyCapabilityBroker, WorkerHostError},
     diagnostics::{
         clear_plugin_crashes, recent_plugin_crashes, recent_plugin_logs, record_plugin_crash,
         record_plugin_log,
+    },
+    host::{
+        PLUGIN_CRASH_BREAKER_THRESHOLD, PLUGIN_CRASH_BREAKER_WINDOW, PluginCrashCircuitBreaker,
+        WorkerHost, is_plugin_quarantined, record_plugin_crash_failure, reset_plugin_quarantine,
     },
     process::{
         BoundedRead, STDERR_LINE_MAX_BYTES, hosted_worker_command, read_bounded_line,
         read_worker_stdout_line, stdout_line_max_bytes, validate_registrations,
     },
     protocol::{is_fatal_exchange_error, write_message},
-    shared_node::shared_node_runner_cwd,
+    shared_node::{SharedNodeWorkerHost, shared_node_runner_cwd},
     shared_node_script::SHARED_NODE_RUNNER_SCRIPT,
 };
 use crate::PluginPackage;
@@ -342,4 +351,107 @@ fn shared_node_runner_cwd_returns_existing_neutral_directory() {
         "shared Node runner cwd must be an existing neutral directory: {}",
         cwd.display()
     );
+}
+
+#[test]
+fn crash_circuit_breaker_trips_at_three_failures_within_five_minutes_and_resets() {
+    let breaker =
+        PluginCrashCircuitBreaker::new(PLUGIN_CRASH_BREAKER_THRESHOLD, PLUGIN_CRASH_BREAKER_WINDOW);
+    let t0 = Instant::now();
+
+    assert!(!breaker.is_quarantined("demo.flaky"));
+    assert!(breaker.check_quarantined("demo.flaky").is_ok());
+
+    assert!(!breaker.record_failure_at("demo.flaky", "worker_timeout: 1", t0));
+    assert!(!breaker.is_quarantined("demo.flaky"));
+    assert!(breaker.check_quarantined("demo.flaky").is_ok());
+
+    assert!(!breaker.record_failure_at(
+        "demo.flaky",
+        "worker_disconnected: 2",
+        t0 + Duration::from_secs(60)
+    ));
+    assert!(!breaker.is_quarantined("demo.flaky"));
+
+    // Third failure within 5 minutes trips quarantine.
+    assert!(breaker.record_failure_at(
+        "demo.flaky",
+        "worker_timeout: 3",
+        t0 + Duration::from_secs(299)
+    ));
+    assert!(breaker.is_quarantined("demo.flaky"));
+
+    let err = breaker
+        .check_quarantined("demo.flaky")
+        .expect_err("quarantined plugin must be rejected");
+    assert_eq!(err.code(), "plugin_quarantined");
+    assert!(err.message().contains("demo.flaky"));
+
+    // Healthy sibling plugins are unaffected.
+    assert!(!breaker.is_quarantined("demo.healthy"));
+    assert!(breaker.check_quarantined("demo.healthy").is_ok());
+
+    // Explicit reset (e.g., on plugin reload or re-enable) clears quarantine.
+    breaker.reset("demo.flaky");
+    assert!(!breaker.is_quarantined("demo.flaky"));
+    assert!(breaker.check_quarantined("demo.flaky").is_ok());
+}
+
+#[test]
+fn crash_circuit_breaker_prunes_failures_older_than_five_minutes() {
+    let breaker =
+        PluginCrashCircuitBreaker::new(PLUGIN_CRASH_BREAKER_THRESHOLD, PLUGIN_CRASH_BREAKER_WINDOW);
+    let t0 = Instant::now();
+
+    assert!(!breaker.record_failure_at("demo.sparse", "crash 1", t0));
+    assert!(!breaker.record_failure_at("demo.sparse", "crash 2", t0 + Duration::from_secs(120)));
+
+    // More than 5 minutes after crash 1, crash 1 is pruned so total in-window is 2.
+    assert!(!breaker.record_failure_at("demo.sparse", "crash 3", t0 + Duration::from_secs(301)));
+    assert!(!breaker.is_quarantined("demo.sparse"));
+    assert!(breaker.check_quarantined("demo.sparse").is_ok());
+}
+
+#[tokio::test]
+async fn quarantined_plugin_is_rejected_before_spawning_shared_node_process() {
+    let plugin_id = "demo.quarantine-spawn-guard";
+    reset_plugin_quarantine(plugin_id);
+
+    record_plugin_crash_failure(plugin_id, "crash 1");
+    record_plugin_crash_failure(plugin_id, "crash 2");
+    assert!(record_plugin_crash_failure(plugin_id, "crash 3"));
+    assert!(is_plugin_quarantined(plugin_id));
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let mut package = PluginPackage::for_test(
+        plugin_id,
+        "Quarantine Guard",
+        "1.0.0",
+        crate::PluginSourceKind::Snapshot,
+        temp_dir.path(),
+    );
+    package.entrypoints.worker = Some("worker.mjs".into());
+
+    let shared_host = Arc::new(SharedNodeWorkerHost::default());
+    let err = match WorkerHost::spawn_in_shared_node(
+        Arc::clone(&shared_host),
+        Path::new("nonexistent-node-executable"),
+        &package,
+        1,
+        &[],
+        Arc::new(DenyCapabilityBroker),
+    )
+    .await
+    {
+        Ok(_) => panic!("quarantined plugin must fail before spawn"),
+        Err(error) => error,
+    };
+    assert_eq!(err.code(), "plugin_quarantined");
+    assert!(
+        !shared_host.is_running().await,
+        "shared Node process must not be spawned for a quarantined plugin"
+    );
+
+    reset_plugin_quarantine(plugin_id);
+    assert!(!is_plugin_quarantined(plugin_id));
 }
