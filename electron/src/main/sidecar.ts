@@ -1,8 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import readline from 'node:readline';
 
 import {
@@ -12,6 +9,45 @@ import {
   type HostRpcProxyResponse,
   type SidecarRuntimeStatus,
 } from '../shared/ipcContract';
+import {
+  DEFAULT_HOST_CALL_TIMEOUT_MS,
+  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
+  WINDOWS_OS_SHUTDOWN_EXIT_CODES,
+  generateDesktopToken,
+  isInsideMacosAppBundle,
+  isWindowsOsShutdownExitCode,
+  parseReadyLine,
+  resolveBootstrapConfigPath,
+  resolveClaudeDriverScript,
+  resolveDefaultDataDir,
+  resolveEnvDataDir,
+  resolveHostCallTimeoutMs,
+  resolvePreRenameBootstrapConfigPath,
+  resolveSidecarBinaryPath,
+  resolveSidecarStdio,
+  sanitizeSidecarEnv,
+  serverBinaryFilename,
+} from './sidecarHelpers';
+
+export {
+  DEFAULT_HOST_CALL_TIMEOUT_MS,
+  HOST_CALL_TIMEOUT_EXEMPT_COMMANDS,
+  WINDOWS_OS_SHUTDOWN_EXIT_CODES,
+  generateDesktopToken,
+  isInsideMacosAppBundle,
+  isWindowsOsShutdownExitCode,
+  parseReadyLine,
+  resolveBootstrapConfigPath,
+  resolveClaudeDriverScript,
+  resolveDefaultDataDir,
+  resolveEnvDataDir,
+  resolveHostCallTimeoutMs,
+  resolvePreRenameBootstrapConfigPath,
+  resolveSidecarBinaryPath,
+  resolveSidecarStdio,
+  sanitizeSidecarEnv,
+  serverBinaryFilename,
+};
 
 export interface ServerReadyMessage {
   type: 'dimo-server-ready';
@@ -40,6 +76,9 @@ export interface SidecarStartOptions {
   appVersion: string;
   port?: number;
   readyTimeoutMs?: number;
+  defaultHostCallTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  isAppQuitting?: () => boolean;
   env?: NodeJS.ProcessEnv;
   logger?: Pick<Console, 'info' | 'warn' | 'error'>;
   maxRestartAttempts?: number;
@@ -52,6 +91,16 @@ export interface SidecarStartOptions {
   ) => void;
   onRestartFailed?: (error: Error, attempt: number, exhausted: boolean) => void;
   spawnProcess?: typeof spawn;
+}
+
+class SidecarOsShutdownExitError extends Error {
+  readonly code: number | null;
+
+  constructor(code: number | null, message: string) {
+    super(message);
+    this.name = 'SidecarOsShutdownExitError';
+    this.code = code;
+  }
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
@@ -67,49 +116,8 @@ const DEFAULT_RESTART_BASE_DELAY_MS = 1_000;
 const HOST_PROTOCOL_VERSION = '1.0';
 const HOST_CAPABILITIES_TIMEOUT_MS = 30_000;
 
-export function generateDesktopToken(): string {
-  return crypto.randomBytes(32).toString('hex');
-}
-
-export function serverBinaryFilename(
-  platform: NodeJS.Platform = process.platform
-): string {
-  return platform === 'win32' ? 'dimo-server.exe' : 'dimo-server';
-}
-
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
-}
-
-export function resolveSidecarStdio(
-  platform: NodeJS.Platform = process.platform
-): ['ignore' | 'pipe', 'pipe', 'pipe'] {
-  // On Windows, `--parent-pid` handles parent-exit monitoring and the stdin
-  // watchdog is disabled; inheriting/piping stdin can deadlock child processes.
-  return platform === 'win32'
-    ? ['ignore', 'pipe', 'pipe']
-    : ['pipe', 'pipe', 'pipe'];
-}
-
-/**
- * Strips or restores AppImage-injected `LD_LIBRARY_PATH` on Linux so external
- * editors, browsers, and terminals spawned by `dimo-server` do not load
- * incompatible libraries from the mounted AppImage squashfs tree.
- */
-export function sanitizeSidecarEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
-  if (platform === 'linux' && baseEnv.APPIMAGE?.trim()) {
-    const origLdPath = baseEnv.APPIMAGE_ORIG_LD_LIBRARY_PATH?.trim();
-    if (origLdPath) {
-      env.LD_LIBRARY_PATH = origLdPath;
-    } else {
-      delete env.LD_LIBRARY_PATH;
-    }
-  }
-  return env;
 }
 
 async function killProcessTreeWindows(
@@ -152,280 +160,6 @@ async function killProcessTreeWindows(
   });
 }
 
-export function resolveClaudeDriverScript(
-  resourcesDir: string | undefined,
-  env: NodeJS.ProcessEnv = process.env
-): string | undefined {
-  if (env.DIMO_CLAUDE_DRIVER_SCRIPT?.trim()) {
-    return env.DIMO_CLAUDE_DRIVER_SCRIPT.trim();
-  }
-  if (!resourcesDir) {
-    return undefined;
-  }
-  const candidate = path.join(
-    resourcesDir,
-    'scripts',
-    'claude-native-driver.mjs'
-  );
-  return fs.existsSync(candidate) ? candidate : undefined;
-}
-
-function isAppBundleSegment(segment: string): boolean {
-  return segment.length > 4 && segment.toLowerCase().endsWith('.app');
-}
-
-/**
- * Mirrors Rust `utils::assets::is_inside_macos_app_bundle`: writing runtime
- * data inside a `.app` bundle breaks macOS code signatures and loses data on
- * in-app updates.
- */
-export function isInsideMacosAppBundle(
-  targetPath: string,
-  platform: NodeJS.Platform = process.platform
-): boolean {
-  const segments = targetPath
-    .split(/[\\/]+/)
-    .filter((segment) => segment.length > 0);
-  if (platform === 'darwin' && segments.some(isAppBundleSegment)) {
-    return true;
-  }
-  for (let i = 0; i + 1 < segments.length; i += 1) {
-    if (
-      isAppBundleSegment(segments[i]) &&
-      segments[i + 1].toLowerCase() === 'contents'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function resolveBootstrapConfigPath(options?: {
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  homedir?: string;
-}): string {
-  const env = options?.env ?? process.env;
-  const platform = options?.platform ?? process.platform;
-  const home = options?.homedir ?? os.homedir();
-
-  const explicit = env.DIMO_BOOTSTRAP_CONFIG_PATH?.trim();
-  if (explicit) {
-    return explicit;
-  }
-  if (platform === 'win32') {
-    const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'dimo', 'dimo', 'config', 'bootstrap.json');
-  }
-  if (platform === 'darwin') {
-    return path.join(
-      home,
-      'Library',
-      'Application Support',
-      'app.dimo.dimo',
-      'bootstrap.json'
-    );
-  }
-  const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return path.join(xdgConfig, 'dimo', 'bootstrap.json');
-}
-
-export function resolvePreRenameBootstrapConfigPath(options?: {
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  homedir?: string;
-}): string {
-  const env = options?.env ?? process.env;
-  const platform = options?.platform ?? process.platform;
-  const home = options?.homedir ?? os.homedir();
-
-  if (platform === 'win32') {
-    const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'vibex', 'vibex', 'config', 'bootstrap.json');
-  }
-  if (platform === 'darwin') {
-    return path.join(
-      home,
-      'Library',
-      'Application Support',
-      'app.vibex.vibex',
-      'bootstrap.json'
-    );
-  }
-  const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return path.join(xdgConfig, 'vibex', 'bootstrap.json');
-}
-
-function readCustomDataDirFromFile(
-  bootstrapPath: string,
-  platform: NodeJS.Platform
-): string | undefined {
-  try {
-    const raw = fs.readFileSync(bootstrapPath, 'utf8');
-    const parsed = JSON.parse(raw) as { custom_data_dir?: unknown };
-    if (typeof parsed.custom_data_dir !== 'string') {
-      return undefined;
-    }
-    const trimmed = parsed.custom_data_dir.trim();
-    if (trimmed.length === 0) {
-      return undefined;
-    }
-    const isAbsolute =
-      platform === 'win32'
-        ? path.win32.isAbsolute(trimmed)
-        : path.posix.isAbsolute(trimmed);
-    if (!isAbsolute || isInsideMacosAppBundle(trimmed, platform)) {
-      return undefined;
-    }
-    return trimmed;
-  } catch {
-    return undefined;
-  }
-}
-
-export function resolveEnvDataDir(options?: {
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-}): string | undefined {
-  const env = options?.env ?? process.env;
-  const platform = options?.platform ?? process.platform;
-  const candidate =
-    env.DIMO_DATA_DIR?.trim() || env.VIBEX_DATA_DIR?.trim() || '';
-  if (!candidate || isInsideMacosAppBundle(candidate, platform)) {
-    return undefined;
-  }
-  return candidate;
-}
-
-export function resolveDefaultDataDir(options?: {
-  repoRoot?: string;
-  isPackaged?: boolean;
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  homedir?: string;
-}): string {
-  const env = options?.env ?? process.env;
-  const platform = options?.platform ?? process.platform;
-  const home = options?.homedir ?? os.homedir();
-
-  const envDataDir = resolveEnvDataDir({ env, platform });
-  if (envDataDir) {
-    return envDataDir;
-  }
-
-  const currentBootstrap = resolveBootstrapConfigPath({
-    env,
-    platform,
-    homedir: home,
-  });
-  const fromCurrent = readCustomDataDirFromFile(currentBootstrap, platform);
-  if (fromCurrent) {
-    return fromCurrent;
-  }
-
-  const preRenameBootstrap = resolvePreRenameBootstrapConfigPath({
-    env,
-    platform,
-    homedir: home,
-  });
-  if (preRenameBootstrap !== currentBootstrap) {
-    const fromPreRename = readCustomDataDirFromFile(
-      preRenameBootstrap,
-      platform
-    );
-    if (fromPreRename) {
-      return fromPreRename;
-    }
-  }
-
-  if (!options?.isPackaged && options?.repoRoot) {
-    return path.join(options.repoRoot, 'dev_assets');
-  }
-  if (platform === 'win32') {
-    const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'dimo', 'dimo', 'data');
-  }
-  if (platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'app.dimo.dimo');
-  }
-  const xdgData = env.XDG_DATA_HOME || path.join(home, '.local', 'share');
-  return path.join(xdgData, 'dimo');
-}
-
-export function resolveSidecarBinaryPath(options: {
-  explicitPath?: string;
-  env?: NodeJS.ProcessEnv;
-  resourcesDir?: string;
-  repoRoot?: string;
-  platform?: NodeJS.Platform;
-}): string {
-  const platform = options.platform ?? process.platform;
-  const binName = serverBinaryFilename(platform);
-  const env = options.env ?? process.env;
-
-  const candidates: string[] = [];
-  if (options.explicitPath) {
-    candidates.push(options.explicitPath);
-  }
-  if (env.DIMO_SERVER_BIN) {
-    candidates.push(env.DIMO_SERVER_BIN);
-  }
-  if (options.resourcesDir) {
-    candidates.push(path.join(options.resourcesDir, 'bin', binName));
-    candidates.push(path.join(options.resourcesDir, binName));
-  }
-  if (options.repoRoot) {
-    candidates.push(path.join(options.repoRoot, 'target', 'debug', binName));
-    candidates.push(path.join(options.repoRoot, 'target', 'release', binName));
-  }
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  throw new Error(
-    `Could not locate ${binName}. Checked: ${candidates.join(', ') || '(none)'}`
-  );
-}
-
-export function parseReadyLine(line: string): ServerReadyMessage | null {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('{')) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as Partial<ServerReadyMessage>;
-    if (
-      parsed.type === 'dimo-server-ready' &&
-      typeof parsed.listen_addr === 'string' &&
-      typeof parsed.port === 'number' &&
-      Number.isInteger(parsed.port) &&
-      parsed.port > 0 &&
-      typeof parsed.pid === 'number'
-    ) {
-      return {
-        type: 'dimo-server-ready',
-        listen_addr: parsed.listen_addr,
-        port: parsed.port,
-        pid: parsed.pid,
-        protocol_version:
-          typeof parsed.protocol_version === 'string'
-            ? parsed.protocol_version
-            : '1.0',
-        ...(typeof parsed.data_dir === 'string' &&
-        parsed.data_dir.trim().length > 0
-          ? { data_dir: parsed.data_dir.trim() }
-          : {}),
-      };
-    }
-  } catch {
-    // Non-JSON diagnostic line on stdout; ignore while waiting for handshake.
-  }
-  return null;
-}
-
 export class SidecarManager {
   private child: ChildProcess | null = null;
   private connection: ElectronBackendConnectionInfo | null = null;
@@ -433,6 +167,8 @@ export class SidecarManager {
   private shuttingDown = false;
   private restarting = false;
   private startPromise: Promise<ElectronBackendConnectionInfo> | null = null;
+  private manualRestartPromise: Promise<ElectronBackendConnectionInfo> | null =
+    null;
   private shutdownPromise: Promise<void> | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private restartDeferred: {
@@ -522,6 +258,73 @@ export class SidecarManager {
         this.startPromise = null;
       }
     });
+    this.startPromise = promise;
+    return promise;
+  }
+
+  /**
+   * Explicitly restarts `dimo-server` on user request (e.g. recovery banner).
+   * Resets crash-loop backoff history, cancels any scheduled auto-restart, stops
+   * any stale child process cleanly, and spawns a fresh sidecar instance.
+   */
+  async manualRestart(): Promise<ElectronBackendConnectionInfo> {
+    if (this.shuttingDown) {
+      throw new Error('dimo-server sidecar is shutting down');
+    }
+    const opts = this.lastStartOptions;
+    if (!opts) {
+      throw new Error('dimo-server sidecar has not been started yet');
+    }
+    if (this.manualRestartPromise) {
+      return this.manualRestartPromise;
+    }
+
+    const promise = (async (): Promise<ElectronBackendConnectionInfo> => {
+      this.clearRestartTimer();
+      this.restartTimestamps = [];
+      this.restarting = true;
+      this.clearCapabilitiesCache();
+
+      // Detach any existing child before stopping it so its `exit` event does
+      // not re-enter `handleUnexpectedExit`.
+      const previousChild = this.child;
+      const previousConnection = this.connection;
+      this.child = null;
+      this.connection = null;
+      this.readyInfo = null;
+      if (previousChild && !hasChildExited(previousChild)) {
+        await this.stopChildProcess(previousChild, previousConnection);
+      }
+
+      if (this.shuttingDown) {
+        throw new Error('dimo-server sidecar is shutting down');
+      }
+
+      const conn = await this.spawnAndAwaitReady(opts);
+      if (this.shuttingDown) {
+        throw new Error('dimo-server sidecar is shutting down');
+      }
+      this.restarting = false;
+      this.resolveRestartPromise(conn);
+      opts.onRestarted?.(conn, 0);
+      return conn;
+    })()
+      .catch((error) => {
+        this.restarting = false;
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.rejectRestartPromise(err);
+        throw err;
+      })
+      .finally(() => {
+        if (this.manualRestartPromise === promise) {
+          this.manualRestartPromise = null;
+        }
+        if (this.startPromise === promise) {
+          this.startPromise = null;
+        }
+      });
+
+    this.manualRestartPromise = promise;
     this.startPromise = promise;
     return promise;
   }
@@ -651,7 +454,27 @@ export class SidecarManager {
       this.connection = null;
       this.readyInfo = null;
 
-      if (this.shuttingDown) {
+      if (this.shuttingDown || options.isAppQuitting?.()) {
+        this.clearCapabilitiesCache();
+        this.restarting = false;
+        this.clearRestartTimer();
+        return;
+      }
+
+      const effectivePlatform = options.platform ?? process.platform;
+      if (isWindowsOsShutdownExitCode(code, effectivePlatform)) {
+        this.clearCapabilitiesCache();
+        this.restarting = false;
+        this.clearRestartTimer();
+        this.rejectRestartPromise(
+          new SidecarOsShutdownExitError(
+            code,
+            `dimo-server exited during Windows OS shutdown (code=${code})`
+          )
+        );
+        this.logger.info(
+          `[electron:sidecar] dimo-server exited during Windows OS shutdown/logoff (code=${code}, signal=${signal ?? 'null'}); suppressing respawn and crash dump`
+        );
         return;
       }
 
@@ -712,6 +535,20 @@ export class SidecarManager {
         settled = true;
         clearTimeout(timer);
         cleanupListeners();
+        const effectivePlatform = options.platform ?? process.platform;
+        if (
+          this.shuttingDown ||
+          options.isAppQuitting?.() ||
+          isWindowsOsShutdownExitCode(code, effectivePlatform)
+        ) {
+          reject(
+            new SidecarOsShutdownExitError(
+              code,
+              `dimo-server exited during OS shutdown or app quit (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+            )
+          );
+          return;
+        }
         reject(
           new Error(
             `dimo-server exited before ready (code=${code ?? 'null'}, signal=${signal ?? 'null'}).\n${stderrTail.join('\n')}`
@@ -883,7 +720,7 @@ export class SidecarManager {
     this.ensureRestartPromise();
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (this.shuttingDown || !this.lastStartOptions) {
+      if (this.shuttingDown || !this.lastStartOptions || this.lastStartOptions.isAppQuitting?.()) {
         this.restarting = false;
         this.rejectRestartPromise(
           new Error('dimo-server sidecar is shutting down')
@@ -898,7 +735,7 @@ export class SidecarManager {
 
       void this.spawnAndAwaitReady(opts)
         .then((conn) => {
-          if (this.shuttingDown) {
+          if (this.shuttingDown || opts.isAppQuitting?.()) {
             this.restarting = false;
             this.rejectRestartPromise(
               new Error('dimo-server sidecar is shutting down')
@@ -910,10 +747,16 @@ export class SidecarManager {
           opts.onRestarted?.(conn, attempt);
         })
         .catch((err) => {
-          if (this.shuttingDown) {
+          if (
+            this.shuttingDown ||
+            opts.isAppQuitting?.() ||
+            err instanceof SidecarOsShutdownExitError
+          ) {
             this.restarting = false;
             this.rejectRestartPromise(
-              new Error('dimo-server sidecar is shutting down')
+              err instanceof Error
+                ? err
+                : new Error('dimo-server sidecar is shutting down')
             );
             return;
           }
@@ -1235,12 +1078,11 @@ export class SidecarManager {
       }
     }
 
-    const effectiveTimeoutMs =
-      typeof request.timeoutMs === 'number' &&
-      Number.isFinite(request.timeoutMs) &&
-      request.timeoutMs > 0
-        ? request.timeoutMs
-        : null;
+    const effectiveTimeoutMs = resolveHostCallTimeoutMs(
+      request.command,
+      request.timeoutMs,
+      this.lastStartOptions?.defaultHostCallTimeoutMs
+    );
     const timer =
       effectiveTimeoutMs !== null
         ? setTimeout(() => {
@@ -1386,13 +1228,25 @@ export class SidecarManager {
       return;
     }
 
+    await this.stopChildProcess(child, conn);
+
+    if (this.child === child) {
+      this.child = null;
+    }
+    this.connection = null;
+    this.readyInfo = null;
+  }
+
+  private async stopChildProcess(
+    child: ChildProcess,
+    conn: ElectronBackendConnectionInfo | null
+  ): Promise<void> {
+    if (hasChildExited(child)) {
+      return;
+    }
+
     if (!conn && !child.stdin) {
       await this.forceKillChild(child);
-      if (this.child === child) {
-        this.child = null;
-      }
-      this.connection = null;
-      this.readyInfo = null;
       return;
     }
 
@@ -1446,10 +1300,6 @@ export class SidecarManager {
       );
       await this.forceKillChild(child);
     }
-
-    this.child = null;
-    this.connection = null;
-    this.readyInfo = null;
   }
 
   private async forceKillChild(child: ChildProcess): Promise<void> {

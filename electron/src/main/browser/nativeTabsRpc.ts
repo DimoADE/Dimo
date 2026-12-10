@@ -104,6 +104,10 @@ export class NativeTabsRpcClient {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
   }
 
+  getActiveRpcCount(): number {
+    return this.activeRpcs;
+  }
+
   waitUntilConnected(timeoutMs = 3_000): Promise<boolean> {
     if (this.isConnected()) {
       return Promise.resolve(true);
@@ -364,8 +368,13 @@ export class NativeTabsRpcClient {
       }
     } catch (error) {
       if (this.socket === sourceSocket) {
-        const code =
-          error instanceof BrowserRpcError ? error.code : 'browser_native_error';
+        const errorCode =
+          error instanceof BrowserRpcError
+            ? error.code
+            : typeof (error as { code?: unknown } | null)?.code === 'string' &&
+                (error as { code: string }).code.startsWith('browser_')
+              ? (error as { code: string }).code
+              : 'browser_native_error';
         const message =
           error instanceof Error ? error.message : String(error ?? 'unknown error');
         this.sendJson(
@@ -373,7 +382,7 @@ export class NativeTabsRpcClient {
             type: 'rpc_response',
             id: req.id,
             ok: false,
-            code,
+            code: errorCode,
             message,
           },
           sourceSocket

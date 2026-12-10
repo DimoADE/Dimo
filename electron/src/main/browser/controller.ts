@@ -784,6 +784,26 @@ export class ElectronBrowserController {
     this.approvedNavigations.clear();
   }
 
+  /**
+   * Reconciles Electron browser tabs after `dimo-server` restarts with an empty
+   * in-memory `BrowserService`. Destroys orphaned headless Chromium windows and
+   * clears stale tab/webContents mappings without wiping persistent profile
+   * cookies or storage, and clears ephemeral session state if ephemeral tabs
+   * were open.
+   */
+  reconcileAfterSidecarRestart(): number {
+    if (this.destroyed) {
+      return 0;
+    }
+    const hadEphemeral = this.hasOpenEphemeralTabs();
+    const cleanedCount = this.tabs.size;
+    this.clearAllTabs();
+    if (hadEphemeral) {
+      void this.clearEphemeralSessionSerialized().catch(() => undefined);
+    }
+    return cleanedCount;
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.clearAllTabs();

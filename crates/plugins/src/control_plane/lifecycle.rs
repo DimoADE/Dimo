@@ -601,6 +601,7 @@ impl PluginControlPlane {
             }
             let _ = self.auto_satisfy_plugin_dependencies(&plugin.package).await;
             self.require_plugin_dependencies(&plugin.package).await?;
+            crate::reset_plugin_quarantine(plugin_id);
             self.publish_live_generation(plugin_id, None)
                 .await
                 .map_err(|error| PluginError::registry(format!("{}: {error}", error.code())))?;
@@ -678,6 +679,7 @@ impl PluginControlPlane {
                 .worker
                 .is_some()
                 .then_some((node_executable, grants, broker));
+        crate::reset_plugin_quarantine(plugin_id);
         self.publish_live_generation(plugin_id, worker).await?;
         crate::clear_plugin_crashes(plugin_id);
         self.reconcile_enabled()
@@ -739,6 +741,7 @@ impl PluginControlPlane {
             }
             self.ensure_plugin_dependencies(&package).await?;
             self.ensure_runtime_readiness(&plugin_id, &package).await?;
+            crate::reset_plugin_quarantine(&plugin_id);
             let generation = self
                 .registry
                 .prepare_package_candidate(&package)

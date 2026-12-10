@@ -17,7 +17,11 @@ import {
 import { ElectronBrowserController } from './browser/controller';
 import { NativeTabsRpcClient } from './browser/nativeTabsRpc';
 import { DesktopChromeManager } from './chrome';
-import { createCrashRecorder, installCrashHandlers } from './crashReporter';
+import {
+  RendererCrashRecovery,
+  createCrashRecorder,
+  installCrashHandlers,
+} from './crashReporter';
 import { DeepLinkManager } from './deeplink';
 import { DesktopToastManager } from './desktopToast';
 import { registerIpcHandlers } from './ipc';
@@ -217,11 +221,18 @@ if (!gotLock) {
     deeplinks.handleOpenFile(filePath);
   });
 
+  const rendererRecovery = new RendererCrashRecovery({
+    isQuitting: () => isQuitting,
+    resolveReloadUrl: (webContents) =>
+      windows?.getRecoveryUrlForWebContents(webContents) ?? null,
+  });
+
   const crashReporterOptions = {
     sidecar,
     appVersion: app.getVersion(),
     getDataDir: () =>
       sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(resolveRepoRoot()),
+    rendererRecovery,
     onGpuProcessGone: () => {
       gpuCrashCount += 1;
       let softwareFallback = gpuCrashCount >= 2;
@@ -364,11 +375,13 @@ if (!gotLock) {
         resourcesDir,
         dataDir: activeDataDir,
         appVersion,
+        isAppQuitting: () => isQuitting,
         onUnexpectedExit: (info) => {
           const summary = `dimo-server exited unexpectedly (code=${info.code ?? 'null'}, signal=${info.signal ?? 'null'}, willRestart=${info.willRestart})`;
           recordCrash('electron-sidecar:unexpected-exit', summary);
           if (!info.willRestart) {
             browserRpc?.stop();
+            browser.reconcileAfterSidecarRestart();
           }
           windows?.broadcastEvent(SIDECAR_EXITED_EVENT, info);
         },
@@ -377,6 +390,12 @@ if (!gotLock) {
             sidecar.getDataDir() ?? activeDataDir ?? resolveCurrentDefaultDataDir(repoRoot);
           chrome?.setDataDir(activeDataDir);
           browserRpc?.stop();
+          const reconciledTabs = browser.reconcileAfterSidecarRestart();
+          if (reconciledTabs > 0) {
+            console.info(
+              `[electron:main] reconciled ${reconciledTabs} orphaned browser tab(s) after sidecar restart`
+            );
+          }
           browserRpc?.start();
           void sidecar
             .fetchCapabilities({ forceRefresh: true, timeoutMs: 2_000 })

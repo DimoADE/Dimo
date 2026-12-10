@@ -352,23 +352,85 @@ export async function applyDevicePreset(
   }
 }
 
+export const CDP_EVAL_TIMEOUT_MS = 15_000;
+
+export class CdpTimeoutError extends Error {
+  readonly code = 'browser_timeout';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'CdpTimeoutError';
+  }
+}
+
+async function executeJavaScriptWithTimeout<T>(
+  wc: WebContents,
+  code: string,
+  timeoutMs: number,
+  operation: 'evaluateExpression' | 'injectScript'
+): Promise<T> {
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : CDP_EVAL_TIMEOUT_MS;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const execPromise = Promise.resolve(wc.executeJavaScript(code, true)) as Promise<T>;
+  // Attach a late-rejection guard so a promise that rejects after the hard
+  // timeout never surfaces as an UnhandledPromiseRejection in Electron main.
+  void execPromise.catch(() => undefined);
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new CdpTimeoutError(
+          `${operation} timed out after ${effectiveTimeoutMs}ms`
+        )
+      );
+    }, effectiveTimeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    return await Promise.race([execPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
 export async function evaluateExpression(
   wc: WebContents,
-  expression: string
+  expression: string,
+  timeoutMs = CDP_EVAL_TIMEOUT_MS
 ): Promise<string> {
   if (wc.isDestroyed()) {
     throw new Error('tab webContents is destroyed');
   }
-  const value = await wc.executeJavaScript(expression, true);
+  const value = await executeJavaScriptWithTimeout<unknown>(
+    wc,
+    expression,
+    timeoutMs,
+    'evaluateExpression'
+  );
   return serializeEvalResult(value);
 }
 
 export async function injectScript(
   wc: WebContents,
-  script: string
+  script: string,
+  timeoutMs = CDP_EVAL_TIMEOUT_MS
 ): Promise<void> {
   if (wc.isDestroyed()) {
     throw new Error('tab webContents is destroyed');
   }
-  await wc.executeJavaScript(buildInjectedScriptWithPickerShim(script), true);
+  await executeJavaScriptWithTimeout<unknown>(
+    wc,
+    buildInjectedScriptWithPickerShim(script),
+    timeoutMs,
+    'injectScript'
+  );
 }

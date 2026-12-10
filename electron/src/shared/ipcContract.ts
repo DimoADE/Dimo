@@ -133,6 +133,7 @@ export const IPC_CHANNELS = {
   HOST_CALL: 'dimo:host:call',
   HOST_CALL_CANCEL: 'dimo:host:callCancel',
   HOST_CAPABILITIES: 'dimo:host:capabilities',
+  SIDECAR_MANUAL_RESTART: 'dimo:sidecar:manualRestart',
 } as const;
 
 export interface DesktopUpdateCheckResult {

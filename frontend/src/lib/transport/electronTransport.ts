@@ -9,6 +9,7 @@ import {
   hasElectronDesktopRuntime,
   type ElectronBackendConnectionInfo,
   type ElectronHostRpcBridge,
+  type ElectronSidecarStatus,
 } from '@/lib/desktopShell';
 import { randomUUID } from '@/utils/randomUUID';
 
@@ -20,7 +21,20 @@ import type {
   ServerCapabilities,
   SubscriptionRequest,
 } from './backendTransport';
-import { WebTransport, WebTransportError } from './webTransport';
+import {
+  MAX_CONCURRENT_PLUGIN_CALLS,
+  WebTransport,
+  WebTransportError,
+} from './webTransport';
+
+export const READY_WAIT_TIMEOUT_MS = 30_000;
+
+const SLOW_ISOLATED_COMMANDS = new Set([
+  'plugin_invoke_contribution',
+  'plugin_command_invoke',
+  'conversation_ensure_session_controls',
+  'conversation_rebind_session',
+]);
 
 const HOST_COMMAND_SET = new Set<string>(HOST_COMMANDS);
 const DESKTOP_SHELL_COMMAND_SET = new Set<string>(DESKTOP_SHELL_COMMANDS);
@@ -52,7 +66,22 @@ type SidecarRestartedEventPayload = {
 
 type SidecarExitedEventPayload = {
   willRestart?: boolean;
+  code?: number | null;
+  signal?: string | null;
+  attempt?: number;
+  maxAttempts?: number;
+  exhausted?: boolean;
 };
+
+export interface SidecarStatusSnapshot {
+  status: ElectronSidecarStatus;
+  willRestart?: boolean;
+  code?: number | null;
+  signal?: string | null;
+  attempt?: number;
+  maxAttempts?: number;
+  exhausted?: boolean;
+}
 
 function isValidBackendConnectionInfo(
   candidate: unknown
@@ -165,6 +194,7 @@ export interface ElectronTransportOptions {
   webTransport?: WebTransport;
   shell?: ReturnType<typeof getDesktopShell>;
   onReconfigure?: (backend: ElectronBackendConnectionInfo) => void;
+  readyTimeoutMs?: number;
 }
 
 /**
@@ -188,19 +218,36 @@ export class ElectronTransport implements BackendTransport {
   private readonly onReconfigure?: (
     backend: ElectronBackendConnectionInfo
   ) => void;
+  private readonly readyTimeoutMs: number;
   private capabilitiesCache: ServerCapabilities | null = null;
   private capabilitiesPromise: Promise<ServerCapabilities> | null = null;
   private readonly activeProxyRequestIds = new Set<string>();
+  private activePluginCalls = 0;
+  private readonly pluginCallWaiters: Array<{
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }> = [];
   private destroyed = false;
   private sidecarPermanentlyExited = false;
+  private sidecarStatus: SidecarStatusSnapshot;
+  private readonly sidecarStatusListeners = new Set<
+    (snapshot: SidecarStatusSnapshot) => void
+  >();
   private readonly unlistenSidecarEvents: Array<() => void> = [];
   private readonly readyWaiters: Array<{
     resolve: (web: WebTransport) => void;
     reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
   }> = [];
 
   constructor(options: ElectronTransportOptions = {}) {
     this.usesCustomWebTransport = Boolean(options.webTransport);
+    this.readyTimeoutMs =
+      typeof options.readyTimeoutMs === 'number' &&
+      Number.isFinite(options.readyTimeoutMs) &&
+      options.readyTimeoutMs > 0
+        ? options.readyTimeoutMs
+        : READY_WAIT_TIMEOUT_MS;
     if (options.webTransport) {
       this.web = options.webTransport;
     } else if (isValidBackendConnectionInfo(options.backend)) {
@@ -217,9 +264,125 @@ export class ElectronTransport implements BackendTransport {
           })
         : null;
     }
+    const initialStatus: ElectronSidecarStatus =
+      typeof window !== 'undefined' && window.dimoDesktop
+        ? (typeof window.dimoDesktop.getSidecarStatus === 'function'
+            ? window.dimoDesktop.getSidecarStatus()
+            : window.dimoDesktop.sidecarStatus) ??
+          (this.web ? 'running' : 'stopped')
+        : this.web
+          ? 'running'
+          : 'stopped';
+    this.sidecarStatus = { status: initialStatus };
     this.shellOverride = options.shell;
     this.onReconfigure = options.onReconfigure;
     this.subscribeToSidecarLifecycle();
+  }
+
+  private emitSidecarStatus(next: SidecarStatusSnapshot): void {
+    this.sidecarStatus = next;
+    for (const listener of Array.from(this.sidecarStatusListeners)) {
+      try {
+        listener(next);
+      } catch {
+        // Isolate subscriber errors so all status listeners still receive updates.
+      }
+    }
+  }
+
+  getSidecarStatus(): SidecarStatusSnapshot {
+    return this.sidecarStatus;
+  }
+
+  onSidecarStatusChange(
+    listener: (snapshot: SidecarStatusSnapshot) => void
+  ): () => void {
+    this.sidecarStatusListeners.add(listener);
+    return () => {
+      this.sidecarStatusListeners.delete(listener);
+    };
+  }
+
+  async restartSidecar(): Promise<ElectronBackendConnectionInfo> {
+    if (this.destroyed) {
+      throw new WebTransportError(
+        'transport destroyed',
+        'transport_closed',
+        true
+      );
+    }
+    const restartFn =
+      typeof window !== 'undefined'
+        ? window.dimoDesktop?.restartSidecar
+        : undefined;
+    if (typeof restartFn !== 'function') {
+      throw new WebTransportError(
+        'Sidecar manual restart is unavailable in this runtime',
+        'sidecar_unavailable',
+        false
+      );
+    }
+    this.emitSidecarStatus({ status: 'restarting', willRestart: true });
+    try {
+      const backend = await restartFn();
+      if (!this.destroyed && isValidBackendConnectionInfo(backend)) {
+        this.applyBackend(backend);
+        this.emitSidecarStatus({ status: 'running' });
+      }
+      return backend;
+    } catch (error) {
+      if (!this.destroyed) {
+        this.emitSidecarStatus({
+          status: this.web ? 'running' : 'stopped',
+          willRestart: false,
+          exhausted: !this.web,
+        });
+      }
+      throw error;
+    }
+  }
+
+  private acquirePluginCallSlot(): Promise<void> {
+    if (this.destroyed) {
+      return Promise.reject(
+        new WebTransportError('transport destroyed', 'transport_closed', true)
+      );
+    }
+    if (this.sidecarPermanentlyExited) {
+      return Promise.reject(
+        new WebTransportError(
+          'dimo-server sidecar exited permanently',
+          'sidecar_exited',
+          false
+        )
+      );
+    }
+    if (this.activePluginCalls < MAX_CONCURRENT_PLUGIN_CALLS) {
+      this.activePluginCalls += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.pluginCallWaiters.push({ resolve, reject });
+    });
+  }
+
+  private releasePluginCallSlot(): void {
+    const next = this.pluginCallWaiters.shift();
+    if (next) {
+      next.resolve();
+      return;
+    }
+    this.activePluginCalls = Math.max(0, this.activePluginCalls - 1);
+  }
+
+  private rejectPluginCallWaiters(error: Error): void {
+    const waiters = this.pluginCallWaiters.splice(
+      0,
+      this.pluginCallWaiters.length
+    );
+    for (const waiter of waiters) {
+      waiter.reject(error);
+    }
   }
 
   private cancelActiveProxyRequests(): void {
@@ -268,6 +431,7 @@ export class ElectronTransport implements BackendTransport {
         return;
       }
       this.applyBackend(nextBackend);
+      this.emitSidecarStatus({ status: 'running' });
     };
 
     this.registerSidecarEvent(SIDECAR_READY_EVENT, handleBackendUpdate, () => {
@@ -275,6 +439,7 @@ export class ElectronTransport implements BackendTransport {
         const liveBackend = readCurrentElectronBackend();
         if (liveBackend) {
           this.applyBackend(liveBackend);
+          this.emitSidecarStatus({ status: 'running' });
         }
       }
     });
@@ -283,10 +448,17 @@ export class ElectronTransport implements BackendTransport {
       if (this.destroyed) {
         return;
       }
-      const willRestart = Boolean(
-        (payload as SidecarExitedEventPayload | undefined)?.willRestart
-      );
+      const exitInfo = (payload ?? {}) as SidecarExitedEventPayload;
+      const willRestart = Boolean(exitInfo.willRestart);
       if (willRestart) {
+        this.emitSidecarStatus({
+          status: 'restarting',
+          willRestart: true,
+          code: exitInfo.code,
+          signal: exitInfo.signal,
+          attempt: exitInfo.attempt,
+          maxAttempts: exitInfo.maxAttempts,
+        });
         return;
       }
       const hadWeb = this.web !== null;
@@ -294,26 +466,36 @@ export class ElectronTransport implements BackendTransport {
       this.capabilitiesCache = null;
       this.capabilitiesPromise = null;
       this.cancelActiveProxyRequests();
+      const exitError = new WebTransportError(
+        hadWeb
+          ? 'dimo-server sidecar exited permanently'
+          : 'dimo-server sidecar exited before becoming ready',
+        'sidecar_exited',
+        false
+      );
+      this.rejectPluginCallWaiters(exitError);
       if (this.web) {
         const existingWeb = this.web;
         this.web = null;
         existingWeb.destroy();
       }
-      this.rejectReadyWaiters(
-        new WebTransportError(
-          hadWeb
-            ? 'dimo-server sidecar exited permanently'
-            : 'dimo-server sidecar exited before becoming ready',
-          'sidecar_exited',
-          false
-        )
-      );
+      this.rejectReadyWaiters(exitError);
+      this.emitSidecarStatus({
+        status: 'stopped',
+        willRestart: false,
+        code: exitInfo.code,
+        signal: exitInfo.signal,
+        attempt: exitInfo.attempt,
+        maxAttempts: exitInfo.maxAttempts,
+        exhausted: exitInfo.exhausted ?? true,
+      });
     });
   }
 
   private resolveReadyWaiters(web: WebTransport): void {
     const waiters = this.readyWaiters.splice(0, this.readyWaiters.length);
     for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
       waiter.resolve(web);
     }
   }
@@ -321,6 +503,7 @@ export class ElectronTransport implements BackendTransport {
   private rejectReadyWaiters(error: Error): void {
     const waiters = this.readyWaiters.splice(0, this.readyWaiters.length);
     for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
       waiter.reject(error);
     }
   }
@@ -364,7 +547,28 @@ export class ElectronTransport implements BackendTransport {
       return Promise.resolve(this.applyBackend(liveBackend));
     }
     return new Promise<WebTransport>((resolve, reject) => {
-      this.readyWaiters.push({ resolve, reject });
+      const waiter: {
+        resolve: (web: WebTransport) => void;
+        reject: (error: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+      } = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.readyWaiters.indexOf(waiter);
+          if (idx >= 0) {
+            this.readyWaiters.splice(idx, 1);
+          }
+          reject(
+            new WebTransportError(
+              `Timed out after ${this.readyTimeoutMs}ms waiting for dimo-server sidecar to become ready`,
+              'sidecar_timeout',
+              true
+            )
+          );
+        }, this.readyTimeoutMs),
+      };
+      this.readyWaiters.push(waiter);
     });
   }
 
@@ -432,6 +636,10 @@ export class ElectronTransport implements BackendTransport {
             false
           );
         }
+        const isolated = SLOW_ISOLATED_COMMANDS.has(command);
+        if (isolated) {
+          await this.acquirePluginCallSlot();
+        }
         const requestId = randomUUID();
         this.activeProxyRequestIds.add(requestId);
         try {
@@ -472,6 +680,9 @@ export class ElectronTransport implements BackendTransport {
           return envelope.data;
         } finally {
           this.activeProxyRequestIds.delete(requestId);
+          if (isolated) {
+            this.releasePluginCallSlot();
+          }
         }
       }
       const web = await this.ensureWebTransport();
@@ -687,6 +898,10 @@ export class ElectronTransport implements BackendTransport {
     this.capabilitiesCache = null;
     this.capabilitiesPromise = null;
     this.cancelActiveProxyRequests();
+    this.rejectPluginCallWaiters(
+      new WebTransportError('transport destroyed', 'transport_closed', true)
+    );
+    this.sidecarStatusListeners.clear();
     const listeners = this.unlistenSidecarEvents.splice(
       0,
       this.unlistenSidecarEvents.length
@@ -740,6 +955,10 @@ export function setElectronBackendTransportForTests(
 export function resetElectronBackendTransportForTests(): void {
   testTransportOverride = null;
   disposeElectronBackendTransport();
+}
+
+export function getCachedElectronBackendTransport(): ElectronTransport | null {
+  return testTransportOverride ?? cachedTransport;
 }
 
 export function getElectronBackendTransport(): ElectronTransport {
