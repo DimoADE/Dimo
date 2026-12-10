@@ -4146,6 +4146,7 @@
     "freeDiskSpace": "磁盘可用空间",
     "legacyCheckpoints": "旧版快照行",
     "insufficientDiskSpace": "需要 > {{required}} 可用空间（当前仅 {{available}}）",
+    "compactionUnavailable": "暂时无法获取压缩状态信息，请刷新后重试。",
     "compactResult": "压缩完成 {{before}} → {{after}}（回收 {{reclaimed}}，模式：{{mode}}）"
   }
 }

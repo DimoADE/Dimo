@@ -9,16 +9,38 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invokeMock = vi.fn();
+const ipcEventListeners = new Map<string, Set<(payload: unknown) => void>>();
+const runtimeState = { isElectron: true };
 
 vi.mock('@/lib/desktopShell', () => ({
   getDesktopShell: () => ({
     invoke: invokeMock,
+    events: {
+      listen: async (event: string, handler: (payload: unknown) => void) => {
+        let set = ipcEventListeners.get(event);
+        if (!set) {
+          set = new Set();
+          ipcEventListeners.set(event, set);
+        }
+        set.add(handler);
+        return () => {
+          set?.delete(handler);
+        };
+      },
+    },
   }),
-  hasElectronDesktopRuntime: () => true,
+  hasElectronDesktopRuntime: () => runtimeState.isElectron,
 }));
+
+function emitDesktopEvent(event: string, payload: unknown): void {
+  for (const handler of ipcEventListeners.get(event) ?? []) {
+    handler(payload);
+  }
+}
 
 import { ElectronBrowserHost } from './ElectronBrowserHost';
 import {
+  ELECTRON_BROWSER_WAKE_TAB_EVENT,
   ElectronBrowserWebview,
   electronPartitionForProfile,
 } from './ElectronBrowserWebview';
@@ -26,14 +48,19 @@ import {
   MAX_WEBVIEW_CRASH_RECOVERIES,
   WEBVIEW_POINTER_DOWN_CHANNEL,
 } from './HostedElectronBrowserWebview';
+import { resetBrowserChromeForTests, recordAgentActivity } from './browserChromeStore';
 import { closeBrowserTabOnce } from './browserPanelLifetime';
 import {
+  notifyCanvasBrowserViewportChange,
   resetElectronBrowserSurfaceStoreForTests,
   setBrowserOverlayDragging,
   setCanvasBrowserInteracting,
   setElectronBrowserTabKeepAwake,
   unregisterElectronBrowserTab,
+  wakeElectronBrowserTab,
 } from './electronBrowserSurfaceStore';
+import { BrowserSurfaceViewport } from './panel/BrowserSurfaceViewport';
+import { BrowserToolbar } from './panel/BrowserToolbar';
 
 interface MockWebviewElement extends HTMLElement {
   getWebContentsId?: () => number;
@@ -69,6 +96,9 @@ describe('ElectronBrowserWebview', () => {
     vi.useFakeTimers();
     invokeMock.mockReset();
     invokeMock.mockResolvedValue({ ok: true });
+    ipcEventListeners.clear();
+    runtimeState.isElectron = true;
+    resetBrowserChromeForTests();
     resetElectronBrowserSurfaceStoreForTests();
   });
 
@@ -77,6 +107,9 @@ describe('ElectronBrowserWebview', () => {
     while (activeSpies.length > 0) {
       activeSpies.pop()?.mockRestore();
     }
+    ipcEventListeners.clear();
+    runtimeState.isElectron = true;
+    resetBrowserChromeForTests();
     resetElectronBrowserSurfaceStoreForTests();
     vi.useRealTimers();
   });
@@ -786,5 +819,258 @@ describe('ElectronBrowserWebview', () => {
       tabId: 'tab-strict-attach',
       webContentsId: 404,
     });
+  });
+
+  it('auto-wakes hibernated tabs on electron-browser-wake-tab MCP IPC and honors agent activity grace window', async () => {
+    render(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-mcp-wake"
+          url="https://agent.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={200}
+          agentActivityGraceMs={900}
+        />
+      </>
+    );
+
+    // Flush async events.listen registration
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-webview')).toBeNull();
+
+    // Main process emits electron-browser-wake-tab for this tab -> wakes immediately.
+    await act(async () => {
+      emitDesktopEvent(ELECTRON_BROWSER_WAKE_TAB_EVENT, {
+        tabId: 'tab-mcp-wake',
+      });
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+
+    // Stays awake during agentActivityGraceMs (900ms), even past hibernateDelayMs (200ms).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+
+    // Recording agent activity extends grace window further.
+    act(() => {
+      recordAgentActivity('tab-mcp-wake', 'click', 'done', Date.now());
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+
+    // Once agent activity grace window elapses cleanly, tab can hibernate again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+  });
+
+  it('wakes a hibernated tab immediately on programmatic URL change or toolbar wake signal', async () => {
+    const { rerender } = render(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-prog-wake"
+          url="https://first.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={200}
+          interactionGraceMs={100}
+        />
+      </>
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+
+    // Programmatic URL prop update wakes immediately and loads the new URL.
+    rerender(
+      <>
+        <ElectronBrowserHost />
+        <ElectronBrowserWebview
+          tabId="tab-prog-wake"
+          url="https://second.example.com"
+          profileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          canHibernate={true}
+          hibernateDelayMs={200}
+          interactionGraceMs={100}
+        />
+      </>
+    );
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+    expect(
+      screen.getByTestId('electron-browser-webview').getAttribute('src')
+    ).toBe('https://second.example.com');
+
+    // Let it hibernate again, then trigger toolbar reload/navigate wake.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+
+    act(() => {
+      wakeElectronBrowserTab('tab-prog-wake', { reason: 'user' });
+    });
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+    expect(screen.getByTestId('electron-browser-webview')).toBeTruthy();
+  });
+
+  it('auto-wakes a hibernated Canvas browser card when panned back into the stage viewport', async () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    activeSpies.push(rafSpy);
+
+    render(
+      <>
+        <ElectronBrowserHost />
+        <div data-testid="workspace-canvas-stage" className="react-flow">
+          <ElectronBrowserWebview
+            tabId="tab-canvas-panback"
+            url="https://panback.example.com"
+            profileId="default"
+            surfaceHost="canvas"
+            panelVisible={true}
+            canHibernate={true}
+            hibernateDelayMs={300}
+          />
+        </div>
+      </>
+    );
+
+    const stage = screen.getByTestId('workspace-canvas-stage');
+    const slot = screen.getByTestId('electron-browser-surface-slot');
+    mockRect(stage, { left: 0, top: 0, width: 1000, height: 800 });
+    mockRect(slot, { left: 1800, top: 100, width: 400, height: 300 });
+
+    act(() => {
+      notifyCanvasBrowserViewportChange(1);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+    expect(screen.queryByTestId('electron-browser-webview')).toBeNull();
+
+    // Pan card back into viewport -> auto-wakes without clicking.
+    mockRect(slot, { left: 120, top: 120, width: 400, height: 300 });
+    act(() => {
+      notifyCanvasBrowserViewportChange(1);
+    });
+
+    expect(screen.queryByTestId('electron-browser-hibernated')).toBeNull();
+    expect(
+      screen.getByTestId('electron-browser-webview').getAttribute('src')
+    ).toBe('https://panback.example.com');
+  });
+
+  it('allows hibernation on default Control-granted tabs in BrowserSurfaceViewport and hides Keep Awake toggle outside Electron', async () => {
+    const hostRef = { current: null };
+    render(
+      <>
+        <ElectronBrowserHost />
+        <BrowserSurfaceViewport
+          hostRef={hostRef}
+          error={null}
+          tab={{
+            tabId: 'tab-control-grant',
+            url: 'https://granted.example.com',
+            title: 'Granted Tab',
+            grant: { level: 'control' },
+          }}
+          currentUrl="https://granted.example.com"
+          isElectronSurface={true}
+          activeProfileId="default"
+          surfaceHost="dockview"
+          panelVisible={false}
+          picking={false}
+          frozen={null}
+          onReloadOrRetry={vi.fn()}
+          onHistoryAvailabilityChange={vi.fn()}
+          onSurfacePointerDown={vi.fn()}
+        />
+      </>
+    );
+
+    // Default Control grant must NOT permanently block idle hibernation.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 100);
+    });
+    expect(screen.getByTestId('electron-browser-hibernated')).toBeTruthy();
+
+    // Non-Electron toolbar hides the Electron-only Keep Awake toggle.
+    runtimeState.isElectron = false;
+    const noopRef = { current: null };
+    const boolRef = { current: false };
+    render(
+      <BrowserToolbar
+        tab={{
+          tabId: 'tab-web',
+          url: 'https://web.example.com',
+          title: 'Web',
+        }}
+        canGoBack={false}
+        loading={false}
+        retryUrl={null}
+        address="https://web.example.com"
+        currentUrl="https://web.example.com"
+        devtoolsEnabled={false}
+        picking={false}
+        zoom={1}
+        device="desktop"
+        suggestions={[]}
+        suggestOpen={false}
+        suggestIndex={0}
+        matchingCredentials={[]}
+        fillingCredentialId={null}
+        bookmarks={[]}
+        addressFieldRef={noopRef}
+        addressFocusedRef={boolRef}
+        addressDirtyRef={boolRef}
+        onBack={vi.fn()}
+        onForward={vi.fn()}
+        onStopLoading={vi.fn()}
+        onReloadOrRetry={vi.fn()}
+        onAddressChange={vi.fn()}
+        onSuggestOpenChange={vi.fn()}
+        onSuggestIndexChange={vi.fn()}
+        onNavigate={vi.fn()}
+        onChooseSuggestion={vi.fn()}
+        onGoToUrl={vi.fn()}
+        onFillCredential={vi.fn()}
+        onAddBookmarkCurrent={vi.fn()}
+        onRemoveBookmark={vi.fn()}
+        onCaptureScreenshot={vi.fn()}
+        onOpenDevtools={vi.fn()}
+        onTogglePick={vi.fn()}
+        onShareGrant={vi.fn()}
+        onApplyZoom={vi.fn()}
+        onApplyDevice={vi.fn()}
+        onCopyRequestInfo={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('browser-toolbar-keep-awake')).toBeNull();
   });
 });

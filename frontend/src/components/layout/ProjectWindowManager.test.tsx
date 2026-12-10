@@ -14,6 +14,7 @@ const {
   useKanbanProjectSessionsMock,
   mockProjects,
   mockCapabilities,
+  reconnectListeners,
 } = vi.hoisted(() => ({
   backendCallMock: vi.fn(),
   backendListenMock: vi.fn(),
@@ -31,6 +32,16 @@ const {
     error: null,
     supports: (cap: string) =>
       cap === 'application.call' || cap === 'conversation.read',
+  },
+  reconnectListeners: new Set<() => void>(),
+}));
+
+vi.mock('@/lib/transport/webTransport', () => ({
+  onWebTransportReconnected: (listener: () => void) => {
+    reconnectListeners.add(listener);
+    return () => {
+      reconnectListeners.delete(listener);
+    };
   },
 }));
 
@@ -82,6 +93,7 @@ describe('ProjectWindowManager aggregated project_summary_stream', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listenersByChannel.clear();
+    reconnectListeners.clear();
     useWindowProjectsStore.getState().resetProjectWindowState();
     useWindowProjectsStore.getState().setRailVisible(true);
 
@@ -240,5 +252,114 @@ describe('ProjectWindowManager aggregated project_summary_stream', () => {
       );
       expect(trackedIds.size).toBe(5);
     });
+  });
+
+  it('retries transient startup/network errors with backoff instead of permanently falling back to N-project fanout', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      backendCallMock.mockImplementation(async (command: string) => {
+        if (command === SUBSCRIBE_PROJECT_SUMMARIES_COMMAND) {
+          attempt += 1;
+          if (attempt === 1) {
+            throw new Error('503 Service Unavailable: sidecar starting');
+          }
+          return {
+            summaries: [
+              {
+                projectId: 'proj-2',
+                runningCount: 2,
+                inReviewCount: 0,
+                unreadCount: 0,
+                errorCount: 0,
+                activeWorkspaceCount: 1,
+                hasSessions: true,
+              },
+            ],
+          };
+        }
+        return null;
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/projects/proj-1']}>
+          <ProjectWindowManager />
+        </MemoryRouter>
+      );
+
+      // Flush initial failed subscribe call.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Must NOT fall back to N-project trackers on a transient error!
+      expect(useKanbanProjectSessionsMock).not.toHaveBeenCalled();
+
+      // Advance past first exponential backoff window (500ms) -> succeeds!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+
+      expect(useKanbanProjectSessionsMock).not.toHaveBeenCalled();
+      expect(
+        useWindowProjectsStore.getState().projectSnapshots['proj-2']
+          ?.runningCount
+      ).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-subscribes and refreshes project summaries on transport reconnect', async () => {
+    let callCount = 0;
+    backendCallMock.mockImplementation(async (command: string) => {
+      if (command === SUBSCRIBE_PROJECT_SUMMARIES_COMMAND) {
+        callCount += 1;
+        return {
+          summaries: [
+            {
+              projectId: 'proj-2',
+              runningCount: callCount === 1 ? 1 : 4,
+              inReviewCount: 0,
+              unreadCount: 0,
+              errorCount: 0,
+              activeWorkspaceCount: 1,
+              hasSessions: true,
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/projects/proj-1']}>
+        <ProjectWindowManager />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(
+        useWindowProjectsStore.getState().projectSnapshots['proj-2']
+          ?.runningCount
+      ).toBe(1);
+    });
+
+    // Simulate WebSocket transport reconnect -> stream re-subscribes and pulls fresh snapshot.
+    await act(async () => {
+      for (const listener of reconnectListeners) {
+        listener();
+      }
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        useWindowProjectsStore.getState().projectSnapshots['proj-2']
+          ?.runningCount
+      ).toBe(4);
+    });
+    expect(callCount).toBe(2);
   });
 });

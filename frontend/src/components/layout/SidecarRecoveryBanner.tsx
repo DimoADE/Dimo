@@ -44,11 +44,18 @@ export function SidecarRecoveryBanner() {
     }
 
     let disposed = false;
+    let sawEvent = false;
     const unlisteners: Array<() => void> = [];
 
-    const register = (event: string, handler: (payload: unknown) => void) => {
-      void events
-        .listen(event, handler)
+    const register = (event: string, handler: (payload: unknown) => void) =>
+      events
+        .listen(event, (payload) => {
+          if (disposed) {
+            return;
+          }
+          sawEvent = true;
+          handler(payload);
+        })
         .then((unlisten) => {
           if (disposed) {
             unlisten();
@@ -59,22 +66,29 @@ export function SidecarRecoveryBanner() {
         .catch(() => {
           // Ignore listener registration errors outside Electron runtime.
         });
-    };
-
-    register(SIDECAR_EXITED_EVENT, (payload) => {
-      const info = (payload ?? {}) as SidecarExitedPayload;
-      if (info.willRestart === false) {
-        setErrorMessage(null);
-        setPhase('exited');
-      }
-    });
 
     const handleRecovered = () => {
       setErrorMessage(null);
       setPhase('hidden');
     };
-    register(SIDECAR_READY_EVENT, handleRecovered);
-    register(SIDECAR_RESTARTED_EVENT, handleRecovered);
+
+    void Promise.all([
+      register(SIDECAR_EXITED_EVENT, (payload) => {
+        const info = (payload ?? {}) as SidecarExitedPayload;
+        if (info.willRestart === false) {
+          setErrorMessage(null);
+          setPhase('exited');
+        }
+      }),
+      register(SIDECAR_READY_EVENT, handleRecovered),
+      register(SIDECAR_RESTARTED_EVENT, handleRecovered),
+    ]).then(() => {
+      if (disposed || sawEvent) {
+        return;
+      }
+      const latest = readInitialPhase();
+      setPhase((current) => (current === 'restarting' ? current : latest));
+    });
 
     return () => {
       disposed = true;
@@ -117,7 +131,8 @@ export function SidecarRecoveryBanner() {
     <div
       role="alert"
       aria-live="assertive"
-      className="flex items-center justify-between gap-3 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive"
+      data-testid="sidecar-recovery-banner"
+      className="fixed bottom-9 left-1/2 z-[19000] flex w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-background px-4 py-2.5 text-xs text-destructive shadow-lg"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />

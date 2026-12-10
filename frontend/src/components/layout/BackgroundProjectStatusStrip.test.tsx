@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,11 @@ import {
 } from './BackgroundProjectStatusStrip';
 
 const switchProject = vi.hoisted(() => vi.fn());
+const backendCallMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/backendTransport', () => ({
+  backendCall: backendCallMock,
+}));
 
 const mockProjectsState = vi.hoisted(() => ({
   activeProjectId: 'proj-current' as string | undefined,
@@ -112,6 +117,8 @@ function renderStrip(initialEntry = '/local-projects/proj-current/sessions') {
 describe('BackgroundProjectStatusStrip', () => {
   beforeEach(() => {
     switchProject.mockReset();
+    backendCallMock.mockReset();
+    backendCallMock.mockResolvedValue([]);
     mockProjectsState.activeProjectId = 'proj-current';
     useWindowProjectsStore.getState().resetProjectWindowState();
   });
@@ -348,5 +355,57 @@ describe('BackgroundProjectStatusStrip', () => {
       resolveProjectName: (project) => project.name,
     });
     expect(items).toEqual([]);
+  });
+
+  it('lazy-fetches recent sessions on hover when aggregated summary snapshot has empty recentSessions', async () => {
+    const store = useWindowProjectsStore.getState();
+    store.setProjectSnapshot('proj-running', {
+      isLoading: false,
+      hasRunning: true,
+      runningCount: 2,
+      hasError: false,
+      hasSessions: true,
+      recentSessions: [],
+    });
+
+    backendCallMock.mockResolvedValueOnce([
+      {
+        id: 'conv-1',
+        workspace_id: 'ws-1',
+        task_id: null,
+        title: 'Refactor auth middleware',
+        title_locked: false,
+        status: 'inprogress',
+        agent_id: 'claude-code',
+        provider_instance_id: null,
+        model: 'claude-sonnet-4',
+        external_session_id: null,
+        message_count: BigInt(12),
+        pinned_at: null,
+        parent_session_id: null,
+        parent_tool_use_id: null,
+        delegation_call_id: null,
+        created_at: '2026-04-18T10:00:00Z',
+        updated_at: '2026-04-18T10:06:00Z',
+      },
+    ]);
+
+    renderStrip();
+
+    const pill = screen.getByTestId('background-project-pill-proj-running');
+    fireEvent.mouseEnter(pill);
+
+    await waitFor(() => {
+      const preview = screen.getByTestId(
+        'background-project-preview-proj-running'
+      );
+      expect(preview).toHaveTextContent('Refactor auth middle...');
+      expect(preview).toHaveTextContent('claude-sonnet-4');
+    });
+
+    expect(backendCallMock).toHaveBeenCalledWith('conversation_list_recent', {
+      projectId: 'proj-running',
+      limit: 4,
+    });
   });
 });

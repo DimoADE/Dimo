@@ -47,16 +47,21 @@ export function DatabaseHealthSection({
   const [foldResult, setFoldResult] = useState<EventFoldReport | null>(null);
   const [maintenanceStats, setMaintenanceStats] =
     useState<DatabaseMaintenanceStats | null>(null);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
   const [compactResult, setCompactResult] =
     useState<DatabaseCompactResult | null>(null);
 
   const loadMaintenance = useCallback(async () => {
     if (!api.getMaintenanceStats) return;
+    setMaintenanceError(null);
     try {
       const stats = await api.getMaintenanceStats();
       setMaintenanceStats(stats);
-    } catch {
-      // Non-fatal: keep primary health metrics visible.
+    } catch (error) {
+      setMaintenanceStats(null);
+      setMaintenanceError(
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }, [api]);
 
@@ -409,22 +414,36 @@ export function DatabaseHealthSection({
                       </>
                     ) : null}
                   </div>
-                  {maintenanceStats &&
-                  !maintenanceStats.canCompact &&
-                  maintenanceStats.availableDiskBytes !== null ? (
+                  {maintenanceError ? (
                     <div
-                      data-testid="db-compact-low-disk-warning"
-                      className="text-[11px] text-warning tabular-nums"
+                      data-testid="db-compact-unavailable"
+                      className="text-[11px] text-muted-foreground"
                     >
-                      {t('settings:databaseHealth.insufficientDiskSpace', {
-                        required: formatStorageBytes(
-                          maintenanceStats.requiredDiskBytes
-                        ),
-                        available: formatStorageBytes(
-                          maintenanceStats.availableDiskBytes
-                        ),
-                      })}
+                      {t('settings:databaseHealth.compactionUnavailable')}
                     </div>
+                  ) : maintenanceStats && !maintenanceStats.canCompact ? (
+                    maintenanceStats.availableDiskBytes !== null ? (
+                      <div
+                        data-testid="db-compact-low-disk-warning"
+                        className="text-[11px] text-warning tabular-nums"
+                      >
+                        {t('settings:databaseHealth.insufficientDiskSpace', {
+                          required: formatStorageBytes(
+                            maintenanceStats.requiredDiskBytes
+                          ),
+                          available: formatStorageBytes(
+                            maintenanceStats.availableDiskBytes
+                          ),
+                        })}
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="db-compact-unavailable"
+                        className="text-[11px] text-muted-foreground"
+                      >
+                        {t('settings:databaseHealth.compactionUnavailable')}
+                      </div>
+                    )
                   ) : null}
                 </div>
 
@@ -436,6 +455,7 @@ export function DatabaseHealthSection({
                     isCompacting ||
                     isOptimizing ||
                     isFolding ||
+                    Boolean(maintenanceError) ||
                     (maintenanceStats !== null && !maintenanceStats.canCompact)
                   }
                   onClick={() => void handleCompactDatabase()}

@@ -29,7 +29,7 @@ import type {
 import { getInvokeErrorMessage } from '@/lib/errors';
 import { useBackendTransport } from '@/lib/transport';
 import { cn } from '@/lib/utils';
-import { useWindowFocused } from '@/stores/windowFocusStore';
+import { useWindowVisible } from '@/stores/windowFocusStore';
 import type { Config } from 'shared/types';
 import { pluginCatalogQueryKey } from '@/pages/plugins/pluginQueries';
 
@@ -171,12 +171,12 @@ export function StatusBarMcp() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const exposureMode = pendingExposureMode ?? readMcpExposureMode(config);
-  const windowFocused = useWindowFocused();
+  const windowVisible = useWindowVisible();
 
   const query = useQuery({
     queryKey: pluginMcpStatusQueryKey,
     queryFn: () => api.mcpStatus(),
-    refetchInterval: windowFocused ? POLL_MS : false,
+    refetchInterval: windowVisible ? POLL_MS : false,
     refetchOnWindowFocus: true,
     meta: { suppressGlobalError: true },
   });
@@ -190,7 +190,7 @@ export function StatusBarMcp() {
         return [];
       }
     },
-    refetchInterval: windowFocused ? POLL_MS : false,
+    refetchInterval: windowVisible ? POLL_MS : false,
     refetchOnWindowFocus: true,
     meta: { suppressGlobalError: true },
   });

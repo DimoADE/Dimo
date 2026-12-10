@@ -220,16 +220,17 @@ export const HostedElectronBrowserWebview = memo(
       }
     }, [tabUrl]);
 
-    // Reset initial src only when waking from hibernation.
+    // Reset initial src while hibernated so waking immediately mounts at the latest URL.
     const prevHibernatedRef = useRef(hibernated);
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (hibernated) {
         hasAttachedRef.current = false;
         setHasAttached(false);
+        setMountSrc(null);
       } else if (prevHibernatedRef.current) {
         hasAttachedRef.current = false;
         setHasAttached(false);
-        setMountSrc(lastUrlRef.current || tabUrlRef.current || 'about:blank');
+        setMountSrc(tabUrlRef.current || lastUrlRef.current || 'about:blank');
         crashCountRef.current = 0;
       }
       prevHibernatedRef.current = hibernated;

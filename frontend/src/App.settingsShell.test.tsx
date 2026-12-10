@@ -56,6 +56,7 @@ vi.mock('@/components/settings/DesktopWindowControls', () => ({
 
 vi.mock('@/lib/desktopShell', () => ({
   useTauriClient: () => true,
+  hasElectronDesktopRuntime: () => false,
 }));
 
 vi.mock('@/useLegacyDesignBodyClass', () => ({

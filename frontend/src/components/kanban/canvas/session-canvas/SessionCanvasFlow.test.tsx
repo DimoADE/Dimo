@@ -13,11 +13,12 @@ import {
   type SessionCanvasNode,
 } from '../canvasModel';
 import {
-  cullOffscreenNonLiveFlowNodes,
   isLiveCanvasNode,
+  markOffscreenNonLiveFlowNodes,
   SessionCanvasFlow,
-  shouldUseReactFlowOnlyVisible,
 } from './SessionCanvasFlow';
+import { SessionCanvasCardNode } from '../SessionCanvasCardNode';
+import { SessionCanvasDetailNode } from '../SessionCanvasDetailNode';
 
 const originalGetBoundingClientRect =
   HTMLElement.prototype.getBoundingClientRect;
@@ -168,23 +169,9 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
     expect(isLiveCanvasNode(idleExpanded, runningSet)).toBe(false);
     expect(isLiveCanvasNode(runningCollapsed, runningSet)).toBe(true);
     expect(isLiveCanvasNode(expandedTerminal, runningSet)).toBe(true);
-
-    const manyIdle = Array.from({ length: 160 }, (_, idx) =>
-      createCanvasNode(`s-${idx}`, { x: idx * 250, y: 0 }, `n-${idx}`)
-    );
-    expect(shouldUseReactFlowOnlyVisible(manyIdle, new Set())).toBe(true);
-    expect(
-      shouldUseReactFlowOnlyVisible([...manyIdle, runningCollapsed], runningSet)
-    ).toBe(false);
-    expect(
-      shouldUseReactFlowOnlyVisible(
-        [...manyIdle, expandedTerminal],
-        new Set()
-      )
-    ).toBe(false);
   });
 
-  it('culls off-screen idle cards while keeping off-screen running/streaming cards and live terminals mounted', () => {
+  it('retains all nodes in ReactFlow for MiniMap/fitView while marking off-screen idle cards as offscreen and keeping live nodes active', () => {
     const onScreenIdle = createCanvasNode('s-vis', { x: 100, y: 100 }, 'vis');
     const offScreenIdle = createCanvasNode(
       's-off-idle',
@@ -219,7 +206,7 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
       data: {},
     }));
 
-    const kept = cullOffscreenNonLiveFlowNodes({
+    const marked = markOffscreenNonLiveFlowNodes({
       flowNodes,
       layoutNodes,
       runningSessionIds: new Set(['s-off-run']),
@@ -228,14 +215,77 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
       surfaceSize: { width: 1000, height: 800 },
     });
 
-    expect(kept.map((n) => n.id)).toEqual([
+    // All 5 nodes remain in ReactFlow so MiniMap, fitView, and zoomToCard preserve full board geometry.
+    expect(marked.map((n) => n.id)).toEqual([
       'session-vis',
+      'session-off-idle',
+      'session-off-done',
       'session-off-run',
       'session-off-term',
     ]);
+    const byId = Object.fromEntries(
+      marked.map((n) => [n.id, Boolean(n.data?.offscreen)])
+    );
+    expect(byId).toEqual({
+      'session-vis': false,
+      'session-off-idle': true,
+      'session-off-done': true,
+      'session-off-run': false,
+      'session-off-term': false,
+    });
   });
 
-  it('renders SessionCanvasFlow with off-screen idle cards virtualized and mounts them once panned into view', () => {
+  it('renders lightweight placeholders for off-screen idle cards and detail nodes without mounting heavy subtrees', () => {
+    const { container: cardContainer } = render(
+      <SessionCanvasCardNode
+        id="session-n-off"
+        type="sessionCard"
+        data={{
+          sessionId: 's-off',
+          instanceId: 'n-off',
+          offscreen: true,
+        }}
+        selected={false}
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={4000}
+        positionAbsoluteY={80}
+      />
+    );
+    expect(
+      cardContainer.querySelector('[data-canvas-offscreen="true"]')
+    ).not.toBeNull();
+
+    const { container: detailContainer } = render(
+      <SessionCanvasDetailNode
+        id="session-n-detail-off"
+        type="sessionDetail"
+        data={{
+          sessionId: 's-off',
+          instanceId: 'n-detail-off',
+          offscreen: true,
+        }}
+        selected={false}
+        dragging={false}
+        draggable
+        selectable
+        deletable
+        zIndex={1}
+        isConnectable={false}
+        positionAbsoluteX={5000}
+        positionAbsoluteY={80}
+      />
+    );
+    expect(
+      detailContainer.querySelector('[data-canvas-offscreen="true"]')
+    ).not.toBeNull();
+  });
+
+  it('keeps all nodes in ReactFlow and toggles data.offscreen as viewport pans', () => {
     const projectId = 'proj-virt';
     const onScreenIdle = createCanvasNode('s-vis', { x: 80, y: 80 }, 'n-vis');
     const offScreenIdle = createCanvasNode(
@@ -267,7 +317,7 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
         ],
         links: [],
         viewport: { x: 0, y: 0, zoom: 1 },
-        minimapVisible: false,
+        minimapVisible: true,
       })
     );
 
@@ -286,22 +336,31 @@ describe('SessionCanvasFlow off-screen non-live virtualization', () => {
       />
     );
 
-    // Because live nodes exist, React Flow's blanket onlyRenderVisibleElements stays false,
-    // while our selective culling omits only the off-screen idle card (`session-n-idle-far`).
+    // ReactFlow always keeps onlyRenderVisibleElements=false and retains ALL 4 nodes for MiniMap/fitView/zoomToCard.
     expect(latestOnlyRenderVisibleElements).toBe(false);
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-vis');
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-run-far');
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-term-far');
-    expect(latestFlowNodes.map((n) => n.id)).not.toContain('session-n-idle-far');
+    expect(latestFlowNodes).toHaveLength(4);
+    const offscreenMap = () =>
+      Object.fromEntries(
+        latestFlowNodes.map((n) => [n.id, Boolean(n.data?.offscreen)])
+      );
+    expect(offscreenMap()).toEqual({
+      'session-n-vis': false,
+      'session-n-idle-far': true,
+      'session-n-run-far': false,
+      'session-n-term-far': false,
+    });
 
-    // Panning viewport over to x=3500 mounts the previously virtualized idle card while keeping live nodes mounted.
+    // Panning viewport over to x=3500 wakes `session-n-idle-far` and marks `session-n-vis` offscreen while retaining all 4 nodes.
     act(() => {
       latestOnMoveEnd?.({}, { x: -3200, y: 0, zoom: 1 });
     });
 
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-idle-far');
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-run-far');
-    expect(latestFlowNodes.map((n) => n.id)).toContain('session-n-term-far');
-    expect(latestFlowNodes.map((n) => n.id)).not.toContain('session-n-vis');
+    expect(latestFlowNodes).toHaveLength(4);
+    expect(offscreenMap()).toEqual({
+      'session-n-vis': true,
+      'session-n-idle-far': false,
+      'session-n-run-far': false,
+      'session-n-term-far': false,
+    });
   });
 });

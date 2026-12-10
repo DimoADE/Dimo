@@ -33,6 +33,7 @@ import { useCanvasNodeContextMenu } from './useCanvasNodeContextMenu';
 export interface SessionCanvasDetailData {
   sessionId: string;
   instanceId?: string;
+  offscreen?: boolean;
   slotIndex?: number | null;
   panelId?: string;
   panelComponent?: string;
@@ -46,12 +47,11 @@ export type SessionCanvasDetailFlowNode = Node<
   'sessionDetail'
 >;
 
-export const SessionCanvasDetailNode = memo(
-  function SessionCanvasDetailNode({
-    data,
-    selected,
-    zIndex,
-  }: NodeProps<SessionCanvasDetailFlowNode>) {
+function SessionCanvasDetailNodeContent({
+  data,
+  selected,
+  zIndex,
+}: NodeProps<SessionCanvasDetailFlowNode>) {
     const { t } = useTranslation(['tasks', 'common', 'panels']);
     const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(
       null
@@ -266,10 +266,32 @@ export const SessionCanvasDetailNode = memo(
         {contextMenuElement}
       </div>
     );
+}
+
+export const SessionCanvasDetailNode = memo(
+  function SessionCanvasDetailNode(
+    props: NodeProps<SessionCanvasDetailFlowNode>
+  ) {
+    if (props.data.offscreen && !props.selected) {
+      const instanceId =
+        props.data.instanceId ??
+        props.data.sessionId ??
+        props.data.panelId ??
+        'detail';
+      return (
+        <div
+          className="canvas-board-units canvas-session-window h-full w-full rounded-xl border border-border/50 bg-[var(--surface-card-strong)]"
+          data-canvas-node-id={instanceId}
+          data-canvas-offscreen="true"
+        />
+      );
+    }
+    return <SessionCanvasDetailNodeContent {...props} />;
   },
   (previous, next) =>
     previous.data.sessionId === next.data.sessionId &&
     previous.data.instanceId === next.data.instanceId &&
+    previous.data.offscreen === next.data.offscreen &&
     previous.data.slotIndex === next.data.slotIndex &&
     previous.data.panelId === next.data.panelId &&
     previous.data.panelComponent === next.data.panelComponent &&

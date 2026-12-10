@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
+import type { DbConversationSummary } from 'shared/types';
 import {
   Popover,
   PopoverContent,
@@ -10,6 +12,7 @@ import {
 import { useOptionalProject } from '@/contexts/ProjectContext';
 import { useProjects } from '@/hooks/useProjects';
 import { useProjectSwitcher } from '@/hooks/useProjectSwitcher';
+import { backendCall } from '@/lib/backendTransport';
 import { importedProjectName } from '@/lib/importedProject';
 import { isSettingsSurfacePath } from '@/lib/settingsPreload';
 import { cn } from '@/lib/utils';
@@ -24,6 +27,41 @@ import { formatCompactProjectPath } from './projectRailProjects';
 
 const MAX_VISIBLE_PILLS = 4;
 const MAX_PREVIEW_SESSIONS = 4;
+const HOVER_RECENT_SESSIONS_TTL_MS = 15_000;
+
+function mapRecentConversationToSnapshot(
+  entry: DbConversationSummary,
+  t: TFunction<['statusbar', 'panels', 'app']>
+): ProjectRecentSessionSnapshot {
+  const status = entry.status;
+  const visualState: ProjectRecentSessionSnapshot['visualState'] =
+    status === 'inprogress'
+      ? 'loading'
+      : status === 'done' || status === 'inreview'
+        ? 'success'
+        : 'idle';
+  const statusLabel =
+    status === 'inprogress'
+      ? t('panels:windowManager.statusInProgress')
+      : status === 'done'
+        ? t('panels:windowManager.statusDone')
+        : status === 'inreview'
+          ? t('panels:windowManager.statusInReview')
+          : status === 'todo'
+            ? t('panels:windowManager.statusTodo')
+            : t('panels:windowManager.statusIdle');
+  return {
+    sessionId: entry.id,
+    workspaceId: entry.workspace_id,
+    taskId: entry.task_id ?? null,
+    title:
+      entry.title?.trim() || t('panels:windowManager.sessionFallbackName'),
+    subtitle: entry.model?.trim() || entry.agent_id || '',
+    statusLabel,
+    visualState,
+    updatedAt: entry.updated_at,
+  };
+}
 
 export type BackgroundProjectVisualState =
   | 'error-unread'
@@ -179,6 +217,75 @@ export function BackgroundProjectStatusStrip() {
 
   const [hoveredProjectId, setHoveredProjectId] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const [loadingPreviewProjectId, setLoadingPreviewProjectId] = useState<
+    string | null
+  >(null);
+  const lastFetchedHoverAtRef = useRef<Record<string, number>>({});
+  const setProjectSnapshot = useWindowProjectsStore(
+    (state) => state.setProjectSnapshot
+  );
+
+  // Lazy-fetch recent sessions on hover when aggregated project summaries left
+  // `recentSessions` empty, preserving hover preview fidelity without N-project
+  // background patch_stream subscriptions.
+  useEffect(() => {
+    if (!hoveredProjectId) {
+      return undefined;
+    }
+    const snapshot =
+      useWindowProjectsStore.getState().projectSnapshots[hoveredProjectId];
+    const hasExisting = Boolean(snapshot?.recentSessions.length);
+    const lastFetchedAt = lastFetchedHoverAtRef.current[hoveredProjectId] ?? 0;
+    const isFresh = Date.now() - lastFetchedAt < HOVER_RECENT_SESSIONS_TTL_MS;
+    if (hasExisting && (lastFetchedAt === 0 || isFresh)) {
+      return undefined;
+    }
+    if (!hasExisting && isFresh) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    lastFetchedHoverAtRef.current[hoveredProjectId] = Date.now();
+    setLoadingPreviewProjectId(hoveredProjectId);
+
+    void backendCall<DbConversationSummary[]>('conversation_list_recent', {
+      projectId: hoveredProjectId,
+      limit: MAX_PREVIEW_SESSIONS,
+    })
+      .then((records) => {
+        if (cancelled || !Array.isArray(records)) {
+          return;
+        }
+        const recentSessions = records
+          .slice(0, MAX_PREVIEW_SESSIONS)
+          .map((entry) => mapRecentConversationToSnapshot(entry, t));
+        const current =
+          useWindowProjectsStore.getState().projectSnapshots[hoveredProjectId];
+        setProjectSnapshot(hoveredProjectId, {
+          isLoading: current?.isLoading ?? false,
+          hasRunning: current?.hasRunning ?? false,
+          runningCount: current?.runningCount ?? 0,
+          hasError: current?.hasError ?? false,
+          hasSessions:
+            (current?.hasSessions ?? false) || recentSessions.length > 0,
+          recentSessions,
+        });
+      })
+      .catch(() => {
+        // Non-fatal: keep pill preview visible even if hover fetch is unavailable.
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingPreviewProjectId((current) =>
+            current === hoveredProjectId ? null : current
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hoveredProjectId, setProjectSnapshot, t]);
 
   const isSettingsRoute = isSettingsSurfacePath(location.pathname);
   const currentProjectId = projectContext?.projectId ?? null;
@@ -361,9 +468,16 @@ export function BackgroundProjectStatusStrip() {
                     {t('panels:projectActivity.recentSessions')}
                   </div>
                   {previewSessions.length === 0 ? (
-                    <div className="rounded-md border border-border/60 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
-                      {t('panels:projectActivity.noRecentSessions')}
-                    </div>
+                    loadingPreviewProjectId === item.id ? (
+                      <div className="flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        <span>{t('panels:projectActivity.recentSessions')}</span>
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-border/60 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
+                        {t('panels:projectActivity.noRecentSessions')}
+                      </div>
+                    )
                   ) : (
                     <div className="space-y-1.5">
                       {previewSessions.map((session) => (

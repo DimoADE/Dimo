@@ -233,4 +233,32 @@ describe('DatabaseHealthSection', () => {
       );
     });
   });
+
+  it('renders a clear unavailable state and disables compaction when database_maintenance_stats fails', async () => {
+    const failingStatsApi: DbHealthApi = {
+      getHealthReport: vi.fn(async () => HEALTHY_REPORT),
+      optimizeDatabase: vi.fn(async () => ({
+        walSizeBefore: 0,
+        walSizeAfter: 0,
+        bytesReclaimed: 0,
+      })),
+      triggerEventFolding: vi.fn(async () => ({
+        conversationsScanned: 0,
+        eventsBefore: 0,
+        eventsAfter: 0,
+        bytesReclaimed: 0,
+        foldOperations: 0,
+      })),
+      getMaintenanceStats: vi.fn(async () => {
+        throw new Error('maintenance telemetry unavailable');
+      }),
+      compactDatabase: vi.fn(),
+    };
+
+    render(<DatabaseHealthSection api={failingStatsApi} />);
+
+    const unavailable = await screen.findByTestId('db-compact-unavailable');
+    expect(unavailable).toBeInTheDocument();
+    expect(screen.getByTestId('db-compact-now-btn')).toBeDisabled();
+  });
 });

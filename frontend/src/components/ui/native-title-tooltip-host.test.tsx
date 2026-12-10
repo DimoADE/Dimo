@@ -54,8 +54,8 @@ describe('NativeTitleTooltipHost', () => {
     });
 
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-    expect(trigger).not.toHaveAttribute('title');
-    expect(trigger).toHaveAttribute('data-app-title', '最近项目');
+    expect(trigger).toHaveAttribute('title', '最近项目');
+    expect(trigger).not.toHaveAttribute('data-app-title');
   });
 
   it('does not show a second tooltip for Radix-owned hover targets', () => {
@@ -98,8 +98,39 @@ describe('NativeTitleTooltipHost', () => {
 
     fireEvent.pointerLeave(document.documentElement);
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-    expect(trigger).not.toHaveAttribute('title');
-    expect(trigger).toHaveAttribute('data-app-title', '最近项目');
+    expect(trigger).toHaveAttribute('title', '最近项目');
+    expect(trigger).not.toHaveAttribute('data-app-title');
+  });
+
+  it('restores native title from data-app-title on keydown, scroll, and pointerdown hide paths', () => {
+    render(
+      <div>
+        <NativeTitleTooltipHost />
+        <button type="button" title="刷新">
+          刷新
+        </button>
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', { name: '刷新' });
+
+    for (const dismiss of [
+      () => fireEvent.keyDown(document, { key: 'Escape' }),
+      () => fireEvent.scroll(window),
+      () => fireEvent.pointerDown(trigger),
+    ]) {
+      fireEvent.pointerOver(trigger, { pointerType: 'mouse' });
+      act(() => {
+        vi.advanceTimersByTime(NATIVE_TITLE_SHOW_DELAY_MS);
+      });
+      expect(screen.getByRole('tooltip')).toBeInTheDocument();
+      expect(trigger).not.toHaveAttribute('title');
+
+      dismiss();
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('title', '刷新');
+      expect(trigger).not.toHaveAttribute('data-app-title');
+    }
   });
 
   it('does not open on touch pointers', () => {

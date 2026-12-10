@@ -63,7 +63,6 @@ import {
   CANVAS_MULTI_SELECTION_KEYS,
   CANVAS_PAN_ON_DRAG,
   CANVAS_PRO_OPTIONS,
-  CANVAS_VIRTUALIZATION_NODE_THRESHOLD,
   EMPTY_FLOW_EDGES,
   NODE_TYPES,
   type CanvasBoardLifecycleHandlers,
@@ -98,17 +97,7 @@ export function isLiveCanvasNode(
   return false;
 }
 
-export function shouldUseReactFlowOnlyVisible(
-  nodes: readonly SessionCanvasNode[],
-  runningSessionIds: ReadonlySet<string>
-): boolean {
-  if (nodes.length <= CANVAS_VIRTUALIZATION_NODE_THRESHOLD) {
-    return false;
-  }
-  return !nodes.some((node) => isLiveCanvasNode(node, runningSessionIds));
-}
-
-export interface CullOffscreenNodesInput {
+export interface MarkOffscreenNodesInput {
   flowNodes: Node[];
   layoutNodes: readonly SessionCanvasNode[];
   runningSessionIds: ReadonlySet<string>;
@@ -120,11 +109,13 @@ export interface CullOffscreenNodesInput {
 }
 
 /**
- * Virtualizes off-screen non-live (idle/completed) canvas cards while keeping
- * every live/running/streaming session card and expanded interactive panel
- * mounted so streaming output and PTY/WebView state are never interrupted.
+ * Marks off-screen non-live (idle/completed) canvas cards with `data.offscreen = true`
+ * while keeping EVERY node in the ReactFlow `nodes` array so `<MiniMap />`,
+ * `fitView()`, `zoomToCard()`, and `autoArrange()` retain complete board geometry.
+ * Live/running sessions, selected nodes, groups, and expanded interactive panels
+ * stay mounted without off-screen placeholders.
  */
-export function cullOffscreenNonLiveFlowNodes({
+export function markOffscreenNonLiveFlowNodes({
   flowNodes,
   layoutNodes,
   runningSessionIds,
@@ -133,7 +124,7 @@ export function cullOffscreenNonLiveFlowNodes({
   surfaceSize,
   marginPx = CANVAS_OFFSCREEN_CULL_MARGIN_PX,
   dragActive = false,
-}: CullOffscreenNodesInput): Node[] {
+}: MarkOffscreenNodesInput): Node[] {
   if (
     dragActive ||
     !viewport ||
@@ -142,7 +133,21 @@ export function cullOffscreenNonLiveFlowNodes({
     !(surfaceSize.height > 0) ||
     flowNodes.length === 0
   ) {
-    return flowNodes;
+    let anyChanged = false;
+    const cleared = flowNodes.map((node) => {
+      if (!node.data?.offscreen) {
+        return node;
+      }
+      anyChanged = true;
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          offscreen: false,
+        },
+      };
+    });
+    return anyChanged ? cleared : flowNodes;
   }
 
   const minX = (-viewport.x - marginPx) / viewport.zoom;
@@ -161,47 +166,39 @@ export function cullOffscreenNonLiveFlowNodes({
     rect.y + rect.height >= minY &&
     rect.y <= maxY;
 
-  const keptIds = new Set<string>();
-  const keptParentGroupIds = new Set<string>();
+  const offscreenIds = new Set<string>();
 
   for (const model of layoutNodes) {
     if (isGroupNode(model)) {
       continue;
     }
-    const keep =
+    const keepLive =
       isLiveCanvasNode(model, runningSessionIds) ||
       selectedIds.has(model.id) ||
       intersects(worldRect(layoutNodes, model));
-    if (keep) {
-      keptIds.add(model.id);
-      if (model.parentId && !model.expanded) {
-        keptParentGroupIds.add(model.parentId);
-      }
+    if (!keepLive) {
+      offscreenIds.add(model.id);
     }
   }
 
-  for (const model of layoutNodes) {
-    if (!isGroupNode(model)) {
-      continue;
-    }
-    if (
-      selectedIds.has(model.id) ||
-      keptParentGroupIds.has(model.id) ||
-      intersects(worldRect(layoutNodes, model))
-    ) {
-      keptIds.add(model.id);
-    }
-  }
-
-  const filtered = flowNodes.filter((node) => {
+  let anyChanged = false;
+  const nextNodes = flowNodes.map((node) => {
     const instanceId = parseCanvasNodeId(node.id);
-    if (!instanceId) {
-      return true;
+    const nextOffscreen = instanceId ? offscreenIds.has(instanceId) : false;
+    if (Boolean(node.data?.offscreen) === nextOffscreen) {
+      return node;
     }
-    return keptIds.has(instanceId);
+    anyChanged = true;
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        offscreen: nextOffscreen,
+      },
+    };
   });
 
-  return filtered.length === flowNodes.length ? flowNodes : filtered;
+  return anyChanged ? nextNodes : flowNodes;
 }
 
 export function SessionCanvasFlow({
@@ -516,16 +513,12 @@ export function SessionCanvasFlow({
   );
 
   const empty = sessionSync.nodes.length === 0;
-  const onlyRenderVisibleElements = shouldUseReactFlowOnlyVisible(
-    sessionSync.nodes,
-    sessionSync.runningSessionIds
-  );
   const effectiveViewport =
     viewportState ??
     (surfaceSize.width > 0 && surfaceSize.height > 0 ? getViewport() : null);
   const renderedFlowNodes = useMemo(
     () =>
-      cullOffscreenNonLiveFlowNodes({
+      markOffscreenNonLiveFlowNodes({
         flowNodes: drag.flowNodes,
         layoutNodes: drag.layoutNodes,
         runningSessionIds: sessionSync.runningSessionIds,
@@ -542,9 +535,7 @@ export function SessionCanvasFlow({
       surfaceSize,
     ]
   );
-  onlyRenderVisibleRef.current =
-    onlyRenderVisibleElements ||
-    renderedFlowNodes.length < drag.flowNodes.length;
+  onlyRenderVisibleRef.current = false;
 
   const selectedNodes = sessionSync.nodes.filter((node) =>
     selectedIds.has(node.id)
@@ -645,7 +636,7 @@ export function SessionCanvasFlow({
             minZoom={CANVAS_MIN_ZOOM}
             maxZoom={CANVAS_MAX_ZOOM}
             elevateNodesOnSelect={false}
-            onlyRenderVisibleElements={onlyRenderVisibleElements}
+            onlyRenderVisibleElements={false}
             panOnDrag={CANVAS_PAN_ON_DRAG}
             selectionOnDrag
             selectionMode={SelectionMode.Partial}
