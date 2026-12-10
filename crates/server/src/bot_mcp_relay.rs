@@ -6391,7 +6391,7 @@ rl.on("line", (line) => {
             .expect("bearer header")
             .to_string();
 
-        let http = reqwest::Client::new();
+        let http = crate::http_client::shared_loopback_http_client().clone();
 
         // 1. Unauthorized and wrong bearer token must be rejected with 401.
         let unauth = http

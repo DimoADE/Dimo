@@ -1251,7 +1251,10 @@ async fn revoke_device<R>(
         }
     };
     match state.auth.revoke_device(&credential, device_id).await {
-        Ok(response) => Json(response).into_response(),
+        Ok(response) => {
+            state.events.notify_credential_revoked();
+            Json(response).into_response()
+        }
         Err(error) => auth_error_response(error),
     }
 }
