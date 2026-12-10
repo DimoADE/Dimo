@@ -140,6 +140,12 @@ impl ServerApplicationDomains {
             DomainCommand::WorkspaceCreateFromPr => {
                 Box::pin(self.create_workspace_from_pr_host(args))
             }
+            DomainCommand::DatabaseMaintenanceStats => {
+                Box::pin(crate::host::database_maintenance::database_maintenance_stats(self))
+            }
+            DomainCommand::DatabaseCompactNow => {
+                Box::pin(crate::host::database_maintenance::database_compact_now(self))
+            }
             other => Box::pin(async move {
                 Err(ApplicationError::internal(format!(
                     "product command {} has no host implementation",

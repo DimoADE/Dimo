@@ -656,6 +656,8 @@ domain_commands! {
     DbHealthReport => "db_health_report" / "application.call",
     DbOptimize => "db_optimize" / "application.call",
     TriggerEventFolding => "trigger_event_folding" / "application.call",
+    DatabaseMaintenanceStats => "database_maintenance_stats" / "application.call",
+    DatabaseCompactNow => "database_compact_now" / "application.call",
     ProviderInstancesList => "provider_instances_list" / "application.call",
     ProviderInstanceCreate => "provider_instance_create" / "application.call",
     ProviderInstanceUpdate => "provider_instance_update" / "application.call",

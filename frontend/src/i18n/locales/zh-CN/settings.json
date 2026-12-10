@@ -4138,6 +4138,14 @@
     "optimizeResult": "WAL 检查点已完成，回收空间 {{reclaimed}}（{{before}} → {{after}}）",
     "foldButton": "折叠已固化事件",
     "folding": "折叠中…",
-    "foldResult": "已扫描 {{conversations}} 个会话，执行 {{operations}} 次折叠（事件 {{before}} → {{after}}，回收 {{reclaimed}}）"
+    "foldResult": "已扫描 {{conversations}} 个会话，执行 {{operations}} 次折叠（事件 {{before}} → {{after}}，回收 {{reclaimed}}）",
+    "compactionTitle": "数据库存储与压缩",
+    "compactButton": "压缩数据库",
+    "compacting": "压缩中…",
+    "autoVacuumMode": "自动回收模式",
+    "freeDiskSpace": "磁盘可用空间",
+    "legacyCheckpoints": "旧版快照行",
+    "insufficientDiskSpace": "需要 > {{required}} 可用空间（当前仅 {{available}}）",
+    "compactResult": "压缩完成 {{before}} → {{after}}（回收 {{reclaimed}}，模式：{{mode}}）"
   }
 }

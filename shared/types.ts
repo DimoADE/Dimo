@@ -2885,6 +2885,12 @@ export type ConnectorQuickConnectResponse = { provider: string,
  */
 status: string, sessionId: string | null, authorizeUrl: string | null, userCode: string | null, accountLabel: string | null, binding: BotConnectorBindingRecord | null, errorCode: string | null, error: string | null, };
 
+export type CheckpointCompactionReport = { rowsScanned: bigint, rowsCompacted: bigint, bytesReclaimedEstimate: bigint, duplicateEventsPruned: bigint, diagnosticsTrimmed: bigint, skippedReasons: { [key in string]?: bigint }, };
+
+export type DatabaseCompactResult = { beforeDbSizeBytes: bigint, beforeWalSizeBytes: bigint, beforeShmSizeBytes: bigint, beforeTotalSizeBytes: bigint, afterDbSizeBytes: bigint, afterWalSizeBytes: bigint, afterShmSizeBytes: bigint, afterTotalSizeBytes: bigint, bytesReclaimed: bigint, autoVacuumMode: string, compaction: CheckpointCompactionReport, durationMs: bigint, };
+
+export type DatabaseMaintenanceStats = { dbSizeBytes: bigint, walSizeBytes: bigint, shmSizeBytes: bigint, totalSizeBytes: bigint, pageCount: bigint, pageSize: bigint, freelistCount: bigint, freelistBytes: bigint, autoVacuumMode: string, availableDiskBytes: bigint | null, requiredDiskBytes: bigint, canCompact: boolean, legacyInlineCheckpointRows: bigint, };
+
 export type ProjectSummariesEvent = { "kind": "snapshot", summaries: Array<ProjectSummaryEntry>, } | { "kind": "delta", updated: Array<ProjectSummaryEntry>, removedProjectIds: Array<string>, };
 
 export type ProjectSummariesSnapshot = { summaries: Array<ProjectSummaryEntry>, };

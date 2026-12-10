@@ -132,11 +132,12 @@ use api_types::{
 };
 use application::{ConversationLiveFeedbackNote, ConversationOutputView};
 use conversations::{
-    ConversationChildSummaryView, ConversationExportResult, ConversationForkContinuity,
-    ConversationForkResult, ConversationImportResult, ConversationInputStatus,
-    ConversationInputSubmission, ConversationInputView, ConversationRelationView,
-    ConversationSearchHit, ConversationSteeringReceipt, ConversationSteeringStatus,
-    ConversationTurnSnapshot,
+    CheckpointCompactionReport, ConversationChildSummaryView, ConversationExportResult,
+    ConversationForkContinuity, ConversationForkResult, ConversationImportResult,
+    ConversationInputStatus, ConversationInputSubmission, ConversationInputView,
+    ConversationRelationView, ConversationSearchHit, ConversationSteeringReceipt,
+    ConversationSteeringStatus, ConversationTurnSnapshot, DatabaseCompactResult,
+    DatabaseMaintenanceStats,
     collaboration::{CollaborationSpaceChangedEvent, ConversationPersonaView},
 };
 use db::models::{
@@ -1204,6 +1205,9 @@ fn replacement_declarations() -> BTreeMap<String, String> {
     insert_declaration::<ProjectSummaryEntry>(&mut decls);
     insert_declaration::<ProjectSummariesSnapshot>(&mut decls);
     insert_declaration::<ProjectSummariesEvent>(&mut decls);
+    insert_declaration::<CheckpointCompactionReport>(&mut decls);
+    insert_declaration::<DatabaseMaintenanceStats>(&mut decls);
+    insert_declaration::<DatabaseCompactResult>(&mut decls);
     decls
 }
 

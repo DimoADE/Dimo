@@ -7,6 +7,7 @@
 
 pub mod bundle;
 pub mod capability_catalog;
+pub mod checkpoint_compactor;
 pub mod checkpoint_safety;
 pub mod collaboration;
 pub mod collaboration_cards;
@@ -57,6 +58,11 @@ pub use capability_catalog::{
     read_matching_open_capability_catalog_for_provider_instance, record_open_capability_catalog,
     refresh_open_capability_catalog, refresh_open_capability_catalog_for_provider_instance,
     resolve_instant_capability_catalog_for_provider_instance, subscribe_capability_catalog_updates,
+};
+pub use checkpoint_compactor::{
+    CheckpointCompactionReport, CheckpointCompactorOptions, DatabaseCompactResult,
+    DatabaseMaintenanceError, DatabaseMaintenanceStats, available_disk_space_bytes,
+    collect_database_maintenance_stats, compact_database_now, compact_legacy_checkpoints,
 };
 pub use checkpoint_safety::{
     CheckpointRollbackSafety, DEFAULT_ROLLBACK_LEASE_TTL_SECS, RollbackSafetyError,
